@@ -3,7 +3,7 @@ import type { Node } from '@xyflow/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftOutlined, BranchesOutlined, CheckCircleOutlined, ClockCircleOutlined, EditOutlined,
-  ExclamationCircleOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
+  ExclamationCircleOutlined, FileTextOutlined, HomeOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
 } from '@ant-design/icons'
 import { Alert, Button, Popconfirm, Result, Spin, message } from 'antd'
 import dayjs from 'dayjs'
@@ -28,6 +28,8 @@ import ErrorBoundary from '../../ErrorBoundary'
 import type { DagFlowEdge, StageFlowNode } from '../editor/types'
 import type { PipelineNodeRunStatus, PipelineRunNodeView, PipelineRunStatus } from '../../../types/pipeline'
 import { useIsMobile } from '../../../theme/hooks'
+import { useAuthStore } from '../../../stores/authStore'
+import { PERM, hasPerm } from '../../../auth/permissions'
 
 const runLabels: Record<PipelineRunStatus, string> = {
   pending: '等待执行', running: '运行中', success: '运行成功', failed: '运行失败', aborted: '运行已中止',
@@ -266,7 +268,15 @@ export interface PipelineRunViewProps {
   runId: string
   onBack?: () => void
   /** 查看编排回调（宿主按 run.pipeline_id + 应用/环境上下文组装编辑页路径跳转） */
-  onOpenEditor?: (pipelineId: string, ctx?: { appName?: string; envName?: string }) => void
+  onOpenEditor?: (pipelineId: string, ctx?: { appName?: string; envId?: string; envName?: string }) => void
+  /** S6 形态互通：跳转到聚合构建日志页（/builds/:runId） */
+  onOpenBuildLogs?: (runId: string) => void
+  /** S6 形态互通：从面包屑跳回所属应用流水线页（携带环境 ID 自动定位到对应环境页签） */
+  onOpenApp?: (applicationId: string, envId?: string) => void
+  /** 面包屑「发布记录」跳转回调 */
+  onOpenRecords?: () => void
+  /** 焦点模式逃生出口：返回首页 */
+  onGoHome?: () => void
 }
 
 /**
@@ -289,7 +299,7 @@ export function ElapsedTicker({ startedAt, finishedAt }: { startedAt?: string; f
   return <>{secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`}</>
 }
 
-function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
+function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp, onOpenRecords, onGoHome }: PipelineRunViewProps) {
   const [logNodeId, setLogNodeId] = useState<string | null>(null)
   const [selection, setSelection] = useState<string | null>()
   const [keyword, setKeyword] = useState('')
@@ -457,9 +467,13 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
     },
     onError: (err) => message.error(extractErrorMessage(err)),
   })
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canTrigger = hasPerm(user, permissions, PERM.PipelinesTrigger)
+  const canConfigure = hasPerm(user, permissions, PERM.PipelinesConfigure)
   const runActive = run?.status === 'running' || run?.status === 'pending'
-  const canCancel = runActive
-  const canRetry = run?.status === 'failed' || run?.status === 'aborted'
+  const canCancel = runActive && canTrigger
+  const canRetry = (run?.status === 'failed' || run?.status === 'aborted') && canTrigger
 
   // 加载失败兜底：节点列表失败 → 画布区 Result；运行状态失败 → 顶部告警（画布数据不受牵连）
   const viewsError = viewsQuery.isError
@@ -473,6 +487,7 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
   }, [viewsError, runError, refetchViews, refetchRun])
 
   const runIcon = run?.status === 'failed' ? <ExclamationCircleOutlined /> : run?.status === 'success' ? <CheckCircleOutlined /> : <PlayCircleOutlined />
+  const appId = run?.pipeline?.application_id
   const appName = run?.pipeline?.application?.name || run?.application_name || ''
   const refreshAfterApproval = () => { void Promise.all([refetchViews(), refetchRun()]) }
 
@@ -482,11 +497,33 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
         <div className="ud-dag-topbar-main">
           {onBack && <Button type="text" icon={<ArrowLeftOutlined />} onClick={onBack} aria-label="返回" />}
           <nav className="ud-dag-breadcrumb" aria-label="面包屑">
-            <span>流水线工作台</span>
+            {onOpenRecords ? (
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: 'auto', fontSize: 'inherit' }}
+                onClick={onOpenRecords}
+              >
+                发布记录
+              </Button>
+            ) : (
+              <span>发布记录</span>
+            )}
             <span className="sep" aria-hidden="true">/</span>
             {appName && (
               <>
-                <span>{appName}</span>
+                {appId && onOpenApp ? (
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ padding: 0, height: 'auto', fontSize: 'inherit' }}
+                    onClick={() => onOpenApp(appId, run?.pipeline?.environment_id ?? undefined)}
+                  >
+                    {appName}
+                  </Button>
+                ) : (
+                  <span>{appName}</span>
+                )}
                 <span className="sep" aria-hidden="true">/</span>
               </>
             )}
@@ -513,6 +550,9 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
           </div>
         </div>
         <div className="ud-dag-actions">
+          <Button type="text" size="small" data-testid="run-home" icon={<HomeOutlined />} onClick={() => onGoHome?.()}>
+            返回首页
+          </Button>
           {views.length > 0 && (
             <div className="ud-dag-progress" data-testid="run-progress">
               <span>{counts.success}/{views.length} 成功{progressStates.slice(1).map(([status, label]) => counts[status] > 0 && ` · ${counts[status]} ${label}`)}</span>
@@ -527,8 +567,15 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
             </Button>
           )}
           {canCancel && (
-            <Popconfirm title="取消该运行？" description="运行中的节点将被中止，未执行节点标记为跳过"
-              okText="确认取消" okButtonProps={{ danger: true }} onConfirm={() => cancelMutation.mutate()}>
+            <Popconfirm
+              title="取消该运行？"
+              description="运行中的节点将被中止，未执行节点标记为跳过"
+              okText="确认取消"
+              okButtonProps={{ danger: true }}
+              placement="bottomRight"
+              // 挂到顶栏内定位：页面入场动效（transform）期间 body 固定定位浮层会错位/被邻近层遮挡
+              getPopupContainer={(trigger) => trigger.closest('.ud-dag-topbar') ?? document.body}
+              onConfirm={() => cancelMutation.mutate()}>
               <Button danger icon={<StopOutlined />} loading={cancelMutation.isPending} data-testid="run-cancel">取消运行</Button>
             </Popconfirm>
           )}
@@ -538,9 +585,19 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
               重新运行
             </Button>
           )}
-          {run && onOpenEditor && (
+          {onOpenBuildLogs && (
+            <Button icon={<FileTextOutlined />} data-testid="open-build-detail"
+              onClick={() => onOpenBuildLogs(runId)}>
+              聚合日志
+            </Button>
+          )}
+          {run && onOpenEditor && canConfigure && (
             <Button icon={<EditOutlined />} data-testid="open-editor"
-              onClick={() => onOpenEditor(run.pipeline_id, { appName: appName || undefined, envName: deployEnvName })}>
+              onClick={() => onOpenEditor(run.pipeline_id, {
+                appName: appName || undefined,
+                envId: run.pipeline?.environment_id ?? undefined,
+                envName: deployEnvName,
+              })}>
               查看编排
             </Button>
           )}
@@ -643,6 +700,7 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
                   />
                 ) : (
                   <RunInspector node={selectedNode} upstream={related.upstream} downstream={related.downstream}
+                    triggeredBy={run?.triggered_by}
                     onSelect={selectAndReveal} onOpenLog={openLogDrawer} onApprovalChanged={refreshAfterApproval} />
                 )}
               </div>

@@ -12,6 +12,12 @@ export interface User {
   updated_at: string
 }
 
+export interface UserOption {
+  id: string
+  username: string
+  email: string
+}
+
 export interface UserListParams {
   role?: string
 }

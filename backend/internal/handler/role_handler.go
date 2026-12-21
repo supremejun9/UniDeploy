@@ -2,18 +2,38 @@ package handler
 
 import (
 	"github.com/gin-gonic/gin"
-	_ "github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
 )
 
 type RoleHandler struct {
-	svc *service.RoleService
+	svc   *service.RoleService
+	perms *service.PermissionService
 }
 
-func NewRoleHandler(svc *service.RoleService) *RoleHandler {
-	return &RoleHandler{svc: svc}
+func NewRoleHandler(svc *service.RoleService, perms *service.PermissionService) *RoleHandler {
+	return &RoleHandler{svc: svc, perms: perms}
+}
+
+// ensurePermissionCeiling 权限天花板：操作者只能授予自己持有的权限，
+// 防止仅持 settings:manage 的角色自我扩权至全权限（垂直提权）
+func (h *RoleHandler) ensurePermissionCeiling(c *gin.Context, permissions []string) error {
+	operator := middleware.GetUser(c)
+	if operator.IsAdmin() {
+		return nil
+	}
+	for _, p := range permissions {
+		ok, err := h.perms.HasPermission(c.Request.Context(), operator.ID, p)
+		if err != nil {
+			return errx.Forbidden("无法核实操作者权限，禁止授予 " + p)
+		}
+		if !ok {
+			return errx.Forbidden("权限天花板：不能授予自己不具备的权限 " + p)
+		}
+	}
+	return nil
 }
 
 // List
@@ -60,6 +80,10 @@ func (h *RoleHandler) Create(c *gin.Context) {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
 		return
 	}
+	if err := h.ensurePermissionCeiling(c, req.Permissions); err != nil {
+		response.Fail(c, err)
+		return
+	}
 	role, err := h.svc.Create(c.Request.Context(), req.Name, req.Description, req.Permissions)
 	if err != nil {
 		response.Fail(c, err)
@@ -86,6 +110,10 @@ func (h *RoleHandler) Update(c *gin.Context) {
 	var req UpsertRoleRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	if err := h.ensurePermissionCeiling(c, req.Permissions); err != nil {
+		response.Fail(c, err)
 		return
 	}
 	role, err := h.svc.Update(c.Request.Context(), c.Param("id"), req.Description, req.Permissions)

@@ -621,4 +621,65 @@ describe('DeploymentConsole 部署发起', () => {
     expect(screen.getByText('BackOff')).toBeInTheDocument()
     expect(screen.getByText('Back-off restarting failed container')).toBeInTheDocument()
   })
+
+  it('S3：携带 ?application=&env=&image= 进入时自动预填目标环境与镜像 Tag，首次选环境不清空预填 Tag', async () => {
+    mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false), makeEnv('env-2', 'prod', true)])
+    mockedImages.mockResolvedValue([
+      { tag: 'v2.3.4', pushed_at: '2026-12-17T00:00:00Z' },
+    ] as never)
+    renderConsole('/deployments?application=app-1&env=env-1&image=v2.3.4')
+    expect(await screen.findByText(/dev · 无需审批/)).toBeInTheDocument()
+    expect(screen.getAllByText('v2.3.4').length).toBeGreaterThan(0)
+  })
+
+  it('S13：仅当目标环境为活跃接管（registered）时展示托管横幅，rolled_back 不再误锁定或显示横幅', async () => {
+    const normal = (await mockedApps())[0]
+    mockedApps.mockResolvedValue([
+      {
+        ...normal,
+        id: 'app-reg',
+        name: 'app-registered',
+        takeover: {
+          status: 'registered',
+          environment_id: 'env-1',
+          namespace: 'default',
+          argocd_application: 'app-reg-dev',
+          project: 'dev',
+          repo_url: 'https://git.example/ops.git',
+          revision: 'main',
+          chart_path: 'charts/app',
+          values_path: 'apps/dev/app-reg/values.yaml',
+        },
+      },
+      {
+        ...normal,
+        id: 'app-rb',
+        name: 'app-rolled-back',
+        takeover: {
+          status: 'rolled_back',
+          environment_id: 'env-1',
+          namespace: 'default',
+          argocd_application: 'app-rb-dev',
+          project: 'dev',
+          repo_url: 'https://git.example/ops.git',
+          revision: 'main',
+          chart_path: 'charts/app',
+          values_path: 'apps/dev/app-rb/values.yaml',
+        },
+      },
+    ])
+    mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false), makeEnv('env-2', 'prod', true)])
+    renderConsole()
+
+    await pickSelectOption(0, 'app-registered')
+    expect(await screen.findByText('当前环境处于接管托管状态')).toBeInTheDocument()
+
+    await pickSelectOption(0, 'app-rolled-back')
+    await waitFor(() =>
+      expect(screen.queryByText('当前环境处于接管托管状态')).not.toBeInTheDocument(),
+    )
+    // rolled_back 可自由选择 prod 环境，不被 env-1 锁死
+    await pickSelectOption(1, 'prod')
+    expect(screen.queryByText('当前环境处于接管托管状态')).not.toBeInTheDocument()
+  })
 })

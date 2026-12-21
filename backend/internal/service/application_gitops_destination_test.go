@@ -13,7 +13,7 @@ func TestGitOpsFirstDeploymentDestination(t *testing.T) {
 		Namespace: "kr-local", RepoURL: "https://git.example/gitops-configs.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/unideploy/values.yaml",
 	}}
 	env := &model.Environment{Name: "dev", K8sClusterURL: "https://10.80.8.5:6443", IsActive: true}
-	target, err := resolveDeploymentTarget(app, env, "", "")
+	target, err := resolveDeploymentTarget(app, env, "", "", app.GitOps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,8 +34,8 @@ func TestGitOpsFirstDeploymentDestination(t *testing.T) {
 	if !reflect.DeepEqual(helm["valueFiles"], []any{"../../apps/unideploy/values.yaml"}) {
 		t.Fatal("lost application values file")
 	}
-	if !reflect.DeepEqual(helm["parameters"], []any{map[string]any{"name": "image.tag", "value": "origin-master-6"}}) {
-		t.Fatal("must only override the requested image tag")
+	if _, hasParams := helm["parameters"]; hasParams {
+		t.Fatalf("S5 pure GitOps must not emit image.tag helm.parameters: %+v", helm["parameters"])
 	}
 	if !liveHasAutomatedSync(manifest) {
 		t.Fatal("first creation must enable automatic sync")
@@ -47,7 +47,7 @@ func TestGitOpsFirstDeploymentDestination(t *testing.T) {
 func TestGitOpsDestinationPreservesTakeoverAndLegacySpecs(t *testing.T) {
 	env := &model.Environment{ID: "00000000-0000-0000-0000-00000000e041", Name: "dev", K8sClusterURL: "https://10.80.8.5:6443", IsActive: true}
 	legacy := &model.Application{Name: "legacy", GitRepo: "https://git.example/legacy.git"}
-	target, err := resolveDeploymentTarget(legacy, env, "", "")
+	target, err := resolveDeploymentTarget(legacy, env, "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestGitOpsDestinationPreservesTakeoverAndLegacySpecs(t *testing.T) {
 		{Name: "office-bpm", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, ArgoCDApplication: "office-bpm-dev", Namespace: "kr-local", RepoURL: "https://git.example/configs.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/office-bpm/values.yaml"}},
 		{Name: "office-bpm", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, ArgoCDApplication: "office-bpm-dev", Namespace: "kr-local", RepoURL: "https://git.example/configs.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/office-bpm/values.yaml"}, GitOps: &model.GitOpsBinding{RepoURL: "must-not-be-used"}},
 	} {
-		target, err := resolveDeploymentTarget(app, env, "", "")
+		target, err := resolveDeploymentTarget(app, env, "", "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

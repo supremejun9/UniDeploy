@@ -730,3 +730,55 @@ func TestDeleteApplicationPreservesWorkloads(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRenderApplicationMapPureGitOps(t *testing.T) {
+	base := testSpec()
+	base.ValuesFiles = []string{"../../apps/demo/values.yaml"}
+	base.UseValuesReplicas = true
+	base.PureGitOps = true
+
+	// 无 pullSecret 时不渲染 parameters（避免 helm.parameters 覆盖 Git values.yaml）
+	noSecret, err := RenderApplicationMap(base)
+	if err != nil {
+		t.Fatalf("render pure gitops: %v", err)
+	}
+	helm := noSecret["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)
+	if _, exists := helm["parameters"]; exists {
+		t.Fatalf("纯 GitOps 且无拉取凭证时不应渲染 parameters，实际: %+v", helm["parameters"])
+	}
+	if HelmParameterValue(noSecret, "image.tag") != "" {
+		t.Fatalf("纯 GitOps 不应渲染 image.tag 参数")
+	}
+
+	// 有 pullSecret 时仅渲染 imagePullSecrets[N].name，依然不含 image.tag
+	withSecret := base
+	withSecret.ImagePullSecret = "unideploy-regcred-demo"
+	withSecret.ImagePullSecretIndex = 1
+	rendered, err := RenderApplicationMap(withSecret)
+	if err != nil {
+		t.Fatalf("render pure gitops with pull secret: %v", err)
+	}
+	if HelmParameterValue(rendered, "image.tag") != "" {
+		t.Fatalf("纯 GitOps 含拉取凭证时也不应渲染 image.tag")
+	}
+	if got := HelmParameterValue(rendered, ImagePullSecretParamKeyAt(1)); got != "unideploy-regcred-demo" {
+		t.Fatalf("期望保留 imagePullSecrets[1].name，实际 %q", got)
+	}
+}
+
+func TestRefreshApplicationInProject(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/applications/demo-prod" ||
+			r.URL.Query().Get("project") != "prod" || r.URL.Query().Get("refresh") != "hard" {
+			t.Errorf("unexpected refresh request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	if err := NewClient(srv.URL, "test").RefreshApplicationInProject(context.Background(), "demo-prod", "prod"); err != nil {
+		t.Fatalf("RefreshApplicationInProject: %v", err)
+	}
+}

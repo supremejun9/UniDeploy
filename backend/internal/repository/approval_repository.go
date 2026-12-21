@@ -66,11 +66,17 @@ func (r *ApprovalRepository) publishDeploymentCreatedTx(tx *gorm.DB, record *mod
 }
 
 // publishApprovalRequestedTx 审批申请事件（审批人列表随 payload 携带，
-// 通知订阅者转写审批申请通知时依赖）
-func (r *ApprovalRepository) publishApprovalRequestedTx(tx *gorm.DB, deploymentID string, approvers model.StringList) error {
-	return r.publishEventTx(tx, model.TopicApprovalRequested, deploymentID, model.JSONValue{
+// 通知订阅者转写审批申请通知时依赖）。multiStep=true 表示多级审批链：
+// 头表审批人是全链并集，申请通知须按「当前步骤」由 approval.step_requested
+// 逐级发送，通知订阅者据此跳过本条通用申请通知避免越步/重复
+func (r *ApprovalRepository) publishApprovalRequestedTx(tx *gorm.DB, deploymentID string, approvers model.StringList, multiStep bool) error {
+	payload := model.JSONValue{
 		"approvers": approvers,
-	})
+	}
+	if multiStep {
+		payload["multi_step"] = true
+	}
+	return r.publishEventTx(tx, model.TopicApprovalRequested, deploymentID, payload)
 }
 
 func (r *ApprovalRepository) Create(ctx context.Context, approval *model.DeploymentApproval) error {
@@ -113,7 +119,7 @@ func (r *ApprovalRepository) CreateWithDeploymentTx(
 		if err := r.publishDeploymentCreatedTx(tx, record, app, env); err != nil {
 			return err
 		}
-		if err := r.publishApprovalRequestedTx(tx, record.ID, approval.Approvers); err != nil {
+		if err := r.publishApprovalRequestedTx(tx, record.ID, approval.Approvers, len(steps) > 0); err != nil {
 			return err
 		}
 		// R22：展开写入步骤链并通知首步审批人
@@ -235,7 +241,7 @@ func (r *ApprovalRepository) ApproveTx(ctx context.Context, deploymentID, userID
 		if err != nil || head == nil {
 			return err
 		}
-		actor, err := authorizeDeploymentDecision(tx, head, userID, model.PermApprovalsApprove)
+		actor, actorRoles, err := authorizeDeploymentDecision(tx, head, userID, model.PermApprovalsApprove)
 		if err != nil {
 			return err
 		}
@@ -251,16 +257,15 @@ func (r *ApprovalRepository) ApproveTx(ctx context.Context, deploymentID, userID
 			if head.CurrentStep == nil {
 				return model.ErrApprovalNotFound
 			}
-			return r.approveChainStepTx(tx, head, deploymentID, actor, comment, &updated)
+			return r.approveChainStepTx(tx, head, deploymentID, actor, actorRoles, comment, &updated)
 		}
 		// 单级路径（向后兼容，旧数据不迁移）
 		res := tx.Model(&model.DeploymentApproval{}).
 			Where("deployment_id = ? AND status = ?", deploymentID, model.ApprovalStatusPending).
-			Updates(map[string]any{
+			Updates(approvalHeadUpdates(map[string]any{
 				"status":      model.ApprovalStatusApproved,
 				"approved_by": approver,
-				"updated_at":  time.Now(),
-			})
+			}, comment))
 		if res.Error != nil {
 			return res.Error
 		}
@@ -295,6 +300,16 @@ func (r *ApprovalRepository) ApproveTx(ctx context.Context, deploymentID, userID
 	return updated, nil
 }
 
+// approvalHeadUpdates 审批头表更新公共字段：updated_at 恒带，comment 非空才写
+// （与 RejectTx 的条件写法对齐；通过意见此前在单级/链尾两条路径都被丢弃）
+func approvalHeadUpdates(base map[string]any, comment string) map[string]any {
+	base["updated_at"] = time.Now()
+	if comment != "" {
+		base["comment"] = comment
+	}
+	return base
+}
+
 // approveChainStepTx 链模式通过（R22）：在 ApproveTx 事务内执行。
 // updated=true 表示「有可观察变化」（步骤完成推进 / 整链通过 / all 模式记录了一票）；
 // 部署记录是否进入 approved 以状态转移结果为准
@@ -303,6 +318,7 @@ func (r *ApprovalRepository) approveChainStepTx(
 	head *model.DeploymentApproval,
 	deploymentID string,
 	actor *model.User,
+	actorRoles []string,
 	comment string,
 	updated *bool,
 ) error {
@@ -318,7 +334,7 @@ func (r *ApprovalRepository) approveChainStepTx(
 		}
 		return err
 	}
-	if !step.ApproverUserIDs.Contains(approver) && !step.ApproverRoles.Contains(actor.Role) {
+	if !step.ApproverUserIDs.Contains(approver) && !rolesMatchStringList(step.ApproverRoles, actorRoles) {
 		return model.ErrNotAnApprover
 	}
 
@@ -392,11 +408,10 @@ func (r *ApprovalRepository) approveChainStepTx(
 func (r *ApprovalRepository) finalizeChainApprovalTx(tx *gorm.DB, head *model.DeploymentApproval, deploymentID string, approver string, comment string) error {
 	if err := tx.Model(&model.DeploymentApproval{}).
 		Where("id = ? AND status = ?", head.ID, model.ApprovalStatusPending).
-		Updates(map[string]any{
+		Updates(approvalHeadUpdates(map[string]any{
 			"status":      model.ApprovalStatusApproved,
 			"approved_by": approver,
-			"updated_at":  time.Now(),
-		}).Error; err != nil {
+		}, comment)).Error; err != nil {
 		return err
 	}
 	res2 := tx.Model(&model.DeploymentRecord{}).
@@ -439,11 +454,25 @@ func allStepMembersDoneTx(tx *gorm.DB, step model.ApprovalStep, list model.Strin
 		seen[r] = struct{}{}
 		uniqRoles = append(uniqRoles, r)
 	}
+	if len(list) == 0 {
+		return false, nil
+	}
+	// 按用户有效角色并集统计（显式 user_roles 优先，无分配回退 users.role），与审批资格判定同口径
 	var covered int64
-	if err := tx.Model(&model.User{}).
-		Where("username IN ? AND role IN ?", []string(list), uniqRoles).
-		Distinct("role").
-		Count(&covered).Error; err != nil {
+	if err := tx.Raw(`
+		SELECT COUNT(DISTINCT effective_role) FROM (
+			SELECT r.name AS effective_role
+			FROM users u
+			JOIN user_roles ur ON ur.user_id = u.id
+			JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL
+			WHERE u.deleted_at IS NULL AND u.username IN ? AND r.name IN ?
+			UNION
+			SELECT u.role AS effective_role
+			FROM users u
+			WHERE u.deleted_at IS NULL AND u.username IN ? AND u.role IN ?
+			  AND NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id)
+		) t
+	`, []string(list), uniqRoles, []string(list), uniqRoles).Scan(&covered).Error; err != nil {
 		return false, err
 	}
 	return int(covered) == len(uniqRoles), nil
@@ -461,22 +490,50 @@ func hasApprovalStepsTx(tx *gorm.DB, approvalID string) (bool, error) {
 	return n > 0, nil
 }
 
-func authorizeDeploymentDecision(tx *gorm.DB, head *model.DeploymentApproval, userID, permission string) (*model.User, error) {
-	actor, err := lockApprovalActorTx(tx, userID, permission)
+func rolesMatchStringList(allowed model.StringList, roles []string) bool {
+	for _, r := range roles {
+		if r != "" && allowed.Contains(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func actorEffectiveRolesTx(tx *gorm.DB, actor *model.User) ([]string, error) {
+	ctx := context.Background()
+	if tx.Statement != nil && tx.Statement.Context != nil {
+		ctx = tx.Statement.Context
+	}
+	roles, err := NewRoleRepository(tx).EffectiveRoles(ctx, actor.ID)
 	if err != nil {
 		return nil, err
 	}
-	if !head.Approvers.Contains(actor.Username) && !head.Approvers.Contains(actor.Role) {
-		return nil, model.ErrNotAnApprover
+	if len(roles) == 0 && actor.Role != "" {
+		return []string{actor.Role}, nil
+	}
+	return roles, nil
+}
+
+func authorizeDeploymentDecision(tx *gorm.DB, head *model.DeploymentApproval, userID, permission string) (*model.User, []string, error) {
+	actor, err := lockApprovalActorTx(tx, userID, permission)
+	if err != nil {
+		return nil, nil, err
+	}
+	actorRoles, err := actorEffectiveRolesTx(tx, actor)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !head.Approvers.Contains(actor.Username) && !rolesMatchStringList(head.Approvers, actorRoles) {
+		return nil, nil, model.ErrNotAnApprover
 	}
 	var live bool
 	if err := tx.Raw("SELECT ? > clock_timestamp()", head.ExpiresAt).Scan(&live).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !live {
-		return nil, model.ErrApprovalExpired
+		return nil, nil, model.ErrApprovalExpired
 	}
-	return actor, nil
+	return actor, actorRoles, nil
 }
 
 func lockLifecycleAdminTx(tx *gorm.DB, audit *model.AuditLog, permission string) (*model.User, error) {
@@ -484,10 +541,20 @@ func lockLifecycleAdminTx(tx *gorm.DB, audit *model.AuditLog, permission string)
 		return nil, errx.Forbidden("仅管理员可核对外部操作回执")
 	}
 	actor, err := lockApprovalActorTx(tx, *audit.ActorID, permission)
-	if errors.Is(err, model.ErrNotAnApprover) || (err == nil && actor.Role != model.RoleAdmin) {
+	if errors.Is(err, model.ErrNotAnApprover) {
 		return nil, errx.Forbidden("仅管理员可核对外部操作回执")
 	}
-	return actor, err
+	if err != nil {
+		return nil, err
+	}
+	isAdmin, rerr := effectiveRoleAllowedTx(tx, actor.ID, model.RoleAdmin)
+	if rerr != nil {
+		return nil, errx.ServiceUnavailableDetail("角色信息查询失败，请稍后重试", rerr)
+	}
+	if !isAdmin {
+		return nil, errx.Forbidden("仅管理员可核对外部操作回执")
+	}
+	return actor, nil
 }
 
 func recordLifecycleAuditTx(tx *gorm.DB, audit *model.AuditLog, permission string, evidence model.JSONValue) error {
@@ -555,7 +622,7 @@ func (r *ApprovalRepository) RejectTx(ctx context.Context, deploymentID, userID,
 		if err != nil || head == nil {
 			return err
 		}
-		actor, err := authorizeDeploymentDecision(tx, head, userID, model.PermApprovalsReject)
+		actor, actorRoles, err := authorizeDeploymentDecision(tx, head, userID, model.PermApprovalsReject)
 		if err != nil {
 			return err
 		}
@@ -576,7 +643,7 @@ func (r *ApprovalRepository) RejectTx(ctx context.Context, deploymentID, userID,
 			if head.CurrentStep == nil {
 				return model.ErrApprovalNotFound
 			}
-			if err := r.rejectChainStepTx(tx, head, deploymentID, actor, comment); err != nil {
+			if err := r.rejectChainStepTx(tx, head, deploymentID, actor, actorRoles, comment); err != nil {
 				return err
 			}
 			updated = true
@@ -632,7 +699,7 @@ func (r *ApprovalRepository) RejectTx(ctx context.Context, deploymentID, userID,
 
 // rejectChainStepTx 链模式拒绝（R22）：校验拒绝者是当前步骤审批人后，
 // 当前步骤 → rejected、头表 → rejected、部署记录 → rejected（同一事务）
-func (r *ApprovalRepository) rejectChainStepTx(tx *gorm.DB, head *model.DeploymentApproval, deploymentID string, actor *model.User, comment string) error {
+func (r *ApprovalRepository) rejectChainStepTx(tx *gorm.DB, head *model.DeploymentApproval, deploymentID string, actor *model.User, actorRoles []string, comment string) error {
 	rejecter := actor.Username
 	var step model.ApprovalStep
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -644,7 +711,7 @@ func (r *ApprovalRepository) rejectChainStepTx(tx *gorm.DB, head *model.Deployme
 		}
 		return err
 	}
-	if !step.ApproverUserIDs.Contains(rejecter) && !step.ApproverRoles.Contains(actor.Role) {
+	if !step.ApproverUserIDs.Contains(rejecter) && !rolesMatchStringList(step.ApproverRoles, actorRoles) {
 		return model.ErrNotAnApprover
 	}
 	stepUpdates := map[string]any{

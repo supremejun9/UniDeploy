@@ -281,4 +281,52 @@ func TestDeploymentUpdateMaxInflight(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("切不限流后等待者未被放行")
 	}
+	svc.releaseInflight()
+	svc.releaseInflight()
+}
+
+// TestDeploymentUpdateMaxInflightFromUnlimitedRace 验证 P0-7：
+// 初始不限流状态下已有请求在途时，运行期并发热切换为有限上限：
+// 1. 无 Data Race；2. 在途请求释放后 used 精确回到 0（不变负）；3. 新限流上限立即生效。
+func TestDeploymentUpdateMaxInflightFromUnlimitedRace(t *testing.T) {
+	svc := &DeploymentService{}
+	ctx := context.Background()
+
+	// 初始不限流直接获槽
+	if err := svc.acquireInflight(ctx); err != nil {
+		t.Fatalf("初始不限流获槽失败: %v", err)
+	}
+	if err := svc.acquireInflight(ctx); err != nil {
+		t.Fatalf("初始不限流二次获槽失败: %v", err)
+	}
+
+	// 并发热切换上限与释放，-race 下验证无数据竞争
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.UpdateMaxInflight(1)
+	}()
+	svc.releaseInflight()
+	svc.releaseInflight()
+	<-done
+
+	l := svc.ensureInflight()
+	l.mu.Lock()
+	used := l.used
+	l.mu.Unlock()
+	if used != 0 {
+		t.Fatalf("全部在途释放后 used 应为 0，实际 %d", used)
+	}
+
+	// 上限 1 生效：第 1 个获槽，第 2 个必须排队
+	if err := svc.acquireInflight(ctx); err != nil {
+		t.Fatalf("限流生效后首次获槽失败: %v", err)
+	}
+	defer svc.releaseInflight()
+
+	waitCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancel()
+	if err := svc.acquireInflight(waitCtx); err == nil {
+		t.Fatal("上限 1 时第二个并发请求应被限流阻塞，而非直接放行")
+	}
 }

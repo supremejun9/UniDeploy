@@ -21,11 +21,17 @@ import (
 	"github.com/unideploy/unideploy/pkg/logger"
 )
 
+// ArtifactActor 制品操作主体（供 R01 应用成员归属隔离判定）
+type ArtifactActor struct {
+	UserID  string
+	IsAdmin bool
+}
+
 // ArtifactService 制品库：仓库管理、上传/下载/删除
 type ArtifactService struct {
 	repos    *repository.ArtifactRepository
-	artifs   *repository.ArtifactRepository
 	apps     *repository.ApplicationRepository
+	members  *ApplicationMemberService
 	storage  artifact.Storage
 	maxBytes int64
 }
@@ -35,7 +41,19 @@ func NewArtifactService(
 	apps *repository.ApplicationRepository,
 	storage artifact.Storage,
 ) *ArtifactService {
-	return &ArtifactService{repos: repos, artifs: repos, apps: apps, storage: storage, maxBytes: MaxUploadBytes()}
+	return &ArtifactService{repos: repos, apps: apps, storage: storage, maxBytes: MaxUploadBytes()}
+}
+
+// SetMemberGate 注入应用成员归属校验（R01）：绑定了应用的制品仅对应用成员或管理员可见/可操作。
+func (s *ArtifactService) SetMemberGate(members *ApplicationMemberService) {
+	s.members = members
+}
+
+func (s *ArtifactService) requireAppVisible(ctx context.Context, applicationID string, actor ArtifactActor) error {
+	if s.members == nil || actor.IsAdmin || strings.TrimSpace(applicationID) == "" {
+		return nil
+	}
+	return s.members.RequireVisible(ctx, strings.TrimSpace(applicationID), actor.UserID, actor.IsAdmin)
 }
 
 func (s *ArtifactService) maxUploadBytes() int64 {
@@ -95,6 +113,26 @@ func (s *ArtifactService) CreateRepository(ctx context.Context, in CreateArtifac
 
 // DeleteRepository 删除仓库及其全部制品（含物理文件）
 func (s *ArtifactService) DeleteRepository(ctx context.Context, id string) error {
+	return s.DeleteRepositoryForActor(ctx, id, ArtifactActor{IsAdmin: true})
+}
+
+// DeleteRepositoryForActor 删除仓库（R01 归属校验：非管理员不可删除包含他方应用制品的仓库）
+func (s *ArtifactService) DeleteRepositoryForActor(ctx context.Context, id string, actor ArtifactActor) error {
+	if s.members != nil && !actor.IsAdmin {
+		if _, err := s.repos.FindByID(ctx, id); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errx.NotFound("制品仓库不存在")
+			}
+			return err
+		}
+		hasInaccessible, err := s.repos.HasInaccessibleAppArtifact(ctx, id, actor.UserID)
+		if err != nil {
+			return err
+		}
+		if hasInaccessible {
+			return errx.Forbidden("仓库内包含无权访问应用的制品，不能删除整个仓库")
+		}
+	}
 	// 仓库与子制品同事务软删（生产就绪第 13 项）：软删后列表/下载均因软删过滤不可见，
 	// 子制品行同时成为墓碑，物理清理失败可被墓碑 GC 补偿
 	storageKeys, err := s.repos.DeleteWithArtifacts(ctx, id)
@@ -124,13 +162,25 @@ func (s *ArtifactService) deletePhysical(ctx context.Context, key string) error 
 // ListArtifacts 制品分页列表（支持文件名/版本模糊过滤与 application_id 关联过滤；
 // 默认 20 条/页，上限 100）
 func (s *ArtifactService) ListArtifacts(ctx context.Context, repositoryID string, search string, applicationID string, page int, pageSize int) (*repository.ArtifactPage, error) {
+	return s.ListArtifactsForActor(ctx, repositoryID, search, applicationID, page, pageSize, ArtifactActor{IsAdmin: true})
+}
+
+// ListArtifactsForActor 制品分页列表（R01 应用成员隔离）
+func (s *ArtifactService) ListArtifactsForActor(ctx context.Context, repositoryID string, search string, applicationID string, page int, pageSize int, actor ArtifactActor) (*repository.ArtifactPage, error) {
 	if _, err := s.repos.FindByID(ctx, repositoryID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errx.NotFound("制品仓库不存在")
 		}
 		return nil, err
 	}
-	return s.repos.ListArtifacts(ctx, repositoryID, strings.TrimSpace(search), strings.TrimSpace(applicationID), page, pageSize)
+	appID := strings.TrimSpace(applicationID)
+	if appID != "" {
+		if err := s.requireAppVisible(ctx, appID, actor); err != nil {
+			return nil, err
+		}
+	}
+	isAdmin := actor.IsAdmin || s.members == nil
+	return s.repos.ListArtifactsForUser(ctx, repositoryID, strings.TrimSpace(search), appID, actor.UserID, isAdmin, page, pageSize)
 }
 
 type UploadArtifactInput struct {
@@ -161,6 +211,11 @@ var artifactVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+@-]{0,
 
 // Upload 上传制品：写入存储后落库元数据；可关联应用
 func (s *ArtifactService) Upload(ctx context.Context, repositoryID string, in UploadArtifactInput, operator string) (*model.Artifact, error) {
+	return s.UploadForActor(ctx, repositoryID, in, operator, ArtifactActor{IsAdmin: true})
+}
+
+// UploadForActor 上传制品（R01 归属校验：禁止挂载到无权访问的应用或覆盖他方应用的同名制品）
+func (s *ArtifactService) UploadForActor(ctx context.Context, repositoryID string, in UploadArtifactInput, operator string, actor ArtifactActor) (*model.Artifact, error) {
 	repo, err := s.repos.FindByID(ctx, repositoryID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -181,8 +236,11 @@ func (s *ArtifactService) Upload(ctx context.Context, repositoryID string, in Up
 	}
 
 	var applicationID *string
-	if strings.TrimSpace(in.ApplicationID) != "" {
-		app, err := s.apps.FindByID(ctx, strings.TrimSpace(in.ApplicationID))
+	if appID := strings.TrimSpace(in.ApplicationID); appID != "" {
+		if err := s.requireAppVisible(ctx, appID, actor); err != nil {
+			return nil, err
+		}
+		app, err := s.apps.FindByID(ctx, appID)
 		if err != nil {
 			if errors.Is(err, model.ErrApplicationNotFound) {
 				return nil, errx.Validation("关联的应用不存在")
@@ -199,6 +257,19 @@ func (s *ArtifactService) Upload(ctx context.Context, repositoryID string, in Up
 	}
 	if exists && !in.Overwrite {
 		return nil, errx.Conflict("同名制品已存在（同文件名与版本），如需覆盖请携带 overwrite=true")
+	}
+	if exists && in.Overwrite && s.members != nil && !actor.IsAdmin {
+		existing, err := s.repos.FindArtifactsByName(ctx, repo.ID, in.FileName, in.Version)
+		if err != nil {
+			return nil, err
+		}
+		for _, old := range existing {
+			if old.ApplicationID != nil && *old.ApplicationID != "" {
+				if err := s.requireAppVisible(ctx, *old.ApplicationID, actor); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 
 	// StorageKey 每次上传独立（追加 UUID 片段）：并发上传同名同版本时各写各的物理文件，
@@ -348,12 +419,22 @@ func (s *ArtifactService) uploadOverwriteSaved(
 
 // Download 打开制品流（元数据 + 内容）
 func (s *ArtifactService) Download(ctx context.Context, id string) (*model.Artifact, io.ReadSeekCloser, error) {
+	return s.DownloadForActor(ctx, id, ArtifactActor{IsAdmin: true})
+}
+
+// DownloadForActor 打开制品流（R01 应用成员隔离：非成员访问绑定应用的制品统一返回 404）
+func (s *ArtifactService) DownloadForActor(ctx context.Context, id string, actor ArtifactActor) (*model.Artifact, io.ReadSeekCloser, error) {
 	artifact, err := s.repos.FindArtifactByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, errx.NotFound("制品不存在")
 		}
 		return nil, nil, err
+	}
+	if artifact.ApplicationID != nil && *artifact.ApplicationID != "" {
+		if err := s.requireAppVisible(ctx, *artifact.ApplicationID, actor); err != nil {
+			return nil, nil, err
+		}
 	}
 	reader, err := s.storage.Open(ctx, artifact.StorageKey)
 	if err != nil {
@@ -365,12 +446,22 @@ func (s *ArtifactService) Download(ctx context.Context, id string) (*model.Artif
 // Delete 删除制品（4.6：先软删记录后物理清理）——记录删除是用户意图与在途互斥的
 // 载体，必须先达成；物理删除尽力而为，失败降级告警，残留对象由墓碑 GC 兜底
 func (s *ArtifactService) Delete(ctx context.Context, id string) error {
+	return s.DeleteForActor(ctx, id, ArtifactActor{IsAdmin: true})
+}
+
+// DeleteForActor 删除制品（R01 应用成员隔离：非成员访问绑定应用的制品统一返回 404）
+func (s *ArtifactService) DeleteForActor(ctx context.Context, id string, actor ArtifactActor) error {
 	artifact, err := s.repos.FindArtifactByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errx.NotFound("制品不存在")
 		}
 		return err
+	}
+	if artifact.ApplicationID != nil && *artifact.ApplicationID != "" {
+		if err := s.requireAppVisible(ctx, *artifact.ApplicationID, actor); err != nil {
+			return err
+		}
 	}
 	if err := s.repos.DeleteArtifact(ctx, id); err != nil {
 		return err

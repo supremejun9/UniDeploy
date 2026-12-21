@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,6 +45,9 @@ type SaveApplicationValues struct {
 func (s *ApplicationService) valuesTarget(ctx context.Context, id string) (*model.Application, *gitlab.Client, string, error) {
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, nil, "", errx.NotFound("应用不存在")
+		}
 		return nil, nil, "", err
 	}
 	if app.Takeover == nil {
@@ -69,7 +74,25 @@ func (s *ApplicationService) ValuesImageRepository(ctx context.Context, appID st
 	if err != nil {
 		return "", err
 	}
-	f, err := c.GetFile(ctx, project, bound.Takeover.ValuesPath, bound.Takeover.Revision)
+	return readValuesImageRepository(ctx, c, project, bound.Name, bound.Takeover)
+}
+
+// ValuesImageRepositoryForEnv 按目标环境读取部署配置 values 主容器的镜像仓库（不含 tag）：
+// 跨环境多绑定应用必须按目标环境独立解析，避免回落到 applications.gitops 主绑定导致误拦。
+// envID 为空或未装配环境仓储（轻量单测夹具）时退回应用级主绑定。
+func (s *ApplicationService) ValuesImageRepositoryForEnv(ctx context.Context, appID, envID string) (string, error) {
+	if strings.TrimSpace(envID) == "" || s.envs == nil {
+		return s.ValuesImageRepository(ctx, appID)
+	}
+	t, err := s.valuesTargetForEnv(ctx, appID, envID)
+	if err != nil {
+		return "", err
+	}
+	return readValuesImageRepository(ctx, t.client, t.project, t.app.Name, t.binding)
+}
+
+func readValuesImageRepository(ctx context.Context, c *gitlab.Client, project, appName string, b *model.TakeoverBinding) (string, error) {
+	f, err := c.GetFile(ctx, project, b.ValuesPath, b.Revision)
 	if err != nil {
 		return "", valuesGitError(err)
 	}
@@ -77,7 +100,7 @@ func (s *ApplicationService) ValuesImageRepository(ctx context.Context, appID st
 	if err != nil {
 		return "", errx.Validation("values 文件无法解码")
 	}
-	_, _, image, err := primaryImageNode(content, bound.Name, bound.Takeover.Namespace)
+	_, _, image, err := primaryImageNode(content, appName, b.Namespace)
 	if err != nil {
 		return "", err
 	}
@@ -98,12 +121,23 @@ func valuesPathSupported(path, appName string) bool {
 	return rest != path && len(parts) == 3 && parts[0] != "" && parts[1] == appName && parts[2] == "values.yaml"
 }
 
-// 普通应用使用唯一的部署配置仓库；多个仓库时拒绝猜测写入目标。
-// 绑定仅用于本次仓库操作，不改变应用类型或数据库中的 takeover 字段。
+// defaultValuesBinding 主绑定形态的便捷入口：以 applications.gitops 主绑定为基础
+// 解析仓库操作目标（不改变应用类型或数据库中的 takeover 字段）
 func (s *ApplicationService) defaultValuesBinding(ctx context.Context, app *model.Application) (*model.TakeoverBinding, error) {
-	if app.GitOps != nil {
-		b := app.GitOps
-		return &model.TakeoverBinding{Status: "registered", RepoURL: b.RepoURL, Revision: b.Revision, ChartPath: b.ChartPath, ValuesPath: b.ValuesPath, Namespace: app.DeploymentNamespace(), EnvironmentID: b.EnvironmentID}, nil
+	return s.defaultValuesBindingFor(ctx, app, app.GitOps)
+}
+
+// defaultValuesBindingFor 以调用方显式传入的绑定为基础解析仓库操作目标。
+// 普通应用使用唯一的部署配置仓库；多个仓库时拒绝猜测写入目标。
+func (s *ApplicationService) defaultValuesBindingFor(ctx context.Context, app *model.Application, b *model.GitOpsBinding) (*model.TakeoverBinding, error) {
+	if b != nil {
+		// 命名空间取传入绑定而非 app.DeploymentNamespace()（后者读主绑定，
+		// 跨环境场景会拿到主绑定环境的命名空间）
+		ns := b.Namespace
+		if ns == "" {
+			ns = app.Name
+		}
+		return &model.TakeoverBinding{Status: "registered", RepoURL: b.RepoURL, Revision: b.Revision, ChartPath: b.ChartPath, ValuesPath: b.ValuesPath, Namespace: ns, EnvironmentID: b.EnvironmentID}, nil
 	}
 	if s.gitlabs == nil {
 		return nil, errx.ServiceUnavailable("GitLab 仓库服务未配置")
@@ -137,12 +171,18 @@ type envValuesTarget struct {
 //
 // 返回的 binding 是解析后的目标（app.Takeover 不被改写），审批门禁按目标环境判定。
 func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID string) (*envValuesTarget, error) {
+	if s.envs == nil {
+		return nil, errx.ServiceUnavailable("环境服务未配置")
+	}
 	// API 边界防护：environment_id 非 UUID 直接按环境不存在处理，避免透传底层解析错误
 	if _, perr := uuid.Parse(envID); perr != nil {
 		return nil, errx.NotFound("目标环境不存在")
 	}
 	env, err := s.envs.FindByID(ctx, envID)
 	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("目标环境不存在")
+		}
 		return nil, err
 	}
 	if env == nil {
@@ -150,16 +190,31 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 	}
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在")
+		}
 		return nil, err
 	}
-	// 按环境解析绑定：跨环境毕业的环境在绑定表有独立行，不 scope 会被当成非绑定环境
-	// 误切到标准 envDir 路径，丢失其绑定的 values/chart/repo
-	if err := s.ScopeAppToEnv(ctx, app, envID); err != nil {
-		return nil, err
-	}
-	binding := app.Takeover
-	if binding == nil {
-		b, derr := s.defaultValuesBinding(ctx, app)
+	// 按环境显式解析绑定（跨环境接管并存时，仅接管环境走 takeover，已毕业环境按绑定表/主绑定解析）；
+	// 纯接管应用访问非接管环境仍明确拒绝
+	var binding *model.TakeoverBinding
+	if isTakeoverEnv(app, envID) {
+		binding = app.Takeover
+	} else {
+		envBinding, berr := s.gitopsBindingForEnv(ctx, app, envID)
+		if berr != nil {
+			return nil, berr
+		}
+		if envBinding == nil && app.Takeover != nil {
+			if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
+				return nil, errx.Conflict("接管应用只能编辑其绑定环境的部署配置")
+			}
+			return nil, errx.Conflict("该环境尚未接入部署模板，请先完成环境接入")
+		}
+		if envBinding == nil {
+			envBinding = app.GitOps
+		}
+		b, derr := s.defaultValuesBindingFor(ctx, app, envBinding)
 		if derr != nil {
 			return nil, derr
 		}
@@ -168,7 +223,7 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 	if binding.Status != model.TakeoverBindingStatusRegistered {
 		return nil, errx.Conflict("应用尚未绑定有效的部署模板")
 	}
-	adopted := app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered
+	adopted := isTakeoverEnv(app, envID) && app.Takeover.Status == model.TakeoverBindingStatusRegistered
 	note := ""
 	switch {
 	case adopted && binding.EnvironmentID != "" && binding.EnvironmentID != envID:
@@ -241,7 +296,7 @@ func (s *ApplicationService) valuesApprovalFlags(ctx context.Context, app *model
 		envIDs = append(envIDs, deployedEnvIDs...)
 	}
 	seen := make(map[string]struct{}, len(envIDs))
-	requireApproval, hasProdUnapproved := false, false
+	requireApproval, hasProd := false, false
 	for _, envID := range envIDs {
 		if envID == "" {
 			continue
@@ -255,6 +310,10 @@ func (s *ApplicationService) valuesApprovalFlags(ctx context.Context, app *model
 		}
 		env, err := s.envs.FindByID(ctx, envID)
 		if err != nil {
+			if errors.Is(err, model.ErrEnvironmentNotFound) {
+				// 历史部署记录引用的环境可能已被软删除，跳过避免阻断在线查看/编辑
+				continue
+			}
 			return false, false, err
 		}
 		if env == nil {
@@ -263,29 +322,26 @@ func (s *ApplicationService) valuesApprovalFlags(ctx context.Context, app *model
 		if env.RequireApproval {
 			requireApproval = true
 		}
-		if env.IsProduction && !env.RequireApproval {
-			hasProdUnapproved = true
+		if env.IsProduction {
+			hasProd = true
 		}
-		if requireApproval && hasProdUnapproved {
+		if requireApproval && hasProd {
 			break
 		}
 	}
-	return requireApproval, hasProdUnapproved, nil
+	return requireApproval, hasProd, nil
 }
 
 // valuesProdEditGate 生产环境 values 直写门禁：
-// 生产环境必须开启审批流才能在 UI 上直写 values / 部署配置（否则 developer 可绕过部署授权
-// 直接改 GitOps，ArgoCD 自动同步即生效）。
+// 生产环境一律禁止通过 UI 直接修改 GitOps values（无论是否开启审批流，
+// 避免「未开审批让开审批、开了审批又以需审批拒绝」的矛盾提示，同时防止绕过发布授权直接改生产配置）。
 // 非生产环境一律放行；handler 层的 requireManageable 已确保调用者具备应用管理权限
 func valuesProdEditGate(env *model.Environment) error {
 	if env == nil || !env.IsProduction {
 		return nil
 	}
-	if env.RequireApproval {
-		return nil
-	}
 	return errx.Forbidden(
-		"生产环境必须开启部署审批后才能直接编辑 values；请通过部署流程或由管理员为环境开启审批流",
+		"生产环境禁止直接编辑 GitOps values，请通过标准部署或 Git MR 流程变更",
 	)
 }
 
@@ -369,25 +425,23 @@ func (s *ApplicationService) GetValues(ctx context.Context, id, envID string) (*
 		out.DeploymentConfigError = "副本及资源配置无法解析，请检查 values YAML"
 	}
 	// 门禁口径：应用级/存量共享文件扫全部相关环境；环境级绑定只看目标环境。
-	// 单次扫描同时得到「是否要求审批」与「是否生产未开审批」，避免重复查询（N+1）
+	// 单次扫描同时得到「是否要求审批」与「是否涉及生产环境」，避免重复查询（N+1）
 	sharedBinding := envID == "" || (t != nil && t.binding.EnvironmentID == "")
-	var requireApproval, hasProdUnapproved bool
+	var requireApproval, hasProd bool
 	if sharedBinding {
-		requireApproval, hasProdUnapproved, err = s.valuesApprovalFlags(ctx, app)
+		requireApproval, hasProd, err = s.valuesApprovalFlags(ctx, app)
 		if err != nil {
 			return nil, err
 		}
 	} else if t != nil && t.env != nil {
 		requireApproval = t.env.RequireApproval
-		hasProdUnapproved = t.env.IsProduction && !t.env.RequireApproval
+		hasProd = t.env.IsProduction
 	}
-	if requireApproval {
+	// 生产环境优先提示禁止直写，与 SaveValues 门禁一致，避免 Catch-22 矛盾提示
+	if hasProd {
+		out.ReadOnlyReason = "生产环境禁止直接编辑 GitOps values，请通过标准部署或 Git MR 流程变更"
+	} else if requireApproval {
 		out.ReadOnlyReason = "该环境要求部署审批，当前不可直接编辑；请通过部署流程变更，或联系管理员调整环境的审批设置"
-	}
-	// 生产环境未开审批时同样不可直写：与 SaveValues 门禁对齐，
-	// 避免 UI 显示可编辑但保存必然失败
-	if out.ReadOnlyReason == "" && hasProdUnapproved {
-		out.ReadOnlyReason = "生产环境未开启部署审批，禁止直接编辑 GitOps 配置；请由管理员为环境开启审批流，或通过部署流程变更"
 	}
 	if _, err := c.GetBranch(ctx, project, b.Revision); err != nil {
 		out.ReadOnlyReason = "当前引用不是可读取的分支，不能直接提交"
@@ -404,15 +458,28 @@ func validateValues(content, name, namespace string) (map[string]any, error) {
 	dec := yaml.NewDecoder(strings.NewReader(content))
 	var values map[string]any
 	if err := dec.Decode(&values); err != nil || len(values) == 0 {
-		return nil, errx.Validation("values 必须是有效的 YAML 对象，不能包含重复键")
+		// yaml TypeError 自带行号与字段路径（如 "line 3: field replicas already set"），
+		// 透传原始行号帮助定位；顶层错误再补应用名与修复建议
+		if err != nil {
+			return nil, errx.Validation(fmt.Sprintf(
+				"应用 %s 的 values YAML 解析失败：%s；请检查缩进、字段拼写与重复键后重试", name, err.Error()))
+		}
+		return nil, errx.Validation(fmt.Sprintf(
+			"应用 %s 的 values 必须是有效的 YAML 对象（非空文档、无重复键）", name))
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
-		return nil, errx.Validation("values 只能包含一个 YAML 文档")
+		return nil, errx.Validation("values 只能包含一个 YAML 文档（多个 --- 分隔的文档不被接受）")
 	}
 	app, ok := values["app"].(map[string]any)
 	if !ok || app["name"] != name || app["namespace"] != namespace {
-		return nil, errx.Validation("不能修改 app.name 或 app.namespace；它们必须与应用配置一致")
+		curName, curNS := any(nil), any(nil)
+		if ok {
+			curName, curNS = app["name"], app["namespace"]
+		}
+		return nil, errx.Validation(fmt.Sprintf(
+			"应用 %s 的 values 不能修改 app.name 或 app.namespace：当前 app.name=%v、app.namespace=%v，必须与应用配置一致（name=%s、namespace=%s）",
+			name, curName, curNS, name, namespace))
 	}
 	return values, nil
 }
@@ -429,21 +496,21 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	var b *model.TakeoverBinding
 	var c *gitlab.Client
 	var project string
-	var requireApproval, hasProdUnapproved bool
+	var requireApproval, hasProd bool
 	if envID == "" {
 		app, c, project, err = s.valuesTarget(ctx, id)
 		if err != nil {
 			return "", err
 		}
 		b = app.Takeover
-		// B2 应用级/存量 values 也要走生产门禁：单次扫描同时得到审批与生产未审批标记
-		requireApproval, hasProdUnapproved, err = s.valuesApprovalFlags(ctx, app)
+		// B2 应用级/存量 values 也要走生产门禁：单次扫描同时得到审批与生产标记
+		requireApproval, hasProd, err = s.valuesApprovalFlags(ctx, app)
 		if err != nil {
 			return "", err
 		}
-		if hasProdUnapproved {
+		if hasProd {
 			return "", errx.Forbidden(
-				"应用级 values 共享文件下存在未开启审批的生产环境，请先为相关生产环境开启审批流",
+				"应用级 values 共享文件涉及生产环境，禁止直接编辑，请通过标准部署或 Git MR 流程变更",
 			)
 		}
 	} else {
@@ -455,21 +522,21 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 		app, b, c, project = t.app, t.binding, t.client, t.project
 		if t.binding.EnvironmentID == "" {
 			// 存量单文件绑定（所有环境共享）：门禁扫全部部署环境
-			requireApproval, hasProdUnapproved, err = s.valuesApprovalFlags(ctx, app)
+			requireApproval, hasProd, err = s.valuesApprovalFlags(ctx, app)
 			if err != nil {
 				return "", err
 			}
-			// 共享文件写一次即影响所有环境，任一生产环境未开审批都必须拒绝；
+			// 共享文件写一次即影响所有环境，涉及任一生产环境都必须拒绝；
 			// 仅校验请求里的目标环境会让带非生产 environment_id 的请求绕过生产保护
-			if hasProdUnapproved {
+			if hasProd {
 				return "", errx.Forbidden(
-					"存量共享 values 文件下存在未开启审批的生产环境，请先为相关生产环境开启审批流",
+					"存量共享 values 文件涉及生产环境，禁止直接编辑，请通过标准部署或 Git MR 流程变更",
 				)
 			}
 		} else {
 			requireApproval = t.env.RequireApproval
 		}
-		// B2 生产环境未开审批时禁止直写：避免 developer 绕过部署授权直接改 GitOps
+		// B2 生产环境禁止直写：避免绕过发布授权直接改生产 GitOps
 		if err := valuesProdEditGate(t.env); err != nil {
 			return "", err
 		}
@@ -523,15 +590,15 @@ func saveValuesTarget(ctx context.Context, app *model.Application, b *model.Take
 		return "", err
 	}
 
-	release, err := lockGitOpsRepo(ctx, locker, b.RepoURL)
+	lockCtx, release, err := lockGitOpsRepo(ctx, locker, b.RepoURL)
 	if err != nil {
 		return "", err
 	}
 	defer release()
 
-	// 锁内操作限时：与 gitops.Writer 同款预算，防止 GitLab 半挂起时锁被
-	// TTL 回收后仍在无互斥状态下提交
-	opCtx, cancel := context.WithTimeout(ctx, gitops.DefaultLockBudget)
+	// 锁内操作限时：预算兜底 + Redis 租约自动续租（续租丢失 lockCtx 立即取消），
+	// 防止 GitLab 半挂起时继续无互斥提交
+	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
 	defer cancel()
 
 	// 锁内重读确认版本未被并发修改（平台外写入者兜底）；分支可提交性检查
@@ -577,12 +644,12 @@ func (s *ApplicationService) CommitImageTag(ctx context.Context, appID string, t
 		return false, err
 	}
 	b := app.Takeover
-	release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, b.RepoURL)
+	lockCtx, release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, b.RepoURL)
 	if err != nil {
 		return false, err
 	}
 	defer release()
-	opCtx, cancel := context.WithTimeout(ctx, gitops.DefaultLockBudget)
+	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
 	defer cancel()
 	f, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
 	if err != nil {
@@ -677,19 +744,50 @@ func confirmValuesRevision(ctx context.Context, c *gitlab.Client, project, path,
 }
 
 // lockGitOpsRepo service 层仓库锁包装：锁超时映射为明确文案，其余失败保留
-// errx 包装；locker 未装配（测试/单进程场景）时返回空释放函数
-func lockGitOpsRepo(ctx context.Context, locker gitops.Locker, repoURL string) (func(), error) {
+// errx 包装；locker 未装配（测试/单进程场景）时返回空释放函数。
+// locker 实现 gitops.LeaseLocker（Redis 锁）时走自动续租租约，续租丢失立即取消
+// 返回的 lockCtx，调用方据此派生锁内操作 ctx 以停止提交；仅实现 Locker 的替身
+// 按原 Lock 语义兜底。
+func lockGitOpsRepo(ctx context.Context, locker gitops.Locker, repoURL string) (context.Context, func(), error) {
 	if locker == nil {
-		return func() {}, nil
+		return ctx, func() {}, nil
 	}
-	release, err := locker.Lock(ctx, gitops.LockKey(repoURL))
+	lockKey := gitops.LockKey(repoURL)
+	if ll, ok := locker.(gitops.LeaseLocker); ok {
+		lease, err := ll.Acquire(ctx, lockKey)
+		if err != nil {
+			if errors.Is(err, gitops.ErrLockTimeout) {
+				return nil, nil, errx.ServiceUnavailable("等待配置仓库锁超时，请稍后重试")
+			}
+			return nil, nil, errx.ServiceUnavailable("等待配置仓库锁失败，请稍后重试")
+		}
+		lockCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-lease.Lost():
+				cancel()
+			case <-done:
+			}
+		}()
+		var once sync.Once
+		release := func() {
+			once.Do(func() {
+				cancel()
+				close(done)
+				lease.Release()
+			})
+		}
+		return lockCtx, release, nil
+	}
+	release, err := locker.Lock(ctx, lockKey)
 	if err != nil {
 		if errors.Is(err, gitops.ErrLockTimeout) {
-			return nil, errx.ServiceUnavailable("等待配置仓库锁超时，请稍后重试")
+			return nil, nil, errx.ServiceUnavailable("等待配置仓库锁超时，请稍后重试")
 		}
-		return nil, errx.ServiceUnavailable("等待配置仓库锁失败，请稍后重试")
+		return nil, nil, errx.ServiceUnavailable("等待配置仓库锁失败，请稍后重试")
 	}
-	return release, nil
+	return ctx, release, nil
 }
 
 // validateRenderedDeployment 用不可变 CommitID 的 chart 快照渲染校验用户提交的

@@ -23,20 +23,37 @@ func NewNotificationBridge(outbox *repository.OutboxRepository) *NotificationBri
 
 func (b *NotificationBridge) Name() string { return "notification" }
 
-// OnEvent 按主题映射转写：approval.requested → 审批申请通知，approved/rejected →
-// 审批结果通知，deployment.succeeded/failed → 部署终态通知；其余主题忽略
+// OnEvent 按主题映射转写：approval.requested → 审批申请通知（单级），
+// approval.step_requested → 当前步骤审批申请通知（多级链逐级），
+// approved/rejected/expired → 审批结果通知，deployment.succeeded/failed →
+// 部署终态通知；其余主题忽略
 func (b *NotificationBridge) OnEvent(ctx context.Context, evt Event) error {
 	// ctx 是分发循环的 15s 限时 ctx；转写只落库（快速），直接沿用
 	switch evt.Topic {
 	case model.TopicApprovalRequested:
 		var payload struct {
 			Approvers []string `json:"approvers"`
+			MultiStep bool     `json:"multi_step"`
 		}
 		decodeEventPayload(evt.Payload, &payload)
+		if payload.MultiStep {
+			// 多级审批链的申请通知由各步 approval.step_requested 承载，
+			// 不能把全链审批人并集当成当前待审人提前通知
+			return nil
+		}
 		if err := b.outbox.EnqueueApprovalRequest(ctx, evt.AggregateID, payload.Approvers); err != nil {
 			return fmt.Errorf("审批申请通知转写失败: %w", err)
 		}
-	case model.TopicApprovalApproved, model.TopicApprovalRejected:
+	case model.TopicApprovalStepRequested:
+		var payload struct {
+			Approvers []string `json:"approvers"`
+			Roles     []string `json:"roles"`
+		}
+		decodeEventPayload(evt.Payload, &payload)
+		if err := b.outbox.EnqueueApprovalRequest(ctx, evt.AggregateID, mergeApproverTargets(payload.Approvers, payload.Roles)); err != nil {
+			return fmt.Errorf("审批步骤申请通知转写失败: %w", err)
+		}
+	case model.TopicApprovalApproved, model.TopicApprovalRejected, model.TopicApprovalExpired:
 		var payload struct {
 			Status  string `json:"status"`
 			Comment string `json:"comment"`
@@ -56,11 +73,34 @@ func (b *NotificationBridge) OnEvent(ctx context.Context, evt Event) error {
 	return nil
 }
 
-func approvalStatusOfTopic(topic string) string {
-	if topic == model.TopicApprovalApproved {
-		return model.ApprovalStatusApproved
+// mergeApproverTargets 步骤审批人 = 指名成员 + 角色并集去重（保持顺序）
+func mergeApproverTargets(users, roles []string) []string {
+	seen := make(map[string]struct{}, len(users)+len(roles))
+	out := make([]string, 0, len(users)+len(roles))
+	for _, list := range [][]string{users, roles} {
+		for _, item := range list {
+			if item == "" {
+				continue
+			}
+			if _, dup := seen[item]; dup {
+				continue
+			}
+			seen[item] = struct{}{}
+			out = append(out, item)
+		}
 	}
-	return model.ApprovalStatusRejected
+	return out
+}
+
+func approvalStatusOfTopic(topic string) string {
+	switch topic {
+	case model.TopicApprovalApproved:
+		return model.ApprovalStatusApproved
+	case model.TopicApprovalExpired:
+		return model.ApprovalStatusExpired
+	default:
+		return model.ApprovalStatusRejected
+	}
 }
 
 // decodeEventPayload JSONValue → 结构体（解析失败静默为空值，转写方自行兜底）

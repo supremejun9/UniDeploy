@@ -133,7 +133,9 @@ func (w *WecomNotifier) wecomSummary(deployment *model.DeploymentRecord) string 
 // approvalResultContent 审批结果
 func (w *WecomNotifier) approvalResultContent(deployment *model.DeploymentRecord, status string, comment string) string {
 	title := "【审批结果】部署申请已通过"
-	if status == string(model.ApprovalStatusRejected) || deployment.Status == model.DeploymentStatusRejected {
+	if status == string(model.ApprovalStatusExpired) {
+		title = "【审批结果】审批已超时"
+	} else if status == string(model.ApprovalStatusRejected) || deployment.Status == model.DeploymentStatusRejected {
 		title = "【审批结果】部署申请被拒绝"
 	}
 	content := fmt.Sprintf("## %s\n>%s", title, w.wecomSummary(deployment))

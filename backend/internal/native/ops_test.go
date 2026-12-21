@@ -5,9 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 )
 
@@ -60,5 +62,37 @@ func TestOpsWithFakeClientset(t *testing.T) {
 	}
 	if err := cs.DeleteSecret(context.Background(), "s1"); err != nil {
 		t.Fatalf("DeleteSecret 不存在应幂等成功: %v", err)
+	}
+}
+
+// Job 创建后凭证 Secret 挂 OwnerReferences（K8s GC 级联回收），且重复调用幂等
+func TestAttachJobOwner(t *testing.T) {
+	ctx := context.Background()
+	cs := NewClientWithClientset("ns", k8sfake.NewSimpleClientset())
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "build-1", Namespace: "ns", UID: types.UID("job-uid-1")}}
+	if err := cs.CreateJob(ctx, job); err != nil {
+		t.Fatalf("CreateJob 应成功: %v", err)
+	}
+	if err := cs.CreateSecret(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "build-1-reg"}}); err != nil {
+		t.Fatalf("CreateSecret 应成功: %v", err)
+	}
+	if err := cs.AttachJobOwner(ctx, "build-1", "build-1-reg", "missing-secret"); err != nil {
+		t.Fatalf("AttachJobOwner 应成功: %v", err)
+	}
+	if err := cs.AttachJobOwner(ctx, "build-1", "build-1-reg"); err != nil {
+		t.Fatalf("重复 AttachJobOwner 应幂等成功: %v", err)
+	}
+	secret, err := cs.Clientset()
+	if err != nil {
+		t.Fatalf("Clientset 应可用: %v", err)
+	}
+	got, err := secret.CoreV1().Secrets("ns").Get(ctx, "build-1-reg", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("读取 Secret 失败: %v", err)
+	}
+	if len(got.OwnerReferences) != 1 || got.OwnerReferences[0].Kind != "Job" ||
+		got.OwnerReferences[0].Name != "build-1" || got.OwnerReferences[0].UID != types.UID("job-uid-1") ||
+		got.OwnerReferences[0].Controller == nil || !*got.OwnerReferences[0].Controller {
+		t.Fatalf("Secret 应挂 Job OwnerReference（仅一条），实际 %+v", got.OwnerReferences)
 	}
 }

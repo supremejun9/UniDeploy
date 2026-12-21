@@ -1,5 +1,5 @@
-import { client } from './client'
-import type { ApiEnvelope } from '../types/api'
+import { apiGet, apiPost } from './client'
+
 import type {
   DashboardActivity,
   DashboardHealth,
@@ -16,28 +16,28 @@ import type {
 } from '../types/dashboard'
 
 export async function getDashboardOverview(): Promise<DashboardOverview> {
-  const res = await client.get<ApiEnvelope<DashboardOverview>, ApiEnvelope<DashboardOverview>>(
+  const res = await apiGet<DashboardOverview>(
     '/v1/dashboard/overview',
   )
   return res.data
 }
 
 export async function getDashboardActivity(): Promise<DashboardActivity[]> {
-  const res = await client.get<ApiEnvelope<DashboardActivity[]>, ApiEnvelope<DashboardActivity[]>>(
+  const res = await apiGet<DashboardActivity[]>(
     '/v1/dashboard/activity',
   )
   return res.data
 }
 
 export async function getDashboardEnvironments(): Promise<EnvironmentHealth[]> {
-  const res = await client.get<ApiEnvelope<EnvironmentHealth[]>, ApiEnvelope<EnvironmentHealth[]>>(
+  const res = await apiGet<EnvironmentHealth[]>(
     '/v1/dashboard/environments',
   )
   return res.data
 }
 
 export async function getDashboardTrends(days = 30): Promise<DashboardTrends> {
-  const res = await client.get<ApiEnvelope<DashboardTrends>, ApiEnvelope<DashboardTrends>>(
+  const res = await apiGet<DashboardTrends>(
     '/v1/dashboard/trends',
     { params: { days } },
   )
@@ -45,7 +45,7 @@ export async function getDashboardTrends(days = 30): Promise<DashboardTrends> {
 }
 
 export async function getDashboardDora(days = 30): Promise<DoraSummary> {
-  const res = await client.get<ApiEnvelope<DoraSummary>, ApiEnvelope<DoraSummary>>(
+  const res = await apiGet<DoraSummary>(
     '/v1/dashboard/dora',
     { params: { days } },
   )
@@ -53,7 +53,7 @@ export async function getDashboardDora(days = 30): Promise<DoraSummary> {
 }
 
 export async function getDashboardDrift(): Promise<DriftSummary> {
-  const res = await client.get<ApiEnvelope<DriftSummary>, ApiEnvelope<DriftSummary>>(
+  const res = await apiGet<DriftSummary>(
     '/v1/dashboard/drift',
   )
   return res.data
@@ -64,7 +64,7 @@ export async function getDriftAttribution(params: {
   environment: string
   application: string
 }): Promise<DriftAttributionResult> {
-  const res = await client.get<ApiEnvelope<DriftAttributionResult>, ApiEnvelope<DriftAttributionResult>>(
+  const res = await apiGet<DriftAttributionResult>(
     '/v1/dashboard/drift/attribution',
     { params },
   )
@@ -76,7 +76,7 @@ export async function previewDriftBackfill(payload: {
   environment: string
   application: string
 }): Promise<DriftBackfillPreview> {
-  const res = await client.post<ApiEnvelope<DriftBackfillPreview>, ApiEnvelope<DriftBackfillPreview>>(
+  const res = await apiPost<DriftBackfillPreview>(
     '/v1/dashboard/drift/backfill/preview',
     payload,
   )
@@ -89,7 +89,7 @@ export async function commitDriftBackfill(payload: {
   application: string
   target_content: string
 }): Promise<{ commit_id: string }> {
-  const res = await client.post<ApiEnvelope<{ commit_id: string }>, ApiEnvelope<{ commit_id: string }>>(
+  const res = await apiPost<{ commit_id: string }>(
     '/v1/dashboard/drift/backfill',
     payload,
   )
@@ -97,28 +97,28 @@ export async function commitDriftBackfill(payload: {
 }
 
 export async function getDashboardResources(): Promise<ResourceUsage> {
-  const res = await client.get<ApiEnvelope<ResourceUsage>, ApiEnvelope<ResourceUsage>>(
+  const res = await apiGet<ResourceUsage>(
     '/v1/dashboard/resources',
   )
   return res.data
 }
 
 export async function getDashboardHealth(): Promise<DashboardHealth> {
-  const res = await client.get<ApiEnvelope<DashboardHealth>, ApiEnvelope<DashboardHealth>>(
+  const res = await apiGet<DashboardHealth>(
     '/v1/dashboard/health',
   )
   return res.data
 }
 
 export async function getDashboardFailureReasons(): Promise<FailureReasonsResult> {
-  const res = await client.get<ApiEnvelope<FailureReasonsResult>, ApiEnvelope<FailureReasonsResult>>(
+  const res = await apiGet<FailureReasonsResult>(
     '/v1/dashboard/failure-reasons',
   )
   return res.data
 }
 
 export async function getDashboardHeatmap(days = 14): Promise<HeatmapResult> {
-  const res = await client.get<ApiEnvelope<HeatmapResult>, ApiEnvelope<HeatmapResult>>(
+  const res = await apiGet<HeatmapResult>(
     '/v1/dashboard/heatmap',
     { params: { days } },
   )

@@ -1,6 +1,6 @@
-import { client } from './client'
+import { apiGet, apiPost } from './client'
+
 import { apiBaseUrl } from './client'
-import type { ApiEnvelope } from '../types/api'
 import type { PodEvent } from './deployments'
 import type { NetworkTestResult, PodLogResult, PodSummary } from '../types/pod'
 
@@ -13,7 +13,7 @@ export async function listApplicationPods(
   appId: string,
   params: PodListParams = {},
 ): Promise<PodSummary[]> {
-  const res = await client.get<ApiEnvelope<PodSummary[]>, ApiEnvelope<PodSummary[]>>(
+  const res = await apiGet<PodSummary[]>(
     `/v1/applications/${appId}/pods`,
     { params },
   )
@@ -33,7 +33,7 @@ export async function getPodLogs(
   pod: string,
   params: PodLogParams = {},
 ): Promise<PodLogResult> {
-  const res = await client.get<ApiEnvelope<PodLogResult>, ApiEnvelope<PodLogResult>>(
+  const res = await apiGet<PodLogResult>(
     `/v1/applications/${appId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/logs`,
     { params },
   )
@@ -47,7 +47,7 @@ export async function getPodEvents(
   pod: string,
   environment?: string,
 ): Promise<PodEvent[]> {
-  const res = await client.get<ApiEnvelope<PodEvent[]>, ApiEnvelope<PodEvent[]>>(
+  const res = await apiGet<PodEvent[]>(
     `/v1/applications/${appId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/events`,
     { params: environment ? { environment } : undefined },
   )
@@ -66,8 +66,22 @@ export async function runNetworkTest(
   pod: string,
   payload: NetworkTestPayload,
 ): Promise<NetworkTestResult> {
-  const res = await client.post<ApiEnvelope<NetworkTestResult>, ApiEnvelope<NetworkTestResult>>(
+  const res = await apiPost<NetworkTestResult>(
     `/v1/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/network-test`,
+    payload,
+  )
+  return res.data
+}
+
+/** 应用维度 Pod 网络连通性测试（非 prod 放行应用成员，prod 需全局开关与 pods:exec） */
+export async function runApplicationNetworkTest(
+  appId: string,
+  namespace: string,
+  pod: string,
+  payload: NetworkTestPayload,
+): Promise<NetworkTestResult> {
+  const res = await apiPost<NetworkTestResult>(
+    `/v1/applications/${appId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/network-test`,
     payload,
   )
   return res.data
@@ -75,7 +89,7 @@ export async function runNetworkTest(
 
 /** 获取一次性 WebSocket 连接票据（60 秒有效，消费即作废） */
 export async function fetchWsTicket(): Promise<string> {
-  const res = await client.get<ApiEnvelope<{ ticket: string }>, ApiEnvelope<{ ticket: string }>>(
+  const res = await apiGet<{ ticket: string }>(
     '/v1/ws-ticket',
   )
   return res.data.ticket

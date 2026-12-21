@@ -19,7 +19,7 @@ func createApprovalEnv(t *testing.T, server *gin.Engine, name string, argocdURL 
 	resp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 		"name":              name,
 		"k8s_cluster_url":   "https://k8s-" + name + ".example.com:6443",
-		"kubeconfig":        fakeKubeconfig("https://unused.example.com"),
+		"kubeconfig":        fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		"argocd_url":        argocdURL,
 		"argocd_token":      "fake-argo-token",
 		"registry_url":      "registry.example.com/team",
@@ -186,7 +186,7 @@ func TestApprovalVisibleToAssignedNonMemberApprover(t *testing.T) {
 	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 		"name":              "prod-approval-nonmember",
 		"k8s_cluster_url":   "https://k8s-prod-approval-nonmember.example.com:6443",
-		"kubeconfig":        fakeKubeconfig("https://unused.example.com"),
+		"kubeconfig":        fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		"argocd_url":        argoSrv.URL,
 		"argocd_token":      "fake-argo-token",
 		"registry_url":      "registry.example.com/team",

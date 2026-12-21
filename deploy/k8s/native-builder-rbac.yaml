@@ -63,9 +63,15 @@ metadata:
     app.kubernetes.io/component: backend
     app.kubernetes.io/part-of: unideploy
 subjects:
+  # 本文件跨环境手工 apply 且不经 kustomize namespace transformer（见文件头）：
+  # backend SA 在 dev 落在 unideploy、prod（overlays/prod）落在 unideploy-prod，
+  # 两个主体都声明——本环境不存在的 SA 授权无副作用，避免写死单环境致 prod 构建 403
   - kind: ServiceAccount
     name: unideploy-backend
     namespace: unideploy
+  - kind: ServiceAccount
+    name: unideploy-backend
+    namespace: unideploy-prod
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

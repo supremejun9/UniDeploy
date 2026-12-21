@@ -3,13 +3,55 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/pipeline"
+	"github.com/unideploy/unideploy/pkg/errx"
 )
+
+// PipelineApprovalFilter DAG 节点审批单分页查询条件（供统一「待审批」中心与角标计数）
+type PipelineApprovalFilter struct {
+	Status        string
+	MemberUserID  string
+	MemberIsAdmin bool
+	Page          int
+	PageSize      int
+}
+
+// PipelineApprovalItem 带运行/应用/节点上下文的 DAG 审批单行
+type PipelineApprovalItem struct {
+	ID              string           `json:"id"`
+	RunID           string           `json:"run_id"`
+	NodeRunID       string           `json:"node_run_id"`
+	Attempt         int              `json:"attempt"`
+	Status          string           `json:"status"`
+	Approvers       model.StringList `json:"approvers"`
+	ApprovedBy      *string          `json:"approved_by"`
+	RejectedBy      *string          `json:"rejected_by"`
+	Comment         *string          `json:"comment"`
+	ExpiresAt       time.Time        `json:"expires_at"`
+	CreatedAt       time.Time        `json:"created_at"`
+	UpdatedAt       time.Time        `json:"updated_at"`
+	ApplicationID   string           `json:"application_id"`
+	ApplicationName string           `json:"application_name"`
+	NodeName        string           `json:"node_name"`
+	TriggeredBy     string           `json:"triggered_by"`
+	RunStatus       string           `json:"run_status"`
+}
+
+// PipelineApprovalPage DAG 审批单分页结果
+type PipelineApprovalPage struct {
+	Items    []PipelineApprovalItem `json:"items"`
+	Total    int64                  `json:"total"`
+	Page     int                    `json:"page"`
+	PageSize int                    `json:"page_size"`
+}
 
 type PipelineApprovalRepository struct {
 	db        *gorm.DB
@@ -128,10 +170,24 @@ func (r *PipelineApprovalRepository) Decide(ctx context.Context, runID, nodeRunI
 				return nil
 			}
 			// The rejection must survive owner exit or cancellation before the next poll.
+			rejectReason := strings.TrimSpace(comment)
+			summary := fmt.Sprintf("审批被 %s 拒绝", actor.Username)
+			if rejectReason != "" {
+				summary = fmt.Sprintf("审批被 %s 拒绝：%s", actor.Username, rejectReason)
+			}
+			failureDetail := model.FailureDetail{
+				Stage:      "人工审批",
+				Category:   "rejected",
+				Summary:    summary,
+				Evidence:   rejectReason,
+				Source:     model.SourcePlatform,
+				OccurredAt: time.Now(),
+			}
 			if err := tx.Model(&model.PipelineRunNode{}).Where("id = ?", nodeRunID).Updates(map[string]any{
 				"status": model.NodeStatusFailed, "finished_at": gorm.Expr("clock_timestamp()"), "external_ref": approval.ID,
 				"duration_seconds": gorm.Expr("GREATEST(0, EXTRACT(EPOCH FROM (clock_timestamp() - COALESCE(started_at, created_at)))::int)"),
-				"log_snapshot":     gorm.Expr("RIGHT(COALESCE(log_snapshot, '') || ?, ?)", "[失败] 审批被拒绝\n", logSnapshotMaxChars),
+				"failure_detail":   failureDetail,
+				"log_snapshot":     gorm.Expr("RIGHT(COALESCE(log_snapshot, '') || ?, ?)", "[失败] "+summary+"\n", logSnapshotMaxChars),
 			}).Error; err != nil {
 				return err
 			}
@@ -203,7 +259,11 @@ func requireApprovalMembershipTx(tx *gorm.DB, pipelineID string, actor *model.Us
 		}
 		return "", err
 	}
-	if actor.Role != model.RoleAdmin {
+	isAdmin, roleErr := effectiveRoleAllowedTx(tx, actor.ID, model.RoleAdmin)
+	if roleErr != nil {
+		return "", errx.ServiceUnavailableDetail("角色信息查询失败，请稍后重试", roleErr)
+	}
+	if !isAdmin {
 		// Do not take the app lock: retry and deletion take it before the run lock.
 		var member model.ApplicationMember
 		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Take(&member,
@@ -234,4 +294,73 @@ func checkApprovalNodeTx(tx *gorm.DB, run *model.PipelineRun, nodeRunID string, 
 		return model.ErrApprovalNotCurrent
 	}
 	return nil
+}
+
+// List 分页查询 DAG 流水线审批单（统一待审批中心数据源）：
+//   - status=pending 时与 checkApprovalNodeTx 同口径，仅返回运行中、当前轮次、未取消且未过期的真实待审批单；
+//   - R01 应用成员隔离：非 admin 仅返回其参与应用的审批单（与 requireApprovalMembershipTx 同口径）。
+func (r *PipelineApprovalRepository) List(ctx context.Context, filter PipelineApprovalFilter) (*PipelineApprovalPage, error) {
+	page := ClampPage(filter.Page)
+	pageSize := ClampPageSize(filter.PageSize, 20, 100)
+
+	base := r.db.WithContext(ctx).
+		Table("pipeline_approvals pa").
+		Joins("JOIN pipeline_runs pr ON pr.id = pa.run_id").
+		Joins("JOIN pipelines p ON p.id = pr.pipeline_id AND p.deleted_at IS NULL").
+		Joins("JOIN pipeline_run_nodes prn ON prn.id = pa.node_run_id").
+		Joins("LEFT JOIN applications a ON a.id = p.application_id")
+
+	if filter.Status != "" {
+		base = base.Where("pa.status = ?", filter.Status)
+		if filter.Status == model.ApprovalStatusPending {
+			base = base.Where(
+				"pr.provider = ? AND pr.status = ? AND pr.cancel_requested = FALSE AND prn.status = ? AND pa.attempt = prn.attempt AND pa.expires_at > clock_timestamp()",
+				model.PipelineProviderDAG,
+				model.PipelineRunStatusRunning,
+				model.NodeStatusRunning,
+			)
+		}
+	}
+	if !filter.MemberIsAdmin {
+		if filter.MemberUserID == "" {
+			return &PipelineApprovalPage{Items: []PipelineApprovalItem{}, Total: 0, Page: page, PageSize: pageSize}, nil
+		}
+		base = base.Where(
+			"EXISTS (SELECT 1 FROM application_members am WHERE am.application_id = p.application_id AND am.user_id = ? AND am.deleted_at IS NULL)",
+			filter.MemberUserID,
+		)
+	}
+
+	var total int64
+	if err := base.Count(&total).Error; err != nil {
+		return nil, err
+	}
+
+	orderBy := "pa.updated_at DESC, pa.created_at DESC"
+	if filter.Status == model.ApprovalStatusPending {
+		orderBy = "pa.expires_at ASC, pa.created_at ASC"
+	}
+
+	var items []PipelineApprovalItem
+	if err := base.Select(
+		"pa.id, pa.run_id, pa.node_run_id, pa.attempt, pa.status, pa.approvers, " +
+			"pa.approved_by, pa.rejected_by, pa.comment, pa.expires_at, pa.created_at, pa.updated_at, " +
+			"p.application_id, COALESCE(NULLIF(pr.application_name, ''), a.name, '') AS application_name, " +
+			"prn.node_name, pr.triggered_by, pr.status AS run_status",
+	).
+		Order(orderBy).
+		Offset((page - 1) * pageSize).
+		Limit(pageSize).
+		Scan(&items).Error; err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []PipelineApprovalItem{}
+	}
+	return &PipelineApprovalPage{
+		Items:    items,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}, nil
 }

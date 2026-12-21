@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -177,8 +178,10 @@ func (p *ParamMap) Scan(value any) error {
 }
 
 type Pipeline struct {
-	ID            string   `gorm:"primaryKey;type:uuid" json:"id"`
-	ApplicationID string   `gorm:"column:application_id;type:uuid;not null;uniqueIndex" json:"application_id"`
+	ID            string  `gorm:"primaryKey;type:uuid" json:"id"`
+	ApplicationID string  `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
+	// EnvironmentID 流水线归属环境（空为兼容历史未选环境记录；按 application_id × environment_id 独立隔离）
+	EnvironmentID *string  `gorm:"column:environment_id;type:uuid;index" json:"environment_id,omitempty"`
 	JenkinsJob    string   `gorm:"column:jenkins_job_name;size:255;not null" json:"jenkins_job_name"`
 	JenkinsParams ParamMap `gorm:"column:jenkins_params;type:jsonb;default:'{}'" json:"jenkins_params"`
 	// Provider 构建引擎选型：jenkins / native / dag（见 PipelineProviderJenkins 等常量）
@@ -193,6 +196,14 @@ type Pipeline struct {
 	DeletedAt   gorm.DeletedAt `gorm:"index" json:"-"`
 
 	Application *Application `gorm:"foreignKey:ApplicationID" json:"application,omitempty"`
+}
+
+// EnvID 返回流水线绑定的环境 ID（未绑定返回空串）
+func (p *Pipeline) EnvID() string {
+	if p == nil || p.EnvironmentID == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p.EnvironmentID)
 }
 
 func (p *Pipeline) BeforeCreate(tx *gorm.DB) error {

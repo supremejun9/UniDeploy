@@ -123,6 +123,9 @@ func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskCon
 	if err != nil {
 		return fmt.Errorf("目标环境不存在: %s", envName)
 	}
+	if tc.EnvironmentID != "" && env.ID != tc.EnvironmentID {
+		return fmt.Errorf("部署节点目标环境 %s 不属于当前流水线绑定环境，拒绝跨环境部署", envName)
+	}
 	// 三分支取部署记录：恢复引用 → 幂等键查回（崩溃窗口）→ 新建。
 	// 复用路径绝不 CreateDeployment（恢复/查回语义下重复创建即重复部署）
 	var record *model.DeploymentRecord

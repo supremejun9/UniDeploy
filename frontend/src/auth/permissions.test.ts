@@ -1,0 +1,39 @@
+import { describe, expect, it } from 'vitest'
+import { PERM, effectivePermissions, hasPerm, isAdminUser } from './permissions'
+import type { AuthUser } from '../types/auth'
+
+const user = (partial: Partial<AuthUser>): AuthUser => ({
+  id: 'u1',
+  username: 'alice',
+  email: '',
+  role: 'developer',
+  ...partial,
+})
+
+describe('isAdminUser 有效管理员判定', () => {
+  it('优先采用后端 is_admin（兼容多角色/自定义管理员角色）', () => {
+    expect(isAdminUser(user({ role: 'developer', is_admin: true }))).toBe(true)
+    expect(isAdminUser(user({ role: 'admin', is_admin: false }))).toBe(false)
+  })
+
+  it('旧会话缺 is_admin 时回退主角色名 admin', () => {
+    expect(isAdminUser(user({ role: 'admin' }))).toBe(true)
+    expect(isAdminUser(user({ role: 'ops' }))).toBe(false)
+    expect(isAdminUser(null)).toBe(false)
+  })
+})
+
+describe('hasPerm / effectivePermissions 权限键判定', () => {
+  it('后端下发 permissions 优先于内置角色映射', () => {
+    const u = user({ role: 'developer' })
+    expect(effectivePermissions(u, ['custom:perm'])).toEqual(['custom:perm'])
+    expect(hasPerm(u, ['custom:perm'], 'custom:perm')).toBe(true)
+    expect(hasPerm(u, ['custom:perm'], PERM.PipelinesTrigger)).toBe(false)
+  })
+
+  it('旧会话 permissions 为空时回退内置角色权限', () => {
+    expect(hasPerm(user({ role: 'developer' }), null, PERM.PipelinesTrigger)).toBe(true)
+    expect(hasPerm(user({ role: 'developer' }), null, PERM.ApprovalsApprove)).toBe(false)
+    expect(hasPerm(user({ role: 'ops' }), [], PERM.ApprovalsApprove)).toBe(true)
+  })
+})

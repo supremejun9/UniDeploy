@@ -20,7 +20,7 @@ func createChainApprovalEnv(t *testing.T, server *gin.Engine, name string, argoc
 	resp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 		"name":                  name,
 		"k8s_cluster_url":       "https://k8s-" + name + ".example.com:6443",
-		"kubeconfig":            fakeKubeconfig("https://unused.example.com"),
+		"kubeconfig":            fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		"argocd_url":            argocdURL,
 		"argocd_token":          "fake-argo-token",
 		"registry_url":          "registry.example.com/team",
@@ -377,7 +377,7 @@ func TestApprovalChainConfigValidation(t *testing.T) {
 			requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 				"name":                  fmt.Sprintf("prod-chain-bad-%d", i),
 				"k8s_cluster_url":       "https://k8s-bad.example.com:6443",
-				"kubeconfig":            fakeKubeconfig("https://unused.example.com"),
+				"kubeconfig":            fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 				"argocd_url":            argoSrv.URL,
 				"argocd_token":          "fake-argo-token",
 				"registry_url":          "registry.example.com/team",

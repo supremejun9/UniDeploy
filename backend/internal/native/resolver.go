@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/model"
 )
 
@@ -76,7 +78,14 @@ func (r *Resolver) ClientForEnvID(ctx context.Context, envID string) (*Client, e
 		return nil, fmt.Errorf("构建集群按环境解析未启用（缺少环境凭证来源）")
 	}
 	env, err := r.envs.FindByID(ctx, envID)
-	if err != nil || env == nil {
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("查询构建集群环境凭证已取消或超时（environment_id=%s）: %w", envID, err)
+		}
+		r.forget(envID)
+		return nil, fmt.Errorf("构建集群环境凭证不存在或已删除（environment_id=%s）", envID)
+	}
+	if env == nil {
 		r.forget(envID)
 		return nil, fmt.Errorf("构建集群环境凭证不存在或已删除（environment_id=%s）", envID)
 	}
@@ -118,7 +127,11 @@ func (r *Resolver) Client(ctx context.Context, locator string) (*Client, string,
 }
 
 func clientsetFromKubeconfig(kubeconfig []byte) (kubernetes.Interface, error) {
-	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	clean, err := k8s.SanitizeKubeconfig(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	config, err := clientcmd.RESTConfigFromKubeConfig(clean)
 	if err != nil {
 		return nil, err
 	}

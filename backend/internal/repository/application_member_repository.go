@@ -60,12 +60,12 @@ func (r *ApplicationMemberRepository) ListByUser(ctx context.Context, userID str
 	return members, err
 }
 
-// ListByApplication 返回应用成员列表（JOIN users 取用户名，供成员管理卡片展示）
+// ListByApplication 返回应用成员列表（JOIN 活跃 users 取用户名，过滤已软删用户）
 func (r *ApplicationMemberRepository) ListByApplication(ctx context.Context, applicationID string) ([]ApplicationMemberView, error) {
 	var members []ApplicationMemberView
 	err := r.db.WithContext(ctx).Model(&model.ApplicationMember{}).
 		Select("application_members.user_id, users.username, application_members.role, application_members.created_at").
-		Joins("JOIN users ON users.id = application_members.user_id").
+		Joins("JOIN users ON users.id = application_members.user_id AND users.deleted_at IS NULL").
 		Where("application_members.application_id = ?", applicationID).
 		Order("application_members.created_at ASC").
 		Scan(&members).Error

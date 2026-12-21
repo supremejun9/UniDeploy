@@ -1,17 +1,20 @@
-import { client } from './client'
-import type { ApiEnvelope } from '../types/api'
+import { apiDelete, apiGet, apiPost, apiPut } from './client'
+
 import type {
   AddApplicationMemberPayload,
   Application,
+  ApplicationGitOpsBinding,
   ApplicationListParams,
   ApplicationListResult,
   ApplicationMember,
   ApplicationOption,
   ApplicationRuntimeConfig,
+  BindEnvironmentPayload,
   CreateApplicationPayload,
   DeploymentConfig,
   DeploymentLocationOptions,
   DockerfileSource,
+  EnvironmentOnboardPreflight,
   ImageTagInfo,
   UpdateApplicationPayload,
   TakeoverBinding,
@@ -20,19 +23,13 @@ import type {
 export async function listApplications(
   params: ApplicationListParams,
 ): Promise<ApplicationListResult> {
-  const res = await client.get<
-    ApiEnvelope<ApplicationListResult>,
-    ApiEnvelope<ApplicationListResult>
-  >('/v1/applications', { params })
+  const res = await apiGet<ApplicationListResult>('/v1/applications', { params })
   return res.data
 }
 
 // 应用部署位置筛选选项：环境下拉与命名空间下拉数据源
 export async function listDeploymentLocationOptions(environmentId?: string): Promise<DeploymentLocationOptions> {
-  const res = await client.get<
-    ApiEnvelope<DeploymentLocationOptions>,
-    ApiEnvelope<DeploymentLocationOptions>
-  >('/v1/applications/deployment-locations', {
+  const res = await apiGet<DeploymentLocationOptions>('/v1/applications/deployment-locations', {
     params: environmentId ? { environment_id: environmentId } : undefined,
   })
   return res.data
@@ -40,7 +37,7 @@ export async function listDeploymentLocationOptions(environmentId?: string): Pro
 
 /** 应用下拉选项（批次 3.8）：后端轻量接口，替代全量串行分页遍历 */
 export async function listApplicationOptions(): Promise<ApplicationOption[]> {
-  const res = await client.get<ApiEnvelope<ApplicationOption[]>, ApiEnvelope<ApplicationOption[]>>(
+  const res = await apiGet<ApplicationOption[]>(
     '/v1/applications/options',
   )
   return res.data
@@ -64,7 +61,7 @@ export async function listAllApplications(): Promise<Application[]> {
 }
 
 export async function getApplication(id: string): Promise<Application> {
-  const res = await client.get<ApiEnvelope<Application>, ApiEnvelope<Application>>(
+  const res = await apiGet<Application>(
     `/v1/applications/${id}`,
   )
   return res.data
@@ -74,15 +71,12 @@ export async function getApplication(id: string): Promise<Application> {
 export async function getApplicationRuntimeConfig(
   id: string,
 ): Promise<ApplicationRuntimeConfig[]> {
-  const res = await client.get<
-    ApiEnvelope<ApplicationRuntimeConfig[]>,
-    ApiEnvelope<ApplicationRuntimeConfig[]>
-  >(`/v1/applications/${id}/runtime-config`)
+  const res = await apiGet<ApplicationRuntimeConfig[]>(`/v1/applications/${id}/runtime-config`)
   return res.data
 }
 
 export async function createApplication(payload: CreateApplicationPayload): Promise<Application> {
-  const res = await client.post<ApiEnvelope<Application>, ApiEnvelope<Application>>(
+  const res = await apiPost<Application>(
     '/v1/applications',
     payload,
     { timeout: 30000 }, // K8s namespace validation followed by GitOps initialization.
@@ -94,7 +88,7 @@ export async function updateApplication(
   id: string,
   payload: UpdateApplicationPayload,
 ): Promise<Application> {
-  const res = await client.put<ApiEnvelope<Application>, ApiEnvelope<Application>>(
+  const res = await apiPut<Application>(
     `/v1/applications/${id}`,
     payload,
   )
@@ -109,7 +103,7 @@ export async function deleteApplication(
   let data: unknown
   if (historical) data = { cleanup_argo: true, ...historical }
   else if (liveCleanup) data = { cleanup_argo: false, cleanup_argo_env_ids: liveCleanup.argoEnvIds, cleanup_git_env_ids: liveCleanup.gitEnvIds, cleanup_confirmed: liveCleanup.confirmed, reason: liveCleanup.reason }
-  await client.delete(`/v1/applications/${id}`, {
+  await apiDelete<void>(`/v1/applications/${id}`, {
     data,
     timeout: historical || liveCleanup ? 60_000 : undefined,
   })
@@ -123,7 +117,7 @@ export async function graduateApplication(
   opts?: { unbindOnly?: boolean },
 ): Promise<void> {
   const body = opts?.unbindOnly === undefined ? undefined : { unbind_only: opts.unbindOnly }
-  await client.post(`/v1/applications/${id}/graduate`, body)
+  await apiPost<void>(`/v1/applications/${id}/graduate`, body)
 }
 
 // 接管设置：免管字段整体覆写（合并 checksum 免管后透传 ArgoCD ignoreDifferences）
@@ -131,12 +125,12 @@ export async function updateTakeoverIgnoreFields(
   id: string,
   fields: string[],
 ): Promise<TakeoverBinding> {
-  const res = await client.put<ApiEnvelope<TakeoverBinding>>(
+  const res = await apiPut<TakeoverBinding>(
     `/v1/applications/${id}/takeover/ignore-fields`,
     { fields },
     { timeout: 40_000 },
   )
-  return res.data.data
+  return res.data
 }
 
 export interface ManagedArgoApp {
@@ -155,10 +149,7 @@ export interface ApplicationDeletionPreview {
 }
 
 export async function listManagedArgoApps(id: string): Promise<ApplicationDeletionPreview> {
-  const res = await client.get<
-    ApiEnvelope<ApplicationDeletionPreview>,
-    ApiEnvelope<ApplicationDeletionPreview>
-  >(`/v1/applications/${id}/managed-argo-apps`)
+  const res = await apiGet<ApplicationDeletionPreview>(`/v1/applications/${id}/managed-argo-apps`)
   return res.data
 }
 
@@ -181,7 +172,7 @@ export interface LiveCleanupPreview {
 }
 
 export async function listLiveCleanupTargets(id: string): Promise<LiveCleanupPreview> {
-  const res = await client.get<ApiEnvelope<LiveCleanupPreview>, ApiEnvelope<LiveCleanupPreview>>(
+  const res = await apiGet<LiveCleanupPreview>(
     `/v1/applications/${id}/live-cleanup-targets`,
   )
   return res.data
@@ -192,7 +183,7 @@ export async function listApplicationImages(
   limit = 50,
   environmentId?: string,
 ): Promise<ImageTagInfo[]> {
-  const res = await client.get<ApiEnvelope<ImageTagInfo[]>, ApiEnvelope<ImageTagInfo[]>>(
+  const res = await apiGet<ImageTagInfo[]>(
     `/v1/applications/${id}/images`,
     { params: { limit, ...(environmentId ? { environment_id: environmentId } : {}) } },
   )
@@ -206,16 +197,13 @@ export interface ApplicationGitRefs {
 }
 
 export async function listApplicationGitRefs(id: string): Promise<ApplicationGitRefs> {
-  const res = await client.get<
-    ApiEnvelope<ApplicationGitRefs>,
-    ApiEnvelope<ApplicationGitRefs>
-  >(`/v1/applications/${id}/git-refs`)
+  const res = await apiGet<ApplicationGitRefs>(`/v1/applications/${id}/git-refs`)
   return res.data
 }
 
 // 应用成员管理（R01）：读需应用归属，增删仅 owner 与 admin（后端判定）
 export async function listApplicationMembers(id: string): Promise<ApplicationMember[]> {
-  const res = await client.get<ApiEnvelope<ApplicationMember[]>, ApiEnvelope<ApplicationMember[]>>(
+  const res = await apiGet<ApplicationMember[]>(
     `/v1/applications/${id}/members`,
   )
   return res.data
@@ -225,7 +213,7 @@ export async function addApplicationMember(
   id: string,
   payload: AddApplicationMemberPayload,
 ): Promise<ApplicationMember> {
-  const res = await client.post<ApiEnvelope<ApplicationMember>, ApiEnvelope<ApplicationMember>>(
+  const res = await apiPost<ApplicationMember>(
     `/v1/applications/${id}/members`,
     payload,
   )
@@ -233,7 +221,7 @@ export async function addApplicationMember(
 }
 
 export async function removeApplicationMember(id: string, userId: string): Promise<void> {
-  await client.delete(`/v1/applications/${id}/members/${userId}`)
+  await apiDelete<void>(`/v1/applications/${id}/members/${userId}`)
 }
 
 export interface ApplicationValues {
@@ -263,17 +251,14 @@ export async function saveDeploymentConfig(
   payload: UpdateDeploymentConfigPayload,
   environmentId?: string,
 ): Promise<{ commit_id: string }> {
-  const res = await client.put<
-    ApiEnvelope<{ commit_id: string }>,
-    ApiEnvelope<{ commit_id: string }>
-  >(`/v1/applications/${id}/deployment-config`, payload, {
+  const res = await apiPut<{ commit_id: string }>(`/v1/applications/${id}/deployment-config`, payload, {
     timeout: 90000,
     params: environmentId ? { environment_id: environmentId } : undefined,
   })
   return res.data
 }
 export async function getApplicationValues(id: string, environmentId?: string): Promise<ApplicationValues> {
-  const res = await client.get<ApiEnvelope<ApplicationValues>, ApiEnvelope<ApplicationValues>>(
+  const res = await apiGet<ApplicationValues>(
     `/v1/applications/${id}/template-values`,
     { params: environmentId ? { environment_id: environmentId } : undefined },
   )
@@ -284,10 +269,7 @@ export async function saveApplicationValues(
   payload: { content: string; last_commit_id: string; message: string },
   environmentId?: string,
 ): Promise<{ commit_id: string }> {
-  const res = await client.put<
-    ApiEnvelope<{ commit_id: string }>,
-    ApiEnvelope<{ commit_id: string }>
-  >(`/v1/applications/${id}/template-values`, payload, {
+  const res = await apiPut<{ commit_id: string }>(`/v1/applications/${id}/template-values`, payload, {
     timeout: 90000,
     params: environmentId ? { environment_id: environmentId } : undefined,
   })
@@ -305,6 +287,8 @@ export interface ApplicationBuildConfig {
   dockerfile_source: DockerfileSource
   dockerfile_path?: string
   build_template_id?: string
+  /** 钉住的构建模板版本号（>0 按版本快照解析；缺省/0 兼容历史数据） */
+  build_template_version?: number
   build_template_params?: Record<string, string>
   dockerfile_inline?: string
   /** inline Dockerfile 的 ARG 参数覆盖值：仅非空值生效，空值=ARG 默认值 */
@@ -314,7 +298,7 @@ export interface ApplicationBuildConfig {
 }
 
 export async function getApplicationBuildConfig(id: string, environmentId: string): Promise<ApplicationBuildConfig> {
-  const res = await client.get<ApiEnvelope<ApplicationBuildConfig>, ApiEnvelope<ApplicationBuildConfig>>(
+  const res = await apiGet<ApplicationBuildConfig>(
     `/v1/applications/${id}/build-config`,
     { params: { environment_id: environmentId } },
   )
@@ -332,16 +316,36 @@ export async function saveApplicationBuildConfig(
     dockerfile_source: DockerfileSource
     dockerfile_path?: string
     build_template_id?: string
+    build_template_version?: number
     build_template_params?: Record<string, string>
     dockerfile_inline?: string
     inline_params?: Record<string, string>
   },
 ): Promise<ApplicationBuildConfig> {
-  const res = await client.put<
-    ApiEnvelope<ApplicationBuildConfig>,
-    ApiEnvelope<ApplicationBuildConfig>
-  >(`/v1/applications/${id}/build-config`, payload, {
+  const res = await apiPut<ApplicationBuildConfig>(`/v1/applications/${id}/build-config`, payload, {
     params: { environment_id: environmentId },
+  })
+  return res.data
+}
+
+/** 接入新环境前置探测：校验接管锁、已有绑定及目标集群全命名空间的存量同名 Deployment */
+export async function preflightEnvironmentOnboard(
+  id: string,
+  environmentId: string,
+): Promise<EnvironmentOnboardPreflight> {
+  const res = await apiGet<EnvironmentOnboardPreflight>(`/v1/applications/${id}/environments/${environmentId}/preflight`, {
+    timeout: 20000,
+  })
+  return res.data
+}
+
+/** 显式接入新环境：初始化该环境 values.yaml 并登记 application_gitops_bindings */
+export async function bindApplicationEnvironment(
+  id: string,
+  payload: BindEnvironmentPayload,
+): Promise<ApplicationGitOpsBinding> {
+  const res = await apiPost<ApplicationGitOpsBinding>(`/v1/applications/${id}/environments`, payload, {
+    timeout: 30000,
   })
   return res.data
 }

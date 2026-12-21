@@ -1,9 +1,10 @@
 package executors
 
 import (
-	"bufio"
 	"context"
 	"fmt"
+	"regexp"
+	"sort"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -18,9 +19,10 @@ import (
 // 执行器公共常量与轮询节奏（对齐 native 构建的资源观感）
 const (
 	shellContainerName  = "main"
-	executorPollEvery   = 2 * time.Second
 	shellLogWaitTimeout = 30 * time.Second // Job 终态后等待日志流排空的上限
 )
+
+var executorPollEvery = 2 * time.Second
 
 // ShellExecutor 通用脚本节点：在平台所在集群 unideploy-builds 命名空间
 // 拉起单容器 K8s Job 执行 config.script，标准输出/错误经 WriteLog 实时上报。
@@ -62,6 +64,7 @@ func (e *ShellExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) e
 		script:     script,
 		pipelineID: tc.Node.PipelineID,
 		runID:      tc.RunID.String(),
+		variables:  tc.Variables,
 	})
 	if err := e.client.CreateJob(ctx, job); err != nil {
 		return fmt.Errorf("创建脚本 Job 失败: %w", err)
@@ -71,12 +74,14 @@ func (e *ShellExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) e
 	return e.watch(ctx, jobName, tc)
 }
 
-// watch 轮询 Job 终态；日志由独立 goroutine 流式跟读，终态后排空后返回
+// watch 轮询 Job 终态；日志由独立 goroutine 流式跟读（绑定子 logCtx），终态排空后取消防止 goroutine 泄漏
 func (e *ShellExecutor) watch(ctx context.Context, jobName string, tc *pipeline.TaskContext) error {
+	logCtx, logCancel := context.WithCancel(ctx)
+	defer logCancel()
 	logDone := make(chan struct{})
 	go func() {
 		defer close(logDone)
-		e.streamLogs(ctx, jobName, tc)
+		e.streamLogs(logCtx, jobName, tc)
 	}()
 
 	ticker := time.NewTicker(executorPollEvery)
@@ -85,7 +90,8 @@ func (e *ShellExecutor) watch(ctx context.Context, jobName string, tc *pipeline.
 	for {
 		select {
 		case <-ctx.Done():
-			<-logDone
+			logCancel()
+			waitLogDrain(logDone)
 			deleteJobOnCancel(ctx, e.client, jobName, tc, "脚本")
 			return ctx.Err()
 		case <-ticker.C:
@@ -117,33 +123,7 @@ func (e *ShellExecutor) watch(ctx context.Context, jobName string, tc *pipeline.
 // streamLogs 等 Pod 出现后跟读主容器日志逐行上报；读取错误静默结束
 // （终态判定以 Job 状态为准，日志是尽力而为的数据面）
 func (e *ShellExecutor) streamLogs(ctx context.Context, jobName string, tc *pipeline.TaskContext) {
-	deadline := time.Now().Add(shellLogWaitTimeout)
-	var pod *corev1.Pod
-	for {
-		pod, _ = e.client.JobPod(ctx, jobName)
-		if pod != nil || time.Now().After(deadline) || ctx.Err() != nil {
-			break
-		}
-		time.Sleep(executorPollEvery)
-	}
-	if pod == nil {
-		return
-	}
-	tc.WriteLog("Pod " + pod.Name + " 已启动，开始跟读日志")
-	reader, err := e.client.FollowContainerLog(ctx, pod.Name, shellContainerName)
-	if err != nil {
-		return
-	}
-	defer reader.Close()
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
-	for scanner.Scan() {
-		tc.WriteLog(scanner.Text())
-	}
-	// 扫描异常退出（如超长行外的 IO 错误）不静默：写一行告警便于排查
-	if err := scanner.Err(); err != nil {
-		tc.WriteLog("日志流读取异常终止: " + err.Error())
-	}
+	followPodLogs(ctx, e.client, jobName, shellContainerName, tc, nil)
 }
 
 // waitLogDrain 等日志流排空（终态后立刻返回会截掉尾部输出）
@@ -161,6 +141,31 @@ type shellJobInput struct {
 	script     string
 	pipelineID string
 	runID      string
+	// variables 运行变量（触发参数 + 上游节点产出）注入容器 env：
+	// 脚本可经 $TAG / $GIT_COMMIT 等引用；此前不注入导致 shell 节点拿不到任何变量
+	variables map[string]string
+}
+
+// envNamePattern 容器 env 变量名合法形态（非法名跳过，不阻断节点）
+var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// buildEnv 变量表 → 容器 Env（按名排序保证 spec 稳定可预期）
+func buildEnv(vars map[string]string) []corev1.EnvVar {
+	if len(vars) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(vars))
+	for name := range vars {
+		if envNamePattern.MatchString(name) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	env := make([]corev1.EnvVar, 0, len(names))
+	for _, name := range names {
+		env = append(env, corev1.EnvVar{Name: name, Value: vars[name]})
+	}
+	return env
 }
 
 // shellJobSpec 单容器脚本 Job：失败不重试（重试语义归平台）、完成 TTL 自清理、
@@ -181,10 +186,14 @@ func shellJobSpec(in shellJobInput) *batchv1.Job {
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyNever,
+					// 与 native/job.go 同规则：构建 Pod 不挂载 ServiceAccount Token，
+					// 持 K8s API 凭据等于把权限放大到集群控制面
+					AutomountServiceAccountToken: newBoolPtr(false),
 					Containers: []corev1.Container{{
 						Name:    shellContainerName,
 						Image:   in.image,
 						Command: []string{"/bin/sh", "-c", in.script},
+						Env:     buildEnv(in.variables),
 						Resources: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{
 								corev1.ResourceCPU:    resource.MustParse("500m"),
@@ -203,3 +212,5 @@ func shellJobSpec(in shellJobInput) *batchv1.Job {
 }
 
 func newInt32(v int32) *int32 { return &v }
+
+func newBoolPtr(v bool) *bool { return &v }

@@ -55,4 +55,10 @@ describe('NodePalette 分类节点库', () => {
     expect(screen.getByText(/无匹配节点/)).toBeInTheDocument()
     expect(screen.queryByTestId('palette-shell')).not.toBeInTheDocument()
   })
+
+  it('S8：sshDeployEnabled=false 时隐藏实验性 ssh_deploy 条目', () => {
+    render(<NodePalette sshDeployEnabled={false} />)
+    expect(screen.queryByTestId('palette-ssh_deploy')).not.toBeInTheDocument()
+    expect(screen.getByTestId('palette-argocd_deploy')).toBeInTheDocument()
+  })
 })

@@ -49,3 +49,13 @@ func (r *ApplicationBuildConfigRepository) SaveWithExisting(ctx context.Context,
 	cfg.CreatedAt = existing.CreatedAt
 	return r.db.WithContext(ctx).Save(cfg).Error
 }
+
+// CountByCredential 统计仍活跃应用的环境构建配置引用该镜像凭证的数量（凭证删除保护）
+func (r *ApplicationBuildConfigRepository) CountByCredential(ctx context.Context, credentialID string) (int64, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.ApplicationBuildConfig{}).
+		Joins("JOIN applications a ON a.id = application_build_configs.application_id AND a.deleted_at IS NULL").
+		Where("application_build_configs.registry_credential_id = ?", credentialID).
+		Count(&n).Error
+	return n, err
+}

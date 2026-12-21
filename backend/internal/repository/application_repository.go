@@ -335,7 +335,7 @@ func (r *ApplicationRepository) Create(ctx context.Context, app *model.Applicati
 func (r *ApplicationRepository) Update(ctx context.Context, app *model.Application, until time.Time) error {
 	res := r.db.WithContext(ctx).Model(app).
 		Where("external_write_until = ? AND external_write_until > clock_timestamp()", until).
-		Select("name", "git_repo", "dockerfile_path", "dockerfile_source", "build_template_id", "build_template_params", "dockerfile_inline", "registry_type", "registry_url", "registry_project", "registry_credential_id", "updated_at").
+		Select("name", "git_repo", "dockerfile_path", "dockerfile_source", "build_template_id", "build_template_version", "build_template_params", "dockerfile_inline", "registry_type", "registry_url", "registry_project", "registry_credential_id", "updated_at").
 		Updates(app)
 	if res.Error != nil {
 		return res.Error
@@ -415,9 +415,37 @@ func (r *ApplicationRepository) ListAllApplications(ctx context.Context) ([]mode
 	return apps, nil
 }
 
+// ListGitRepos 全量应用的源码仓库地址（GitLab 克隆凭证删除保护用；只取地址列，
+// 实例 host 匹配在 service 层做）
+func (r *ApplicationRepository) ListGitRepos(ctx context.Context) ([]string, error) {
+	var urls []string
+	err := r.db.WithContext(ctx).
+		Model(&model.Application{}).
+		Where("git_repo <> ''").
+		Distinct("git_repo").
+		Pluck("git_repo", &urls).Error
+	return urls, err
+}
+
+// ListTemplateRepoURLs 返回所有未软删应用在主绑定（gitops）或接管绑定（takeover）中引用的模板仓地址
+// （GitLab 模板仓删除/改址/改用途保护用）
+func (r *ApplicationRepository) ListTemplateRepoURLs(ctx context.Context) ([]string, error) {
+	var urls []string
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT DISTINCT url FROM (
+			SELECT COALESCE(gitops->>'repo_url', '') AS url FROM applications WHERE deleted_at IS NULL AND gitops IS NOT NULL
+			UNION ALL
+			SELECT COALESCE(takeover->>'repo_url', '') AS url FROM applications WHERE deleted_at IS NULL AND takeover IS NOT NULL
+		) t
+		WHERE url <> ''
+	`).Scan(&urls).Error
+	return urls, err
+}
+
 // CreateWithOwner reserves the unique application name before external initialization.
-// Git failures roll back both application and membership; retries reuse valid existing values.
-func (r *ApplicationRepository) CreateWithOwner(ctx context.Context, app *model.Application, ownerID string, initialize func() error) error {
+// Git failures roll back application, membership, and gitops bindings in one transaction;
+// retries reuse valid existing values.
+func (r *ApplicationRepository) CreateWithOwner(ctx context.Context, app *model.Application, ownerID string, initialize func(tx *gorm.DB) error) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(app).Error; err != nil {
 			return err
@@ -426,7 +454,7 @@ func (r *ApplicationRepository) CreateWithOwner(ctx context.Context, app *model.
 			return err
 		}
 		if initialize != nil {
-			if err := initialize(); err != nil {
+			if err := initialize(tx); err != nil {
 				return err
 			}
 			return tx.Save(app).Error

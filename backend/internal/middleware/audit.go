@@ -49,6 +49,8 @@ var auditRoutes = map[string]struct {
 	"PUT /api/v1/applications/:id/deployment-config": {"application.update_deployment_config", "application"},
 	// 按环境构建配置：镜像仓库/Dockerfile 环境化写入，影响构建推送目标
 	"PUT /api/v1/applications/:id/build-config": {"application.update_build_config", "application"},
+	// 接入新环境：初始化该环境 values.yaml 并登记按环境 GitOps 绑定
+	"POST /api/v1/applications/:id/environments": {"application.bind_environment", "application"},
 	"POST /api/v1/users":                        {"user.invite", "user"},
 	"PUT /api/v1/users/:id/role":                {"user.update_role", "user"},
 	"PUT /api/v1/users/:id/roles":               {"user.update_roles", "user"},
@@ -91,7 +93,8 @@ var auditRoutes = map[string]struct {
 	// R06 审计盲区补全：登录（失败同样记录）、Pod 网络探测
 	"POST /api/v1/login":                              {"login", "auth"},
 	"POST /api/v1/auth/refresh":                       {"session.refresh", "auth"},
-	"POST /api/v1/pods/:namespace/:name/network-test": {"pod.network_test", "pod"},
+	"POST /api/v1/pods/:namespace/:name/network-test":                 {"pod.network_test", "pod"},
+	"POST /api/v1/applications/:id/pods/:namespace/:name/network-test": {"pod.network_test", "pod"},
 	// 评测 P1-2 盲区修补：改密、应用成员增删、流水线节点审批
 	"PUT /api/v1/profile/password":                                     {"profile.change_password", "profile"},
 	"POST /api/v1/applications/:id/members":                            {"application.add_member", "application"},
@@ -109,6 +112,14 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/takeover/tasks/:id/register-failed": {"takeover.register_failed", "takeover_task"},
 	"POST /api/v1/takeover/items/:itemID/register":    {"takeover.register", "takeover_item"},
 	"POST /api/v1/takeover/items/:itemID/sync":        {"takeover.sync", "takeover_item"},
+	// 接管清理确认：删除集群内存量 Deployment，不可逆动作必须留痕
+	"POST /api/v1/takeover/items/:itemID/confirm-cleanup": {"takeover.confirm_cleanup", "takeover_item"},
+	// ssh_deploy 节点连通性探测：编辑器可直接触发集群内探测 Job，记录操作人/目标（凭证字段由 sanitizeForAudit 打码）
+	"POST /api/v1/pipelines/ssh/test": {"pipeline.ssh_test", "pipeline"},
+	// ArgoCD 写入确认：跳过预览直写目标环境，改变集群实际状态
+	"POST /api/v1/deployments/:id/confirm-argo-write": {"deployment.confirm_argo_write", "deployment"},
+	// 平台运行参数（并发上限/审批窗口/构建超时/健康分权重）热更新，影响全平台行为
+	"PUT /api/v1/settings/platform": {"setting.update_platform", "setting"},
 	// 制品库：仓库生命周期与制品上传/删除
 	"POST /api/v1/artifact-repositories":               {"artifact_repository.create", "artifact_repository"},
 	"DELETE /api/v1/artifact-repositories/:id":         {"artifact_repository.delete", "artifact_repository"},
@@ -132,7 +143,6 @@ var auditIgnoredWriteRoutes = map[string]struct{}{
 	"POST /api/v1/settings/jenkins/test":          {},
 	"POST /api/v1/settings/gitlab/repos/:id/test": {},
 	"POST /api/v1/pipelines/notify/test":          {},
-	"POST /api/v1/pipelines/ssh/test":             {},
 	"POST /api/v1/credentials/:id/test":           {},
 	// 接管预览：反推 values 并干跑渲染，不写入任何目标（Git/ArgoCD/K8s）
 	"POST /api/v1/takeover/preview": {},
@@ -334,6 +344,12 @@ func Audit(rec AuditRecorder) gin.HandlerFunc {
 				for k, v := range sanitizeValue(m).(map[string]any) {
 					entry.Detail[k] = v
 				}
+			}
+		}
+		// 流水线节点审批路由同时包含 :id（runID）与 :nodeRunId，资源 ID 优先记具体节点审批 ID
+		if rule.ResourceType == "pipeline_approval" {
+			if nodeRunID := c.Param("nodeRunId"); nodeRunID != "" {
+				entry.ResourceID = nodeRunID
 			}
 		}
 		// 无 :id 参数的路由资源 ID fallback：network-test 用 namespace/name 拼接，

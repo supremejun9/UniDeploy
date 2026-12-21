@@ -66,6 +66,11 @@ spec:
               value: release
             - name: SERVER_PORT
               value: "8080"
+            # 反向代理信任列表（可选，逗号分隔的 IP/CIDR）：部署在 ingress-nginx / LB 之后时取消注释
+            # 并配置真实入口网段（如 "10.244.0.0/16"），确保登录限流与审计日志记录真实客户端 IP；
+            # 默认留空 = 不信任 X-Forwarded-For，避免客户端伪造代理头绕过登录限流
+            # - name: TRUSTED_PROXIES
+            #   value: "10.244.0.0/16"
             - name: DB_HOST
               value: unideploy-postgres
             - name: DB_PORT

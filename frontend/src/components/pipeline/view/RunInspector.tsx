@@ -15,10 +15,11 @@ const statusHint: Record<PipelineNodeRunStatus, string> = {
   aborted: '本次运行中，该节点已中止。',
 }
 
-export default function RunInspector({ node, upstream, downstream, onSelect, onOpenLog, onApprovalChanged }: {
+export default function RunInspector({ node, upstream, downstream, triggeredBy, onSelect, onOpenLog, onApprovalChanged }: {
   node: PipelineRunNodeView | undefined
   upstream: PipelineRunNodeView[]
   downstream: PipelineRunNodeView[]
+  triggeredBy?: string
   onSelect: (id: string) => void
   onOpenLog: (id: string) => void
   onApprovalChanged: () => void
@@ -73,7 +74,7 @@ export default function RunInspector({ node, upstream, downstream, onSelect, onO
           </dl>
           {node.node_type === 'approval' && node.status !== 'skipped' && node.status !== 'pending' && (
             <ApprovalPanel key={node.id} runId={node.run_id} nodeRunId={node.id}
-              awaiting={node.status === 'running'} onChanged={onApprovalChanged} />
+              awaiting={node.status === 'running'} triggeredBy={triggeredBy} onChanged={onApprovalChanged} />
           )}
           {(node.node_type === 'argocd_deploy' || node.node_type === 'ssh_deploy') && node.external_ref && (
             <Button block icon={<DeploymentUnitOutlined />}

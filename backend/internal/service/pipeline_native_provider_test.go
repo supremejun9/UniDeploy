@@ -980,3 +980,47 @@ func TestNativeProviderEnvClusterRouting(t *testing.T) {
 		t.Error("环境集群客户端未携带 kubeconfig 凭证")
 	}
 }
+
+// S2-B：resolveGitToken 优先命中 build_credentials(type=git_token)，未命中回退存量 gitlab_repos(purpose=clone)
+func TestNativeProviderResolveGitTokenUnifiedPriority(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.BuildCredential{}, &model.GitLabRepo{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	suffix := model.NewUUID()[:8]
+	hostUnified := "git-unified-" + suffix + ".example.com"
+	hostLegacy := "git-legacy-" + suffix + ".example.com"
+
+	bcRepo := repository.NewBuildCredentialRepository(db)
+	glRepo := repository.NewGitLabRepoRepository(db)
+
+	legacySameHost := &model.GitLabRepo{Name: "ut-legacy-same-" + suffix, URL: "https://" + hostUnified + "/team/repo.git", Purpose: model.GitLabRepoPurposeClone, Token: "legacy-clone-tok"}
+	legacyOnly := &model.GitLabRepo{Name: "ut-legacy-only-" + suffix, URL: "https://" + hostLegacy + "/team/repo.git", Purpose: model.GitLabRepoPurposeClone, Token: "legacy-only-tok"}
+	unifiedCred := &model.BuildCredential{Name: "ut-unified-git-" + suffix, Type: model.BuildCredentialTypeGitToken, Host: hostUnified, Secret: "build-cred-tok", CreatedBy: "ut"}
+	for _, row := range []any{legacySameHost, legacyOnly, unifiedCred} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Delete(legacySameHost)
+		db.Unscoped().Delete(legacyOnly)
+		db.Unscoped().Delete(unifiedCred)
+	})
+
+	p := NewNativeProvider(nil, repository.NewApplicationRepository(db), repository.NewRegistryCredentialRepository(db), glRepo, NativeProviderConfig{})
+	p.SetBuildCredentials(bcRepo)
+
+	// 1. 同 host 两者都存在时，优先返回 build_credentials 的 git_token
+	tok, err := p.resolveGitToken(ctx, "https://"+hostUnified+"/org/svc.git")
+	if err != nil || tok != "build-cred-tok" {
+		t.Fatalf("应优先命中 build_credentials git_token，实际 tok=%q err=%v", tok, err)
+	}
+
+	// 2. 仅存在存量 gitlab_repos(purpose=clone) 时平滑回退
+	tok2, err := p.resolveGitToken(ctx, "https://"+hostLegacy+"/org/svc.git")
+	if err != nil || tok2 != "legacy-only-tok" {
+		t.Fatalf("存量 clone 凭证应平滑回退，实际 tok=%q err=%v", tok2, err)
+	}
+}

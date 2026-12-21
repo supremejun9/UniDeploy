@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { CalendarOutlined, ReloadOutlined } from '@ant-design/icons'
-import { Alert, Button, Input, Pagination, Select, Skeleton } from 'antd'
+import { CalendarOutlined, RedoOutlined, ReloadOutlined, RollbackOutlined } from '@ant-design/icons'
+import { Alert, Button, Input, Pagination, Segmented, Select, Skeleton, Space, Table, Typography } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { extractErrorMessage } from '../api/client'
 import { listApplicationOptions } from '../api/applications'
@@ -12,12 +13,19 @@ import { isSSEHealthy } from '../api/sse'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import EmptyState from '../components/EmptyState'
+import StatusTag from '../components/StatusTag'
 import DeploymentRecordCard from '../components/deployment/DeploymentRecordCard'
 import { useDeploymentActions } from '../components/deployment/useDeploymentActions'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
+import { useIsMobile } from '../theme/hooks'
+import { formatDuration, groupByDay } from '../utils/format'
+import type { RecordView } from '../utils/recordView'
+import { readRecordView, saveRecordView } from '../utils/recordView'
 import { pageParam, readRecordFilters, updateRecordFilters } from '../utils/params'
+import type { DeploymentRecord } from '../types/deployment'
+import { queuePositionText } from '../types/deployment'
 
 const statusOptions = [
   { label: '部署成功', value: 'success' },
@@ -36,25 +44,6 @@ const dateFieldValue = (value?: string) =>
 const toIso = (value: string) =>
   value && dayjs(value).isValid() ? dayjs(value).toISOString() : undefined
 
-/** 记录按天分组，跨天时可快速定位 */
-function dayLabel(value: string) {
-  const d = dayjs(value)
-  if (d.isSame(dayjs(), 'day')) return `今天 · ${d.format('M 月 D 日')}`
-  if (d.isSame(dayjs().subtract(1, 'day'), 'day')) return `昨天 · ${d.format('M 月 D 日')}`
-  return d.format('YYYY 年 M 月 D 日')
-}
-
-function groupByDay<T>(items: T[], getDate: (item: T) => string) {
-  const groups: { label: string; rows: T[] }[] = []
-  for (const item of items) {
-    const label = dayLabel(getDate(item))
-    const last = groups[groups.length - 1]
-    if (last?.label === label) last.rows.push(item)
-    else groups.push({ label, rows: [item] })
-  }
-  return groups
-}
-
 export default function DeploymentHistoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -69,6 +58,10 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
   const page = pageParam(filters, 'page', 1)
   const pageSize = pageParam(filters, 'page_size', 10)
   const [searchInput, setSearchInput] = useState(search ?? '')
+  // 卡片/表格视图与构建记录共用同一偏好键（与 PipelineConsole 一致的交互）
+  const [view, setView] = useState<RecordView>(readRecordView)
+  const compact = useIsMobile(1199)
+  const cards = compact || view === 'cards'
   const hasTime = !!(startTime || endTime)
   const [timeOpen, setTimeOpen] = useState(hasTime)
   useEffect(() => setSearchInput(search ?? ''), [search])
@@ -145,6 +138,96 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
   const items = data?.items ?? []
   const retry = () => void refetch()
 
+  // 表格视图列定义：与卡片视图同一套字段口径（应用/版本、状态、环境/命名空间、操作人、时间、操作）
+  const columns: ColumnsType<DeploymentRecord> = [
+    {
+      title: '应用 / 版本',
+      dataIndex: 'application_id',
+      ellipsis: true,
+      render: (_, r) => (
+        <Space size={4}>
+          <strong
+            title={r.application?.name ? undefined : r.application_id}
+            style={{ cursor: r.application?.name ? undefined : 'help' }}
+          >
+            {r.application?.name || appNameById.get(r.application_id) || `已删除应用 ${r.application_id.slice(0, 8)}`}
+          </strong>
+          <span className="ud-mono">{r.image_tag}</span>
+          <Typography.Text type="secondary" className="ud-mono" style={{ fontSize: 11 }} title={r.id}>
+            #{r.id.slice(0, 6)}
+          </Typography.Text>
+        </Space>
+      ),
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 128,
+      render: (_, r) => <StatusTag status={r.status} text={queuePositionText(r)} />,
+    },
+    {
+      title: '环境 / 命名空间',
+      key: 'env',
+      ellipsis: true,
+      render: (_, r) => {
+        const environment = r.environment?.name ?? (r.environment_id ? '环境已删除' : '未知环境')
+        const namespace = r.namespace || r.application?.name || appNameById.get(r.application_id)
+        return (
+          <span>
+            {environment}
+            {namespace && (
+              <>
+                {' '}
+                / <span className="ud-mono">{namespace}</span>
+              </>
+            )}
+          </span>
+        )
+      },
+    },
+    {
+      title: '操作人',
+      dataIndex: 'operator',
+      width: 110,
+      ellipsis: true,
+      render: (v: string) => v || '—',
+    },
+    {
+      title: '时间 · 耗时',
+      dataIndex: 'created_at',
+      width: 168,
+      render: (v: string, r) => (
+        <span className="ud-mono" title={dayjs(v).format('YYYY-MM-DD HH:mm:ss')}>
+          {dayjs(v).format('MM-DD HH:mm')}
+          {r.duration_seconds != null && <span> · {formatDuration(r.duration_seconds)}</span>}
+        </span>
+      ),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 150,
+      align: 'right',
+      render: (_, r) => (
+        <Space size={2}>
+          {r.status === 'failed' && canCreate && (
+            <Button size="small" icon={<RedoOutlined />} loading={retryingId === r.id} onClick={() => handleRetry(r)}>
+              重试
+            </Button>
+          )}
+          {r.status === 'success' && canRollback && (
+            <Button size="small" icon={<RollbackOutlined />} onClick={() => openRollback(r)}>
+              回滚
+            </Button>
+          )}
+          <Button type="link" size="small" onClick={() => navigate(`/deployments/${r.id}`)}>
+            详情
+          </Button>
+        </Space>
+      ),
+    },
+  ]
+
   return (
     <div className="ud-record-panel">
       {!embedded && <PageHeader title="部署历史" subtitle="检索发布、查看失败详情或回滚。" />}
@@ -191,6 +274,20 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
             options={statusOptions}
             onChange={(value) => update({ status: value, page: undefined })}
           />
+          {!compact && (
+            <Segmented
+              aria-label="记录视图"
+              value={view}
+              onChange={(v) => {
+                setView(v as RecordView)
+                saveRecordView(v as RecordView)
+              }}
+              options={[
+                { label: '卡片', value: 'cards' },
+                { label: '表格', value: 'table' },
+              ]}
+            />
+          )}
           <Button
             icon={<CalendarOutlined />}
             type={hasTime || timeOpen ? 'primary' : 'default'}
@@ -271,7 +368,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
                 : undefined
             }
           />
-        ) : (
+        ) : cards ? (
           <div className="ud-deploy-table" role="table" aria-label="部署结果">
             <div className="ud-deploy-thead" role="row">
               <span role="columnheader">应用 / 版本</span>
@@ -303,6 +400,18 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
               </Fragment>
             ))}
           </div>
+        ) : (
+          <Table<DeploymentRecord>
+            className="ud-build-table"
+            rowKey="id"
+            size="small"
+            columns={columns}
+            dataSource={items}
+            pagination={false}
+            scroll={items.length ? { x: 860 } : undefined}
+            locale={{ emptyText: <EmptyState description={hasFilters ? '未找到符合条件的部署记录' : '还没有部署记录'} /> }}
+            rowClassName={(r) => (r.id === highlightId ? 'deployment-row-highlight' : '')}
+          />
         )}
         {!!data?.total && !invalidRange && (
           <Pagination

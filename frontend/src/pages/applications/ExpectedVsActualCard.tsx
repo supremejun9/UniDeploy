@@ -16,6 +16,8 @@ interface ExpectedVsActualCardProps {
   pods?: PodSummary[]
   /** 本环境 GitOps 期望配置（template-values 按 environment_id 读取）；缺失时回退应用级快照 */
   expectedConfig?: DeploymentConfig | null
+  /** S9：本环境 Git values.yaml 中的 image.tag（纯 GitOps 单一真相源，优先于部署历史记录） */
+  expectedImageTag?: string
   /** 本环境 values 读取失败：期望列不得回退应用级快照比对，改标「读取失败」（快照可能属于其他环境，误标不一致） */
   expectedValuesError?: boolean
   /** 缺失原因属业务性（未绑定模板/values 未生成）：顶部提示用中性文案而非警示色 */
@@ -65,13 +67,20 @@ export default function ExpectedVsActualCard({
   latestDeployment,
   pods,
   expectedConfig,
+  expectedImageTag,
   expectedValuesError,
   expectedValuesUnbound,
   loading,
   updatedAt,
 }: ExpectedVsActualCardProps) {
   const dataSource = useMemo<CompareRow[]>(() => {
-    const expectedTag = latestDeployment?.image_tag
+    const fallbackDeployTag =
+      latestDeployment &&
+      latestDeployment.status !== 'failed' &&
+      latestDeployment.status !== 'rejected'
+        ? latestDeployment.image_tag
+        : undefined
+    const expectedTag = expectedImageTag || fallbackDeployTag
     const multi = rows.length > 1
     // 期望副本/资源取本环境 GitOps values（template-values.deployment_config），
     // 而不是集群 runtime 实读值——否则期望列与实际列同源，永远显示一致
@@ -86,6 +95,7 @@ export default function ExpectedVsActualCard({
     const expectedLostText = expectedValuesUnbound ? '未初始化' : '读取失败'
 
     return rows.flatMap((r) => {
+      const rowPrefix = `${r.environment_id}-${r.namespace}`
       const envSuffix = multi ? `（${r.environment_name}）` : ''
       const envPods = pods?.filter((p) => p.environment === r.environment_name) ?? []
       const actualImage = envPods[0]?.containers?.[0]?.image
@@ -96,7 +106,7 @@ export default function ExpectedVsActualCard({
       if (r.not_found) {
         rowsOut.push(
           {
-            key: `${r.environment_id}-replicas`,
+            key: `${rowPrefix}-replicas`,
             item: `副本数${envSuffix}`,
             expected: expectedLost ? expectedLostText : String(expectedReplicas),
             actual: '未部署',
@@ -104,7 +114,7 @@ export default function ExpectedVsActualCard({
             bad: false,
           },
           {
-            key: `${r.environment_id}-image`,
+            key: `${rowPrefix}-image`,
             item: `镜像${envSuffix}`,
             expected: expectedTag ?? '-',
             actual: '-',
@@ -112,7 +122,7 @@ export default function ExpectedVsActualCard({
             bad: false,
           },
           {
-            key: `${r.environment_id}-cpu`,
+            key: `${rowPrefix}-cpu`,
             item: `CPU（requests / limits）${envSuffix}`,
             expected: limitPair(expectedContainer?.cpu_limit),
             actual: '-',
@@ -120,7 +130,7 @@ export default function ExpectedVsActualCard({
             bad: false,
           },
           {
-            key: `${r.environment_id}-memory`,
+            key: `${rowPrefix}-memory`,
             item: `内存（requests / limits）${envSuffix}`,
             expected: limitPair(expectedContainer?.memory_limit),
             actual: '-',
@@ -133,7 +143,7 @@ export default function ExpectedVsActualCard({
 
       if (r.error) {
         const readFailed: CompareRow = {
-          key: `${r.environment_id}-read`,
+          key: `${rowPrefix}-read`,
           item: `集群读取${envSuffix}`,
           expected: '-',
           actual: r.error,
@@ -158,7 +168,7 @@ export default function ExpectedVsActualCard({
       // （desired≠期望）时必须标「不一致」，不能因集群内部自洽而显示一致
       const replicasRow: CompareRow = expectedLost
         ? {
-            key: `${r.environment_id}-replicas`,
+            key: `${rowPrefix}-replicas`,
             item: `副本数${envSuffix}`,
             expected: expectedLostText,
             actual: `${r.ready_replicas} ready`,
@@ -166,7 +176,7 @@ export default function ExpectedVsActualCard({
             bad: false,
           }
         : {
-            key: `${r.environment_id}-replicas`,
+            key: `${rowPrefix}-replicas`,
             item: `副本数${envSuffix}`,
             expected: String(expectedReplicas),
             actual: `${r.ready_replicas} ready`,
@@ -184,7 +194,7 @@ export default function ExpectedVsActualCard({
           }
       rowsOut.push(replicasRow)
       rowsOut.push({
-        key: `${r.environment_id}-image`,
+        key: `${rowPrefix}-image`,
         item: `镜像${envSuffix}`,
         expected: expectedTag ?? '-',
         actual: actualImage ?? '-',
@@ -192,7 +202,7 @@ export default function ExpectedVsActualCard({
         bad: imageStatus === '不一致' || imageStatus === '拉取失败',
       })
       rowsOut.push({
-        key: `${r.environment_id}-cpu`,
+        key: `${rowPrefix}-cpu`,
         item: `CPU（requests / limits）${envSuffix}`,
         expected: expectedLost ? expectedLostText : limitPair(expectedContainer?.cpu_limit),
         actual: limitPair(actualContainer?.cpu_limit),
@@ -209,7 +219,7 @@ export default function ExpectedVsActualCard({
           expectedContainer.cpu_limit !== actualContainer.cpu_limit,
       })
       rowsOut.push({
-        key: `${r.environment_id}-memory`,
+        key: `${rowPrefix}-memory`,
         item: `内存（requests / limits）${envSuffix}`,
         expected: expectedLost ? expectedLostText : limitPair(expectedContainer?.memory_limit),
         actual: limitPair(actualContainer?.memory_limit),
@@ -227,7 +237,7 @@ export default function ExpectedVsActualCard({
       })
       return rowsOut
     })
-  }, [app, rows, latestDeployment, pods, expectedConfig, expectedValuesError, expectedValuesUnbound])
+  }, [app, rows, latestDeployment, pods, expectedConfig, expectedImageTag, expectedValuesError, expectedValuesUnbound])
 
   const columns: ColumnsType<CompareRow> = [
     { title: '项目', dataIndex: 'item', width: 190 },
@@ -302,25 +312,31 @@ export default function ExpectedVsActualCard({
     <GlassCard
       title={<span style={{ fontWeight: 600 }}>期望配置 vs 集群实际</span>}
       extra={
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          期望来自 GitOps · 实际读取自 Deployment
-          {expectedValuesError ? (
-            expectedValuesUnbound ? (
-              <span style={{ color: ui.textTertiary }}> · 该环境未初始化 GitOps，期望列不可用</span>
-            ) : (
-              <span style={{ color: ui.warningText ?? '#d46b08' }}> · GitOps 期望读取失败，无法比对</span>
-            )
-          ) : null}
-          {updatedAt ? (
-            <>
-              {' · '}
-              <RelativeTime value={new Date(updatedAt).toISOString()} suffix=" 刷新" />
-            </>
-          ) : null}
-        </Typography.Text>
+        updatedAt ? (
+          <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+            <RelativeTime value={new Date(updatedAt).toISOString()} suffix=" 刷新" />
+          </Typography.Text>
+        ) : undefined
       }
       styles={{ body: { paddingTop: 0, paddingBottom: 0 } }}
     >
+      <div
+        style={{
+          padding: '8px 0',
+          fontSize: 12,
+          color: ui.textTertiary,
+          borderBottom: '1px solid var(--ud-border-soft, var(--ud-border))',
+        }}
+      >
+        期望来自 GitOps · 实际读取自 Deployment
+        {expectedValuesError ? (
+          expectedValuesUnbound ? (
+            <span> · 该环境未初始化 GitOps，期望列不可用</span>
+          ) : (
+            <span style={{ color: ui.warningText ?? '#d46b08' }}> · GitOps 期望读取失败，无法比对</span>
+          )
+        ) : null}
+      </div>
       <Table<CompareRow>
         size="small"
         // 固定布局：镜像等长串不能撑开列宽（auto 布局下 nowrap 内容会把卡片推出视口），

@@ -11,7 +11,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/middleware"
-	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/service"
@@ -42,10 +41,11 @@ type CreateApplicationRequest struct {
 	RegistryProject      string `json:"registry_project" example:"team"`
 	RegistryCredentialID string `json:"registry_credential_id" example:"c1b2c3d4-..."`
 	// DockerfileSource 三选一：repo（仓库内，默认）/ template（平台模板）/ inline（自定义内容）
-	DockerfileSource    string            `json:"dockerfile_source" example:"repo"`
-	BuildTemplateID     string            `json:"build_template_id" example:"t1b2c3d4-..."`
-	BuildTemplateParams map[string]string `json:"build_template_params"`
-	DockerfileInline    string            `json:"dockerfile_inline"`
+	DockerfileSource     string            `json:"dockerfile_source" example:"repo"`
+	BuildTemplateID      string            `json:"build_template_id" example:"t1b2c3d4-..."`
+	BuildTemplateVersion int               `json:"build_template_version" example:"1"`
+	BuildTemplateParams  map[string]string `json:"build_template_params"`
+	DockerfileInline     string            `json:"dockerfile_inline"`
 }
 
 type UpdateApplicationRequest struct {
@@ -69,6 +69,7 @@ var updateApplicationOldFieldSet = map[string]string{
 	"dockerfile_source":      "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
 	"dockerfile_inline":      "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
 	"build_template_id":      "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"build_template_version": "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
 	"build_template_params":  "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
 	// 部署副本和资源限制 → 按环境 deployment-config
 	// （UpdateApplicationRequest 仍持有 default_replicas/cpu_limit/memory_limit 以便与
@@ -100,7 +101,7 @@ func scanOldFields(body []byte, knownOldFields map[string]string) ([]string, str
 // requireVisible 归属判定（R01）：应用不存在或当前用户（非 admin）无归属时统一 404
 func (h *ApplicationHandler) requireVisible(c *gin.Context, applicationID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return false
 	}
@@ -110,7 +111,7 @@ func (h *ApplicationHandler) requireVisible(c *gin.Context, applicationID string
 // requireManageable 成员管理判定（R01）：仅应用 owner 与 admin 可增删成员
 func (h *ApplicationHandler) requireManageable(c *gin.Context, applicationID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequireManageable(c.Request.Context(), applicationID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequireManageable(c.Request.Context(), applicationID, user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return false
 	}
@@ -154,7 +155,7 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
 	user := middleware.GetUser(c)
-	isAdmin := user.Role == model.RoleAdmin
+	isAdmin := user.IsAdmin()
 	filter := repository.ApplicationListFilter{
 		Query:         c.Query("q"),
 		EnvironmentID: c.Query("environment_id"),
@@ -188,7 +189,7 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 //	@Router			/api/v1/applications/deployment-locations [get]
 func (h *ApplicationHandler) ListDeploymentLocations(c *gin.Context) {
 	user := middleware.GetUser(c)
-	opts, err := h.svc.ListDeploymentLocationOptions(c.Request.Context(), user.ID, user.Role == model.RoleAdmin, strings.TrimSpace(c.Query("environment_id")))
+	opts, err := h.svc.ListDeploymentLocationOptions(c.Request.Context(), user.ID, user.IsAdmin(), strings.TrimSpace(c.Query("environment_id")))
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -208,7 +209,7 @@ func (h *ApplicationHandler) ListDeploymentLocations(c *gin.Context) {
 //	@Router			/api/v1/applications/options [get]
 func (h *ApplicationHandler) Options(c *gin.Context) {
 	user := middleware.GetUser(c)
-	opts, err := h.svc.ListOptions(c.Request.Context(), user.ID, user.Role == model.RoleAdmin)
+	opts, err := h.svc.ListOptions(c.Request.Context(), user.ID, user.IsAdmin())
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -256,6 +257,7 @@ func (h *ApplicationHandler) Create(c *gin.Context) {
 		RegistryCredentialID: req.RegistryCredentialID,
 		DockerfileSource:     req.DockerfileSource,
 		BuildTemplateID:      req.BuildTemplateID,
+		BuildTemplateVersion: req.BuildTemplateVersion,
 		BuildTemplateParams:  req.BuildTemplateParams,
 		DockerfileInline:     req.DockerfileInline,
 	}, user.Username, user.ID)
@@ -579,7 +581,7 @@ func (h *ApplicationHandler) ListImages(c *gin.Context) {
 //	@Router			/api/v1/applications/{id}/members [get]
 func (h *ApplicationHandler) ListMembers(c *gin.Context) {
 	user := middleware.GetUser(c)
-	members, err := h.members.List(c.Request.Context(), c.Param("id"), user.ID, user.Role == model.RoleAdmin)
+	members, err := h.members.List(c.Request.Context(), c.Param("id"), user.ID, user.IsAdmin())
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -615,7 +617,7 @@ func (h *ApplicationHandler) AddMember(c *gin.Context) {
 		return
 	}
 	user := middleware.GetUser(c)
-	member, err := h.members.AddMember(c.Request.Context(), c.Param("id"), user.ID, user.Role == model.RoleAdmin, req.UserID, req.Role)
+	member, err := h.members.AddMember(c.Request.Context(), c.Param("id"), user.ID, user.IsAdmin(), req.UserID, req.Role)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -638,7 +640,7 @@ func (h *ApplicationHandler) AddMember(c *gin.Context) {
 //	@Router			/api/v1/applications/{id}/members/{userId} [delete]
 func (h *ApplicationHandler) RemoveMember(c *gin.Context) {
 	user := middleware.GetUser(c)
-	if err := h.members.RemoveMember(c.Request.Context(), c.Param("id"), user.ID, user.Role == model.RoleAdmin, c.Param("userId")); err != nil {
+	if err := h.members.RemoveMember(c.Request.Context(), c.Param("id"), user.ID, user.IsAdmin(), c.Param("userId")); err != nil {
 		response.Fail(c, err)
 		return
 	}

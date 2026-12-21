@@ -97,8 +97,13 @@ func (h *ArtifactHandler) CreateRepository(c *gin.Context) {
 //	@Success		200	{object}	response.Envelope	"成功"
 //	@Failure		404	{object}	response.ErrorEnvelope	"仓库不存在"
 //	@Router			/api/v1/artifact-repositories/{id} [delete]
+func artifactActorFromContext(c *gin.Context) service.ArtifactActor {
+	user := middleware.GetUser(c)
+	return service.ArtifactActor{UserID: user.ID, IsAdmin: user.IsAdmin()}
+}
+
 func (h *ArtifactHandler) DeleteRepository(c *gin.Context) {
-	if err := h.svc.DeleteRepository(c.Request.Context(), c.Param("id")); err != nil {
+	if err := h.svc.DeleteRepositoryForActor(c.Request.Context(), c.Param("id"), artifactActorFromContext(c)); err != nil {
 		response.Fail(c, err)
 		return
 	}
@@ -131,7 +136,7 @@ func (h *ArtifactHandler) ListArtifacts(c *gin.Context) {
 		response.Fail(c, errx.Validation("page_size 必须为正整数"))
 		return
 	}
-	result, err := h.svc.ListArtifacts(c.Request.Context(), c.Param("id"), c.Query("search"), c.Query("application_id"), page, pageSize)
+	result, err := h.svc.ListArtifactsForActor(c.Request.Context(), c.Param("id"), c.Query("search"), c.Query("application_id"), page, pageSize, artifactActorFromContext(c))
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -179,14 +184,14 @@ func (h *ArtifactHandler) Upload(c *gin.Context) {
 	}
 	defer f.Close()
 	user := middleware.GetUser(c)
-	artifact, err := h.svc.Upload(c.Request.Context(), c.Param("id"), service.UploadArtifactInput{
+	artifact, err := h.svc.UploadForActor(c.Request.Context(), c.Param("id"), service.UploadArtifactInput{
 		FileName:      fileHeader.Filename,
 		Version:       c.PostForm("version"),
 		ContentType:   fileHeader.Header.Get("Content-Type"),
 		ApplicationID: c.PostForm("application_id"),
 		Reader:        f,
 		Overwrite:     c.PostForm("overwrite") == "true",
-	}, user.Username)
+	}, user.Username, artifactActorFromContext(c))
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -206,7 +211,7 @@ func (h *ArtifactHandler) Upload(c *gin.Context) {
 //	@Failure		404	{object}	response.ErrorEnvelope	"制品不存在"
 //	@Router			/api/v1/artifacts/{id}/download [get]
 func (h *ArtifactHandler) Download(c *gin.Context) {
-	artifact, reader, err := h.svc.Download(c.Request.Context(), c.Param("id"))
+	artifact, reader, err := h.svc.DownloadForActor(c.Request.Context(), c.Param("id"), artifactActorFromContext(c))
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -282,7 +287,8 @@ func (v *verifyingReader) verify() {
 }
 
 func sanitizeFilename(name string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(name, "\"", ""), "\r", "")
+	r := strings.NewReplacer("\"", "", "\r", "", "\n", "")
+	return r.Replace(name)
 }
 
 // Delete
@@ -297,7 +303,7 @@ func sanitizeFilename(name string) string {
 //	@Failure		404	{object}	response.ErrorEnvelope	"制品不存在"
 //	@Router			/api/v1/artifacts/{id} [delete]
 func (h *ArtifactHandler) Delete(c *gin.Context) {
-	if err := h.svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
+	if err := h.svc.DeleteForActor(c.Request.Context(), c.Param("id"), artifactActorFromContext(c)); err != nil {
 		response.Fail(c, err)
 		return
 	}

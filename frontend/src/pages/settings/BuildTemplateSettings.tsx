@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusOutlined, ReloadOutlined, FileTextOutlined, EyeOutlined } from '@ant-design/icons'
+import { PlusOutlined, ReloadOutlined, FileTextOutlined, EyeOutlined, HistoryOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
@@ -10,6 +10,7 @@ import {
   Input,
   Modal,
   Popconfirm,
+  Skeleton,
   Space,
   Table,
   Tag,
@@ -22,12 +23,13 @@ import {
   createBuildTemplate,
   deleteBuildTemplate,
   listBuildTemplates,
+  listBuildTemplateVersions,
   previewBuildTemplate,
   updateBuildTemplate,
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
-import type { BuildTemplate, BuildTemplateParam } from '../../types/setting'
+import type { BuildTemplate, BuildTemplateParam, BuildTemplateVersion } from '../../types/setting'
 
 interface TemplateFormValues {
   name: string
@@ -47,12 +49,18 @@ export default function BuildTemplateSettingsPage() {
   const [editing, setEditing] = useState<BuildTemplate | null>(null)
   const [previewing, setPreviewing] = useState<BuildTemplate | null>(null)
   const [previewResult, setPreviewResult] = useState<{ content: string; build_args: Record<string, string> }>()
+  const [historyTemplate, setHistoryTemplate] = useState<BuildTemplate | null>(null)
   const [form] = Form.useForm<TemplateFormValues>()
   const [previewForm] = Form.useForm<PreviewFormValues>()
 
   const listQuery = useQuery({
     queryKey: ['build-templates'],
     queryFn: listBuildTemplates,
+  })
+  const versionsQuery = useQuery({
+    queryKey: ['build-template-versions', historyTemplate?.id],
+    queryFn: () => listBuildTemplateVersions(historyTemplate!.id),
+    enabled: !!historyTemplate,
   })
 
   useEffect(() => {
@@ -83,6 +91,7 @@ export default function BuildTemplateSettingsPage() {
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['build-templates'] })
     void queryClient.invalidateQueries({ queryKey: ['build-template-options'] })
+    void queryClient.invalidateQueries({ queryKey: ['build-template-versions'] })
   }
 
   const saveMutation = useMutation({
@@ -155,7 +164,7 @@ export default function BuildTemplateSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 200,
+      width: 250,
       fixed: 'right',
       render: (_, record) => (
         <Space>
@@ -170,6 +179,9 @@ export default function BuildTemplateSettingsPage() {
           </Button>
           <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewing(record)}>
             预览
+          </Button>
+          <Button size="small" icon={<HistoryOutlined />} onClick={() => setHistoryTemplate(record)}>
+            版本
           </Button>
           <Popconfirm
             title="确认删除该模板？"
@@ -217,7 +229,7 @@ export default function BuildTemplateSettingsPage() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="平台托管 Dockerfile 模板：应用选择「平台模板」后按参数构建，无需项目仓库内维护 Dockerfile。参数经 build-arg 注入模板 ARG 声明；内容或参数变更自动升版本，构建记录留痕当时版本"
+        message="平台托管 Dockerfile 模板：应用选择「平台模板」后按参数构建，无需项目仓库内维护 Dockerfile。参数经 build-arg 注入模板 ARG 声明；内容或参数变更自动升版本并保留历史快照，应用固定所选版本，模板升级不自动波及存量应用"
       />
       <Table<BuildTemplate>
         rowKey="id"
@@ -322,6 +334,69 @@ export default function BuildTemplateSettingsPage() {
             )}
           </Form.List>
         </Form>
+      </Modal>
+
+      <Modal
+        title={historyTemplate ? `版本历史：${historyTemplate.name}` : '版本历史'}
+        open={!!historyTemplate}
+        onCancel={() => setHistoryTemplate(null)}
+        footer={null}
+        width={760}
+      >
+        {versionsQuery.isLoading ? (
+          <Skeleton active paragraph={{ rows: 4 }} />
+        ) : versionsQuery.isError ? (
+          <Alert type="error" showIcon message={extractErrorMessage(versionsQuery.error)} />
+        ) : (
+          <Table<BuildTemplateVersion>
+            rowKey="id"
+            size="small"
+            pagination={false}
+            dataSource={versionsQuery.data ?? []}
+            columns={[
+              {
+                title: '版本',
+                dataIndex: 'version',
+                width: 110,
+                render: (v: number) => (
+                  <Space>
+                    <span>v{v}</span>
+                    {v === historyTemplate?.version ? <Tag color="green">当前</Tag> : null}
+                  </Space>
+                ),
+              },
+              {
+                title: '参数',
+                key: 'params',
+                width: 80,
+                render: (_, record) => `${record.params_schema?.length ?? 0} 个`,
+              },
+              { title: '备注', dataIndex: 'remarks', ellipsis: true, render: (v: string | undefined) => v || '-' },
+              {
+                title: '创建时间',
+                dataIndex: 'created_at',
+                width: 170,
+                render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+              },
+            ]}
+            expandable={{
+              expandedRowRender: (record) => (
+                <div>
+                  {record.params_schema?.length ? (
+                    <div style={{ marginBottom: 8 }}>
+                      {record.params_schema.map((p) => (
+                        <Tag key={p.name}>{p.required ? `${p.name}*` : p.name}</Tag>
+                      ))}
+                    </div>
+                  ) : null}
+                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 12 }}>
+                    {record.content}
+                  </pre>
+                </div>
+              ),
+            }}
+          />
+        )}
       </Modal>
 
       <Modal

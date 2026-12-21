@@ -13,12 +13,18 @@ import (
 
 // CredentialService 镜像仓库凭证管理（Admin）
 type CredentialService struct {
-	creds *repository.RegistryCredentialRepository
-	apps  *repository.ApplicationRepository
+	creds        *repository.RegistryCredentialRepository
+	apps         *repository.ApplicationRepository
+	buildConfigs *repository.ApplicationBuildConfigRepository
 }
 
 func NewCredentialService(creds *repository.RegistryCredentialRepository, apps *repository.ApplicationRepository) *CredentialService {
 	return &CredentialService{creds: creds, apps: apps}
+}
+
+// SetBuildConfigRepo 装配按环境构建配置仓储（删除凭证前检查环境级构建配置引用）
+func (s *CredentialService) SetBuildConfigRepo(r *repository.ApplicationBuildConfigRepository) {
+	s.buildConfigs = r
 }
 
 // List 返回凭证列表（Secret 不回显）
@@ -115,6 +121,7 @@ func (s *CredentialService) Update(ctx context.Context, id string, in UpdateCred
 		}
 		return nil, err
 	}
+	origURL, origType, origUsername, origRegion := cred.RegistryURL, cred.Type, cred.Username, cred.Region
 	if in.Name != nil {
 		cred.Name = trim(*in.Name)
 	}
@@ -124,9 +131,6 @@ func (s *CredentialService) Update(ctx context.Context, id string, in UpdateCred
 	if in.Username != nil {
 		cred.Username = trim(*in.Username)
 	}
-	if in.Secret != nil && *in.Secret != "" {
-		cred.Secret = *in.Secret
-	}
 	if in.RegistryURL != nil {
 		cred.RegistryURL = trim(*in.RegistryURL)
 	}
@@ -135,6 +139,15 @@ func (s *CredentialService) Update(ctx context.Context, id string, in UpdateCred
 	}
 	if in.ProjectID != nil {
 		cred.ProjectID = trim(*in.ProjectID)
+	}
+	secretProvided := in.Secret != nil && *in.Secret != ""
+	// 防 SSRF 凭据窃取：修改目标仓库地址、类型、区域或用户名时禁止静默沿用旧密钥，
+	// 避免把已保存的旧密钥经 Test/ListProjects 透传到新的攻击者端点
+	if !secretProvided && (cred.RegistryURL != origURL || cred.Type != origType || cred.Username != origUsername || cred.Region != origRegion) {
+		return nil, errx.Validation("修改仓库地址、类型、区域或用户名时必须重新填写凭据密钥")
+	}
+	if secretProvided {
+		cred.Secret = *in.Secret
 	}
 	if err := validateCredentialInput(SaveCredentialInput{
 		Name:        cred.Name,
@@ -172,6 +185,15 @@ func (s *CredentialService) Delete(ctx context.Context, id string) error {
 	}
 	if linked > 0 {
 		return errx.Conflict("凭证已被应用关联，请先在应用中解除关联")
+	}
+	if s.buildConfigs != nil {
+		cfgLinked, err := s.buildConfigs.CountByCredential(ctx, id)
+		if err != nil {
+			return err
+		}
+		if cfgLinked > 0 {
+			return errx.Conflict("凭证已被应用环境构建配置关联，请先在对应环境的构建配置中解除关联")
+		}
 	}
 	if err := s.creds.Delete(ctx, id); err != nil {
 		if errors.Is(err, model.ErrCredentialNotFound) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/k8s"
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -103,7 +104,8 @@ func TestDeploymentRuntimeScopedToApplication(t *testing.T) {
 		t.Fatalf("资源树应只含本应用 Deployment 与其 Pod: %+v", tree)
 	}
 
-	eventsAny, err := svc.LoadPodEvents(ctx, record.ID, "")
+	devUser := middleware.CurrentUser{ID: model.NewUUID(), Username: "dev", Role: model.RoleDeveloper}
+	eventsAny, err := svc.LoadPodEvents(ctx, record.ID, "", devUser)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,15 +118,15 @@ func TestDeploymentRuntimeScopedToApplication(t *testing.T) {
 			t.Fatalf("泄漏其他应用事件: %+v", e)
 		}
 	}
-	if _, err := svc.LoadPodEvents(ctx, record.ID, otherPod.Name); err == nil || errx.Code(err) != errx.Code(errx.NotFound("")) {
+	if _, err := svc.LoadPodEvents(ctx, record.ID, otherPod.Name, devUser); err == nil || errx.Code(err) != errx.Code(errx.NotFound("")) {
 		t.Fatalf("其他应用 Pod 的事件过滤应 404: %v", err)
 	}
 
-	log, err := svc.LoadPodLog(ctx, record.ID, pod.Name, "", 100, false)
+	log, err := svc.LoadPodLog(ctx, record.ID, pod.Name, "", 100, false, devUser)
 	if err != nil || log != "app-log" {
 		t.Fatalf("本应用 Pod 日志应可读: %q %v", log, err)
 	}
-	if _, err := svc.LoadPodLog(ctx, record.ID, otherPod.Name, "", 100, false); err == nil || errx.Code(err) != errx.Code(errx.NotFound("")) {
+	if _, err := svc.LoadPodLog(ctx, record.ID, otherPod.Name, "", 100, false, devUser); err == nil || errx.Code(err) != errx.Code(errx.NotFound("")) {
 		t.Fatalf("其他应用 Pod 日志应 404: %v", err)
 	}
 }

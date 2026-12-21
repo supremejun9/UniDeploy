@@ -1,5 +1,5 @@
-import { Navigate, Outlet } from 'react-router-dom'
-import { Result } from 'antd'
+import { Navigate, Outlet, useNavigate } from 'react-router-dom'
+import { Button, Result } from 'antd'
 import { useAuthStore } from '../stores/authStore'
 import { hasAnyPerm, hasPerm } from '../auth/permissions'
 
@@ -9,6 +9,7 @@ import { hasAnyPerm, hasPerm } from '../auth/permissions'
  * perm 与 perms 二选一：perm 为单一权限；perms 为任一命中即放行。
  */
 export default function PermRoute({ perm, perms }: { perm?: string; perms?: string[] }) {
+  const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   if (!user) {
@@ -22,7 +23,12 @@ export default function PermRoute({ perm, perms }: { perm?: string; perms?: stri
       <Result
         status="403"
         title="403"
-        subTitle="当前账号无权访问该页面"
+        subTitle="当前账号无权访问该页面，如需访问请联系管理员开通对应权限。"
+        extra={
+          <Button type="primary" onClick={() => navigate('/', { replace: true })}>
+            返回首页
+          </Button>
+        }
       />
     )
   }

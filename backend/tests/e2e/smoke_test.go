@@ -245,20 +245,25 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 	settingSvc := service.NewSettingService(settingRepo, notification.NewDynamicNotifier(nil), jenkinsClient)
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
+	artifactSvc.SetMemberGate(memberSvc)
 	authSvc.SetLDAP(ldapSvc)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, nil, 48*time.Hour)
+	deploySvc.SetPermissionService(permSvc)
 	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsClient))
 	podSvc := service.NewPodService(appRepo, envRepo, false)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
+	credentialSvc.SetBuildConfigRepo(repository.NewApplicationBuildConfigRepository(testDB))
 	dashboardSvc := dashboard.NewService(testDB, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
 
 	authHandler := handler.NewAuthHandler(cfg, authSvc)
 	authHandler.SetPermissionService(permSvc)
+	userHandler := handler.NewUserHandler(userSvc, roleSvc)
+	userHandler.SetPermissionService(permSvc)
 	return router.New(cfg, router.Handlers{
 		Auth:          authHandler,
 		Application:   handler.NewApplicationHandler(appSvc, memberSvc),
-		User:          handler.NewUserHandler(userSvc, roleSvc),
+		User:          userHandler,
 		Environment:   handler.NewEnvironmentHandler(envSvc),
 		Deployment:    handler.NewDeploymentHandler(deploySvc, memberSvc),
 		Webhook:       handler.NewWebhookHandler(deploySvc, argoWebhookToken),
@@ -266,7 +271,7 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 		Dashboard:     dashboard.NewHandler(dashboardSvc),
 		Approval:      handler.NewApprovalHandler(approvalSvc, memberSvc),
 		Setting:       handler.NewSettingHandler(settingSvc, ldapSvc),
-		Role:          handler.NewRoleHandler(roleSvc),
+		Role:          handler.NewRoleHandler(roleSvc, permSvc),
 		LDAP:          handler.NewLDAPHandler(ldapSvc),
 		Artifact:      handler.NewArtifactHandler(artifactSvc),
 		Credential:    handler.NewCredentialHandler(credentialSvc),

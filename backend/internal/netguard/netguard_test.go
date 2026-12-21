@@ -501,3 +501,43 @@ func TestGuardedDialProxyBypassIsAddrExact(t *testing.T) {
 		t.Fatalf("精确等于代理地址的拨号应豁免，实际 %v", got)
 	}
 }
+
+// 受信基础设施客户端策略：允许私网/回环（内网服务是正常形态），
+// 拒绝链路本地/云元数据/未指定地址（入口校验与拨号层一致）
+func TestInfraClientPolicy(t *testing.T) {
+	for _, raw := range []string{"https://169.254.169.254/latest/meta-data", "http://0.0.0.0:80", "http://[fe80::1]:8080"} {
+		if err := ValidateInfraURL(raw); !errors.Is(err, ErrNotAllowed) {
+			t.Fatalf("ValidateInfraURL(%q) = %v, 应拒绝", raw, err)
+		}
+	}
+	for _, raw := range []string{"http://127.0.0.1:8080", "https://10.0.0.5", "http://jenkins.internal:8080"} {
+		if err := ValidateInfraURL(raw); err != nil {
+			t.Fatalf("ValidateInfraURL(%q) = %v, 不应拒绝", raw, err)
+		}
+	}
+	if _, err := infraGuardedDialContext(context.Background(), "tcp", "169.254.169.254:80"); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("拨号层应拒绝云元数据地址, got %v", err)
+	}
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(key, "")
+	}
+	t.Cleanup(SetResolverForTest(newFakeResolver(map[string][][]string{
+		"harbor.internal":       {{"10.0.0.8"}},
+		"meta.attacker.example": {{"169.254.169.254"}},
+	})))
+	var dialed []string
+	t.Cleanup(SetDialerForTest(func(_ context.Context, _ string, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		return nil, errors.New("stop")
+	}))
+	if _, err := infraGuardedDialContext(context.Background(), "tcp", "harbor.internal:443"); err == nil || len(dialed) != 1 || dialed[0] != "10.0.0.8:443" {
+		t.Fatalf("内网域名应解析后直拨已校验 IP, dialed=%v err=%v", dialed, err)
+	}
+	if _, err := infraGuardedDialContext(context.Background(), "tcp", "meta.attacker.example:443"); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("解析到元数据地址的域名应拒绝, got %v", err)
+	}
+	client := &http.Client{Transport: &http.Transport{DialContext: infraGuardedDialContext}}
+	if _, err := client.Get("http://169.254.169.254/latest/meta-data"); err == nil || !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("受信客户端拨号层应拒绝元数据目标, got %v", err)
+	}
+}

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Modal } from 'antd'
 import EnvironmentsPage from './Environments'
@@ -49,16 +50,18 @@ function makeEnv(): Environment {
   }
 }
 
-function renderPage(loadedEnvironment?: Environment) {
+function renderPage(loadedEnvironment?: Environment, initialEntry = '/environments') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   if (loadedEnvironment) {
     client.setQueryDefaults(['environments', undefined], { staleTime: Infinity })
     client.setQueryData(['environments', undefined], [loadedEnvironment])
   }
   return render(
-    <QueryClientProvider client={client}>
-      <EnvironmentsPage />
-    </QueryClientProvider>,
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <QueryClientProvider client={client}>
+        <EnvironmentsPage />
+      </QueryClientProvider>
+    </MemoryRouter>,
   )
 }
 
@@ -251,3 +254,69 @@ describe('环境页回滚审批开关', () => {
 // 防止未使用导入告警：这些 mock 函数通过 vi.mock 生效
 void deleteEnvironment
 void testEnvironmentConnection
+
+describe('环境列表加载失败错误态', () => {
+  it('接口失败展示错误告警与重试入口，重试后恢复列表', async () => {
+    vi.mocked(listEnvironments).mockRejectedValueOnce(new Error('network down'))
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['environments:view'])
+    renderPage()
+    expect(await screen.findByText('环境列表加载失败')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }))
+    expect(await screen.findByText('dev')).toBeInTheDocument()
+  })
+})
+
+describe('环境表单状态隔离、空审批链校验与高亮定位', () => {
+  beforeEach(() => {
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['environments:view', 'environments:manage'])
+  })
+
+  it('编辑不同环境时不残留上一个环境的字段值', async () => {
+    const user = userEvent.setup()
+    const env1 = { ...makeEnv(), id: 'env-1', name: 'dev', k8s_cluster_url: 'https://k8s-dev.example.com' }
+    const env2 = { ...makeEnv(), id: 'env-2', name: 'prod', is_production: true, k8s_cluster_url: 'https://k8s-prod.example.com' }
+    vi.mocked(listEnvironments).mockResolvedValue([env1, env2])
+    renderPage()
+    await screen.findByText('dev')
+    const editBtns = screen.getAllByRole('button', { name: /编辑/ })
+    await user.click(editBtns[0])
+    const dialog1 = await screen.findByRole('dialog')
+    expect(within(dialog1).getByDisplayValue('https://k8s-dev.example.com')).toBeInTheDocument()
+    await user.click(within(dialog1).getByRole('button', { name: /取\s*消/ }))
+
+    await user.click(editBtns[1])
+    const dialog2 = await screen.findByRole('dialog')
+    await waitFor(() => {
+      expect(within(dialog2).getByDisplayValue('https://k8s-prod.example.com')).toBeInTheDocument()
+    })
+    expect(within(dialog2).getByRole('switch', { name: '生产环境' })).toBeChecked()
+  })
+
+  it('多级审批链为空时阻止提交并展示校验提示', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: /新建环境/ }))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('环境名称'), 'staging')
+    await user.type(within(dialog).getByLabelText('K8s 集群地址'), 'https://k8s.example.com')
+    await user.type(within(dialog).getByLabelText(/kubeconfig/), 'c2VjcmV0')
+    await user.type(within(dialog).getByLabelText('ArgoCD 地址'), 'https://argo.example.com')
+    await user.type(within(dialog).getByLabelText('ArgoCD API Token'), 'tok')
+    await user.click(within(dialog).getByRole('switch', { name: '回滚审批' }))
+    await user.click(within(dialog).getByText('多级审批链'))
+    await user.click(within(dialog).getByRole('button', { name: /创\s*建/ }))
+    expect(await within(dialog).findByText('多级审批链至少需要 1 个审批步骤')).toBeInTheDocument()
+    expect(createEnvironment).not.toHaveBeenCalled()
+  })
+
+  it('URL 带 ?highlight=<envId> 时高亮目标环境行', async () => {
+    renderPage(undefined, '/environments?highlight=env-1')
+    await screen.findByText('dev')
+    await waitFor(() => {
+      const row = document.querySelector('tr[data-row-key="env-1"]')
+      expect(row).toHaveClass('deployment-row-highlight')
+    })
+  })
+})

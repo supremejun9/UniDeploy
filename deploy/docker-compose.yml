@@ -125,7 +125,7 @@ services:
     image: unideploy/backend:${UNIDEPLOY_IMAGE_TAG:-local}
     restart: unless-stopped
     extra_hosts:
-      - "lb.kubesphere.local:10.80.8.5"
+      - "lb.kubesphere.local:${DEV_K8S_LB_IP:-10.80.8.5}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -154,6 +154,8 @@ services:
       DB_AUTO_MIGRATE: "false"
       DB_MIGRATE_ENABLED: "true"
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      # 可信反向代理 IP/CIDR CSV（默认空 = 不信任代理头）；仅在 LB/Nginx 之后部署时配置
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       REDIS_ADDR: redis:6379 # 多副本必配：票据/限流/GitOps 分布式锁共享存储；置空则退回单副本内存模式（GitOps 并发锁仅单副本安全）
       # 与 redis 服务 requirepass 同源，两侧须一致（dev 缺省 unideploy-redis-dev，生产改 .env）
       REDIS_PASSWORD: ${REDIS_PASSWORD:?缺少 REDIS_PASSWORD——本地开发请在 deploy/.env 设 REDIS_PASSWORD=unideploy-redis-dev，生产配置强值（未配置即拒绝启动，P1-5.7）}
@@ -163,7 +165,7 @@ services:
       # 集群内消费方（git_clone 上传 / buildkit 下载）经 kind 网固定 IP 访问桶
       # （本地 minio 需 `docker network connect kind unideploy-minio` 接入环境集群网络）：
       # 预签名 URL 的 host 必须是 Pod 可达地址（与平台侧 S3_ENDPOINT 不同）
-      S3_PRESIGN_ENDPOINT: http://172.19.0.6:9000
+      S3_PRESIGN_ENDPOINT: ${S3_PRESIGN_ENDPOINT:-http://172.19.0.6:9000}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?缺少 S3_ACCESS_KEY——在 deploy/.env 设强随机值（生成：openssl rand -hex 8 加自定义前缀；unideploy 等默认值会被 release 强校验拒绝启动）}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?缺少 S3_SECRET_KEY——在 deploy/.env 设强随机值（生成：openssl rand -hex 16；占位值会被 release 强校验拒绝启动）}
       S3_BUCKET_WORKSPACE: ${S3_BUCKET_WORKSPACE:-unideploy-workspace}
@@ -181,7 +183,7 @@ services:
       # 原默认：moby/buildkit:buildx-stable-1-rootless；可在 deploy/.env 覆盖
       BUILDKIT_IMAGE: ${BUILDKIT_IMAGE:-zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless}
       # Shell、SSH 部署与 SSH 探测任务镜像；原默认：alpine:3.20；可在 deploy/.env 覆盖
-      ALPINE_IMAGE: ${ALPINE_IMAGE:-zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20}
+      ALPINE_IMAGE: ${ALPINE_IMAGE:-zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh}
       # buildkitd 守护进程配置：harbor.test 为 plain-http registry（BuildKit 拉基础镜像
       # 与推送产物共用）；生产留空使用 buildkitd 默认配置
       BUILDKITD_TOML: |
@@ -190,6 +192,9 @@ services:
       # 制品本地存储：挂持久卷（artifacts_data），容器重建不丢；未配 ARTIFACT_LOCAL_TTL
       # 时仅观测磁盘用量不做回收（回收开关见 config）
       ARTIFACT_STORAGE_DIR: /var/lib/unideploy/artifacts
+      # 实验性/低频功能入口开关（S8，默认关闭，保留后端链路）
+      SSH_DEPLOY_ENABLED: ${SSH_DEPLOY_ENABLED:-false}
+      ARTIFACTS_ENABLED: ${ARTIFACTS_ENABLED:-false}
     volumes:
       # 本地构建凭证：deploy/builder-kubeconfig.local 由运维生成（.gitignore 保护），
       # 生产环境无此文件时 Docker 会挂载空目录，因变量为空不会被读取
@@ -265,6 +270,8 @@ services:
     container_name: unideploy-alertgw
     restart: unless-stopped
     environment:
+      # 共享令牌（可选）：配置后 AM webhook 需带 X-AlertGW-Token 头，空=网络隔离即裸跑
+      - ALERTGW_SHARED_TOKEN=${ALERTGW_SHARED_TOKEN:-}
       - ALERTGW_WECOM_WEBHOOK=${ALERTGW_WECOM_WEBHOOK:-}
       - ALERTGW_DINGTALK_WEBHOOK=${ALERTGW_DINGTALK_WEBHOOK:-}
       - ALERTGW_DINGTALK_SECRET=${ALERTGW_DINGTALK_SECRET:-}

@@ -9,7 +9,7 @@ import (
 // ArtifactRepository 制品仓库（逻辑分组；存储路径由 storage 抽象解析）
 type ArtifactRepository struct {
 	ID          string         `gorm:"primaryKey;type:uuid" json:"id"`
-	Name        string         `gorm:"uniqueIndex;size:255;not null" json:"name"`
+	Name        string         `gorm:"uniqueIndex:idx_artifact_repos_name_active,where:deleted_at IS NULL;size:255;not null" json:"name"`
 	Description string         `gorm:"size:500" json:"description"`
 	StoragePath string         `gorm:"column:storage_path;size:500;not null;default:''" json:"storage_path"`
 	CreatedBy   string         `gorm:"column:created_by;size:255;not null" json:"created_by"`
@@ -51,24 +51,6 @@ type Artifact struct {
 func (a *Artifact) BeforeCreate(tx *gorm.DB) error {
 	if a.ID == "" {
 		a.ID = NewUUID()
-	}
-	return nil
-}
-
-// Credential 制品存储后端凭证（预留：local / oss / s3）
-type Credential struct {
-	ID        string         `gorm:"primaryKey;type:uuid" json:"id"`
-	Name      string         `gorm:"uniqueIndex;size:255;not null" json:"name"`
-	Type      string         `gorm:"size:50;not null;default:local" json:"type"`
-	Config    JSONValue      `gorm:"column:config;type:jsonb" json:"config"`
-	CreatedAt time.Time      `json:"created_at"`
-	UpdatedAt time.Time      `json:"updated_at"`
-	DeletedAt gorm.DeletedAt `gorm:"index" json:"-"`
-}
-
-func (c *Credential) BeforeCreate(tx *gorm.DB) error {
-	if c.ID == "" {
-		c.ID = NewUUID()
 	}
 	return nil
 }

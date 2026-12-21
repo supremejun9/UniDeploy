@@ -39,7 +39,7 @@ import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { formatDuration } from '../../utils/format'
-import { radius, slate, ui } from '../../theme/tokens'
+import { radius, ui } from '../../theme/tokens'
 import StatusTag from '../StatusTag'
 import { BUILD_STATUS_TEXT } from '../ui/statusMeta'
 import StatusPill from '../ui/StatusPill'
@@ -95,7 +95,7 @@ function RulesBar({ pipeline }: { pipeline: Pipeline }) {
         padding: '10px 16px',
         marginBottom: 16,
         fontSize: 13,
-        background: slate[50],
+        background: 'var(--ud-bg-faint)',
         border: ui.border,
         borderRadius: radius.control,
       }}
@@ -120,19 +120,29 @@ function RulesBar({ pipeline }: { pipeline: Pipeline }) {
 interface PipelinePanelProps {
   applicationId: string
   applicationName?: string
-  /** 环境上下文（应用详情环境选项卡）：编排画布默认定位的环境 */
+  /** 环境上下文（应用详情环境选项卡）：按应用 × 环境隔离独立流水线，编排画布锁定该目标环境 */
   environmentId?: string
+  environmentName?: string
   onDeploy?: () => void
   showHistory?: boolean
 }
 
-export default function PipelinePanel({ applicationId, applicationName, environmentId, onDeploy, showHistory = true }: PipelinePanelProps) {
+export default function PipelinePanel({
+  applicationId,
+  applicationName,
+  environmentId,
+  environmentName,
+  onDeploy,
+  showHistory = true,
+}: PipelinePanelProps) {
   const navigate = useNavigate()
-  // 编排画布上下文：deploy 节点目标写死为「当前应用 + 进入时环境页签」
+  // 编排画布上下文：按应用 × 环境锁定部署目标（dev 流水线只能发 dev，uat 只能发 uat）
   const editorContext = () => {
     const sp = new URLSearchParams()
+    if (applicationId) sp.set('app_id', applicationId)
     if (applicationName) sp.set('app_name', applicationName)
     if (environmentId) sp.set('env_id', environmentId)
+    if (environmentName) sp.set('env_name', environmentName)
     const q = sp.toString()
     return q ? `?${q}` : ''
   }
@@ -143,10 +153,17 @@ export default function PipelinePanel({ applicationId, applicationName, environm
   const canTrigger = hasPerm(user, permissions, PERM.PipelinesTrigger)
   const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
 
-  // 构建成功 → 部署控制台并预填该应用：打通 CI→CD 链路（镜像 Tag 仍需人工选择）
-  const deployThis = () => {
-    if (onDeploy) onDeploy()
-    else navigate(`/deployments?application=${applicationId}`)
+  // 构建成功 → 部署控制台并预填该应用与镜像 Tag（若触发参数含 TAG/IMAGE_TAG）与当前环境
+  const deployThis = (run?: PipelineRun) => {
+    if (onDeploy) {
+      onDeploy()
+      return
+    }
+    const sp = new URLSearchParams({ application: applicationId })
+    const tag = (run?.parameters?.TAG || run?.parameters?.IMAGE_TAG || '').trim()
+    if (tag) sp.set('image', tag)
+    if (environmentId) sp.set('env', environmentId)
+    navigate(`/deployments?${sp.toString()}`)
   }
 
   const [configOpen, setConfigOpen] = useState(false)
@@ -163,8 +180,8 @@ export default function PipelinePanel({ applicationId, applicationName, environm
   const [triggerForm] = Form.useForm<TriggerFormValues>()
 
   const pipelineQuery = useQuery({
-    queryKey: ['pipeline', applicationId],
-    queryFn: () => getApplicationPipeline(applicationId),
+    queryKey: ['pipeline', applicationId, environmentId ?? ''],
+    queryFn: () => getApplicationPipeline(applicationId, environmentId),
     retry: false,
   })
   const pipeline = pipelineQuery.data
@@ -234,13 +251,15 @@ export default function PipelinePanel({ applicationId, applicationName, environm
   // 「进入编排画布」时置位：保存成功后先落库引擎切换，再跳转画布路由
   const canvasRedirectRef = useRef(false)
 
+  const envScopeLabel = environmentName ? `当前环境（${environmentName}）` : '该应用'
   const emptyPipelineHint = canManage
-    ? '该应用尚未配置流水线，点击右上角「配置流水线」关联 Jenkins Job 或编排 DAG'
-    : '该应用尚未配置流水线，请联系管理员配置'
+    ? `${envScopeLabel}尚未配置流水线，点击右上角「配置流水线」选择 DAG 编排或 Jenkins`
+    : `${envScopeLabel}尚未配置流水线，请联系管理员配置`
 
   const saveMutation = useMutation({
     mutationFn: (values: PipelineFormValues) =>
       upsertApplicationPipeline(applicationId, {
+        environment_id: environmentId,
         jenkins_job_name: values.jenkins_job_name ?? '',
         jenkins_params: pairsToRecord(values.params),
         variables: pairsToRecord(values.variables),
@@ -253,7 +272,7 @@ export default function PipelinePanel({ applicationId, applicationName, environm
     onSuccess: async (saved) => {
       message.success('流水线配置已保存')
       setConfigOpen(false)
-      await queryClient.invalidateQueries({ queryKey: ['pipeline', applicationId] })
+      await queryClient.invalidateQueries({ queryKey: ['pipeline', applicationId, environmentId ?? ''] })
       await invalidateRuns()
       if (canvasRedirectRef.current) {
         canvasRedirectRef.current = false
@@ -261,7 +280,10 @@ export default function PipelinePanel({ applicationId, applicationName, environm
         navigate(`/pipelines/dag/${saved.id}/edit${editorContext()}`)
       }
     },
-    onError: (error) => message.error(extractErrorMessage(error)),
+    onError: (error) => {
+      canvasRedirectRef.current = false
+      message.error(extractErrorMessage(error))
+    },
   })
 
   const triggerMutation = useMutation({
@@ -276,10 +298,15 @@ export default function PipelinePanel({ applicationId, applicationName, environm
       setTriggerOpen(false)
       // 新构建属于第一页（按创建时间倒序），回到第 1 页避免停留在旧页码看不到新记录
       setRunPage(1)
+      await invalidateRuns()
+      // DAG 运行统一直接跳转到 /pipelines/dag-runs/:id，避免在抽屉与运行页间割裂
+      if (run.provider === 'dag' || pipeline?.provider === 'dag') {
+        navigate(`/pipelines/dag-runs/${run.id}`)
+        return
+      }
       setLogsRun(run)
       setHighlightRunId(run.id)
       window.setTimeout(() => setHighlightRunId(null), 30000)
-      await invalidateRuns()
     },
     onError: async (error) => {
       // 触发失败：展示简短原因，并凭 run_id 直接打开对应失败记录
@@ -352,11 +379,18 @@ export default function PipelinePanel({ applicationId, applicationName, environm
       width: 100,
       align: 'center',
       render: (v: number, record) => (
-        <Button type="link" onClick={() => setLogsRun(record)}>
+        <Button
+          type="link"
+          onClick={() =>
+            record.provider === 'dag'
+              ? navigate(`/pipelines/dag-runs/${record.id}`)
+              : setLogsRun(record)
+          }
+        >
           {record.provider === 'native'
             ? 'Job 日志'
             : record.provider === 'dag'
-              ? 'DAG 日志'
+              ? 'DAG 运行'
               : v > 0
                 ? `#${v}`
                 : '未创建构建'}
@@ -372,7 +406,7 @@ export default function PipelinePanel({ applicationId, applicationName, environm
         p === 'native' ? (
           <Tag color="green">Native</Tag>
         ) : p === 'dag' ? (
-          <Tag color="purple">DAG</Tag>
+          <Tag color="purple">DAG 编排</Tag>
         ) : (
           <Tag color="blue">Jenkins</Tag>
         ),
@@ -426,20 +460,30 @@ export default function PipelinePanel({ applicationId, applicationName, environm
           size={4}
           style={{ display: 'flex', justifyContent: 'flex-end', whiteSpace: 'nowrap' }}
         >
-          <Button
-            size="small"
-            icon={<FileTextOutlined />}
-            onClick={() => setLogsRun(record)}
-          >
-            阶段 / 日志
-          </Button>
-          {record.provider === 'dag' && (
+          {record.provider === 'dag' ? (
+            <>
+              <Button
+                size="small"
+                icon={<PartitionOutlined />}
+                onClick={() => navigate(`/pipelines/dag-runs/${record.id}`)}
+              >
+                查看 DAG
+              </Button>
+              <Button
+                size="small"
+                icon={<FileTextOutlined />}
+                onClick={() => navigate(`/builds/${record.id}`)}
+              >
+                聚合日志
+              </Button>
+            </>
+          ) : (
             <Button
               size="small"
-              icon={<PartitionOutlined />}
-              onClick={() => navigate(`/pipelines/dag-runs/${record.id}`)}
+              icon={<FileTextOutlined />}
+              onClick={() => setLogsRun(record)}
             >
-              查看 DAG
+              阶段 / 日志
             </Button>
           )}
           {canTrigger && record.status === 'failed' && (
@@ -462,7 +506,7 @@ export default function PipelinePanel({ applicationId, applicationName, environm
                 type="primary"
                 ghost
                 icon={<RocketOutlined />}
-                onClick={deployThis}
+                onClick={() => deployThis(record)}
               >
                 部署
               </Button>
@@ -485,9 +529,16 @@ export default function PipelinePanel({ applicationId, applicationName, environm
           marginBottom: 16,
         }}
       >
-        <Typography.Text strong style={{ fontSize: 14, color: ui.textPrimary }}>
-          流水线{applicationName ? ` · ${applicationName}` : ''}
-        </Typography.Text>
+        <Space size={8} align="center">
+          <Typography.Text strong style={{ fontSize: 14, color: ui.textPrimary }}>
+            流水线{applicationName ? ` · ${applicationName}` : ''}
+          </Typography.Text>
+          {environmentName && (
+            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+              {environmentName}
+            </Tag>
+          )}
+        </Space>
         <Space wrap>
           <Button
             icon={<ReloadOutlined />}
@@ -541,9 +592,9 @@ export default function PipelinePanel({ applicationId, applicationName, environm
       ) : pipeline ? (
         <>
           <RulesBar pipeline={pipeline} />
-          {showHistory && environmentId && (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              显示本应用全部构建记录（含未触发部署的构建），部署去向见「部署环境」列
+          {showHistory && environmentName && (
+            <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 12 }}>
+              当前为 {environmentName} 环境独立流水线，构建配置与发布目标均与 {environmentName} 环境绑定
             </Typography.Text>
           )}
           {showHistory && (
@@ -583,8 +634,14 @@ export default function PipelinePanel({ applicationId, applicationName, environm
         buildCredentialOptions={buildCredOptionsQuery.data ?? []}
         buildCredentialLoading={buildCredOptionsQuery.isLoading}
         buildCredentialError={buildCredOptionsQuery.isError}
-        onCancel={() => setConfigOpen(false)}
+        onCancel={() => {
+          canvasRedirectRef.current = false
+          setConfigOpen(false)
+        }}
         onSubmit={(values) => saveMutation.mutate(values)}
+        onFinishFailed={() => {
+          canvasRedirectRef.current = false
+        }}
         onEnterCanvas={() => {
           canvasRedirectRef.current = true
           configForm.submit()
@@ -608,6 +665,20 @@ export default function PipelinePanel({ applicationId, applicationName, environm
           key={logsRun.id}
           run={logsRun}
           onClose={() => setLogsRun(null)}
+          onOpenDetailPage={() => {
+            const id = logsRun.id
+            setLogsRun(null)
+            navigate(`/builds/${id}`)
+          }}
+          onOpenDagRun={
+            logsRun.provider === 'dag'
+              ? () => {
+                  const id = logsRun.id
+                  setLogsRun(null)
+                  navigate(`/pipelines/dag-runs/${id}`)
+                }
+              : undefined
+          }
           onRunUpdate={(updated) => {
             void invalidateRuns()
             if (updated.status !== logsRun.status) {

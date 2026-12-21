@@ -179,6 +179,46 @@ func TestDashboardActivity(t *testing.T) {
 		t.Fatalf("插入部署记录失败: %v", err)
 	}
 
+	// 失败部署：error_summary 必须取系统写入的 error_message，而不是用户发布备注 description
+	failedWithReasonID := "b1000000-0000-0000-0000-000000000002"
+	created = now.Add(-3 * time.Second)
+	if err := testDB.Table("deployment_records").Create(map[string]any{
+		"id":               failedWithReasonID,
+		"application_id":   appID,
+		"environment_id":   envID,
+		"image_tag":        "v2.0.1",
+		"status":           "failed",
+		"operator":         "zhangsan",
+		"description":      "用户发布备注（不应作为失败原因）",
+		"error_message":    "健康检查未通过",
+		"started_at":       created,
+		"finished_at":      created,
+		"duration_seconds": 12,
+		"created_at":       created,
+		"updated_at":       created,
+	}).Error; err != nil {
+		t.Fatalf("插入失败部署记录失败: %v", err)
+	}
+	// 仅有发布备注、无 error_message 的失败部署：error_summary 应为空而不是回退 description
+	failedWithoutReasonID := "b1000000-0000-0000-0000-000000000003"
+	created = now.Add(-4 * time.Second)
+	if err := testDB.Table("deployment_records").Create(map[string]any{
+		"id":               failedWithoutReasonID,
+		"application_id":   appID,
+		"environment_id":   envID,
+		"image_tag":        "v2.0.2",
+		"status":           "failed",
+		"operator":         "zhangsan",
+		"description":      "仅发布备注不是失败原因",
+		"started_at":       created,
+		"finished_at":      created,
+		"duration_seconds": 12,
+		"created_at":       created,
+		"updated_at":       created,
+	}).Error; err != nil {
+		t.Fatalf("插入无失败原因部署记录失败: %v", err)
+	}
+
 	buildID := "c1000000-0000-0000-0000-000000000001"
 	created = now.Add(-1 * time.Second)
 	if err := testDB.Table("pipeline_runs").Create(map[string]any{
@@ -207,6 +247,7 @@ func TestDashboardActivity(t *testing.T) {
 		Status          string  `json:"status"`
 		Operator        string  `json:"operator"`
 		DurationSeconds *int    `json:"duration_seconds"`
+		ErrorSummary    *string `json:"error_summary"`
 		CreatedAt       string  `json:"created_at"`
 		DetailURL       string  `json:"detail_url"`
 	}
@@ -226,6 +267,20 @@ func TestDashboardActivity(t *testing.T) {
 		Status          string  `json:"status"`
 		Operator        string  `json:"operator"`
 		DurationSeconds *int    `json:"duration_seconds"`
+		ErrorSummary    *string `json:"error_summary"`
+		CreatedAt       string  `json:"created_at"`
+		DetailURL       string  `json:"detail_url"`
+	}
+	var failedItem, failedNoReasonItem *struct {
+		ID              string  `json:"id"`
+		Type            string  `json:"type"`
+		ApplicationName string  `json:"application_name"`
+		Environment     *string `json:"environment"`
+		ImageTag        *string `json:"image_tag"`
+		Status          string  `json:"status"`
+		Operator        string  `json:"operator"`
+		DurationSeconds *int    `json:"duration_seconds"`
+		ErrorSummary    *string `json:"error_summary"`
 		CreatedAt       string  `json:"created_at"`
 		DetailURL       string  `json:"detail_url"`
 	}
@@ -235,10 +290,23 @@ func TestDashboardActivity(t *testing.T) {
 			deployItem = &items[i]
 		case buildID:
 			buildItem = &items[i]
+		case failedWithReasonID:
+			failedItem = &items[i]
+		case failedWithoutReasonID:
+			failedNoReasonItem = &items[i]
 		}
 	}
 	if buildItem == nil || deployItem == nil {
 		t.Fatalf("活动列表应同时包含部署与构建记录: deploy=%v build=%v", deployItem != nil, buildItem != nil)
+	}
+	if failedItem == nil || failedNoReasonItem == nil {
+		t.Fatalf("活动列表应包含失败部署记录: withReason=%v withoutReason=%v", failedItem != nil, failedNoReasonItem != nil)
+	}
+	if failedItem.ErrorSummary == nil || *failedItem.ErrorSummary != "健康检查未通过" {
+		t.Fatalf("失败部署活动简报应取 error_message，实际 %v", failedItem.ErrorSummary)
+	}
+	if failedNoReasonItem.ErrorSummary != nil {
+		t.Fatalf("缺少 error_message 时不得把发布备注当失败原因: %q", *failedNoReasonItem.ErrorSummary)
 	}
 	if buildItem.Type != "build" {
 		t.Fatalf("构建活动类型不正确: %s", buildItem.Type)
@@ -282,7 +350,7 @@ func TestDashboardEnvironments(t *testing.T) {
 	appID, envID := createAppAndEnv(t, server, "envdash-svc", "staging-env", "http://argocd-unused")
 
 	now := time.Now()
-	// 24h 内：2 成功 1 失败
+	// 24h 内：2 成功 1 失败 + 1 在途（pending_approval 不计入成功率分母）
 	type envSeed struct {
 		id     string
 		status string
@@ -292,6 +360,7 @@ func TestDashboardEnvironments(t *testing.T) {
 		{"b2000000-0000-0000-0000-000000000001", "success", 1 * time.Hour},
 		{"b2000000-0000-0000-0000-000000000002", "success", 2 * time.Hour},
 		{"b2000000-0000-0000-0000-000000000003", "failed", 3 * time.Hour},
+		{"b2000000-0000-0000-0000-000000000004", "pending_approval", 4 * time.Hour},
 	}
 	for i, row := range seed {
 		created := now.Add(-row.ago)

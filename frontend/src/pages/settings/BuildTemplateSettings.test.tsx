@@ -7,6 +7,7 @@ import {
   createBuildTemplate,
   deleteBuildTemplate,
   listBuildTemplates,
+  listBuildTemplateVersions,
   previewBuildTemplate,
   updateBuildTemplate,
 } from '../../api/settings'
@@ -15,6 +16,7 @@ import type { BuildTemplate } from '../../types/setting'
 vi.mock('../../api/settings', async (original) => ({
   ...(await original<typeof import('../../api/settings')>()),
   listBuildTemplates: vi.fn(),
+  listBuildTemplateVersions: vi.fn(),
   createBuildTemplate: vi.fn(),
   updateBuildTemplate: vi.fn(),
   deleteBuildTemplate: vi.fn(),
@@ -79,6 +81,26 @@ beforeEach(() => {
   installMatchMedia(1600)
   vi.resetAllMocks()
   vi.mocked(listBuildTemplates).mockResolvedValue([javaTemplate, nodeTemplate])
+  vi.mocked(listBuildTemplateVersions).mockResolvedValue([
+    {
+      id: 'ver-2',
+      template_id: 'tpl-java',
+      version: 2,
+      params_schema: javaTemplate.params_schema,
+      content: javaTemplate.content,
+      remarks: 'v2 备注',
+      created_at: '2026-01-02T00:00:00Z',
+    },
+    {
+      id: 'ver-1',
+      template_id: 'tpl-java',
+      version: 1,
+      params_schema: [],
+      content: 'FROM alpine:3.18',
+      remarks: 'v1 备注',
+      created_at: '2026-01-01T00:00:00Z',
+    },
+  ])
   vi.mocked(createBuildTemplate).mockResolvedValue(javaTemplate)
   vi.mocked(updateBuildTemplate).mockResolvedValue(javaTemplate)
   vi.mocked(deleteBuildTemplate).mockResolvedValue(undefined)
@@ -176,4 +198,17 @@ it('删除自定义模板需确认且调用删除接口', async () => {
   const confirmButtons = await screen.findAllByRole('button', { name: /删\s*除/ })
   await userEvent.click(confirmButtons[confirmButtons.length - 1])
   await waitFor(() => expect(deleteBuildTemplate).toHaveBeenCalledWith('tpl-node'))
+})
+
+it('版本历史展示快照列表并可展开查看历史正文', async () => {
+  show()
+  const row = (await screen.findAllByText('java-springboot'))[0].closest('tr') as HTMLElement
+  await userEvent.click(within(row).getByRole('button', { name: /版\s*本/ }))
+
+  await waitFor(() => expect(listBuildTemplateVersions).toHaveBeenCalledWith('tpl-java'))
+  expect(await screen.findByText('版本历史：java-springboot')).toBeInTheDocument()
+  expect(screen.getByText('当前')).toBeInTheDocument()
+  const v1Row = screen.getByText('v1', { selector: 'span' }).closest('tr') as HTMLElement
+  await userEvent.click(v1Row.querySelector('button.ant-table-row-expand-icon') as HTMLButtonElement)
+  expect(await screen.findByText('FROM alpine:3.18')).toBeInTheDocument()
 })

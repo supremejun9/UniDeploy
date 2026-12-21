@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import axios from 'axios'
 import {
+  ArrowRightOutlined,
   FileTextOutlined,
   PartitionOutlined,
   ReloadOutlined,
@@ -16,19 +17,21 @@ import {
   Segmented,
   Select,
   Skeleton,
+  Space,
   Table,
   Tag,
+  Typography,
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listApplicationOptions } from '../api/applications'
 import { extractErrorMessage } from '../api/client'
+import { listEnvironments } from '../api/environments'
 import { getApplicationPipeline, listPipelineRuns } from '../api/pipelines'
 import { isSSEHealthy } from '../api/sse'
 import { PERM, hasPerm } from '../auth/permissions'
 import EmptyState from '../components/EmptyState'
-import PipelinePanel from '../components/pipeline/PipelinePanel'
 import StatusTag from '../components/StatusTag'
 import { BUILD_STATUS_TEXT } from '../components/ui/statusMeta'
 import GlassCard from '../components/ui/GlassCard'
@@ -37,23 +40,14 @@ import StatusPill from '../components/ui/StatusPill'
 import { useAuthStore } from '../stores/authStore'
 import { useIsMobile } from '../theme/hooks'
 import type { PipelineRun } from '../types/pipeline'
-import { formatDuration } from '../utils/format'
+import { formatDuration, groupByDay } from '../utils/format'
+import type { RecordView } from '../utils/recordView'
+import { readRecordView, saveRecordView } from '../utils/recordView'
 import { pageParam, readRecordFilters, updateRecordFilters } from '../utils/params'
 
 const pageSize = 20
 const statusOptions = Object.entries(BUILD_STATUS_TEXT).map(([value, label]) => ({ label, value }))
 const isActive = (r: PipelineRun) => r.status === 'pending' || r.status === 'running'
-
-type RecordView = 'table' | 'cards'
-const RECORD_VIEW_KEY = 'unideploy-records-view'
-
-function readRecordView(): RecordView {
-  try {
-    return localStorage.getItem(RECORD_VIEW_KEY) === 'cards' ? 'cards' : 'table'
-  } catch {
-    return 'table'
-  }
-}
 
 /** 失败摘要中的长 UUID 折叠为前 8 位，避免首屏被内部标识占满（设计项 3） */
 function shortenFailureSummary(text: string): string {
@@ -63,27 +57,8 @@ function shortenFailureSummary(text: string): string {
   )
 }
 
-/** 记录按天分组，跨天时可快速定位 */
-function dayLabel(value: string) {
-  const d = dayjs(value)
-  if (d.isSame(dayjs(), 'day')) return `今天 · ${d.format('M 月 D 日')}`
-  if (d.isSame(dayjs().subtract(1, 'day'), 'day')) return `昨天 · ${d.format('M 月 D 日')}`
-  return d.format('YYYY 年 M 月 D 日')
-}
-
-function groupByDay<T>(items: T[], getDate: (item: T) => string) {
-  const groups: { label: string; rows: T[] }[] = []
-  for (const item of items) {
-    const label = dayLabel(getDate(item))
-    const last = groups[groups.length - 1]
-    if (last?.label === label) last.rows.push(item)
-    else groups.push({ label, rows: [item] })
-  }
-  return groups
-}
-
 function BuildReference({ run }: { run: PipelineRun }) {
-  const provider = run.provider === 'native' ? 'Native' : run.provider === 'dag' ? 'DAG' : 'Jenkins'
+  const provider = run.provider === 'native' ? 'Native' : run.provider === 'dag' ? 'DAG 编排' : 'Jenkins'
   return (
     <span className="ud-build-reference">
       <Tag>{provider}</Tag>
@@ -101,20 +76,18 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const cards = compact || view === 'cards'
   const changeView = (next: RecordView) => {
     setView(next)
-    try {
-      localStorage.setItem(RECORD_VIEW_KEY, next)
-    } catch {
-      // 隐私模式下写入失败不影响本次切换
-    }
+    saveRecordView(next)
   }
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  const canConfigurePipeline = hasPerm(user, permissions, PERM.PipelinesConfigure)
   const [params, setParams] = useSearchParams()
   const filters = readRecordFilters(params, 'builds', embedded)
   const status = filters.get('status') || undefined
   const createdAfter = filters.get('created_after') || undefined
   const applicationId = filters.get('application_id') || undefined
+  const environmentId = filters.get('environment_id') || undefined
   const page = pageParam(filters, 'page', 1)
   const [reasonDetail, setReasonDetail] = useState<string | null>(null)
   // 失败原因可能很长：点击打开全文弹层，移动端也可读，并支持一键复制
@@ -136,21 +109,35 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
       status: undefined,
       created_after: undefined,
       application_id: undefined,
+      environment_id: undefined,
       page: undefined,
     })
-  const hasFilters = !!(status || createdAfter || applicationId)
+  const hasFilters = !!(status || createdAfter || applicationId || environmentId)
   const { data: apps } = useQuery({
     queryKey: ['applications-for-pipeline'],
     queryFn: listApplicationOptions,
   })
+  const { data: environments } = useQuery({
+    queryKey: ['environments'],
+    queryFn: () => listEnvironments(),
+    staleTime: 5 * 60_000,
+  })
+  const envNameById = useMemo(
+    () => new Map((environments ?? []).map((e) => [e.id, e.name])),
+    [environments],
+  )
+  const envOptions = (environments ?? []).map((e) => ({ label: e.name, value: e.id }))
+  if (environmentId && !envNameById.has(environmentId)) {
+    envOptions.push({ label: `未知环境 · ${environmentId.slice(0, 8)}`, value: environmentId })
+  }
   const appNameById = useMemo(() => new Map(apps?.map((app) => [app.id, app.name])), [apps])
   const appOptions = (apps ?? []).map((app) => ({ label: app.name, value: app.id }))
   if (applicationId && !appNameById.has(applicationId)) {
     appOptions.push({ label: `未知应用 · ${applicationId.slice(0, 8)}`, value: applicationId })
   }
   const pipeline = useQuery({
-    queryKey: ['pipeline', applicationId],
-    queryFn: () => getApplicationPipeline(applicationId!),
+    queryKey: ['pipeline', applicationId, environmentId ?? ''],
+    queryFn: () => getApplicationPipeline(applicationId!, environmentId),
     enabled: !!applicationId,
     retry: false,
   })
@@ -158,14 +145,14 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const queryParams = {
     status,
     created_after: createdAfter,
-    pipeline_id: pipeline.data?.id,
+    application_id: applicationId,
+    environment_id: environmentId,
     page,
     page_size: pageSize,
   }
   const runs = useQuery({
     queryKey: ['pipeline-runs-all', applicationId, queryParams],
     queryFn: () => listPipelineRuns(queryParams),
-    enabled: !applicationId || !!pipeline.data?.id,
     refetchInterval: ({ state }) =>
       state.data?.items.some(isActive) ? (isSSEHealthy() ? 15000 : 3000) : false,
   })
@@ -178,32 +165,58 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     // 有 ID 但名称缺失：应用已被删除，给出可定位的短 ID，而不是笼统的「未知应用」
     return id ? `已删除应用 · ${id.slice(0, 8)}` : '未知应用'
   }
+  const getEnvNames = (run: PipelineRun): string[] => {
+    const ids: string[] = []
+    if (run.pipeline?.environment_id) ids.push(run.pipeline.environment_id)
+    for (const id of run.environment_ids ?? []) {
+      if (id && !ids.includes(id)) ids.push(id)
+    }
+    return ids.map((id) => envNameById.get(id) ?? id.slice(0, 8))
+  }
   const renderActions = (run: PipelineRun) => {
     const appId = run.pipeline?.application_id
+    const targetEnvId = run.pipeline?.environment_id || environmentId
     return (
       <div className="ud-build-actions">
-        <Button
-          size={compact ? 'middle' : 'small'}
-          danger={run.status === 'failed'}
-          icon={<FileTextOutlined />}
-          onClick={() => navigate(`/builds/${run.id}`)}
-        >
-          {run.status === 'failed' ? '失败日志' : '阶段 / 日志'}
-        </Button>
-        {run.provider === 'dag' && (
+        {run.provider === 'dag' ? (
+          <>
+            <Button
+              size={compact ? 'middle' : 'small'}
+              danger={run.status === 'failed'}
+              icon={<PartitionOutlined />}
+              onClick={() => navigate(`/pipelines/dag-runs/${run.id}`)}
+            >
+              查看 DAG 运行
+            </Button>
+            <Button
+              size={compact ? 'middle' : 'small'}
+              icon={<FileTextOutlined />}
+              onClick={() => navigate(`/builds/${run.id}`)}
+            >
+              聚合日志
+            </Button>
+          </>
+        ) : (
           <Button
             size={compact ? 'middle' : 'small'}
-            icon={<PartitionOutlined />}
-            onClick={() => navigate(`/pipelines/dag-runs/${run.id}`)}
+            danger={run.status === 'failed'}
+            icon={<FileTextOutlined />}
+            onClick={() => navigate(`/builds/${run.id}`)}
           >
-            查看 DAG 运行
+            {run.status === 'failed' ? '失败日志' : '阶段 / 日志'}
           </Button>
         )}
         {canDeploy && run.status === 'success' && appId && (
           <Button
             size={compact ? 'middle' : 'small'}
             icon={<RocketOutlined />}
-            onClick={() => navigate(`/deployments?${new URLSearchParams({ application: appId })}`)}
+            onClick={() => {
+              const sp = new URLSearchParams({ application: appId })
+              const tag = (run.parameters?.TAG || run.parameters?.IMAGE_TAG || '').trim()
+              if (tag) sp.set('image', tag)
+              if (targetEnvId) sp.set('env', targetEnvId)
+              navigate(`/deployments?${sp.toString()}`)
+            }}
           >
             部署此构建
           </Button>
@@ -223,9 +236,10 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     {
       title: '应用',
       key: 'application',
+      width: 180,
       render: (_, run) => (
-        <div className="ud-build-app">
-          <strong>{getAppName(run)}</strong>
+        <div className="ud-build-app" style={{ minWidth: 140 }}>
+          <strong style={{ whiteSpace: 'nowrap' }}>{getAppName(run)}</strong>
           {run.status === 'failed' && run.failure_detail?.summary && (
             <button
               type="button"
@@ -239,7 +253,25 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
         </div>
       ),
     },
-    { title: '构建号', key: 'build', width: 135, render: (_, run) => <BuildReference run={run} /> },
+    {
+      title: '环境',
+      key: 'environment',
+      width: 110,
+      render: (_, run) => {
+        const names = getEnvNames(run)
+        if (names.length === 0) return <Typography.Text type="secondary">-</Typography.Text>
+        return (
+          <Space size={4} wrap>
+            {names.map((name) => (
+              <Tag key={name} color="blue" style={{ marginInlineEnd: 0 }}>
+                {name}
+              </Tag>
+            ))}
+          </Space>
+        )
+      },
+    },
+    { title: '构建号', key: 'build', width: 145, render: (_, run) => <BuildReference run={run} /> },
     { title: '状态', dataIndex: 'status', width: 92, render: renderStatus },
     {
       title: '触发时间',
@@ -264,8 +296,8 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     { title: '操作', key: 'actions', width: 372, align: 'right', render: (_, run) => renderActions(run) },
   ]
   const retry = () => void runs.refetch()
-  const loading = (!!applicationId && pipeline.isPending) || (runs.isFetching && !runs.data)
-  const canRefresh = !applicationId || !!pipeline.data?.id
+  const loading = runs.isFetching && !runs.data
+  const canRefresh = true
   const empty = (
     <EmptyState
       description={
@@ -273,7 +305,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
           ? '该应用尚无流水线构建记录'
           : hasFilters
             ? '未找到符合条件的构建记录'
-            : '还没有构建记录，选择应用可配置并触发流水线'
+            : '还没有构建记录，前往应用详情「流水线」配置并触发构建'
       }
         kind="dag"
     />
@@ -297,6 +329,16 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
             value={applicationId}
             options={appOptions}
             onChange={(value) => update({ application_id: value, page: undefined })}
+          />
+          <Select
+            aria-label="环境"
+            showSearch
+            optionFilterProp="label"
+            allowClear
+            placeholder="全部环境"
+            value={environmentId}
+            options={envOptions}
+            onChange={(value) => update({ environment_id: value, page: undefined })}
           />
           <Select
             aria-label="构建状态"
@@ -327,13 +369,64 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
           )}
         </div>
         {applicationId && (
-          <div className="ud-build-pipeline">
-            <PipelinePanel
-              key={applicationId}
-              applicationId={applicationId}
-              applicationName={appNameById.get(applicationId)}
-              showHistory={false}
-            />
+          <div
+            className="ud-build-pipeline"
+            data-testid="records-app-context"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              padding: '10px 14px',
+              marginBottom: 12,
+              borderRadius: 8,
+              background: 'var(--ud-bg-subtle, rgba(128,128,128,0.06))',
+              border: '1px solid var(--ud-border-subtle, rgba(128,128,128,0.16))',
+            }}
+          >
+            <Space size={8} wrap>
+              <Typography.Text strong>
+                {appNameById.get(applicationId) ?? `应用 ${applicationId.slice(0, 8)}`}
+              </Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                发布记录仅展示构建历史；触发构建与编排请前往应用详情「流水线」
+              </Typography.Text>
+            </Space>
+            <Space size={8} wrap>
+              {pipeline.data?.provider === 'dag' && canConfigurePipeline && (
+                <Button
+                  size="small"
+                  icon={<PartitionOutlined />}
+                  onClick={() => {
+                    const sp = new URLSearchParams()
+                    const name = appNameById.get(applicationId)
+                    const resolvedEnvId = pipeline.data?.environment_id || environmentId
+                    sp.set('app_id', applicationId)
+                    if (name) sp.set('app_name', name)
+                    if (resolvedEnvId) sp.set('env_id', resolvedEnvId)
+                    const qs = sp.toString()
+                    navigate(`/pipelines/dag/${pipeline.data!.id}/edit${qs ? `?${qs}` : ''}`)
+                  }}
+                >
+                  编排画布
+                </Button>
+              )}
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<ArrowRightOutlined />}
+                onClick={() => {
+                  const sp = new URLSearchParams({ tab: 'pipeline' })
+                  const resolvedEnvId = environmentId || pipeline.data?.environment_id
+                  if (resolvedEnvId) sp.set('env', resolvedEnvId)
+                  navigate(`/applications/${applicationId}?${sp.toString()}`)
+                }}
+              >
+                前往应用流水线
+              </Button>
+            </Space>
           </div>
         )}
         <div className="ud-record-results">
@@ -388,6 +481,11 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
                     <div key={run.id} role="listitem" className="ud-build-card">
                       <div className="ud-deploy-title">
                         <strong>{getAppName(run)}</strong>
+                        {getEnvNames(run).map((name) => (
+                          <Tag key={name} color="blue" style={{ marginInlineEnd: 0 }}>
+                            {name}
+                          </Tag>
+                        ))}
                         {renderStatus(run.status)}
                       </div>
                       <BuildReference run={run} />

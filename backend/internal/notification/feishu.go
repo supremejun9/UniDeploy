@@ -228,7 +228,10 @@ func (f *FeishuNotifier) driftBypassCard(n *DriftBypassNotice, owners []string) 
 func (f *FeishuNotifier) approvalResultCard(deployment *model.DeploymentRecord, status string, comment string) map[string]any {
 	title := "【审批结果】部署申请已通过"
 	color := "green"
-	if status == string(model.ApprovalStatusRejected) || deployment.Status == model.DeploymentStatusRejected {
+	if status == string(model.ApprovalStatusExpired) {
+		title = "【审批结果】审批已超时"
+		color = "red"
+	} else if status == string(model.ApprovalStatusRejected) || deployment.Status == model.DeploymentStatusRejected {
 		title = "【审批结果】部署申请被拒绝"
 		color = "red"
 	}

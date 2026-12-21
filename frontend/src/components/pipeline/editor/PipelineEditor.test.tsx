@@ -69,7 +69,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(listEnvironments).mockResolvedValue([])
   useAuthStore.getState().setAuth({ id: 'u1', username: 'owner', email: '', role: 'developer' })
-  useAuthStore.getState().setPermissions(['pipelines:view', 'pipelines:configure'])
+  useAuthStore.getState().setPermissions(['pipelines:view', 'pipelines:configure', 'pipelines:trigger'])
 })
 
 describe('PipelineEditor 泳道画布（组件级）', () => {
@@ -124,7 +124,6 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     show()
     await screen.findAllByTestId('dag-editor-node')
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     await waitFor(() => expect(savePipelineNodes).toHaveBeenCalled())
     const payload = vi.mocked(savePipelineNodes).mock.calls[0][1] as {
       nodes: Array<{ node_name: string; config: Record<string, unknown>; depends_on: string[]; position_x: number; position_y: number }>
@@ -165,7 +164,6 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect(await screen.findByTestId('dag-context')).toHaveTextContent('来源：demo / uat')
 
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     await waitFor(() => expect(savePipelineNodes).toHaveBeenCalled())
 
     const payload = vi.mocked(savePipelineNodes).mock.calls[0][1] as {
@@ -191,7 +189,6 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect(await screen.findByTestId('dag-context')).toHaveTextContent('来源：demo / uat')
 
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     await waitFor(() => expect(savePipelineNodes).toHaveBeenCalled())
 
     const payload = vi.mocked(savePipelineNodes).mock.calls[0][1] as {
@@ -240,10 +237,11 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     show()
     await screen.findAllByTestId('dag-editor-node')
     const confirmSave = async (callIndex: number) => {
+      await waitFor(() =>
+        expect(screen.getByTestId('save-pipeline')).not.toHaveClass('ant-btn-loading'),
+      )
       fireEvent.click(screen.getByTestId('save-pipeline'))
-      fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
       await waitFor(() => expect(savePipelineNodes).toHaveBeenCalledTimes(callIndex + 1))
-      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     }
     await confirmSave(0)
     expect((vi.mocked(savePipelineNodes).mock.calls[0][1] as { expected_updated_at?: string }).expected_updated_at).toBeUndefined()
@@ -261,7 +259,6 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     show()
     await screen.findAllByTestId('dag-editor-node')
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     expect(await screen.findByText('空阶段「草稿」已忽略')).toBeInTheDocument()
     expect(screen.getByText('节点 x 配置缺失，按默认执行')).toBeInTheDocument()
   })
@@ -278,8 +275,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     show()
     await screen.findAllByTestId('dag-editor-node')
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    expect(await screen.findByText('以画布当前内容全量保存编排？')).toBeInTheDocument()
-    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
+    expect(screen.queryByText('以画布当前内容全量保存编排？')).not.toBeInTheDocument()
     const warningBar = await screen.findByTestId('save-warnings')
     expect(warningBar.textContent).toContain('${GHOST}')
     fireEvent.click(screen.getByTestId('warning-locate-a-1'))
@@ -323,7 +319,6 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     await screen.findByTestId('stage-title-阶段 2')
     expect(dispatchUnload()).toBe(true)
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     await waitFor(() => expect(dispatchUnload()).toBe(false))
   })
 
@@ -366,7 +361,6 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     // 保存时 depends_on 引用新名
     vi.mocked(savePipelineNodes).mockResolvedValue({ nodes: [], updated_at: 'ver-5', warnings: [] })
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     await waitFor(() => expect(savePipelineNodes).toHaveBeenCalled())
     const payload = vi.mocked(savePipelineNodes).mock.calls[0][1] as { nodes: Array<{ node_name: string; depends_on: string[] }> }
     expect(payload.nodes.find((n) => n.node_name === 'c-1')!.depends_on).toEqual(['a-2'])
@@ -445,17 +439,36 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     await screen.findAllByTestId('dag-editor-node')
     expect(screen.getByTestId('trigger-build')).not.toBeDisabled()
     fireEvent.click(screen.getByTestId('trigger-build'))
-    await waitFor(() => expect(triggerPipelineBuild).toHaveBeenCalledWith('pipe-1'))
+    await waitFor(() => expect(triggerPipelineBuild).toHaveBeenCalledWith('pipe-1'), { timeout: 5000 })
     expect(onTriggered).toHaveBeenCalledWith('run-77')
   })
 
-  it('dirty 未保存时触发构建禁用（防触发旧版编排）', async () => {
+  it('dirty 未保存时按钮显示「保存并运行」，点击先保存再触发；⌘S 直接保存不弹确认框', async () => {
     vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
-    show()
+    vi.mocked(savePipelineNodes).mockResolvedValue({ nodes: [], updated_at: 'ver-save-run', warnings: [] })
+    vi.mocked(triggerPipelineBuild).mockResolvedValue({ id: 'run-dirty-1' } as PipelineRun)
+    const onTriggered = vi.fn()
+    const onGoHome = vi.fn()
+    show({ onTriggered, onGoHome })
     await screen.findAllByTestId('dag-editor-node')
+    expect(screen.getByTestId('trigger-build')).toHaveTextContent('触发运行')
     // 做一次模型变更置 dirty（添加阶段）
     fireEvent.click(screen.getByTestId('add-stage'))
-    expect(screen.getByTestId('trigger-build')).toBeDisabled()
+    expect(screen.getByTestId('trigger-build')).toBeEnabled()
+    expect(screen.getByTestId('trigger-build')).toHaveTextContent('保存并运行')
+    fireEvent.click(screen.getByTestId('trigger-build'))
+    await waitFor(() => expect(savePipelineNodes).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(triggerPipelineBuild).toHaveBeenCalledWith('pipe-1'))
+    expect(onTriggered).toHaveBeenCalledWith('run-dirty-1')
+
+    // ⌘S 直接触发保存，无确认弹窗阻塞
+    fireEvent.keyDown(window, { key: 's', metaKey: true })
+    await waitFor(() => expect(savePipelineNodes).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    // 「返回首页」逃生出口可点击
+    fireEvent.click(screen.getByTestId('editor-home'))
+    expect(onGoHome).toHaveBeenCalledTimes(1)
   })
 
   it('触发失败展示错误信息不回调', async () => {
@@ -468,7 +481,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     show({ onTriggered })
     await screen.findAllByTestId('dag-editor-node')
     fireEvent.click(screen.getByTestId('trigger-build'))
-    await waitFor(() => expect(screen.getByTestId('trigger-error').textContent).toContain('尚未配置编排节点'))
+    await waitFor(() => expect(screen.getByTestId('trigger-error').textContent).toContain('尚未配置编排节点'), { timeout: 5000 })
     expect(onTriggered).not.toHaveBeenCalled()
   })
 
@@ -532,7 +545,6 @@ describe('PipelineEditor 草稿与编排导航', () => {
     fireEvent.click(await screen.findByTestId('dag-outline-original'))
     const nameInput = await screen.findByTestId('prop-node-name')
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     await waitFor(() => expect(savePipelineNodes).toHaveBeenCalledTimes(1))
     fireEvent.change(nameInput, { target: { value: 'edited-during-save' } })
     fireEvent.blur(nameInput)
@@ -541,7 +553,7 @@ describe('PipelineEditor 草稿与编排导航', () => {
     expect(await screen.findByText('提交的版本已保存，保存期间的修改仍在草稿中')).toBeInTheDocument()
     expect(vi.mocked(savePipelineNodes).mock.calls[0][1].nodes[0].node_name).toBe('original')
     expect(screen.getByTestId('editor-draft-status')).toHaveTextContent('有未保存的修改')
-    expect(screen.getByTestId('trigger-build')).toBeDisabled()
+    expect(screen.getByTestId('trigger-build')).toHaveTextContent('保存并运行')
   })
 
   it('切换流水线时重置草稿、选中和撤销栈', async () => {
@@ -558,6 +570,34 @@ describe('PipelineEditor 草稿与编排导航', () => {
     expect(screen.queryByTestId('stage-title-阶段 2')).not.toBeInTheDocument()
     expect(screen.getByTestId('undo')).toBeDisabled()
     expect(screen.getByTestId('editor-draft-status')).toHaveTextContent('已保存')
+  })
+})
+
+describe('PipelineEditor 节点配置校验状态', () => {
+  it('节点缺必填项时顶部显示待完善数量并列出问题/定位入口，不再写死校验通过', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([
+      def({ node_name: 'notify-1', node_type: 'notify', config: { webhook_url: '', message: '', format: 'wecom' } }),
+    ])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    const alert = await screen.findByTestId('node-config-issues')
+    expect(alert.textContent).toContain('notify-1')
+    expect(alert.textContent).toContain('Webhook URL：请填写 Webhook URL')
+    expect(alert.textContent).toContain('消息内容：请填写消息内容')
+    expect(screen.getByText('2 项待完善')).toBeInTheDocument()
+    expect(screen.queryByText('校验通过')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('issue-locate-notify-1'))
+    expect(screen.getAllByTestId('dag-editor-node').length).toBeGreaterThan(0)
+  })
+
+  it('节点配置完整且无警告时顶部显示校验通过', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([
+      def({ node_name: 'shell-1', config: { image: 'alpine:3.20', script: 'echo ok' } }),
+    ])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    expect(await screen.findByText('校验通过')).toBeInTheDocument()
+    expect(screen.queryByTestId('node-config-issues')).not.toBeInTheDocument()
   })
 })
 

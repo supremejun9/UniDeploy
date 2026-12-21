@@ -267,6 +267,67 @@ func TestSensitiveConfigMasking(t *testing.T) {
 	}
 }
 
+// notify 节点 webhook_url 读路径掩码、回写掩码回退原值；shell 通知变体不掩码（脚本按明文 URL 合成）
+func TestSensitiveConfigMaskingNotifyWebhook(t *testing.T) {
+	repo, svc, pipeline := seedNodesFixture(t)
+	ctx := context.Background()
+	notifyNode := SaveNodesInput{
+		NodeName: "notify",
+		NodeType: model.NodeTypeNotify,
+		Config:   model.JSONMap{"webhook_url": "https://hook.example/send?key=hook-secret", "message": "done", "format": "wecom"},
+	}
+	first, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{notifyNode}, "")
+	if err != nil {
+		t.Fatalf("保存 notify 失败: %v", err)
+	}
+	if got := first.Nodes[0].Config["webhook_url"]; got != sensitiveMask {
+		t.Fatalf("保存响应 webhook_url 应掩码，实际 %v", got)
+	}
+	nodes, err := svc.ListPipelineNodes(ctx, pipeline.ID)
+	if err != nil {
+		t.Fatalf("加载编排失败: %v", err)
+	}
+	if got := nodes[0].Config["webhook_url"]; got != sensitiveMask {
+		t.Fatalf("列表 webhook_url 应掩码，实际 %v", got)
+	}
+	// 掩码回写：库中恢复真实 URL
+	notifyNode.Config["webhook_url"] = sensitiveMask
+	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{notifyNode}, ""); err != nil {
+		t.Fatalf("掩码回写保存失败: %v", err)
+	}
+	raw, err := repo.FindNodesByPipeline(ctx, pipeline.ID)
+	if err != nil {
+		t.Fatalf("读库失败: %v", err)
+	}
+	if got := raw[0].Config["webhook_url"]; got != "https://hook.example/send?key=hook-secret" {
+		t.Fatalf("库中 webhook_url 应回退原值，实际 %v", got)
+	}
+	// 所有节点类型（含 shell 通知变体）统一掩码 webhook_url，防止明文凭证回传
+	shellNotify := SaveNodesInput{
+		NodeName: "notify-shell",
+		NodeType: model.NodeTypeShell,
+		Config: model.JSONMap{
+			"preset":      "notify",
+			"webhook_url": "https://hook.example/send?key=shell-hook",
+			"message":     "done",
+			"script":      "curl https://hook.example/send?key=shell-hook",
+		},
+	}
+	res, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{notifyNode, shellNotify}, "")
+	if err != nil {
+		t.Fatalf("保存 shell notify 失败: %v", err)
+	}
+	var shellSaved *model.PipelineNode
+	for _, n := range res.Nodes {
+		if n.NodeName == "notify-shell" {
+			shellSaved = n
+		}
+	}
+	if shellSaved == nil || shellSaved.Config["webhook_url"] != sensitiveMask {
+		t.Fatalf("shell 节点 webhook_url 也应统一掩码: %+v", shellSaved)
+	}
+}
+
 // 类型白名单错误文案：列出全部 7 种合法类型（由 allNodeTypes 生成，不漂移）
 func TestSavePipelineNodesTypeMessage(t *testing.T) {
 	_, svc, pipeline := seedNodesFixture(t)
@@ -373,6 +434,62 @@ func TestGetRunNodeViews(t *testing.T) {
 	}
 }
 
+// 运行视图依赖边取运行时冻结快照：运行后编辑定义（改连线）不得改写历史运行的画布边
+func TestGetRunNodeViewsPreferFrozenSnapshot(t *testing.T) {
+	repo, svc, pipeline := seedNodesFixture(t)
+	db := testServiceDB(t)
+	ctx := context.Background()
+	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
+		nodeInput("build", model.NodeTypeBuildKit, nil, 10),
+		nodeInput("deploy", model.NodeTypeArgoCDDeploy, []string{"build"}, 20),
+	}, ""); err != nil {
+		t.Fatalf("保存编排失败: %v", err)
+	}
+	run := newPendingDAGRun(t, repo, pipeline.ID)
+	defs, err := repo.FindNodesByPipeline(ctx, pipeline.ID)
+	if err != nil {
+		t.Fatalf("加载节点定义失败: %v", err)
+	}
+	// 运行时的真实依赖：deploy 依赖 build（冻结快照）
+	snap := model.StringSlice{"build"}
+	created := make([]*model.PipelineRunNode, 0, len(defs))
+	for _, def := range defs {
+		rn := &model.PipelineRunNode{
+			RunID: run.ID, NodeID: def.ID, NodeName: def.NodeName, NodeType: def.NodeType,
+			ConfigSnapshot: def.Config, Status: model.NodeStatusSuccess,
+			DependsOnSnapshot: &model.StringSlice{},
+		}
+		if def.NodeName == "deploy" {
+			rn.DependsOnSnapshot = &snap
+		}
+		created = append(created, rn)
+	}
+	if err := db.Create(&created).Error; err != nil {
+		t.Fatalf("初始化运行节点失败: %v", err)
+	}
+	// 运行后编辑定义：deploy 改为依赖空（根节点）——模拟编排被改动
+	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
+		nodeInput("build", model.NodeTypeBuildKit, nil, 10),
+		nodeInput("deploy", model.NodeTypeArgoCDDeploy, nil, 20),
+	}, ""); err != nil {
+		t.Fatalf("编辑编排失败: %v", err)
+	}
+	views, err := svc.GetRunNodeViews(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("节点视图查询失败: %v", err)
+	}
+	for _, v := range views {
+		if v.NodeName != "deploy" {
+			continue
+		}
+		if len(v.DependsOn) != 1 || v.DependsOn[0] != "build" {
+			t.Fatalf("依赖边应取冻结快照（build），被活定义改写: %v", v.DependsOn)
+		}
+		return
+	}
+	t.Fatal("未找到 deploy 视图")
+}
+
 // 非 DAG 运行（run_nodes 为空）返回空数组而非 404；不存在的运行返回 404
 func TestGetRunNodeViewsEmptyAndMissing(t *testing.T) {
 	repo, svc, pipeline := seedNodesFixture(t)
@@ -414,7 +531,7 @@ func TestSavePipelineNodesEncryptedAtRest(t *testing.T) {
 		return SaveNodesInput{
 			NodeName: "ssh",
 			NodeType: model.NodeTypeSSHDeploy,
-			Config:   model.JSONMap{"host": "10.0.0.1", "password": pw, "private_key": key},
+			Config:   model.JSONMap{"host": "10.0.0.1", "password": pw, "private_key": key, "webhook_url": "https://hook.example/send?key=hook-secret"},
 		}
 	}
 	first, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{sshNode("s3cret", "pk-1")}, "")
@@ -423,7 +540,7 @@ func TestSavePipelineNodesEncryptedAtRest(t *testing.T) {
 	}
 	nodeID := first.Nodes[0].ID
 	cfg := rawNodeConfig(t, "SELECT config FROM pipeline_nodes WHERE id = ?", nodeID)
-	for _, key := range []string{"password", "private_key"} {
+	for _, key := range []string{"password", "private_key", "webhook_url"} {
 		s, _ := cfg[key].(string)
 		if !strings.HasPrefix(s, "enc:v1:") {
 			t.Fatalf("库中 %s 应为密文，实际 %q", key, s)
@@ -432,7 +549,7 @@ func TestSavePipelineNodesEncryptedAtRest(t *testing.T) {
 			t.Fatalf("库中 %s 应恰一层密文前缀，实际 %q", key, s)
 		}
 	}
-	want := map[string]string{"password": "s3cret", "private_key": "pk-1"}
+	want := map[string]string{"password": "s3cret", "private_key": "pk-1", "webhook_url": "https://hook.example/send?key=hook-secret"}
 	for key, plain := range want {
 		got, err := crypto.DecryptIfEncrypted(cfg[key].(string))
 		if err != nil || got != plain {
@@ -457,6 +574,13 @@ func TestSavePipelineNodesEncryptedAtRest(t *testing.T) {
 	}
 	if got := cfg["private_key"]; got != "" {
 		t.Fatalf("原值为空应存空串，实际 %v", got)
+	}
+	hook, _ := cfg["webhook_url"].(string)
+	if !strings.HasPrefix(hook, "enc:v1:") || strings.Count(hook, "enc:v1:") != 1 {
+		t.Fatalf("掩码回退后库中 webhook_url 应保持单层密文，实际 %q", hook)
+	}
+	if got, err := crypto.DecryptIfEncrypted(hook); err != nil || got != "https://hook.example/send?key=hook-secret" {
+		t.Fatalf("掩码回退后库中 webhook_url 解密应得原值，实际 %q (err=%v)", got, err)
 	}
 }
 
@@ -495,5 +619,182 @@ func TestLoadRunGraphSnapshotPlaintextForExecutor(t *testing.T) {
 	}
 	if got, err := crypto.DecryptIfEncrypted(pwd); err != nil || got != "s3cret" {
 		t.Fatalf("库中 config_snapshot 解密应得原值，实际 %q (err=%v)", got, err)
+	}
+}
+
+// S2-C：保存 DAG buildkit 节点时校验 context_dir 路径穿越与 build_credential_ids 存在性
+func TestSavePipelineNodesBuildKitConfigValidation(t *testing.T) {
+	_, svc, pl := seedNodesFixture(t)
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.BuildCredential{}); err != nil {
+		t.Fatal(err)
+	}
+	credRepo := repository.NewBuildCredentialRepository(db)
+	svc.SetBuildCredentials(credRepo)
+	ctx := context.Background()
+
+	cred := &model.BuildCredential{
+		Name:      "ut-dag-bk-" + model.NewUUID()[:8],
+		Type:      model.BuildCredentialTypeMavenSettings,
+		Secret:    "<settings/>",
+		CreatedBy: "ut",
+	}
+	if err := credRepo.Create(ctx, cred); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(cred) })
+
+	// 1. context_dir 含 .. 路径段被拒
+	if _, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{{
+		NodeName: "build",
+		NodeType: model.NodeTypeBuildKit,
+		Config:   model.JSONMap{"context_dir": "../secret"},
+	}}, ""); errx.Code(err) != 40001 {
+		t.Fatalf("context_dir 含 .. 应返回 40001，实际: %v", err)
+	}
+
+	// 2. 不存在的 build_credential_ids 被拒
+	if _, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{{
+		NodeName: "build",
+		NodeType: model.NodeTypeBuildKit,
+		Config:   model.JSONMap{"build_credential_ids": []any{"00000000-0000-0000-0000-000000000001"}},
+	}}, ""); errx.Code(err) != 40001 {
+		t.Fatalf("不存在的 build_credential_ids 应返回 40001，实际: %v", err)
+	}
+
+	// 3. 合法 context_dir + 存在的 build_credential_ids 保存成功
+	res, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{{
+		NodeName: "build",
+		NodeType: model.NodeTypeBuildKit,
+		Config: model.JSONMap{
+			"context_dir":          "services/api",
+			"build_credential_ids": []any{cred.ID},
+		},
+	}}, "")
+	if err != nil {
+		t.Fatalf("合法 buildkit 配置保存应成功: %v", err)
+	}
+	if len(res.Nodes) != 1 || res.Nodes[0].Config["context_dir"] != "services/api" {
+		t.Fatalf("保存结果不符合预期: %+v", res.Nodes)
+	}
+}
+
+// S8：SSH_DEPLOY_ENABLED=false 时禁止新增 ssh_deploy 节点，同时保留历史 ssh_deploy 节点可继续保存
+func TestSavePipelineNodesSSHDeployFeatureFlag(t *testing.T) {
+	_, svc, pl := seedNodesFixture(t)
+	ctx := context.Background()
+
+	// 1. 先在开启状态下落库一个历史 ssh_deploy 节点
+	svc.SetSSHDeployEnabled(true)
+	if _, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{{
+		NodeName: "legacy-ssh",
+		NodeType: model.NodeTypeSSHDeploy,
+		Config:   model.JSONMap{"host": "10.0.0.10", "container_name": "demo"},
+	}}, ""); err != nil {
+		t.Fatalf("开启开关时应允许保存 ssh_deploy: %v", err)
+	}
+
+	// 2. 关闭开关后：保留历史同名节点允许保存（如调整其他节点）
+	svc.SetSSHDeployEnabled(false)
+	if _, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{
+		{
+			NodeName: "legacy-ssh",
+			NodeType: model.NodeTypeSSHDeploy,
+			Config:   model.JSONMap{"host": "10.0.0.10", "container_name": "demo"},
+		},
+		nodeInput("notify", model.NodeTypeNotify, []string{"legacy-ssh"}, 100),
+	}, ""); err != nil {
+		t.Fatalf("关闭开关后历史 ssh_deploy 节点应可保留保存: %v", err)
+	}
+
+	// 3. 关闭开关后：新增 ssh_deploy 节点必须返回 403
+	if _, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{
+		{
+			NodeName: "legacy-ssh",
+			NodeType: model.NodeTypeSSHDeploy,
+			Config:   model.JSONMap{"host": "10.0.0.10", "container_name": "demo"},
+		},
+		{
+			NodeName: "new-ssh",
+			NodeType: model.NodeTypeSSHDeploy,
+			Config:   model.JSONMap{"host": "10.0.0.11", "container_name": "demo2"},
+		},
+	}, ""); errx.Code(err) != 40301 {
+		t.Fatalf("关闭开关后新增 ssh_deploy 应返回 40301，实际: %v (code=%d)", err, errx.Code(err))
+	}
+}
+
+// 方案 A：同一应用可为 dev / uat 分别建立独立流水线，互不覆盖且部署节点受目标环境强约束
+func TestPipelinePerEnvironmentIsolation(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.Pipeline{}, &model.PipelineNode{}); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	appRepo := repository.NewApplicationRepository(db)
+	envRepo := repository.NewEnvironmentRepository(db)
+	plRepo := repository.NewPipelineRepository(db)
+	svc := NewPipelineService(appRepo, plRepo, nil)
+	svc.SetEnvironments(envRepo)
+	ctx := context.Background()
+
+	app := &model.Application{Name: "app-env-iso-" + model.NewUUID()[:8], GitRepo: "https://git.local/a.git"}
+	if err := appRepo.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	devEnv := &model.Environment{Name: "dev-" + model.NewUUID()[:6], K8sClusterURL: "https://k8s-dev", ArgoCDURL: "https://argo-dev"}
+	uatEnv := &model.Environment{Name: "uat-" + model.NewUUID()[:6], K8sClusterURL: "https://k8s-uat", ArgoCDURL: "https://argo-uat"}
+	if err := envRepo.Create(ctx, devEnv); err != nil {
+		t.Fatal(err)
+	}
+	if err := envRepo.Create(ctx, uatEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	plDev, createdDev, err := svc.UpsertForApplication(ctx, app.ID, UpsertPipelineInput{
+		EnvironmentID: devEnv.ID,
+		Provider:      model.PipelineProviderDAG,
+	})
+	if err != nil || !createdDev || plDev.EnvID() != devEnv.ID {
+		t.Fatalf("创建 dev 流水线失败: pl=%+v created=%v err=%v", plDev, createdDev, err)
+	}
+	plUat, createdUat, err := svc.UpsertForApplication(ctx, app.ID, UpsertPipelineInput{
+		EnvironmentID: uatEnv.ID,
+		Provider:      model.PipelineProviderDAG,
+	})
+	if err != nil || !createdUat || plUat.EnvID() != uatEnv.ID || plUat.ID == plDev.ID {
+		t.Fatalf("创建 uat 流水线应与 dev 独立: dev=%s uat=%s err=%v", plDev.ID, plUat.ID, err)
+	}
+
+	// dev 流水线里只能部署到 dev，误配 uat 必须拒绝
+	if _, err := svc.SavePipelineNodes(ctx, plDev.ID, []SaveNodesInput{{
+		NodeName: "deploy",
+		NodeType: model.NodeTypeArgoCDDeploy,
+		Config:   model.JSONMap{"app_name": app.Name, "env_name": uatEnv.Name},
+	}}, ""); errx.Code(err) != 40001 {
+		t.Fatalf("dev 流水线部署节点越界指向 uat 应被拒绝 (40001)，实际: %v", err)
+	}
+	// dev / uat 分别保存各自目标环境均成功且互不干扰
+	if _, err := svc.SavePipelineNodes(ctx, plDev.ID, []SaveNodesInput{{
+		NodeName: "deploy-dev",
+		NodeType: model.NodeTypeArgoCDDeploy,
+		Config:   model.JSONMap{"app_name": app.Name, "env_name": devEnv.Name},
+	}}, ""); err != nil {
+		t.Fatalf("保存 dev 编排失败: %v", err)
+	}
+	if _, err := svc.SavePipelineNodes(ctx, plUat.ID, []SaveNodesInput{{
+		NodeName: "deploy-uat",
+		NodeType: model.NodeTypeArgoCDDeploy,
+		Config:   model.JSONMap{"app_name": app.Name, "env_name": uatEnv.Name},
+	}}, ""); err != nil {
+		t.Fatalf("保存 uat 编排失败: %v", err)
+	}
+
+	gotDev, err := svc.GetForApplicationEnv(ctx, app.ID, devEnv.ID)
+	if err != nil || gotDev.ID != plDev.ID {
+		t.Fatalf("按 dev 查询应返回 dev 流水线: got=%+v err=%v", gotDev, err)
+	}
+	gotUat, err := svc.GetForApplicationEnv(ctx, app.ID, uatEnv.ID)
+	if err != nil || gotUat.ID != plUat.ID {
+		t.Fatalf("按 uat 查询应返回 uat 流水线: got=%+v err=%v", gotUat, err)
 	}
 }

@@ -121,6 +121,9 @@ func TestFailStaleActiveDeploymentsFullChain(t *testing.T) {
 		if got.FinishedAt == nil {
 			t.Fatalf("超期记录 %s 应落 finished_at", rec.ID)
 		}
+		if got.ErrorMessage != "部署长时间未收敛，已自动收敛为 failed" {
+			t.Fatalf("超期记录 %s 应写入收敛失败原因，实际 %q", rec.ID, got.ErrorMessage)
+		}
 		// deployment.failed 事件随收敛落库（通知转写的数据源）
 		var events int64
 		if err := testDB.Model(&model.PlatformEvent{}).
@@ -157,5 +160,60 @@ func TestFailStaleActiveDeploymentsFullChain(t *testing.T) {
 		if outboxCount != 1 {
 			t.Fatalf("超期记录 %s 应转写 1 条终态通知,实际: %d", rec.ID, outboxCount)
 		}
+	}
+}
+
+// TestFailStaleApprovedDeploymentsEmitsEventAndReason 审批通过后长时间未执行：
+// 收敛 failed 时写入可读失败原因，并补发 deployment.failed 终态事件（转写通知 outbox）
+func TestFailStaleApprovedDeploymentsEmitsEventAndReason(t *testing.T) {
+	if testing.Short() {
+		t.Skip("跳过集成测试")
+	}
+	sweepInFlightRecords(t)
+	cleanEventBusTables(t)
+
+	stale := seedStaleDeployment(t, 21, model.DeploymentStatusApproved, 8*24*time.Hour, false)
+	past := time.Now().Add(-8 * 24 * time.Hour)
+	if err := testDB.Model(&model.DeploymentRecord{}).Where("id = ?", stale.ID).UpdateColumn("updated_at", past).Error; err != nil {
+		t.Fatalf("回写 updated_at 失败: %v", err)
+	}
+
+	converged, err := newStaleCleanerSvc().FailStaleApprovedDeployments(context.Background(), 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("审批通过超时清理失败: %v", err)
+	}
+	if converged != 1 {
+		t.Fatalf("应收敛 1 条超期 approved 记录，实际 %d", converged)
+	}
+	got := staleStatusByID(t, stale.ID)
+	if got.Status != model.DeploymentStatusFailed || got.FinishedAt == nil {
+		t.Fatalf("超期 approved 记录应收敛 failed 并写 finished_at: status=%s finished=%v", got.Status, got.FinishedAt)
+	}
+	if got.ErrorMessage != "审批通过后长时间未执行，已自动收敛为 failed" {
+		t.Fatalf("应收敛写入 error_message，实际 %q", got.ErrorMessage)
+	}
+	var events int64
+	if err := testDB.Model(&model.PlatformEvent{}).
+		Where("aggregate_id = ? AND topic = ?", stale.ID, model.TopicDeploymentFailed).
+		Count(&events).Error; err != nil {
+		t.Fatal(err)
+	}
+	if events != 1 {
+		t.Fatalf("应发布 1 条 deployment.failed 事件，实际 %d", events)
+	}
+
+	dispatcher := eventbus.NewDispatcher(
+		repository.NewPlatformEventRepository(testDB),
+		eventbus.NewNotificationBridge(repository.NewOutboxRepository(testDB)),
+	)
+	runEventDispatch(t, dispatcher)
+	var outbox int64
+	if err := testDB.Model(&model.NotificationOutbox{}).
+		Where("deployment_id = ? AND topic = ?", stale.ID, model.OutboxTopicDeploymentStatus).
+		Count(&outbox).Error; err != nil {
+		t.Fatal(err)
+	}
+	if outbox != 1 {
+		t.Fatalf("终态事件应转写 1 条通知 outbox，实际 %d", outbox)
 	}
 }

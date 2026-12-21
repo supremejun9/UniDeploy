@@ -3,13 +3,14 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	appsv1 "k8s.io/api/apps/v1"
 
@@ -57,14 +58,14 @@ type DriftAttributionEntry struct {
 
 // DriftAttributionResult 归因结果：Suspect 为最近一次非 ArgoCD 写入（旁路嫌疑）
 type DriftAttributionResult struct {
-	Status      string                   `json:"status"`
-	Message     string                   `json:"message,omitempty"`
-	Application string                   `json:"application"`
-	Environment string                   `json:"environment"`
-	Namespace   string                   `json:"namespace,omitempty"`
-	PlatformApp string                   `json:"platform_app,omitempty"`
-	Suspect     *DriftAttributionEntry   `json:"suspect,omitempty"`
-	Entries     []DriftAttributionEntry  `json:"entries"`
+	Status      string                  `json:"status"`
+	Message     string                  `json:"message,omitempty"`
+	Application string                  `json:"application"`
+	Environment string                  `json:"environment"`
+	Namespace   string                  `json:"namespace,omitempty"`
+	PlatformApp string                  `json:"platform_app,omitempty"`
+	Suspect     *DriftAttributionEntry  `json:"suspect,omitempty"`
+	Entries     []DriftAttributionEntry `json:"entries"`
 	// Owners 平台应用负责人用户名（企微 userid 对齐时 @ 生效）；未登记应用为空
 	Owners    []string `json:"owners,omitempty"`
 	Signature string   `json:"-"`
@@ -192,24 +193,61 @@ func buildDriftSignature(env, app string, e *DriftAttributionEntry) string {
 }
 
 // DriftAttribution 对单个漂移应用归因：ArgoCD 应用清单解析命名空间 →
-// 定位 live Deployment → managedFields 分析 → 平台应用负责人解析（只读）
-func (s *ApplicationService) DriftAttribution(ctx context.Context, environment, application string) (*DriftAttributionResult, error) {
+// 定位 live Deployment → managedFields 分析 → 平台应用负责人解析（只读）。
+// 请求路径入口：先做应用成员归属校验再执行归因
+func (s *ApplicationService) DriftAttribution(ctx context.Context, environment, application string, userID string, isAdmin bool) (*DriftAttributionResult, error) {
+	app, env, err := s.resolveDriftAttributionTarget(ctx, environment, application)
+	if err != nil {
+		return nil, err
+	}
+	// 归属校验（P0 越权封堵）：归因结果含工作负载 managedFields 信息，
+	// 非应用成员不得探测他人应用的漂移来源；未登记在平台的集群工作负载（app == nil）仅允许 admin 查看
+	if app == nil {
+		if !isAdmin {
+			return nil, errx.Forbidden("非平台登记应用的漂移归因仅管理员可查看")
+		}
+	} else if s.memberGate != nil {
+		if err := s.memberGate.RequireVisible(ctx, app.ID, userID, isAdmin); err != nil {
+			return nil, err
+		}
+	}
+	return s.driftAttribution(ctx, env, application, app)
+}
+
+// driftAttributionSystem 后台归因 Watcher（系统任务）专用：不做成员归属校验
+func (s *ApplicationService) driftAttributionSystem(ctx context.Context, environment, application string) (*DriftAttributionResult, error) {
+	app, env, err := s.resolveDriftAttributionTarget(ctx, environment, application)
+	if err != nil {
+		return nil, err
+	}
+	return s.driftAttribution(ctx, env, application, app)
+}
+
+func (s *ApplicationService) resolveDriftAttributionTarget(ctx context.Context, environment, application string) (*model.Application, *model.Environment, error) {
 	environment = strings.TrimSpace(environment)
 	application = strings.TrimSpace(application)
 	if environment == "" || application == "" {
-		return nil, errx.Validation("environment 与 application 必填")
+		return nil, nil, errx.Validation("environment 与 application 必填")
 	}
 	env, err := s.envs.FindByName(ctx, environment)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, nil, errx.NotFound("目标环境不存在")
+		}
+		return nil, nil, err
 	}
 	if env == nil {
-		return nil, errx.NotFound("目标环境不存在")
+		return nil, nil, errx.NotFound("目标环境不存在")
 	}
 	app, err := s.resolveDriftBackfillApp(ctx, env, application)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	return app, env, nil
+}
+
+func (s *ApplicationService) driftAttribution(ctx context.Context, env *model.Environment, application string, app *model.Application) (*DriftAttributionResult, error) {
+	environment := env.Name
 	out := &DriftAttributionResult{
 		Status:      DriftAttributionUnknown,
 		Application: application,
@@ -333,11 +371,16 @@ func (w *DriftAttributionWatcher) ScanOnce(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	enqueued := 0
+	// 旁路写入签名清单每轮只查一次：循环内逐应用查询构成 N+1 全表扫描
+	seen, err := w.outbox.ListDriftBypassSignatures(ctx)
+	if err != nil {
+		return 0, err
+	}
 	for _, item := range summary.Items {
 		if ctx.Err() != nil {
 			return enqueued, ctx.Err()
 		}
-		result, err := w.apps.DriftAttribution(ctx, item.Environment, item.Application)
+		result, err := w.apps.driftAttributionSystem(ctx, item.Environment, item.Application)
 		if err != nil {
 			logger.L.Warn("漂移归因失败，跳过该应用",
 				zap.String("application", item.Application),
@@ -348,10 +391,6 @@ func (w *DriftAttributionWatcher) ScanOnce(ctx context.Context) (int, error) {
 			continue
 		}
 		aggregate := "drift:" + item.Environment + ":" + item.Application
-		seen, err := w.outbox.ListDriftBypassSignatures(ctx)
-		if err != nil {
-			return enqueued, err
-		}
 		if seen[result.Signature] {
 			continue
 		}

@@ -9,13 +9,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/unideploy/unideploy/pkg/rt"
 )
 
 func CheckConnectivity(ctx context.Context, kubeconfig []byte) (string, error) {
-	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	config, err := RESTConfigFromCleanKubeconfig(kubeconfig)
 	if err != nil {
 		return "", fmt.Errorf("kubeconfig 解析失败: %w", err)
 	}

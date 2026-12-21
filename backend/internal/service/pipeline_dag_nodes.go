@@ -30,22 +30,32 @@ var allNodeTypes = []string{
 	model.NodeTypeApproval,
 }
 
-// sensitiveNodeConfigKeys 敏感配置键集合（ssh_deploy 节点的凭证字段）：
+// sensitiveNodeConfigKeys 敏感配置键集合（ssh_deploy 凭证字段与 notify webhook_url，
+// webhook URL 的 query 含 access_token/key 等凭据）：
 // 读路径统一替换为 sensitiveMask，写路径命中掩码值时回退库中原值，
 // 保证执行器（executors/ssh_deploy.go 读 config）拿到的永远是真实值
 var sensitiveNodeConfigKeys = map[string]struct{}{
 	"password":    {},
 	"private_key": {},
+	"webhook_url": {},
 }
 
 // sensitiveMask 敏感值掩码：编辑器回显用；保存时该值视为"未修改"回退原值
 const sensitiveMask = "******"
 
+func isSensitiveNodeConfigKey(key string) bool {
+	if _, hit := sensitiveNodeConfigKeys[key]; hit {
+		return true
+	}
+	lower := strings.ToLower(key)
+	return strings.HasSuffix(lower, "_webhook_url") || lower == "webhook_url"
+}
+
 // maskSensitiveConfig 就地打码 config 中的敏感键：值非空字符串时替换为掩码。
-// 编辑器加载编排与运行视图的 config 快照出接口前统一调用
-func maskSensitiveConfig(cfg model.JSONMap) {
+// 编辑器加载编排与运行视图的 config 快照出接口前统一调用，对所有节点类型统一脱敏。
+func maskSensitiveConfig(cfg model.JSONMap, _ string) {
 	for key, v := range cfg {
-		if _, hit := sensitiveNodeConfigKeys[key]; !hit {
+		if !isSensitiveNodeConfigKey(key) {
 			continue
 		}
 		if s, ok := v.(string); ok && s != "" {
@@ -58,8 +68,11 @@ func maskSensitiveConfig(cfg model.JSONMap) {
 // sensitiveMask 表示"保持原值"，从 old 中取回真实值（原值为空则存空串），
 // 避免把掩码字面量落库导致执行器拿到假凭证
 func restoreSensitiveConfig(cfg, old model.JSONMap) {
-	for key := range sensitiveNodeConfigKeys {
-		if s, ok := cfg[key].(string); !ok || s != sensitiveMask {
+	for key, v := range cfg {
+		if !isSensitiveNodeConfigKey(key) {
+			continue
+		}
+		if s, ok := v.(string); !ok || s != sensitiveMask {
 			continue
 		}
 		if oldVal, ok := old[key].(string); ok {
@@ -193,7 +206,7 @@ func (s *PipelineService) ListPipelineNodes(ctx context.Context, pipelineID stri
 		return nil, err
 	}
 	for _, n := range nodes {
-		maskSensitiveConfig(n.Config)
+		maskSensitiveConfig(n.Config, n.NodeType)
 	}
 	return nodes, nil
 }
@@ -238,6 +251,18 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 			return nil, errx.Conflict("编排已被他人更新，请刷新画布后重新保存")
 		}
 	}
+	// 若流水线已绑定单一环境（方案 A），解析该环境名以校验 argocd_deploy 目标不越界
+	var lockedEnvName string
+	if envID := dag.EnvID(); envID != "" && s.envs != nil {
+		env, eerr := s.envs.FindByID(ctx, envID)
+		if eerr != nil {
+			if errors.Is(eerr, model.ErrEnvironmentNotFound) {
+				return nil, errx.NotFound("流水线绑定的目标环境不存在或已删除")
+			}
+			return nil, eerr
+		}
+		lockedEnvName = strings.TrimSpace(env.Name)
+	}
 	seen := make(map[string]struct{}, len(inputs))
 	defs := make([]*model.PipelineNode, 0, len(inputs))
 	for i := range inputs {
@@ -255,6 +280,12 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 		seen[name] = struct{}{}
 		if !model.IsValidNodeType(in.NodeType) {
 			return nil, errx.Validation(fmt.Sprintf("节点 %q 的类型 %q 非法（仅支持 %s）", name, in.NodeType, strings.Join(allNodeTypes, "/")))
+		}
+		// S8 特性开关：关闭 ssh_deploy 时禁止新建该类节点（已有存量节点允许原样保留编辑其他节点）
+		if in.NodeType == model.NodeTypeSSHDeploy && s.sshDeployDisabled {
+			if _, existed := oldByName[name]; !existed {
+				return nil, errx.Forbidden("SSH 主机部署节点为实验性能力，当前环境未启用（SSH_DEPLOY_ENABLED=false）")
+			}
 		}
 		// 依赖去空去重保序：画布重复连线不应造成脏数据
 		deps := make([]string, 0, len(in.DependsOn))
@@ -291,6 +322,16 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 		}
 		// 敏感键写路径：掩码值回退库中原值（同名节点不存在时回退空串）
 		restoreSensitiveConfig(def.Config, oldByName[name])
+		if def.NodeType == model.NodeTypeBuildKit {
+			if err := s.validateBuildKitNodeConfig(ctx, name, def.Config); err != nil {
+				return nil, err
+			}
+		}
+		if def.NodeType == model.NodeTypeArgoCDDeploy && lockedEnvName != "" {
+			if targetEnv, _ := def.Config["env_name"].(string); strings.TrimSpace(targetEnv) != "" && strings.TrimSpace(targetEnv) != lockedEnvName {
+				return nil, errx.Validation(fmt.Sprintf("节点 %q 的目标环境 %q 与该流水线绑定环境 %q 不一致", name, strings.TrimSpace(targetEnv), lockedEnvName))
+			}
+		}
 		defs = append(defs, def)
 	}
 	// 拓扑校验与引擎执行共用同一实现：保存合法 ⇔ 触发可执行
@@ -305,7 +346,7 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 		return nil, err
 	}
 	for _, n := range saved {
-		maskSensitiveConfig(n.Config)
+		maskSensitiveConfig(n.Config, n.NodeType)
 	}
 	return &SaveNodesResult{
 		Nodes:     saved,
@@ -354,15 +395,21 @@ func (s *PipelineService) GetRunNodeViews(ctx context.Context, runID string) ([]
 	for _, rn := range runNodes {
 		view := RunNodeView{PipelineRunNode: rn}
 		// 运行视图与编辑器同策略：config 快照敏感键掩码后出接口
-		maskSensitiveConfig(view.ConfigSnapshot)
+		maskSensitiveConfig(view.ConfigSnapshot, view.NodeType)
 		def := byID[rn.NodeID]
 		if def == nil {
 			def = byName[rn.NodeName]
 		}
 		if def != nil {
-			view.DependsOn = def.DependsOn
 			view.PositionX = def.PositionX
 			view.PositionY = def.PositionY
+		}
+		// 依赖边优先取运行时冻结快照：运行后编辑定义（改连线）不得改写历史运行画布；
+		// nil 为迁移前历史行才回退定义侧（非 nil 空数组即真实根节点，不可当缺失）
+		if rn.DependsOnSnapshot != nil {
+			view.DependsOn = *rn.DependsOnSnapshot
+		} else if def != nil {
+			view.DependsOn = def.DependsOn
 		}
 		views = append(views, view)
 	}
@@ -379,4 +426,51 @@ func (s *PipelineService) GetRunNode(ctx context.Context, nodeRunID string) (*mo
 		return nil, err
 	}
 	return node, nil
+}
+
+// validateBuildKitNodeConfig 校验 DAG buildkit 节点级构建配置（S2-C）：
+//   - context_dir 禁止包含 .. 路径段（防止逃逸 /workspace）；
+//   - build_credential_ids（支持 JSON 字符串数组或逗号分隔串）需全部存在且未软删。
+func (s *PipelineService) validateBuildKitNodeConfig(ctx context.Context, nodeName string, cfg model.JSONMap) error {
+	if rawDir, ok := cfg["context_dir"]; ok && rawDir != nil {
+		dirStr, isStr := rawDir.(string)
+		if !isStr {
+			return errx.Validation(fmt.Sprintf("节点 %q 的 context_dir 需为字符串", nodeName))
+		}
+		for _, seg := range strings.FieldsFunc(strings.TrimSpace(dirStr), func(r rune) bool { return r == '/' || r == '\\' }) {
+			if seg == ".." {
+				return errx.Validation(fmt.Sprintf("节点 %q 的构建上下文目录不允许包含 .. 路径段", nodeName))
+			}
+		}
+	}
+	rawCreds, ok := cfg["build_credential_ids"]
+	if !ok || rawCreds == nil {
+		return nil
+	}
+	var ids []string
+	switch v := rawCreds.(type) {
+	case string:
+		ids = splitIDs(v)
+	case []string:
+		ids = splitIDs(strings.Join(v, ","))
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			str, ok := item.(string)
+			if !ok {
+				return errx.Validation(fmt.Sprintf("节点 %q 的 build_credential_ids 元素需为字符串", nodeName))
+			}
+			parts = append(parts, str)
+		}
+		ids = splitIDs(strings.Join(parts, ","))
+	default:
+		return errx.Validation(fmt.Sprintf("节点 %q 的 build_credential_ids 格式非法", nodeName))
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := s.validateBuildCredentialIDs(ctx, ids); err != nil {
+		return err
+	}
+	return nil
 }

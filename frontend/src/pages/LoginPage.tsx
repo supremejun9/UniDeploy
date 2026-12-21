@@ -72,7 +72,7 @@ export default function LoginPage() {
     try {
       const result = await login(values.username, values.password)
       // 会话凭证已在响应 Set-Cookie（HttpOnly）中下发，前端只记录用户信息
-      setAuth(result.user, result.permissions)
+      setAuth({ ...result.user, is_admin: result.is_admin ?? result.user.is_admin }, result.permissions)
       if (remember) localStorage.setItem(REMEMBER_KEY, values.username)
       else localStorage.removeItem(REMEMBER_KEY)
       setPhase('success')

@@ -32,14 +32,17 @@ type fetchedChart struct {
 }
 
 // RemoteChartSource 从远端（GitLab）拉取 chart 到本地临时目录，按模板名缓存。
-// 同一模板多次预览只拉一次；临时目录在 Close 时统一清理。
+// 同一模板多次预览只拉一次；通过 Acquire/release 租约引用计数保护并发渲染，
+// Close() 在活跃租约归零后才删除临时目录，避免淘汰缓存时误删在途渲染目录。
 type RemoteChartSource struct {
 	fetcher ChartFetcher
 	mu      sync.Mutex
 	charts  map[string]*fetchedChart
 	rootDir string
 	// fetching 串行化同一模板的并发拉取（避免重复下载）
-	fetching map[string]*sync.WaitGroup
+	fetching   map[string]*sync.WaitGroup
+	activeRefs int
+	closed     bool
 }
 
 func NewRemoteChartSource(fetcher ChartFetcher) (*RemoteChartSource, error) {
@@ -55,8 +58,41 @@ func NewRemoteChartSource(fetcher ChartFetcher) (*RemoteChartSource, error) {
 	}, nil
 }
 
+// Acquire 为一次预览或接管渲染申请租约；已关闭时返回 false。
+// 调用方必须配对 defer release()，最后一个租约释放且已 Close 时自动清理临时目录。
+func (s *RemoteChartSource) Acquire() (func(), bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.rootDir == "" {
+		return func() {}, false
+	}
+	s.activeRefs++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			var removeDir string
+			s.mu.Lock()
+			if s.activeRefs > 0 {
+				s.activeRefs--
+			}
+			if s.closed && s.activeRefs == 0 && s.rootDir != "" {
+				removeDir = s.rootDir
+				s.rootDir = ""
+			}
+			s.mu.Unlock()
+			if removeDir != "" {
+				_ = os.RemoveAll(removeDir)
+			}
+		})
+	}, true
+}
+
 func (s *RemoteChartSource) ChartDir(ctx context.Context, templateName string) (string, error) {
 	s.mu.Lock()
+	if s.rootDir == "" {
+		s.mu.Unlock()
+		return "", fmt.Errorf("chart 缓存源已关闭")
+	}
 	if fc, ok := s.charts[templateName]; ok {
 		fc.refCount++
 		dir := fc.dir
@@ -70,6 +106,7 @@ func (s *RemoteChartSource) ChartDir(ctx context.Context, templateName string) (
 		wg.Add(1)
 		s.fetching[templateName] = wg
 	}
+	rootDir := s.rootDir
 	s.mu.Unlock()
 	if waiting {
 		wg.Wait()
@@ -92,7 +129,7 @@ func (s *RemoteChartSource) ChartDir(ctx context.Context, templateName string) (
 	if err != nil {
 		return "", fmt.Errorf("列出模板 %s 文件失败: %w", templateName, err)
 	}
-	dir := filepath.Join(s.rootDir, templateName)
+	dir := filepath.Join(rootDir, templateName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -116,9 +153,18 @@ func (s *RemoteChartSource) ChartDir(ctx context.Context, templateName string) (
 }
 
 func (s *RemoteChartSource) Close() error {
+	var removeDir string
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return os.RemoveAll(s.rootDir)
+	s.closed = true
+	if s.activeRefs == 0 && s.rootDir != "" {
+		removeDir = s.rootDir
+		s.rootDir = ""
+	}
+	s.mu.Unlock()
+	if removeDir != "" {
+		return os.RemoveAll(removeDir)
+	}
+	return nil
 }
 
 // LocalChartSource 本地 chart 目录源（测试/模板已在本地的场景）

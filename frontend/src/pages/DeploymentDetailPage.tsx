@@ -20,14 +20,15 @@ export default function DeploymentDetailPage() {
   const canRollback = hasPerm(user, permissions, PERM.DeploymentsRollback)
   const { handleRetry, openRollback, retryingId, modals } = useDeploymentActions()
   // 与详情面板共用 queryKey，数据只请求一次
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: ['deployment-status', id],
     queryFn: () => getDeploymentStatus(id!),
     enabled: !!id,
   })
   if (!id) return null
   const record = data?.record
-  const appName = record ? record.application?.name ?? record.application_id : ''
+  const appDeleted = !!record && !record.application
+  const appName = record ? record.application?.name ?? `已删除应用 ${record.application_id.slice(0, 8)}` : ''
   const subtitle = record
     ? [
         `#${record.id.slice(0, 8)}`,
@@ -37,7 +38,9 @@ export default function DeploymentDetailPage() {
       ]
         .filter(Boolean)
         .join(' · ')
-    : '加载部署记录…'
+    : isError
+      ? '部署记录加载失败'
+      : '加载部署记录…'
   return (
     <div>
       <PageHeader
@@ -48,7 +51,7 @@ export default function DeploymentDetailPage() {
             <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/records?tab=deploys')}>
               返回发布记录
             </Button>
-            {record?.status === 'failed' && canCreate && (
+            {record?.status === 'failed' && canCreate && !appDeleted && (
               <Button
                 icon={<ReloadOutlined />}
                 loading={retryingId === record.id}
@@ -57,7 +60,7 @@ export default function DeploymentDetailPage() {
                 重试部署
               </Button>
             )}
-            {record?.status === 'success' && canRollback && (
+            {record?.status === 'success' && canRollback && !appDeleted && (
               <Button danger icon={<UndoOutlined />} onClick={() => openRollback(record)}>
                 回滚到此版本
               </Button>

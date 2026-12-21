@@ -13,10 +13,14 @@ const (
 	TopicDeploymentSucceeded  = "deployment.succeeded"
 	TopicDeploymentFailed     = "deployment.failed"
 	TopicDeploymentRolledBack = "deployment.rolled_back"
-	TopicApprovalRequested    = "approval.requested"
-	TopicApprovalApproved     = "approval.approved"
-	TopicApprovalRejected     = "approval.rejected"
-	TopicApprovalExpired      = "approval.expired"
+	// TopicDeploymentSynced 手动同步（重发 ArgoCD sync）：同一记录的 created 事件
+	// 已存在（受理时发布），PublishDeploymentOnce 会按 (topic, aggregate) 去重——
+	// 多副本非 leader 副本发起的手动同步必须用独立主题才能唤醒 leader 轮询
+	TopicDeploymentSynced  = "deployment.synced"
+	TopicApprovalRequested = "approval.requested"
+	TopicApprovalApproved  = "approval.approved"
+	TopicApprovalRejected  = "approval.rejected"
+	TopicApprovalExpired   = "approval.expired"
 	// TopicApprovalStepRequested 多级审批（R22）：每步开始通知该步审批人
 	TopicApprovalStepRequested = "approval.step_requested"
 	TopicPipelineSucceeded     = "pipeline.succeeded"

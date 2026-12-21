@@ -18,6 +18,9 @@ const (
 	CtxUserID   = "auth.userID"
 	CtxUsername = "auth.username"
 	CtxUserRole = "auth.role"
+	// CtxUserRoles 用户全部有效角色（多角色显式分配并集；无分配时回退主角色）。
+	// admin/ops 等角色判定以有效角色并集为准，避免多角色用户因主角色非 admin 被误拒
+	CtxUserRoles = "auth.roles"
 	// CtxTokenScopes API Token 的 scope 列表（JWT 登录请求该值为空，R21）
 	CtxTokenScopes = "auth.tokenScopes"
 	// CtxTokenVersion JWT 签发时的用户 token_version（A4：签发 WS 票据时随票据存储，
@@ -26,12 +29,35 @@ const (
 	// CtxTokenJTI JWT 会话标识：登吊销名单按 jti 逐会话撤销（token_version 负责全局撤销）；
 	// WS 票据负载携带该值，消费端一致回查
 	CtxTokenJTI = "auth.tokenJTI"
+	// CtxTokenExpiresAt JWT 自然过期时刻（time.Time）：续期/登出按真实剩余有效期写入吊销名单，
+	// 避免长 TTL（>24h）Token 在吊销记录提前过期后复活
+	CtxTokenExpiresAt = "auth.tokenExpiresAt"
 )
 
 type CurrentUser struct {
 	ID       string
 	Username string
 	Role     string
+	// Roles 全部有效角色（多角色分配并集；空时按 Role 回退，兼容单测直接构造）
+	Roles []string
+}
+
+// HasRole 有效角色并集判定：主角色或任一有效角色命中即 true
+func (u CurrentUser) HasRole(role string) bool {
+	if u.Role == role {
+		return true
+	}
+	for _, r := range u.Roles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+// IsAdmin 是否具备管理员有效角色（多角色用户主角色非 admin 仍可命中）
+func (u CurrentUser) IsAdmin() bool {
+	return u.HasRole(model.RoleAdmin)
 }
 
 // UserValidator Token 签名有效后的用户有效性回查（吊销/删除即拒）
@@ -39,13 +65,21 @@ type UserValidator interface {
 	ValidateTokenUser(ctx context.Context, userID string, tokenVersion int) (username string, role string, err error)
 }
 
+// UserRoleResolver 可选扩展：解析用户全部有效角色（多角色权限并集）。
+// validator 未实现时回退 ValidateTokenUser 返回的主角色
+type UserRoleResolver interface {
+	EffectiveRoles(ctx context.Context, userID string) ([]string, error)
+}
+
 // TokenPrincipal API Token 认证成功后的主体信息（R21）
 type TokenPrincipal struct {
 	UserID   string
 	Username string
 	Role     string
-	Scopes   []string
-	TokenID  string
+	// Roles 全部有效角色（多角色分配并集；空时按 Role 回退）
+	Roles   []string
+	Scopes  []string
+	TokenID string
 	// Prefix 明文前缀（unid_+8 字符），用于审计与日志识别
 	TokenPrefix string
 	// FirstUse 创建后的首次使用（审计防刷量：仅首次记录）
@@ -92,6 +126,11 @@ func Auth(m *jwtx.Manager, validator UserValidator, tokens TokenAuthenticator, s
 			c.Set(CtxUserID, principal.UserID)
 			c.Set(CtxUsername, principal.Username)
 			c.Set(CtxUserRole, principal.Role)
+			roles := principal.Roles
+			if len(roles) == 0 && principal.Role != "" {
+				roles = []string{principal.Role}
+			}
+			c.Set(CtxUserRoles, roles)
 			c.Set(CtxTokenScopes, principal.Scopes)
 			// 使用记录（last_used_at + 首次使用审计）异步写入，不阻塞请求
 			ip := c.ClientIP()
@@ -184,6 +223,8 @@ var sensitiveReadPrefixes = []string{
 	"/api/v1/users",
 	"/api/v1/roles",
 	"/api/v1/settings",
+	// LDAP 用户列表是顶层别名路由（router.go /ldap/users），与 settings 同级敏感
+	"/api/v1/ldap",
 	"/api/v1/audit-logs",
 	"/api/v1/credentials",
 	"/api/v1/tokens",
@@ -277,9 +318,15 @@ func AuthWS(m *jwtx.Manager, validator UserValidator, tickets TicketStore, sessi
 			if !checkSessionRevoked(c, store, jti) {
 				return
 			}
+			roles, rerr := resolveEffectiveRoles(c.Request.Context(), validator, userID, role)
+			if rerr != nil {
+				response.Fail(c, rerr)
+				return
+			}
 			c.Set(CtxUserID, userID)
 			c.Set(CtxUsername, username)
 			c.Set(CtxUserRole, role)
+			c.Set(CtxUserRoles, roles)
 			c.Next()
 			return
 		}
@@ -312,33 +359,69 @@ func checkTokenUser(c *gin.Context, validator UserValidator, claims *jwtx.Claims
 		response.Fail(c, err)
 		return false
 	}
+	roles, rerr := resolveEffectiveRoles(c.Request.Context(), validator, claims.UserID, role)
+	if rerr != nil {
+		response.Fail(c, rerr)
+		return false
+	}
 	claims.Username = username
 	claims.Role = role
+	c.Set(CtxUserRoles, roles)
 	return true
+}
+
+// resolveEffectiveRoles 有效角色解析：validator 实现 UserRoleResolver 时查询
+// 多角色并集（查询失败 fail-closed 返回 503）；否则回退主角色
+func resolveEffectiveRoles(ctx context.Context, validator UserValidator, userID, fallbackRole string) ([]string, error) {
+	if resolver, ok := validator.(UserRoleResolver); ok {
+		roles, err := resolver.EffectiveRoles(ctx, userID)
+		if err != nil {
+			return nil, errx.ServiceUnavailableDetail("角色信息查询失败，请稍后重试", err)
+		}
+		if len(roles) > 0 {
+			return roles, nil
+		}
+	}
+	if fallbackRole == "" {
+		return nil, nil
+	}
+	return []string{fallbackRole}, nil
 }
 
 func setAuthContext(c *gin.Context, claims *jwtx.Claims) {
 	c.Set(CtxUserID, claims.UserID)
 	c.Set(CtxUsername, claims.Username)
 	c.Set(CtxUserRole, claims.Role)
+	if _, exists := c.Get(CtxUserRoles); !exists && claims.Role != "" {
+		c.Set(CtxUserRoles, []string{claims.Role})
+	}
 	// A4：token_version 随上下文携带，供 WS 票据签发端写入票据负载
 	c.Set(CtxTokenVersion, claims.TokenVersion)
 	c.Set(CtxTokenJTI, claims.ID)
+	if claims.ExpiresAt != nil {
+		c.Set(CtxTokenExpiresAt, claims.ExpiresAt.Time)
+	}
 }
 
 func GetUser(c *gin.Context) CurrentUser {
+	role := c.GetString(CtxUserRole)
+	roles := c.GetStringSlice(CtxUserRoles)
+	if len(roles) == 0 && role != "" {
+		roles = []string{role}
+	}
 	return CurrentUser{
 		ID:       c.GetString(CtxUserID),
 		Username: c.GetString(CtxUsername),
-		Role:     c.GetString(CtxUserRole),
+		Role:     role,
+		Roles:    roles,
 	}
 }
 
 func RequireRoles(roles ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		role := c.GetString(CtxUserRole)
+		user := GetUser(c)
 		for _, allowed := range roles {
-			if role == allowed {
+			if user.HasRole(allowed) {
 				c.Next()
 				return
 			}

@@ -1,16 +1,20 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   BranchesOutlined,
   CloudOutlined,
   DownOutlined,
   ReloadOutlined,
+  RocketOutlined,
   SwapOutlined,
+  SyncOutlined,
 } from '@ant-design/icons'
-import { Button, Checkbox, Dropdown, Form, Input, Modal, Radio, Space, Tooltip, Typography, message } from 'antd'
+import { Button, Dropdown, Form, Input, Modal, Space, Tooltip, Typography, message } from 'antd'
 import ApplicationEditor from './ApplicationEditor'
+import GraduateApplicationModal from './GraduateApplicationModal'
 import { useAuthStore } from '../../stores/authStore'
-import { hasPerm, PERM } from '../../auth/permissions'
-import { graduateApplication, listApplicationMembers } from '../../api/applications'
+import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
+import { listApplicationMembers } from '../../api/applications'
 import { rollbackDeployment } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -27,6 +31,10 @@ interface DetailHeaderProps {
   app: Application
   /** 当前环境选项卡的环境 ID：编辑应用的资源/副本跟随该环境的 values */
   environmentId?: string
+  /** 当前环境名称：用于编辑应用弹窗提示上下文 */
+  environmentName?: string
+  /** 跳转到「部署配置」Tab */
+  onOpenDeploymentConfig?: () => void
   /** ArgoCD Live 状态（health/sync），来自最近一次部署记录的状态接口 */
   argocd?: { health: string; sync: string } | null
   /** 在 ArgoCD 控制台中打开该应用的完整 URL；环境无 ArgoCD 地址时为空 */
@@ -58,6 +66,8 @@ function gitCommitUrl(gitRepo: string, sha: string): string | undefined {
 export default function DetailHeader({
   app,
   environmentId,
+  environmentName,
+  onOpenDeploymentConfig,
   argocd,
   argocdUrl,
   onSync,
@@ -70,6 +80,7 @@ export default function DetailHeader({
 }: DetailHeaderProps) {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const canSync = hasPerm(user, permissions, PERM.DeploymentsCreate)
   // 回滚与同步是后端两个独立权限（deployments:rollback / deployments:create），
@@ -79,16 +90,17 @@ export default function DetailHeader({
   const locations = app.deployment_locations ?? []
   // 当前环境的绑定优先：跨环境场景下避免毕业环境展示接管环境的分支/命名空间
   const binding = resolveEnvironmentBinding(app, environmentId)
-  // 环境胶囊：展示全部部署环境，并凸显当前选中环境；仅绑定无位置时回退绑定环境
+  // 环境胶囊：展示全部部署环境，并凸显当前选中环境；仅绑定无位置时回退绑定环境（优先查环境字典名称，避免裸露 UUID）
+  const envNames = new Map((environments ?? []).map((e) => [e.id, e.name]))
   const envPills = (() => {
     const map = new Map<string, string>()
     for (const l of locations) {
       if (l.environment_id && !map.has(l.environment_id)) {
-        map.set(l.environment_id, l.environment_name || l.environment_id)
+        map.set(l.environment_id, l.environment_name || envNames.get(l.environment_id) || l.environment_id)
       }
     }
     if (binding?.environment_id && !map.has(binding.environment_id)) {
-      map.set(binding.environment_id, binding.environment_id)
+      map.set(binding.environment_id, envNames.get(binding.environment_id) || binding.environment_id)
     }
     return [...map].map(([id, name]) => ({ id, name, active: id === environmentId }))
   })()
@@ -149,39 +161,18 @@ export default function DetailHeader({
   const members = useQuery({
     queryKey: ['application-members', app.id, user?.id],
     queryFn: () => listApplicationMembers(app.id),
-    enabled: !!user && user.role !== 'admin' && isTakeoverRegistered && canEdit,
+    enabled: !!user && !isAdminUser(user) && isTakeoverRegistered && canEdit,
   })
-  const canGraduate = canEdit && (user?.role === 'admin' ||
+  const canGraduate = canEdit && (isAdminUser(user) ||
     members.data?.some((member) => member.user_id === user?.id && member.role === 'owner'))
   // 跨环境毕业：已有毕业绑定时，默认「转正保留」（登记本环境绑定，不丢其他环境）；
   // 可显式选择「解除离开」（旧行为，仅清 takeover 不登记新绑定）
-  const crossEnvGraduation = isTakeoverRegistered && !!app.gitops
+  const crossEnvGraduation =
+    isTakeoverRegistered && (!!app.gitops || (app.gitops_bindings?.length ?? 0) > 0)
   const [graduateOpen, setGraduateOpen] = useState(false)
-  const [graduateUnbindOnly, setGraduateUnbindOnly] = useState(false)
-  const [unbindAcknowledged, setUnbindAcknowledged] = useState(false)
   const openGraduate = () => {
-    setGraduateUnbindOnly(false)
-    setUnbindAcknowledged(false)
     setGraduateOpen(true)
   }
-  const graduateMutation = useMutation({
-    mutationFn: (unbindOnly?: boolean) =>
-      unbindOnly === undefined
-        ? graduateApplication(app.id)
-        : graduateApplication(app.id, { unbindOnly }),
-    onSuccess: (_, unbindOnly) => {
-      if (crossEnvGraduation && unbindOnly) {
-        message.success('已解除当前环境接管绑定，未登记新环境（解除离开）')
-      } else if (crossEnvGraduation) {
-        message.success('毕业完成，本环境已登记为新绑定，其他环境保持不变')
-      } else {
-        message.success('毕业完成，绑定已转移为 GitOps 管理')
-      }
-      setGraduateOpen(false)
-      void queryClient.invalidateQueries({ queryKey: ['application', app.id] })
-    },
-    onError: (error) => message.error(extractErrorMessage(error)),
-  })
   const moreItems = [
     {
       key: 'rollback',
@@ -199,6 +190,16 @@ export default function DetailHeader({
         setRollbackOpen(true)
       },
     },
+    ...(isTakeoverRegistered && syncDisabled
+      ? [
+          {
+            key: 'takeover-sync',
+            label: '前往接管工作台同步',
+            icon: <SyncOutlined aria-hidden="true" />,
+            onClick: () => navigate(`/takeover?q=${encodeURIComponent(app.name)}`),
+          },
+        ]
+      : []),
     ...(isTakeoverRegistered && canGraduate
       ? [
           {
@@ -318,15 +319,38 @@ export default function DetailHeader({
       </div>
       <Space wrap>
         <Tooltip
+          title={!canSync ? '当前账号无部署权限（deployments:create），请联系管理员' : undefined}
+        >
+          <span style={{ display: 'inline-flex' }}>
+            <Button
+              type="primary"
+              icon={
+                <span aria-hidden="true">
+                  <RocketOutlined />
+                </span>
+              }
+              disabled={!canSync}
+              onClick={() => {
+                const sp = new URLSearchParams({ application: app.id })
+                if (environmentId) sp.set('env', environmentId)
+                navigate(`/deployments?${sp.toString()}`)
+              }}
+            >
+              发起部署
+            </Button>
+          </span>
+        </Tooltip>
+        <Tooltip
           title={
             syncDisabled
-              ? '没有在途发布可重新同步；Git YAML 变更由 ArgoCD 自动同步（约 3 分钟），也可在“在 ArgoCD 中打开”里手动同步'
+              ? isTakeoverRegistered
+                ? '接管托管中的应用不提供页头直接同步：可点右侧「更多操作 → 前往接管工作台同步」在任务明细中手动同步；Git YAML 变更仍由 ArgoCD 自动同步（约 3 分钟）。'
+                : '没有在途发布可重新同步；Git YAML 变更由 ArgoCD 自动同步（约 3 分钟），也可在“在 ArgoCD 中打开”里手动同步'
               : undefined
           }
         >
           <span style={{ display: 'inline-flex' }}>
             <Button
-              type="primary"
               icon={
                 <span aria-hidden="true">
                   <ReloadOutlined />
@@ -341,61 +365,23 @@ export default function DetailHeader({
           </span>
         </Tooltip>
         <Button onClick={onOpenLogs}>控制台日志</Button>
-        <ApplicationEditor app={app} environmentId={environmentId} />
+        <ApplicationEditor
+          app={app}
+          environmentId={environmentId}
+          environmentName={environmentName}
+          onOpenDeploymentConfig={onOpenDeploymentConfig}
+        />
         <Dropdown menu={{ items: moreItems }} trigger={['click']}>
           <Button icon={<DownOutlined />} aria-label="更多操作" />
         </Dropdown>
       </Space>
 
-      <Modal
-        title={`毕业（归属转移）${app.name}`}
+      <GraduateApplicationModal
+        app={app}
         open={graduateOpen}
-        confirmLoading={graduateMutation.isPending}
-        okButtonProps={{ disabled: crossEnvGraduation && graduateUnbindOnly && !unbindAcknowledged }}
-        onOk={() => graduateMutation.mutate(crossEnvGraduation ? graduateUnbindOnly : undefined)}
-        onCancel={() => setGraduateOpen(false)}
-        okText="确认毕业"
-        cancelText="取消"
-      >
-        <p>毕业后该应用的 GitOps 资源（ArgoCD Application、模板仓 values）从接管批次转入应用生命周期管理：</p>
-        {crossEnvGraduation ? (
-          <>
-            <Typography.Text type="warning" style={{ display: 'block', margin: '8px 0' }}>
-              该应用已有毕业绑定环境，本次为跨环境毕业。默认「转正保留」会把当前接管环境登记为该应用的新绑定，
-              其他环境不会消失；选择「解除离开」则仅解除当前接管、不登记新环境（旧行为，本环境绑定将丢失）。
-            </Typography.Text>
-            <Radio.Group
-              value={graduateUnbindOnly}
-              onChange={(e) => {
-                setGraduateUnbindOnly(e.target.value)
-                if (!e.target.value) setUnbindAcknowledged(false)
-              }}
-              style={{ marginBottom: 8 }}
-            >
-              <Radio value={false}>转正保留（推荐）：登记本环境，其他环境不变</Radio>
-              <Radio value={true}>解除离开：仅解除本环境接管，不登记新绑定</Radio>
-            </Radio.Group>
-            {graduateUnbindOnly ? (
-              <Checkbox
-                checked={unbindAcknowledged}
-                onChange={(e) => setUnbindAcknowledged(e.target.checked)}
-                style={{ display: 'block', marginBottom: 8 }}
-              >
-                我确认放弃本环境绑定（毕业后该环境从应用详情消失，不可恢复）
-              </Checkbox>
-            ) : null}
-          </>
-        ) : null}
-        <ul style={{ paddingLeft: 20, margin: '8px 0' }}>
-          <li>后续发布、回滚、删除走应用自身流程，接管批次整批回滚不再触碰该应用</li>
-          <li>绑定元组随登记快照留痕于接管批次，审计可回溯</li>
-          <li>接管任务详情中该项将标记为「已毕业」</li>
-        </ul>
-        <Typography.Text type="warning">
-          毕业不可撤销，接管批次整批回滚也会跳过已毕业项。如需重新接管，先删除应用释放应用名；
-          删除不会清理其 ArgoCD Application 与模板仓 values，重新登记接管前需自行处置这些既有资源。
-        </Typography.Text>
-      </Modal>
+        crossEnvGraduation={crossEnvGraduation}
+        onClose={() => setGraduateOpen(false)}
+      />
       <Modal
         title={`回滚最近部署${latestDeployment ? `（${latestDeployment.image_tag}）` : ''}`}
         open={rollbackOpen}

@@ -104,9 +104,28 @@ describe('CommandPalette', () => {
     fireEvent.change(input, { target: { value: '用户管理' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/settings?tab=users'))
-    // 搜「接管」→ 接管存量应用子分区
+    // 搜「接管」→ 接管工作台独立页
     fireEvent.change(input, { target: { value: '接管' } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/settings?tab=takeover'))
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/takeover'))
+    // S6：搜「触发构建」→ 应用列表（不再误跳只读构建历史页 /pipelines）
+    fireEvent.change(input, { target: { value: '触发构建' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/applications'))
+  })
+
+  it('键盘上下导航严格遵循 GROUP_ORDER（动作组优先于页面组）', async () => {
+    renderWithClient(<CommandPalette open onClose={vi.fn()} />)
+    await waitFor(() => screen.getByText('order-service'))
+    const input = screen.getByPlaceholderText(/搜索动作、页面/)
+    // 默认 active=0 应命中动作组第一项「发起部署」，而非页面组「仪表盘」
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/deployments'))
+    navigateMock.mockClear()
+
+    // ArrowDown 一次命中动作组第二项「触发构建（选择应用）」
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/applications'))
   })
 })

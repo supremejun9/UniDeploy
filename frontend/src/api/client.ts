@@ -1,6 +1,7 @@
 import axios, { AxiosError } from 'axios'
+import type { AxiosRequestConfig } from 'axios'
 import { useAuthStore } from '../stores/authStore'
-import type { ApiErrorEnvelope } from '../types/api'
+import type { ApiEnvelope, ApiErrorEnvelope } from '../types/api'
 
 export const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || '/api'
 
@@ -43,3 +44,44 @@ client.interceptors.response.use(
     return Promise.reject(error)
   },
 )
+
+// 统一请求封装：响应拦截器已剥掉 AxiosResponse 只留 ApiEnvelope，
+// 因此这里声明为直接返回 ApiEnvelope<T>，调用方不再需要
+// client.get<ApiEnvelope<T>, ApiEnvelope<T>> 双泛型写法（第二泛型仅用于抑制拦截器类型错位）。
+// blob / 流式下载等非信封响应仍直接使用 client 实例。
+export function apiGet<T>(url: string, config?: AxiosRequestConfig): Promise<ApiEnvelope<T>> {
+  return client.get(url, config) as Promise<ApiEnvelope<T>>
+}
+
+export function apiPost<T>(
+  url: string,
+  body?: unknown,
+  config?: AxiosRequestConfig,
+): Promise<ApiEnvelope<T>> {
+  return client.post(url, body, config) as Promise<ApiEnvelope<T>>
+}
+
+export function apiPut<T>(
+  url: string,
+  body?: unknown,
+  config?: AxiosRequestConfig,
+): Promise<ApiEnvelope<T>> {
+  return client.put(url, body, config) as Promise<ApiEnvelope<T>>
+}
+
+export function apiPatch<T>(
+  url: string,
+  body?: unknown,
+  config?: AxiosRequestConfig,
+): Promise<ApiEnvelope<T>> {
+  return client.patch(url, body, config) as Promise<ApiEnvelope<T>>
+}
+
+export function apiDelete<T>(url: string, config?: AxiosRequestConfig): Promise<ApiEnvelope<T>> {
+  return client.delete(url, config) as Promise<ApiEnvelope<T>>
+}
+
+/** blob / 流式下载：响应不是 ApiEnvelope 信封，单独封装（仍走统一拦截器与 401 处理） */
+export function apiGetBlob(url: string, config?: AxiosRequestConfig): Promise<Blob> {
+  return client.get(url, { responseType: 'blob', ...config }) as Promise<Blob>
+}

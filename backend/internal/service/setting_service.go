@@ -46,21 +46,21 @@ func (s *SettingService) loadNotificationSettings(ctx context.Context) (*model.N
 	if err := setting.Decode(result); err != nil {
 		return nil, errx.InternalDetail("解析通知配置失败: ", err)
 	}
-	// 兼容历史明文数据：仅当值是密文形态才解密
-	if v, err := crypto.DecryptIfEncrypted(result.DingTalkSecret); err == nil {
-		result.DingTalkSecret = v
+	// 兼容历史明文数据：仅当值是密文形态才解密；解密失败明确报错而非静默吞掉
+	if result.DingTalkSecret, err = crypto.DecryptIfEncrypted(result.DingTalkSecret); err != nil {
+		return nil, errx.InternalDetail("解密钉钉密钥失败: ", err)
 	}
-	if v, err := crypto.DecryptIfEncrypted(result.FeishuSecret); err == nil {
-		result.FeishuSecret = v
+	if result.FeishuSecret, err = crypto.DecryptIfEncrypted(result.FeishuSecret); err != nil {
+		return nil, errx.InternalDetail("解密飞书密钥失败: ", err)
 	}
-	if v, err := crypto.DecryptIfEncrypted(result.DingTalkWebhookURL); err == nil {
-		result.DingTalkWebhookURL = v
+	if result.DingTalkWebhookURL, err = crypto.DecryptIfEncrypted(result.DingTalkWebhookURL); err != nil {
+		return nil, errx.InternalDetail("解密钉钉 Webhook 失败: ", err)
 	}
-	if v, err := crypto.DecryptIfEncrypted(result.FeishuWebhookURL); err == nil {
-		result.FeishuWebhookURL = v
+	if result.FeishuWebhookURL, err = crypto.DecryptIfEncrypted(result.FeishuWebhookURL); err != nil {
+		return nil, errx.InternalDetail("解密飞书 Webhook 失败: ", err)
 	}
-	if v, err := crypto.DecryptIfEncrypted(result.WecomWebhookURL); err == nil {
-		result.WecomWebhookURL = v
+	if result.WecomWebhookURL, err = crypto.DecryptIfEncrypted(result.WecomWebhookURL); err != nil {
+		return nil, errx.InternalDetail("解密企业微信 Webhook 失败: ", err)
 	}
 	return result, nil
 }
@@ -216,14 +216,51 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 	return s.GetNotificationSettings(ctx)
 }
 
+// RefreshNotificationSettings 多副本收敛：非保存副本周期读库热更新通知渠道
+// （保存副本保存即 Reload，其余副本经此感知；库中无配置行时保持当前值不回退 env）
+func (s *SettingService) RefreshNotificationSettings(ctx context.Context) {
+	setting, err := s.settings.FindByKey(ctx, model.SettingKeyNotifications)
+	if err != nil || setting == nil {
+		return
+	}
+	saved, err := s.loadNotificationSettings(ctx)
+	if err != nil {
+		return
+	}
+	s.notifier.Reload(notification.Build(notification.ChannelConfig{
+		Enabled:            saved.Enabled,
+		DingTalkWebhookURL: saved.DingTalkWebhookURL,
+		DingTalkSecret:     saved.DingTalkSecret,
+		FeishuWebhookURL:   saved.FeishuWebhookURL,
+		FeishuSecret:       saved.FeishuSecret,
+		WecomWebhookURL:    saved.WecomWebhookURL,
+	}))
+}
+
+// RefreshJenkinsSettings 多副本收敛：非保存副本周期读库热更新 Jenkins 客户端
+func (s *SettingService) RefreshJenkinsSettings(ctx context.Context) {
+	saved, err := s.loadJenkinsSettings(ctx)
+	if err != nil || saved == nil || saved.URL == "" {
+		return
+	}
+	s.jenkins.Update(saved.URL, saved.Username, saved.APIToken)
+}
+
 // LoadNotificationSettingsOnStartup 服务启动时从数据库加载通知配置（库中无配置时保持 env 初始值）
 func (s *SettingService) LoadNotificationSettingsOnStartup(ctx context.Context) error {
+	setting, err := s.settings.FindByKey(ctx, model.SettingKeyNotifications)
+	if err != nil {
+		return err
+	}
+	if setting == nil {
+		return nil // 库中无配置，保持 env 初始值
+	}
 	saved, err := s.loadNotificationSettings(ctx)
 	if err != nil {
 		return err
 	}
-	if saved == nil || (!saved.Enabled && saved.DingTalkWebhookURL == "" && saved.FeishuWebhookURL == "") {
-		return nil // 库中无配置，保持 env 初始值
+	if saved == nil || (!saved.Enabled && saved.DingTalkWebhookURL == "" && saved.FeishuWebhookURL == "" && saved.WecomWebhookURL == "") {
+		return nil
 	}
 	s.notifier.Reload(notification.Build(notification.ChannelConfig{
 		Enabled:            saved.Enabled,
@@ -351,15 +388,18 @@ func (s *SettingService) UpdateJenkinsSettings(ctx context.Context, in UpdateJen
 	return s.GetJenkinsSettings(ctx)
 }
 
-// TestJenkinsSettings 测试 Jenkins 连接：参数为空时回退到已保存配置
+// TestJenkinsSettings 测试 Jenkins 连接：仅在地址与用户名均未变化时沿用已保存 Token，
+// 防止修改 URL 指向攻击者服务器时将已存明文 Token 透传外泄（SSRF 凭据窃取防护）
 func (s *SettingService) TestJenkinsSettings(ctx context.Context, in UpdateJenkinsSettingsInput) error {
 	in.URL = strings.TrimSpace(in.URL)
 	in.Username = strings.TrimSpace(in.Username)
-	if in.URL == "" || in.APIToken == "" {
+	if in.URL == "" || in.Username == "" || in.APIToken == "" {
 		existing, err := s.loadJenkinsSettings(ctx)
 		if err != nil {
 			return err
 		}
+		sameURL := in.URL == "" || in.URL == existing.URL
+		sameUsername := in.Username == "" || in.Username == existing.Username
 		if in.URL == "" {
 			in.URL = existing.URL
 		}
@@ -367,11 +407,17 @@ func (s *SettingService) TestJenkinsSettings(ctx context.Context, in UpdateJenki
 			in.Username = existing.Username
 		}
 		if in.APIToken == "" {
+			if !sameURL || !sameUsername {
+				return errx.Validation("修改 Jenkins 地址或用户名测试连接时必须重新填写 API Token")
+			}
 			in.APIToken = existing.APIToken
 		}
 	}
 	if in.URL == "" {
 		return errx.Validation("Jenkins URL 不能为空")
+	}
+	if err := validateWebhookURL("Jenkins URL", in.URL); err != nil {
+		return err
 	}
 	client := jenkins.NewClient(in.URL, in.Username, in.APIToken)
 	if err := client.Ping(ctx); err != nil {
@@ -494,14 +540,14 @@ func (s *SettingService) SetPlatformRuntime(defaults model.PlatformSettings, app
 // 健康分权重无环境变量，固定引导默认各 25
 func PlatformDefaultsFromConfig(cfg *config.Config) model.PlatformSettings {
 	return model.PlatformSettings{
-		MaxInflight:         cfg.Deployment.MaxInflight,
-		ApprovalExpireHours: int(cfg.Notify.ApprovalExpire.Hours()),
-		BuildTimeoutMinutes: cfg.Build.TimeoutMinutes,
-		StaleActiveDays:     cfg.Deployment.StaleActiveDays,
-		HealthWeightBuild:   25,
-		HealthWeightDeploy:  25,
+		MaxInflight:          cfg.Deployment.MaxInflight,
+		ApprovalExpireHours:  int(cfg.Notify.ApprovalExpire.Hours()),
+		BuildTimeoutMinutes:  cfg.Build.TimeoutMinutes,
+		StaleActiveDays:      cfg.Deployment.StaleActiveDays,
+		HealthWeightBuild:    25,
+		HealthWeightDeploy:   25,
 		HealthWeightApproval: 25,
-		HealthWeightGitops:  25,
+		HealthWeightGitops:   25,
 	}
 }
 
@@ -569,6 +615,7 @@ func (s *SettingService) UpdatePlatformSettings(ctx context.Context, in model.Pl
 	if err := validatePlatformSettings(in); err != nil {
 		return nil, err
 	}
+	in.NormalizeHealthWeights()
 	value, err := model.FromStruct(in)
 	if err != nil {
 		return nil, err

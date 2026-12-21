@@ -21,13 +21,13 @@ type fakeWorkspaceStore struct {
 	failKey string
 }
 
-func (f *fakeWorkspaceStore) DeleteObject(_ context.Context, key string) error {
+func (f *fakeWorkspaceStore) DeletePrefix(_ context.Context, prefix string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if key == f.failKey {
+	if prefix == f.failKey {
 		return errors.New("storage unavailable")
 	}
-	f.deleted = append(f.deleted, key)
+	f.deleted = append(f.deleted, prefix)
 	return nil
 }
 
@@ -84,18 +84,18 @@ func TestCleanRunWorkspaces(t *testing.T) {
 		keys[k] = true
 	}
 	wantOld := []string{
-		pipeline.WorkspaceObjectKey(uuidOf(t, oldSuccess.ID)),
-		pipeline.WorkspaceObjectKey(uuidOf(t, oldFailed.ID)),
+		pipeline.WorkspaceRunPrefix(uuidOf(t, oldSuccess.ID)),
+		pipeline.WorkspaceRunPrefix(uuidOf(t, oldFailed.ID)),
 	}
 	for _, k := range wantOld {
 		if !keys[k] {
-			t.Errorf("缺少回收键 %s（已回收 %v）", k, keys)
+			t.Errorf("缺少回收前缀 %s（已回收 %v）", k, keys)
 		}
 	}
-	if keys[pipeline.WorkspaceObjectKey(uuidOf(t, freshSuccess.ID))] {
+	if keys[pipeline.WorkspaceRunPrefix(uuidOf(t, freshSuccess.ID))] {
 		t.Error("未到重试窗口的成功运行不应回收")
 	}
-	if keys[pipeline.WorkspaceObjectKey(uuidOf(t, runningOld.ID))] {
+	if keys[pipeline.WorkspaceRunPrefix(uuidOf(t, runningOld.ID))] {
 		t.Error("running 运行不应回收（可能在用）")
 	}
 

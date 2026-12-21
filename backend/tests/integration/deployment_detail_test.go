@@ -38,8 +38,16 @@ func newMockK8sServer(t *testing.T, namespace string) (kubeconfig string, podNam
 		_, _ = w.Write([]byte(deployJSON))
 	})
 	// 部署单维度接口的所有权校验走 GET 单个 Deployment（ListDeploymentPods），
-	// 需带 selector 与 UID 供 RS/Pod 归属比对
+	// 需带 selector 与 UID 供 RS/Pod 归属比对。
+	// 首次部署防覆盖护栏（pinDeploymentTarget / createDeploymentApplication 二次复核）
+	// 也会各查一次同名 Deployment：夹具模拟的是「ArgoCD auto-sync 后负载才存在」，
+	// 故前 2 次返回 404 让护栏放行，之后返回负载供运行详情断言
+	var singleDeploymentGets atomic.Int32
 	mux.HandleFunc("/apis/apps/v1/namespaces/"+namespace+"/deployments/"+namespace, func(w http.ResponseWriter, r *http.Request) {
+		if singleDeploymentGets.Add(1) <= 2 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(fmt.Sprintf(`{"metadata":{"name":%q,"uid":%q},"spec":{"selector":{"matchLabels":{"app":%q}}},"status":{"replicas":1,"readyReplicas":1,"availableReplicas":1}}`, namespace, deployUID, namespace)))
 	})

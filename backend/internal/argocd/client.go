@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"io"
 	"maps"
 	"net/http"
@@ -87,7 +88,7 @@ func NewClient(baseURL string, token string) *Client {
 	return &Client{
 		baseURL: strings.TrimSuffix(baseURL, "/"),
 		token:   token,
-		http:    &http.Client{Timeout: 15 * time.Second},
+		http:    netguard.NewInfraClient(15 * time.Second),
 	}
 }
 
@@ -197,7 +198,10 @@ type ApplicationSpec struct {
 	Path            string
 	// Takeover 接管形态开关：不渲染 finalizer、syncPolicy.automated 与
 	// image.tag 参数（接管瞬间不得突变工作负载，三项由接管渲染方追加标签）
-	Takeover             bool
+	Takeover bool
+	// PureGitOps 纯 GitOps 模式（S5）：镜像版本由 Git values.yaml 承载，不向 ArgoCD
+	// 渲染 image.tag 参数，避免 helm.parameters 高优先级覆盖 Git values.yaml 与漂移回填
+	PureGitOps           bool
 	DestinationNamespace string
 	DestinationServer    string
 	ImageTag             string
@@ -258,6 +262,11 @@ func (c *Client) PutApplication(ctx context.Context, name string, manifest map[s
 // DeleteApplication 删除 Application（级联删除行为由 ArgoCD 侧 finalizer 配置决定）
 func (c *Client) DeleteApplication(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodDelete, appPath(name), nil, nil)
+}
+
+// DeleteApplicationInProject 按项目范围删除 Application（防止跨项目同名误删）
+func (c *Client) DeleteApplicationInProject(ctx context.Context, name, project string) error {
+	return c.withoutRedirects().do(ctx, http.MethodDelete, appPathInProject(name, project), nil, nil)
 }
 
 // maxUpdateRetries 读-改-写冲突重试上限：409 表示他人已先写入（resourceVersion 过期），
@@ -630,7 +639,11 @@ func removeHelmParameter(source map[string]any, key string) (bool, bool) {
 		kept = append(kept, p)
 	}
 	if removed {
-		helm["parameters"] = kept
+		if len(kept) == 0 {
+			delete(helm, "parameters")
+		} else {
+			helm["parameters"] = kept
+		}
 	}
 	return removed, true
 }
@@ -1029,7 +1042,19 @@ func orUnknown(s string) string {
 
 // RefreshApplication resolves the committed branch before requesting synchronization.
 func (c *Client) RefreshApplication(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodGet, "/api/v1/applications/"+name+"?refresh=hard", nil, nil)
+	return c.RefreshApplicationInProject(ctx, name, "")
+}
+
+// RefreshApplicationInProject 触发 ArgoCD 对指定项目下应用的 Git 硬刷新，
+// 避免纯 GitOps 提交 values.yaml 后干等 3 分钟默认轮询周期。
+func (c *Client) RefreshApplicationInProject(ctx context.Context, name, project string) error {
+	path := appPathInProject(name, project)
+	if strings.Contains(path, "?") {
+		path += "&refresh=hard"
+	} else {
+		path += "?refresh=hard"
+	}
+	return c.withoutRedirects().do(ctx, http.MethodGet, path, nil, nil)
 }
 
 // DeleteApplicationPreservingResources removes management without deleting cluster workloads.

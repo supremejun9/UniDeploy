@@ -29,3 +29,22 @@ export function localizeLogTimestamp(line: string): string {
   if (!parsed.isValid()) return line
   return `[${parsed.format('YYYY-MM-DD HH:mm:ss')}]${line.slice(m[0].length)}`
 }
+
+/** 记录按天分组标签（今天 / 昨天 / 具体日期），供发布历史与构建历史复用 */
+export function dayLabel(value: string): string {
+  const d = dayjs(value)
+  if (d.isSame(dayjs(), 'day')) return `今天 · ${d.format('M 月 D 日')}`
+  if (d.isSame(dayjs().subtract(1, 'day'), 'day')) return `昨天 · ${d.format('M 月 D 日')}`
+  return d.format('YYYY 年 M 月 D 日')
+}
+
+export function groupByDay<T>(items: T[], getDate: (item: T) => string): { label: string; rows: T[] }[] {
+  const groups: { label: string; rows: T[] }[] = []
+  for (const item of items) {
+    const label = dayLabel(getDate(item))
+    const last = groups[groups.length - 1]
+    if (last?.label === label) last.rows.push(item)
+    else groups.push({ label, rows: [item] })
+  }
+  return groups
+}

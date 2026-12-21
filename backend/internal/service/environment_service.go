@@ -19,7 +19,6 @@ import (
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 var envNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -111,9 +110,6 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 	}
 	if err := validateURL("ArgoCD 地址", in.ArgoCDURL); err != nil {
 		return nil, err
-	}
-	if strings.TrimSpace(in.RegistryURL) == "" {
-		return nil, errx.Validation("镜像仓库地址不能为空")
 	}
 	if strings.TrimSpace(in.ArgoCDToken) == "" {
 		return nil, errx.Validation("ArgoCD Token 不能为空")
@@ -226,6 +222,9 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 			return nil, errx.Validation("环境名称仅支持小写字母、数字与中划线")
 		}
 		if name != env.Name {
+			if err := s.envs.CheckRenameAllowed(ctx, id); err != nil {
+				return nil, err
+			}
 			exists, err := s.envs.ExistsByName(ctx, name, id)
 			if err != nil {
 				return nil, err
@@ -260,9 +259,6 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 		env.ArgoCDToken = strings.TrimSpace(*in.ArgoCDToken)
 	}
 	if in.RegistryURL != nil {
-		if strings.TrimSpace(*in.RegistryURL) == "" {
-			return nil, errx.Validation("镜像仓库地址不能为空")
-		}
 		env.RegistryURL = strings.TrimSpace(*in.RegistryURL)
 	}
 	if in.IsActive != nil {
@@ -316,6 +312,29 @@ func (s *EnvironmentService) validateApprovers(ctx context.Context, env *model.E
 	if len(invalid) > 0 {
 		return errx.Validation("审批人必须是存在的用户名或内置角色（admin/developer/ops），未识别: " + strings.Join(invalid, "、"))
 	}
+	// 审批链步骤同样校验（R22）：Roles 比对 actor.Role、UserIDs 按用户名比对
+	// （前端即按用户名采集），拼错的用户名会让该步骤永远无法通过、部署只能
+	// 等审批超时——保存时即拒绝
+	for _, step := range env.ApprovalStepsConfig {
+		invalidRoles := make([]string, 0, len(step.Roles))
+		for _, role := range step.Roles {
+			if !model.IsValidRole(role) {
+				invalidRoles = append(invalidRoles, role)
+			}
+		}
+		if len(invalidRoles) > 0 {
+			return errx.Validation(fmt.Sprintf("第 %d 步的角色必须是内置角色（admin/developer/ops），未识别: %s", step.Order, strings.Join(invalidRoles, "、")))
+		}
+		invalidUsers := make([]string, 0, len(step.UserIDs))
+		for _, name := range step.UserIDs {
+			if _, err := s.users.FindByUsername(ctx, name); err != nil {
+				invalidUsers = append(invalidUsers, name)
+			}
+		}
+		if len(invalidUsers) > 0 {
+			return errx.Validation(fmt.Sprintf("第 %d 步的指名审批人必须是存在的用户名，未识别: %s", step.Order, strings.Join(invalidUsers, "、")))
+		}
+	}
 	return nil
 }
 
@@ -338,52 +357,8 @@ func cleanApprovers(approvers []string) model.StringList {
 }
 
 func (s *EnvironmentService) Delete(ctx context.Context, id string) error {
-	if _, err := s.envs.FindByID(ctx, id); err != nil {
-		if errors.Is(err, model.ErrEnvironmentNotFound) {
-			return errx.NotFound("环境不存在")
-		}
-		return err
-	}
-	// 环境删除前置校验：在途部署未收敛时静默删环境会让部署执行悬空
-	if n, err := s.deploys.CountActiveByEnvironment(ctx, id); err != nil {
-		return err
-	} else if n > 0 {
-		return errx.Conflict(fmt.Sprintf("环境存在 %d 条在途部署（待审批/执行中），请先取消或等待完成后再删除", n))
-	}
-	// registered 接管绑定表示环境仍被 GitOps 通道管理，删除会破坏接管回滚链
-	if bound, err := s.apps.FindRegisteredTakeoverByEnvironment(ctx, id); err != nil {
-		return err
-	} else if len(bound) > 0 {
-		names := make([]string, 0, len(bound))
-		for _, a := range bound {
-			names = append(names, a.Name)
-		}
-		if len(names) > 5 {
-			names = append(names[:5], "…")
-		}
-		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 registered 接管应用（%s），请先整批回滚后再删除", len(bound), strings.Join(names, "、")))
-	}
-	// GitOps 绑定（含毕业后接管应用与普通 GitOps 应用）同样依赖该环境的 ArgoCD/集群，
-	// 删环境会让发布与回滚悬空
-	if gitopsBound, err := s.apps.FindGitOpsByEnvironment(ctx, id); err != nil {
-		return err
-	} else if len(gitopsBound) > 0 {
-		names := make([]string, 0, len(gitopsBound))
-		for _, a := range gitopsBound {
-			names = append(names, a.Name)
-		}
-		if len(names) > 5 {
-			names = append(names[:5], "…")
-		}
-		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 GitOps 绑定应用（%s），请先删除或迁移这些应用后再删除", len(gitopsBound), strings.Join(names, "、")))
-	}
-	if err := s.envs.Delete(ctx, id); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errx.NotFound("环境不存在")
-		}
-		return err
-	}
-	return nil
+	// 单事务锁定环境行并校验在途部署/接管应用/GitOps 绑定/关联流水线后再软删
+	return s.envs.DeleteGuarded(ctx, id)
 }
 
 func (s *EnvironmentService) TestConnection(ctx context.Context, id string) (*ConnectionTestResult, error) {
@@ -418,8 +393,9 @@ func (s *EnvironmentService) probeEnvironment(ctx context.Context, env *model.En
 	} else {
 		result.ArgoCD = ConnectionComponentResult{OK: true, Message: "连接成功", Version: info.Version}
 	}
+	// 双组件都通才算 healthy：ArgoCD 挂了部署链路不可用，只看 K8s 会假绿
 	status := "unhealthy"
-	if result.K8s.OK {
+	if result.K8s.OK && result.ArgoCD.OK {
 		status = "healthy"
 	}
 	return result, status
@@ -454,7 +430,11 @@ func (s *EnvironmentService) ProbeAllEnvironments(ctx context.Context) (probed i
 			defer cancel()
 			result, status := s.probeEnvironment(probeCtx, env)
 			now := time.Now()
-			if updateErr := s.envs.UpdateConnectionStatus(probeCtx, env.ID, status, &now); updateErr != nil {
+			// 写库使用脱离 probeCtx 超时约束的独立写超时，避免探测超时导致 unhealthy 状态写库因 context deadline exceeded 失败
+			writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			updateErr := s.envs.UpdateConnectionStatus(writeCtx, env.ID, status, &now)
+			writeCancel()
+			if updateErr != nil {
 				logger.L.Error("环境探活结果写入失败",
 					zap.String("environment", env.Name), zap.Error(updateErr))
 			}
@@ -490,15 +470,24 @@ func decodeKubeconfig(input string) (string, error) {
 	if cleaned == "" {
 		return "", errx.Validation("kubeconfig 不能为空")
 	}
+	var candidate string
 	if strings.Contains(cleaned, "apiVersion:") {
-		return cleaned, nil
+		candidate = cleaned
+	} else {
+		compact := strings.NewReplacer("\n", "", "\r", "", " ", "", "\t", "").Replace(cleaned)
+		if data, err := base64.StdEncoding.DecodeString(compact); err == nil {
+			candidate = string(data)
+		} else if data, err := base64.RawStdEncoding.DecodeString(compact); err == nil {
+			candidate = string(data)
+		} else {
+			return "", errx.Validation("kubeconfig 必须为合法的 base64 内容（或直接粘贴 kubeconfig YAML）")
+		}
 	}
-	compact := strings.NewReplacer("\n", "", "\r", "", " ", "", "\t", "").Replace(cleaned)
-	if data, err := base64.StdEncoding.DecodeString(compact); err == nil {
-		return string(data), nil
+	// 入库即清洗（P0 安全封堵）：剥离 exec/tokenFile/证书文件路径等本地执行面，
+	// 仅保留内联凭证；使用侧 k8s.RESTConfigFromCleanKubeconfig 再兜底一次
+	sanitized, err := k8s.SanitizeKubeconfig([]byte(candidate))
+	if err != nil {
+		return "", errx.Validation("kubeconfig 无法解析: " + err.Error())
 	}
-	if data, err := base64.RawStdEncoding.DecodeString(compact); err == nil {
-		return string(data), nil
-	}
-	return "", errx.Validation("kubeconfig 必须为合法的 base64 内容（或直接粘贴 kubeconfig YAML）")
+	return string(sanitized), nil
 }

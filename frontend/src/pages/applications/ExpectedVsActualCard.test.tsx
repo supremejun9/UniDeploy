@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import ExpectedVsActualCard from './ExpectedVsActualCard'
+import { extractExpectedImageTag } from '../../utils/applicationBinding'
 import type { Application, ApplicationRuntimeConfig } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 
@@ -214,5 +215,53 @@ describe('ExpectedVsActualCard', () => {
     )
     expect(screen.getByText('2 ready')).toBeInTheDocument()
     expect(screen.getByText('不一致', { exact: false })).toBeInTheDocument()
+  })
+
+  it('S9：期望镜像优先取本环境 Git values.yaml，忽略历史失败部署 Tag', () => {
+    expect(
+      extractExpectedImageTag('image:\n  repository: harbor/app\n  tag: "home_5-26" # comment\nreplicas: 1\n'),
+    ).toBe('home_5-26')
+
+    const app = { default_replicas: 1 } as Application
+    const rows: ApplicationRuntimeConfig[] = [
+      {
+        environment_id: 'env-dev',
+        environment_name: 'dev',
+        namespace: 'kr-local',
+        desired_replicas: 1,
+        ready_replicas: 1,
+        containers: [{ name: 'beta', cpu_limit: '500m', memory_limit: '256Mi' }],
+        not_found: false,
+      },
+    ]
+    render(
+      <ExpectedVsActualCard
+        app={app}
+        rows={rows}
+        latestDeployment={{ image_tag: 'latest-5', status: 'failed' } as DeploymentRecord}
+        pods={[
+          {
+            name: 'beta-1',
+            namespace: 'kr-local',
+            environment: 'dev',
+            status: 'Running',
+            ip: '10.0.0.1',
+            node: 'n1',
+            restarts: 0,
+            created_at: '',
+            containers: [{ name: 'beta', image: 'zh-harbor/dist/beta:home_5-26', ready: true, restarts: 0, state: 'Running' }],
+          },
+        ]}
+        expectedConfig={{
+          replicas: 1,
+          containers: [{ name: 'beta', cpu_limit: '500m', memory_limit: '256Mi' }],
+        }}
+        expectedImageTag="home_5-26"
+        loading={false}
+        updatedAt={0}
+      />,
+    )
+    expect(screen.getByText('home_5-26')).toBeInTheDocument()
+    expect(screen.queryByText('latest-5')).not.toBeInTheDocument()
   })
 })

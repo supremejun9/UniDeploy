@@ -67,6 +67,17 @@ func (r *ApplicationGitOpsBindingRepository) FindByEnvironment(ctx context.Conte
 	return rows, err
 }
 
+// ListRepoURLs 全量绑定的部署仓地址（GitLab 模板仓删除保护用；绑定行数有限，
+// URL 归一化比较在 service 层做，SQL 端做 trim 不可移植）
+func (r *ApplicationGitOpsBindingRepository) ListRepoURLs(ctx context.Context) ([]string, error) {
+	var urls []string
+	err := r.db.WithContext(ctx).
+		Model(&model.ApplicationGitOpsBinding{}).
+		Distinct("repo_url").
+		Pluck("repo_url", &urls).Error
+	return urls, err
+}
+
 // Save 按（应用×环境）upsert：存在覆盖全字段，不存在创建。非事务路径用（如初始化主绑定）。
 func (r *ApplicationGitOpsBindingRepository) Save(ctx context.Context, row *model.ApplicationGitOpsBinding) error {
 	existing, err := r.Find(ctx, row.ApplicationID, row.EnvironmentID)

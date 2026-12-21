@@ -117,10 +117,19 @@ func DrainAwarePing(ping func(ctx context.Context) error, draining *atomic.Bool)
 func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 	gin.SetMode(cfg.Server.Mode)
 	r := gin.New()
-	// 不信任任何反向代理头（X-Forwarded-For 等）：ClientIP 一律取 TCP 对端地址，
-	// 防止伪造 XFF 绕过登录限流、污染审计日志中的来源 IP。
-	// 部署在负载均衡之后时，应在上层按部署清单配置真实透传，而非放宽此处
-	r.SetTrustedProxies(nil)
+	// 反向代理头信任列表由 TRUSTED_PROXIES（IP/CIDR CSV）显式配置，默认空 =
+	// 不信任任何代理头，ClientIP 取 TCP 对端地址，防伪造 XFF 绕过登录限流或污染审计来源 IP。
+	// 仅当平台部署在 LB/Nginx 之后时配置真实入口地址；配置非法时回退为不信任并告警，
+	// 避免错误配置静默放宽来源校验
+	if len(cfg.Server.TrustedProxies) > 0 {
+		if err := r.SetTrustedProxies(cfg.Server.TrustedProxies); err != nil {
+			logger.L.Error("TRUSTED_PROXIES 配置非法，已回退为不信任任何代理头",
+				zap.Strings("trusted_proxies", cfg.Server.TrustedProxies), zap.Error(err))
+			_ = r.SetTrustedProxies(nil)
+		}
+	} else {
+		_ = r.SetTrustedProxies(nil)
+	}
 	r.Use(
 		middleware.RequestID(),
 		middleware.RequestLogger(),
@@ -177,6 +186,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		authed.POST("/tokens", h.Token.Create)
 		authed.DELETE("/tokens/:id", h.Token.Delete)
 
+		// ---- 轻量用户目录搜索（应用成员邀请下拉，任意已登录用户可读，仅返回 id/username/email）----
+		authed.GET("/users/options", h.User.ListOptions)
+
 		// ---- 用户管理（users:*）----
 		authed.GET("/users", perm.Require(model.PermUsersView), h.User.List)
 		authed.POST("/users", perm.Require(model.PermUsersManage), h.User.Invite)
@@ -192,6 +204,14 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		authed.POST("/roles", perm.Require(model.PermSettingsManage), h.Role.Create)
 		authed.PUT("/roles/:id", perm.Require(model.PermSettingsManage), h.Role.Update)
 		authed.DELETE("/roles/:id", perm.Require(model.PermSettingsManage), h.Role.Delete)
+
+		// ---- 平台特性开关（S8：前后端同源消费实验性功能开关）----
+		authed.GET("/features", func(c *gin.Context) {
+			response.OK(c, gin.H{
+				"ssh_deploy_enabled": cfg.Features.SSHDeployEnabled,
+				"artifacts_enabled":  cfg.Features.ArtifactsEnabled,
+			})
+		})
 
 		// ---- 系统设置（settings:*）----
 		settings := authed.Group("/settings")
@@ -243,6 +263,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 				settings.PUT("/build-templates/:id", perm.Require(model.PermSettingsManage), h.BuildTemplate.Update)
 				settings.DELETE("/build-templates/:id", perm.Require(model.PermSettingsManage), h.BuildTemplate.Delete)
 				settings.POST("/build-templates/:id/preview", perm.Require(model.PermSettingsManage), h.BuildTemplate.Preview)
+				settings.GET("/build-templates/:id/versions", perm.Require(model.PermSettingsManage), h.BuildTemplate.ListVersions)
 			}
 		}
 
@@ -295,6 +316,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			// 构建配置按环境读写（镜像仓库/Dockerfile 按 应用×环境 隔离，回退应用级初始值）
 			apps.GET("/:id/build-config", perm.Require(model.PermApplicationsView), h.Application.GetBuildConfig)
 			apps.PUT("/:id/build-config", perm.Require(model.PermApplicationsEdit), h.Application.SaveBuildConfig)
+			// 接入新环境：前置探测（接管锁 + 目标集群同名存量负载检测）与显式 GitOps 初始化绑定
+			apps.GET("/:id/environments/:envId/preflight", perm.Require(model.PermApplicationsView), h.Application.PreflightEnvironmentOnboard)
+			apps.POST("/:id/environments", perm.Require(model.PermApplicationsEdit), h.Application.BindEnvironment)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
 			// 接管应用毕业（归属转移）：owner/admin（handler 归属判定），编辑门槛
 			apps.POST("/:id/graduate", perm.Require(model.PermApplicationsEdit), h.Application.Graduate)
@@ -312,6 +336,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id/pods/:namespace/:name/logs", perm.Require(model.PermApplicationsView), h.Pod.AppLogs)
 			// 应用维度 Pod 事件：日志弹窗诊断框的 Kubelet 错误详情数据源，授权语义与 logs 一致
 			apps.GET("/:id/pods/:namespace/:name/events", perm.Require(model.PermApplicationsView), h.Pod.AppPodEvents)
+			// 应用维度 Pod 网络测试：非生产与 AppExec 同口径放行应用成员，生产额外要求开关与 pods:exec
+			apps.POST("/:id/pods/:namespace/:name/network-test", perm.Require(model.PermApplicationsView), h.Pod.AppNetworkTest)
 			// 应用成员（R01 归属模型）：读需 applications:view + 归属；增删由 handler 内 owner/admin 判定
 			apps.GET("/:id/members", perm.Require(model.PermApplicationsView), h.Application.ListMembers)
 			apps.POST("/:id/members", perm.Require(model.PermApplicationsView), h.Application.AddMember)
@@ -390,6 +416,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			pipelineRuns.POST("/:id/nodes/:nodeRunId/approval/approve", perm.Require(model.PermApprovalsApprove), h.PipelineApproval.ApproveNode)
 			pipelineRuns.POST("/:id/nodes/:nodeRunId/approval/reject", perm.Require(model.PermApprovalsReject), h.PipelineApproval.RejectNode)
 		}
+		// 统一待审批中心：分页列举 DAG 节点审批单（复用 approvals:view）
+		authed.GET("/pipeline-approvals", perm.Require(model.PermApprovalsView), h.PipelineApproval.List)
 
 		// ---- 制品库（artifacts:*）----
 		repos := authed.Group("/artifact-repositories")

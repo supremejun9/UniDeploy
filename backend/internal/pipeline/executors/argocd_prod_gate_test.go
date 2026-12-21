@@ -128,10 +128,16 @@ func seedProdGateAppEnv(t *testing.T, db *gorm.DB, isProduction, requireApproval
 	}
 	envName := fmt.Sprintf("ut-pl-prodgate-env-%d", suffix)
 	argo := startDeployArgoStub(t, envName, service.ArgoCDApplicationName(app.Name, envName))
+	// 首次建 ArgoCD 应用前有集群存量 Deployment 探测护栏（fail-closed）：
+	// 假 kubeconfig 会被拦死，指到 404 空集群（探测=无同名存量，放行）
+	emptyCluster := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(emptyCluster.Close)
 	env := &model.Environment{
-		Name:             envName,
-		K8sClusterURL:    "https://k8s-ut.example.com:6443",
-		K8sKubeconfig:    "fake-kubeconfig",
+		Name:          envName,
+		K8sClusterURL: "https://k8s-ut.example.com:6443",
+		K8sKubeconfig: "apiVersion: v1\nkind: Config\nclusters:\n- name: local\n  cluster:\n    server: " + emptyCluster.URL + "\ncontexts:\n- name: local\n  context: {cluster: local, user: fixture}\ncurrent-context: local\nusers:\n- name: fixture\n  user: {}\n",
 		ArgoCDURL:        argo.URL,
 		ArgoCDToken:      "fake-token",
 		RegistryURL:      "registry.example.com/ut",

@@ -1,5 +1,5 @@
-import { client } from './client'
-import type { ApiEnvelope } from '../types/api'
+import { apiDelete, apiGet, apiPost } from './client'
+
 
 /** 个人 API Token scope：read=全部 GET；deploy=部署提交/回滚/审批 */
 export type TokenScope = 'read' | 'deploy'
@@ -32,12 +32,12 @@ export interface TokenCreated {
 }
 
 export async function listTokens(): Promise<ApiToken[]> {
-  const res = await client.get<ApiEnvelope<ApiToken[]>, ApiEnvelope<ApiToken[]>>('/v1/tokens')
+  const res = await apiGet<ApiToken[]>('/v1/tokens')
   return res.data
 }
 
 export async function createToken(payload: CreateTokenPayload): Promise<TokenCreated> {
-  const res = await client.post<ApiEnvelope<TokenCreated>, ApiEnvelope<TokenCreated>>(
+  const res = await apiPost<TokenCreated>(
     '/v1/tokens',
     payload,
   )
@@ -46,5 +46,5 @@ export async function createToken(payload: CreateTokenPayload): Promise<TokenCre
 
 /** 删除即吊销：已删除 token 调用 API 返回 401 */
 export async function deleteToken(id: string): Promise<void> {
-  await client.delete(`/v1/tokens/${id}`)
+  await apiDelete<void>(`/v1/tokens/${id}`)
 }

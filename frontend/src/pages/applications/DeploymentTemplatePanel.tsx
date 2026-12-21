@@ -11,7 +11,7 @@ import type { ApplicationValues } from '../../api/applications'
 import type { Application } from '../../types/application'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
-import { hasPerm, PERM } from '../../auth/permissions'
+import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
 
 export default function DeploymentTemplatePanel({
   app,
@@ -40,17 +40,19 @@ export default function DeploymentTemplatePanel({
     queryKey: ['application-values', user?.id, app.id, environmentId ?? ''],
     queryFn: () => getApplicationValues(app.id, environmentId),
     enabled: valid,
+    // S8：环境未初始化 values.yaml 时返回业务 404，禁止指数退避重试 3 次导致骨架屏卡顿 ~7s
+    retry: false,
     refetchOnWindowFocus: false,
   })
   const members = useQuery({
     queryKey: ['application-members', app.id, user?.id],
     queryFn: () => listApplicationMembers(app.id),
-    enabled: valid && user?.role !== 'admin',
+    enabled: valid && !isAdminUser(user),
   })
   const permitted =
     hasPerm(user, permissions, PERM.ApplicationsEdit) &&
     hasPerm(user, permissions, PERM.DeploymentsCreate) &&
-    (user?.role === 'admin' ||
+    (isAdminUser(user) ||
       members.data?.some((m) => m.user_id === user?.id && m.role === 'owner'))
   useEffect(() => {
     if (
@@ -68,6 +70,8 @@ export default function DeploymentTemplatePanel({
   useEffect(() => {
     onDirtyChange?.(dirty)
   }, [dirty, onDirtyChange])
+  // 面板卸载（切环境/tab）时清除父级脏标记，避免残留误提示
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
       if (dirty) {
@@ -180,7 +184,7 @@ export default function DeploymentTemplatePanel({
       ) : null}
       {!permitted ? (
         <Typography.Text type="secondary">
-          仅有应用编辑和部署权限的应用负责人或管理员可提交。
+          仅有应用编辑和部署权限的应用负责人（owner）或管理员可提交。
         </Typography.Text>
       ) : null}
       {loadError ? <Alert type="error" message={loadError} /> : null}

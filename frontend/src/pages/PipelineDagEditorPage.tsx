@@ -10,9 +10,8 @@ import { listPipelineRuns } from '../api/pipelines'
  * dirty 时统一拦截离开：返回按钮/路由跳转经 useBlocker（data router）弹确认，
  * 刷新/关页由编辑器内 beforeunload 兜底。
  *
- * 应用详情环境页签进入时经 URL 携带 app_name/env_id 上下文（运行详情「查看编排」
- * 回跳携带 app_name/env_name），编辑器把 deploy 节点目标写死为「当前应用 + 进入时环境」
- * （uat 进入只能发 uat）。
+ * 按「应用 × 环境」独立流水线（方案 A）：传入 env_id / env_name 时锁定 argocd_deploy
+ * 目标环境，避免 dev 流水线误发 uat 或反向覆盖。
  */
 export default function PipelineDagEditorPage() {
   const { pipelineId } = useParams<{ pipelineId: string }>()
@@ -22,6 +21,8 @@ export default function PipelineDagEditorPage() {
   const blocker = useBlocker(dirty)
   const { state: blockerState, proceed, reset } = blocker
   const appNameParam = searchParams.get('app_name') ?? undefined
+  const envIdParam = searchParams.get('env_id') ?? undefined
+  const envNameParam = searchParams.get('env_name') ?? undefined
 
   // 直接访问编排页（无 app_name 上下文）时，用最近一次运行反查应用名，面包屑保持完整
   const { data: latestRun } = useQuery({
@@ -31,6 +32,8 @@ export default function PipelineDagEditorPage() {
     staleTime: 60_000,
   })
   const applicationName = appNameParam ?? latestRun?.items?.[0]?.application_name
+  const applicationId =
+    searchParams.get('app_id') ?? latestRun?.items?.[0]?.pipeline?.application_id
 
   // 路由离开被拦截：弹确认框，确认放行导航、取消留在编辑页
   useEffect(() => {
@@ -53,10 +56,20 @@ export default function PipelineDagEditorPage() {
       pipelineId={pipelineId}
       applicationName={applicationName}
       fixedAppName={appNameParam}
-      fixedEnvId={searchParams.get('env_id') ?? undefined}
-      fixedEnvName={searchParams.get('env_name') ?? undefined}
+      fixedEnvId={envIdParam}
+      fixedEnvName={envNameParam}
       onDirtyChange={setDirty}
       onBack={() => navigate(-1)}
+      onOpenApps={() => navigate('/applications')}
+      onOpenApp={
+        applicationId
+          ? () =>
+              navigate(
+                `/applications/${applicationId}?tab=pipeline${envIdParam ? `&env=${encodeURIComponent(envIdParam)}` : ''}`,
+              )
+          : undefined
+      }
+      onGoHome={() => navigate('/dashboard')}
       onTriggered={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}
       onOpenRun={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}
     />

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/unideploy/unideploy/internal/model"
@@ -20,6 +21,7 @@ func (s *ApplicationService) validateDockerfileSource(ctx context.Context, app *
 	case "", model.DockerfileSourceRepo:
 		app.DockerfileSource = model.DockerfileSourceRepo
 		app.BuildTemplateID = ""
+		app.BuildTemplateVersion = 0
 		// 归一化为空 map 而非 nil：build_template_params 列 NOT NULL，nil 落库触发 23502
 		app.BuildTemplateParams = map[string]string{}
 		app.DockerfileInline = ""
@@ -35,9 +37,18 @@ func (s *ApplicationService) validateDockerfileSource(ctx context.Context, app *
 		if app.BuildTemplateID == "" {
 			return errx.Validation("请选择构建模板")
 		}
-		tmpl, err := s.buildTemplates.FindByID(ctx, app.BuildTemplateID)
+		if app.BuildTemplateVersion < 0 {
+			return errx.Validation("构建模板版本非法")
+		}
+		tmpl, err := resolveBuildTemplate(ctx, s.buildTemplates, app.BuildTemplateID, app.BuildTemplateVersion)
 		if err != nil {
-			return errx.Validation("所选构建模板不存在，请重新选择")
+			if errors.Is(err, model.ErrBuildTemplateVersionNotFound) {
+				return errx.Validation("所选构建模板版本不存在，请重新选择模板版本")
+			}
+			if errors.Is(err, model.ErrBuildTemplateNotFound) {
+				return errx.Validation("所选构建模板不存在，请重新选择")
+			}
+			return err
 		}
 		params := app.BuildTemplateParams
 		if params == nil {
@@ -47,6 +58,8 @@ func (s *ApplicationService) validateDockerfileSource(ctx context.Context, app *
 			return errx.Validation("模板参数校验失败: " + err.Error())
 		}
 		app.DockerfileSource = model.DockerfileSourceTemplate
+		// 版本 0（新绑定/旧客户端缺省）按当前版本解析后回写钉住；显式版本保留
+		app.BuildTemplateVersion = tmpl.Version
 		app.DockerfileInline = ""
 		return nil
 	case model.DockerfileSourceInline:
@@ -58,6 +71,7 @@ func (s *ApplicationService) validateDockerfileSource(ctx context.Context, app *
 		}
 		app.DockerfileSource = model.DockerfileSourceInline
 		app.BuildTemplateID = ""
+		app.BuildTemplateVersion = 0
 		// 同上：nil 违反 build_template_params NOT NULL
 		app.BuildTemplateParams = map[string]string{}
 		return nil

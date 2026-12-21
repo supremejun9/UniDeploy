@@ -100,7 +100,7 @@ func TestBuildCredentialRepositoryFindByIDs(t *testing.T) {
 
 func TestBuildCredentialRepositoryCountBoundPipelines(t *testing.T) {
 	db := repoTestDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.Pipeline{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Pipeline{}, &model.PipelineNode{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
 	repo := NewBuildCredentialRepository(db)
@@ -122,22 +122,73 @@ func TestBuildCredentialRepositoryCountBoundPipelines(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Unscoped().Delete(pl) })
 
+	// S2-C：DAG buildkit 节点以 JSON 数组引用的凭证也应纳入引用计数
+	dagNode := &model.PipelineNode{
+		PipelineID: pl.ID,
+		NodeName:   "build-img",
+		NodeType:   model.NodeTypeBuildKit,
+		Config:     model.JSONMap{"build_credential_ids": []any{credID, otherID}},
+	}
+	if err := db.Create(dagNode).Error; err != nil {
+		t.Fatalf("创建 DAG 节点失败: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(dagNode) })
+
 	n, err := repo.CountBoundPipelines(context.Background(), credID)
 	if err != nil {
 		t.Fatalf("CountBoundPipelines 失败: %v", err)
 	}
-	if n != 1 {
-		t.Fatalf("列表中段绑定应命中 1，实际 %d", n)
+	if n != 2 {
+		t.Fatalf("流水线与 DAG 节点双处引用应合计命中 2，实际 %d", n)
 	}
 	if n, err := repo.CountBoundPipelines(context.Background(), "ffffffff-0000-0000-0000-000000000000"); err != nil || n != 0 {
 		t.Fatalf("未绑定凭证应返回 0: n=%d err=%v", n, err)
 	}
 
-	// 软删流水线不计为绑定：应用删除级联软删后，残留绑定不得锁死凭证删除
+	// 归档 DAG 节点后仅剩流水线引用；再软删流水线后归零
+	if err := db.Model(dagNode).Update("archived", true).Error; err != nil {
+		t.Fatalf("归档 DAG 节点失败: %v", err)
+	}
+	if n, err := repo.CountBoundPipelines(context.Background(), credID); err != nil || n != 1 {
+		t.Fatalf("归档节点不应计入绑定，应余 1，实际 n=%d err=%v", n, err)
+	}
 	if err := db.Delete(pl).Error; err != nil {
 		t.Fatalf("软删流水线失败: %v", err)
 	}
 	if n, err := repo.CountBoundPipelines(context.Background(), credID); err != nil || n != 0 {
-		t.Fatalf("软删流水线不应计入绑定: n=%d err=%v", n, err)
+		t.Fatalf("软删流水线与归档节点不应计入绑定: n=%d err=%v", n, err)
+	}
+}
+
+// S2-B：FindGitTokenByHost 大小写不敏感匹配 git_token，忽略非 git_token 类型
+func TestBuildCredentialRepositoryFindGitTokenByHost(t *testing.T) {
+	db := repoTestDB(t)
+	if err := db.AutoMigrate(&model.BuildCredential{}); err != nil {
+		t.Fatalf("迁移测试表失败: %v", err)
+	}
+	repo := NewBuildCredentialRepository(db)
+	ctx := context.Background()
+
+	suffix := model.NewUUID()[:8]
+	host := "GitLab-" + suffix + ".example.com"
+	maven := &model.BuildCredential{Name: "ut-maven-" + suffix, Type: model.BuildCredentialTypeMavenSettings, Secret: "<s/>", Host: host, CreatedBy: "ut"}
+	gitCred := &model.BuildCredential{Name: "ut-git-" + suffix, Type: model.BuildCredentialTypeGitToken, Secret: "glpat-unified", Host: host, CreatedBy: "ut"}
+	for _, c := range []*model.BuildCredential{maven, gitCred} {
+		if err := repo.Create(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Unscoped().Delete(c) })
+	}
+
+	got, err := repo.FindGitTokenByHost(ctx, "gitlab-"+suffix+".example.com")
+	if err != nil {
+		t.Fatalf("FindGitTokenByHost 失败: %v", err)
+	}
+	if got == nil || got.ID != gitCred.ID || got.Secret != "glpat-unified" {
+		t.Fatalf("应大小写不敏感命中 git_token，实际 %+v", got)
+	}
+	missing, err := repo.FindGitTokenByHost(ctx, "no-such-"+suffix+".example.com")
+	if err != nil || missing != nil {
+		t.Fatalf("未匹配 host 应返回 (nil, nil)，实际 (%+v, %v)", missing, err)
 	}
 }

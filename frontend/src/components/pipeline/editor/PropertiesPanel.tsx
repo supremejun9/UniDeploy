@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { SettingOutlined } from '@ant-design/icons'
-import { Button, Collapse, Form, Input, InputNumber, Select, Spin, Switch, Tag, message } from 'antd'
+import { Alert, Button, Collapse, Form, Input, InputNumber, Select, Spin, Switch, Tag, message } from 'antd'
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
 import { testNotifyWebhook, testSSHConnection } from '../../../api/pipelines'
 import { listUsers } from '../../../api/users'
-import { listBaseImageOptions } from '../../../api/settings'
+import { listBaseImageOptions, listBuildCredentialOptions, listRoles } from '../../../api/settings'
+import { listEnvironments } from '../../../api/environments'
 import { extractErrorMessage } from '../../../api/client'
+import { PERM, hasPerm } from '../../../auth/permissions'
+import { useAuthStore } from '../../../stores/authStore'
 import GitRefSelect from './GitRefSelect'
+import { nodeConfigErrors, sshFieldErrors } from './nodeValidation'
 import type { Stage } from './stageModel'
 import type { DagFlowNode, DagNodeData } from './types'
 
@@ -32,30 +36,6 @@ interface PropertiesPanelProps {
 /** 审批人候选中的可选项角色（与平台内置角色一致，value 即角色名） */
 const APPROVER_ROLE_OPTIONS = ['admin', 'ops', 'developer']
 
-// 与后端 executors/ssh_deploy.go 白名单同源，前端先拦一道减少无效提交
-const SSH_HOST_RE = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/
-const SSH_USER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/
-
-/** ssh_deploy 字段即时校验：返回 { 字段名: 错误文案 }，无错误为空对象（端口可缺省默认 22） */
-function sshFieldErrors(config: Record<string, unknown>): Record<string, string> {  const strOf = (key: string): string => {
-    const v = config[key]
-    return typeof v === 'string' ? v : ''
-  }
-  const errors: Record<string, string> = {}
-  if (!strOf('host')) errors.host = '请输入主机'
-  else if (!SSH_HOST_RE.test(strOf('host'))) errors.host = '主机需为合法域名或 IPv4'
-  const port = strOf('port')
-  if (port && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)) errors.port = '端口需为 1-65535 的数字'
-  if (!strOf('username')) errors.username = '请输入用户名'
-  else if (!SSH_USER_RE.test(strOf('username'))) errors.username = '用户名仅允许字母、数字与 . _ -'
-  if ((strOf('auth_type') || 'password') === 'password') {
-    if (!strOf('password')) errors.password = '请输入密码'
-  } else if (!strOf('private_key')) {
-    errors.private_key = '请输入私钥内容'
-  }
-  return errors
-}
-
 /** 表单分区标题：11px 三级文本 + 底部细分隔线，把长表单切成「基础信息/节点参数/高级」区块 */
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return <div className="ud-props-section">{children}</div>
@@ -75,18 +55,50 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
   useEffect(() => {
     setNameDraft(selected?.data.nodeName ?? '')
   }, [selected?.data.nodeName])
-  // 审批人候选：平台用户搜索选择（能编辑流水线的角色均有 users:view 权限）
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canListUsers = !user || hasPerm(user, permissions, PERM.UsersView)
+  const canListRoles = !user || hasPerm(user, permissions, PERM.SettingsView)
+  // 审批人候选：平台用户与角色搜索选择，缺权限时仍可通过 tags 模式手输用户名或角色名
   const usersQuery = useQuery({
     queryKey: ['users'],
     queryFn: () => listUsers(),
-    enabled: selected?.data.nodeType === 'approval',
+    enabled: selected?.data.nodeType === 'approval' && canListUsers,
     retry: false,
   })
+  const rolesQuery = useQuery({
+    queryKey: ['roles'],
+    queryFn: listRoles,
+    enabled: selected?.data.nodeType === 'approval' && canListRoles,
+    retry: false,
+  })
+  const roleOptions =
+    rolesQuery.data && rolesQuery.data.length > 0
+      ? rolesQuery.data.map((r) => ({
+          value: r.name,
+          label: r.is_system ? r.name : `${r.name}（自定义）`,
+        }))
+      : APPROVER_ROLE_OPTIONS.map((r) => ({ value: r, label: r }))
   // buildkit 基础镜像候选：系统设置 → 基础镜像库（与流水线级配置同源）
   const baseImagesQuery = useQuery({
     queryKey: ['base-image-options'],
     queryFn: listBaseImageOptions,
     enabled: selected?.data.nodeType === 'buildkit',
+    retry: false,
+  })
+  // buildkit 构建凭证候选：系统设置 → 构建凭证（Maven/NPM/Git 私有依赖）
+  const buildCredentialsQuery = useQuery({
+    queryKey: ['build-credential-options'],
+    queryFn: listBuildCredentialOptions,
+    enabled: selected?.data.nodeType === 'buildkit',
+    retry: false,
+  })
+  // argocd_deploy 目标环境候选：应用级 DAG 允许不同部署节点选择不同环境
+  const deployEnvsQuery = useQuery({
+    queryKey: ['environments-active'],
+    queryFn: () => listEnvironments({ is_active: true }),
+    enabled: selected?.data.nodeType === 'argocd_deploy' && !fixedEnvName,
+    staleTime: 60_000,
     retry: false,
   })
   // argocd_deploy 目标写死强制回写：从应用详情环境页签进入编辑器时，
@@ -101,6 +113,10 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
     if (Object.keys(patch).length > 0) onChange({ config: { ...cfg, ...patch } })
   }, [deployTarget, fixedAppName, fixedEnvName, onChange])
   const baseImageOptions = (baseImagesQuery.data ?? []).map((o) => ({ value: o.image_ref, label: o.name }))
+  const buildCredentialOptions = (buildCredentialsQuery.data ?? []).map((o) => ({
+    value: o.id,
+    label: o.host ? `${o.name} (${o.type} · ${o.host})` : `${o.name} (${o.type})`,
+  }))
   if (!selected) {
     return (
       <aside className="ud-properties" aria-label="属性配置" data-testid="properties-empty">
@@ -119,16 +135,27 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
     const v = config[key]
     return typeof v === 'string' ? v : ''
   }
+  const maskedWebhook = str('webhook_url') === '******'
   const setConfig = (key: string, value: unknown) =>
     onChange({ config: { ...config, [key]: value } })
-  // 通知变体：Webhook/消息内容变更时同步合成执行脚本（后端 ShellExecutor 只认 config.script）
+  // 通知变体：Webhook/消息内容变更时同步合成执行脚本（后端 ShellExecutor 只认 config.script）；
+  // 若 webhook_url 仍为后端脱敏掩码（******），切勿用掩码覆写已有 script
   const setNotify = (patch: { webhook_url?: string; message?: string }) => {
     const webhook_url = patch.webhook_url ?? str('webhook_url')
     const message = patch.message ?? str('message')
-    onChange({
-      config: { ...config, webhook_url, message, script: buildNotifyScript(webhook_url, message) },
-    })
+    const nextConfig: Record<string, unknown> = { ...config, webhook_url, message }
+    if (webhook_url !== '******') {
+      nextConfig.script = buildNotifyScript(webhook_url, message)
+    }
+    onChange({ config: nextConfig })
   }
+  // 写死目标写回前也按写死值参与校验，避免加载瞬间误报缺目标
+  const effectiveConfig = {
+    ...config,
+    ...(fixedAppName ? { app_name: fixedAppName } : {}),
+    ...(fixedEnvName ? { env_name: fixedEnvName } : {}),
+  }
+  const configIssues = nodeConfigErrors(selected.data.nodeType, effectiveConfig)
   const sshErrors = selected.data.nodeType === 'ssh_deploy' ? sshFieldErrors(config) : {}
   const sshItemProps = (key: string) =>
     sshTouched[key] && sshErrors[key]
@@ -153,8 +180,29 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
           <h3>{selected.data.nodeName}</h3>
           <span>{meta.label}</span>
         </div>
-        <span className="ud-dag-config-pill">已配置</span>
+        <span
+          className={`ud-dag-config-pill${configIssues.length > 0 ? ' is-incomplete' : ''}`}
+          data-testid="prop-config-pill"
+        >
+          {configIssues.length > 0 ? `待完善 ${configIssues.length} 项` : '已配置'}
+        </span>
       </div>
+      {configIssues.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          data-testid="prop-config-issues"
+          style={{ marginBottom: 12 }}
+          message="节点配置待完善"
+          description={
+            <ul className="ud-dag-config-issues">
+              {configIssues.map((issue) => (
+                <li key={`${issue.field}-${issue.message}`}>{`${issue.label}：${issue.message}`}</li>
+              ))}
+            </ul>
+          }
+        />
+      )}
       <Form layout="vertical" size="small" component={false}>
         <SectionTitle>基础信息</SectionTitle>
         {onRename && (
@@ -224,6 +272,10 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
                     message.warning('请先填写 Webhook URL 与消息内容')
                     return
                   }
+                  if (maskedWebhook) {
+                    message.warning('已保存的 Webhook URL 已脱敏，请重新填写后再测试')
+                    return
+                  }
                   setTesting(true)
                   try {
                     await testNotifyWebhook({ webhook_url: str('webhook_url'), format: str('format') || 'wecom', message: str('message') })
@@ -245,26 +297,33 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
             <Form.Item label="审批人（用户或角色）" required style={{ marginBottom: 10 }}>
               <Select
                 data-testid="prop-approval-approvers"
-                mode="multiple"
+                mode="tags"
                 showSearch
                 allowClear
+                tokenSeparators={[',']}
                 optionFilterProp="label"
-                placeholder="搜索并选择平台用户或角色"
-                loading={usersQuery.isLoading}
-                notFoundContent={usersQuery.isLoading ? <Spin size="small" /> : '无匹配用户'}
+                placeholder="搜索选择或直接输入用户名 / 角色名"
+                loading={usersQuery.isLoading || rolesQuery.isLoading}
+                notFoundContent={
+                  usersQuery.isLoading || rolesQuery.isLoading ? <Spin size="small" /> : '输入用户名或角色名后回车添加'
+                }
                 options={[
-                  {
-                    label: '用户',
-                    title: '用户',
-                    options: (usersQuery.data ?? []).map((u) => ({
-                      value: u.username,
-                      label: `${u.username}（${u.role}）`,
-                    })),
-                  },
+                  ...(canListUsers
+                    ? [
+                        {
+                          label: '用户',
+                          title: '用户',
+                          options: (usersQuery.data ?? []).map((u) => ({
+                            value: u.username,
+                            label: `${u.username}（${u.role}）`,
+                          })),
+                        },
+                      ]
+                    : []),
                   {
                     label: '角色',
                     title: '角色',
-                    options: APPROVER_ROLE_OPTIONS.map((r) => ({ value: r, label: r })),
+                    options: roleOptions,
                   },
                 ]}
                 value={str('approvers').split(',').map((s) => s.trim()).filter(Boolean)}
@@ -286,7 +345,16 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
         )}
         {selected.data.nodeType === 'shell' && isNotify && (
           <>
-            <Form.Item label="Webhook URL" required style={{ marginBottom: 10 }}>
+            <Form.Item
+              label="Webhook URL"
+              required
+              style={{ marginBottom: 10 }}
+              extra={
+                maskedWebhook
+                  ? '已脱敏隐藏；留空或保持掩码将保留原配置，修改消息内容时请重新填写完整 URL'
+                  : undefined
+              }
+            >
               <Input
                 data-testid="prop-notify-webhook"
                 placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"
@@ -442,6 +510,50 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
                 onChange={(e) => setConfig('image_tag', e.target.value)}
               />
             </Form.Item>
+            <Form.Item
+              label="构建凭证"
+              style={{ marginBottom: 10 }}
+              extra="可选：挂载进构建容器的私有依赖凭证（Maven settings.xml / NPM .npmrc / Git Token）"
+            >
+              <Select
+                data-testid="prop-buildkit-credentials"
+                mode="multiple"
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder={
+                  buildCredentialsQuery.isError
+                    ? '构建凭证列表暂不可用，请稍后重试'
+                    : buildCredentialOptions.length > 0
+                      ? '选择构建凭证（可多选）'
+                      : '暂无构建凭证，可到系统设置 → 构建凭证中添加'
+                }
+                loading={buildCredentialsQuery.isPending}
+                options={buildCredentialOptions}
+                value={
+                  Array.isArray(config.build_credential_ids)
+                    ? config.build_credential_ids.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+                    : str('build_credential_ids')
+                        .split(',')
+                        .map((x) => x.trim())
+                        .filter(Boolean)
+                }
+                onChange={(vals: string[]) => setConfig('build_credential_ids', vals.length > 0 ? vals : undefined)}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            <Form.Item
+              label="构建上下文目录"
+              style={{ marginBottom: 10 }}
+              extra="Monorepo 场景可指定相对仓库根的子目录（如 services/api），留空默认仓库根目录"
+            >
+              <Input
+                data-testid="prop-buildkit-context-dir"
+                placeholder="留空表示仓库根目录"
+                value={str('context_dir')}
+                onChange={(e) => setConfig('context_dir', e.target.value)}
+              />
+            </Form.Item>
           </>
         )}
         {selected.data.nodeType === 'argocd_deploy' && (
@@ -464,15 +576,36 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
               label="目标环境"
               required
               style={{ marginBottom: 10 }}
-              extra={fixedEnvName ? '写死为进入流水线的环境页签：从 uat 进入只能发 uat，dev 发布到 dev' : undefined}
+              extra={
+                fixedEnvName
+                  ? '写死为进入流水线的环境页签：从 uat 进入只能发 uat，dev 发布到 dev'
+                  : '可为不同部署节点选择不同环境（如先发 dev、审批后再发 prod）'
+              }
             >
               <Input
                 data-testid="prop-deploy-env"
-                placeholder="环境名（如 prod）"
+                placeholder="环境名（如 dev / uat / prod）"
                 value={fixedEnvName ?? str('env_name')}
                 disabled={!!fixedEnvName}
                 onChange={(e) => setConfig('env_name', e.target.value)}
               />
+              {!fixedEnvName && (deployEnvsQuery.data ?? []).length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+                  {(deployEnvsQuery.data ?? []).map((env) => {
+                    const active = str('env_name') === env.name
+                    return (
+                      <Tag
+                        key={env.id}
+                        color={active ? 'blue' : env.is_production ? 'orange' : 'default'}
+                        style={{ cursor: 'pointer', marginRight: 0 }}
+                        onClick={() => setConfig('env_name', env.name)}
+                      >
+                        {env.name}{env.is_production ? '（生产）' : ''}
+                      </Tag>
+                    )
+                  })}
+                </div>
+              )}
             </Form.Item>
             <Form.Item
               label="确认工作负载差异"

@@ -275,7 +275,7 @@ func TestRunRotatesEnvironmentsAndUpgradesPlaintext(t *testing.T) {
 		t.Fatalf("读回环境失败: %v", err)
 	}
 	want := map[string][2]string{
-		env.ID:              {kubeconfig, token},
+		env.ID:                  {kubeconfig, token},
 		plainRow["id"].(string): {"legacy-plain-kubeconfig", "legacy-plain-token"},
 	}
 	for _, r := range rotated {
@@ -366,7 +366,7 @@ func TestRunRotatesNodeConfigTopLevelSecretsOnly(t *testing.T) {
 	}
 	node := &model.PipelineNode{
 		PipelineID: pipeline.ID, NodeName: "deploy-rot", NodeType: "deploy",
-		Config: model.JSONMap{"password": "db-password", "private_key": "", "image": "repo/app:v1"},
+		Config: model.JSONMap{"password": "db-password", "private_key": "", "webhook_url": "https://hook.example/send?key=node-hook", "image": "repo/app:v1"},
 	}
 	if err := db.Create(node).Error; err != nil {
 		t.Fatalf("种子节点写入失败: %v", err)
@@ -380,7 +380,7 @@ func TestRunRotatesNodeConfigTopLevelSecretsOnly(t *testing.T) {
 	}
 	runNode := &model.PipelineRunNode{
 		RunID: run.ID, NodeID: node.ID, NodeName: "deploy-rot-run",
-		NodeType: "deploy", ConfigSnapshot: model.JSONMap{"password": "run-password"},
+		NodeType: "deploy", ConfigSnapshot: model.JSONMap{"password": "run-password", "webhook_url": "https://hook.example/send?key=run-hook"},
 	}
 	if err := db.Create(runNode).Error; err != nil {
 		t.Fatalf("种子运行节点写入失败: %v", err)
@@ -408,6 +408,9 @@ func TestRunRotatesNodeConfigTopLevelSecretsOnly(t *testing.T) {
 	if rawNode.Config["private_key"] != "" {
 		t.Errorf("空敏感键应保持空串: %v", rawNode.Config["private_key"])
 	}
+	if got, err := crypto.Decrypt(rawNode.Config["webhook_url"].(string)); err != nil || got != "https://hook.example/send?key=node-hook" {
+		t.Errorf("节点 webhook_url 应可用新密钥解密: got %q err=%v", got, err)
+	}
 	var rawRun struct {
 		ConfigSnapshot model.JSONMap `gorm:"column:config_snapshot"`
 	}
@@ -416,5 +419,8 @@ func TestRunRotatesNodeConfigTopLevelSecretsOnly(t *testing.T) {
 	}
 	if got, err := crypto.Decrypt(rawRun.ConfigSnapshot["password"].(string)); err != nil || got != "run-password" {
 		t.Errorf("快照 password 应可用新密钥解密: got %q err=%v", got, err)
+	}
+	if got, err := crypto.Decrypt(rawRun.ConfigSnapshot["webhook_url"].(string)); err != nil || got != "https://hook.example/send?key=run-hook" {
+		t.Errorf("快照 webhook_url 应可用新密钥解密: got %q err=%v", got, err)
 	}
 }

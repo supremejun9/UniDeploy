@@ -71,12 +71,13 @@ func (s *ApplicationService) GraduateDeployment(ctx context.Context, record *mod
 	}
 	candidate := *record
 	candidate.Application, candidate.Environment = app, env
-	// 与其他部署目标消费方同口径：先 scope 再解析（跨环境毕业环境在绑定表有独立行，
-	// 不 scope 会让 deploymentTargetForRecord 读到主绑定环境的部署源）
-	if err := s.ScopeAppToEnv(ctx, app, record.EnvironmentID); err != nil {
+	// 与其他部署目标消费方同口径：显式按环境解析绑定再传参（跨环境毕业环境在绑定表
+	// 有独立行，不解析会被当成主绑定环境的部署源）
+	binding, err := s.gitopsBindingForEnv(ctx, app, record.EnvironmentID)
+	if err != nil {
 		return false, err
 	}
-	target, err := deploymentTargetForRecord(&candidate, app, env)
+	target, err := deploymentTargetForRecord(&candidate, app, env, binding)
 	if err != nil {
 		return false, err
 	}
@@ -84,7 +85,13 @@ func (s *ApplicationService) GraduateDeployment(ctx context.Context, record *mod
 	if err != nil {
 		return false, err
 	}
-	if !liveHasAutomatedSync(live) || takeoverArgoOperationActive(live) || helmSourceParameter(source, "image.tag") != candidate.ImageTag {
+	paramTag := helmSourceParameter(source, "image.tag")
+	paramMismatch := paramTag != candidate.ImageTag
+	if target.ValuesPath != "" {
+		// S5 纯 GitOps：已清除 image.tag 参数（""）或旧版同 tag 均视为合法，后续由 observedDeploymentStatus 核验集群实际镜像
+		paramMismatch = paramTag != "" && paramTag != candidate.ImageTag
+	}
+	if !liveHasAutomatedSync(live) || takeoverArgoOperationActive(live) || paramMismatch {
 		return false, errx.Conflict("原发布未保持平台管理形态或仍有操作在途，暂不毕业")
 	}
 	status, err := observedDeploymentStatus(ctx, &candidate, live, source)

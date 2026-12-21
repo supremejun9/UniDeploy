@@ -192,17 +192,20 @@ func (s *Service) healthDimensions(ctx context.Context, weights model.PlatformSe
 		{Key: "build", Label: "构建稳定性", Value: buildRate, Weight: weights.HealthWeightBuild, Sample: buildSample},
 		{Key: "deploy", Label: "部署成功率", Value: deployRate, Weight: weights.HealthWeightDeploy, Sample: deploySample},
 	}
-	// 审批时效与 drift 为当前快照口径，仅本窗口（start 为窗口起点、end 为 now）计算
+	// 审批时效按窗口历史可算（created_at/updated_at 均落库），本窗口与上一窗口
+	// 都参与合成——漏算上一窗口会让 PrevScore 只剩 build/deploy 两维（权重归一
+	// 后口径漂移），「较上一周期」失去可比性。drift/GitOps 一致性是当前快照，
+	// 仅本窗口（start 为窗口起点、end 为 now）计算
+	sla, decided, err := s.approvalSLA(ctx, start, end)
+	if err != nil {
+		return nil, fmt.Errorf("approval sla: %w", err)
+	}
+	dims = append(dims, HealthDimension{
+		Key: "approval", Label: "审批时效", Value: sla,
+		Weight: weights.HealthWeightApproval, Sample: int(decided),
+		Detail: fmt.Sprintf("4h SLA · %d 单", decided),
+	})
 	if end.Sub(start) <= healthWindowDays*24*time.Hour && time.Now().Sub(end) < time.Minute {
-		sla, decided, err := s.approvalSLA(ctx, start, end)
-		if err != nil {
-			return nil, fmt.Errorf("approval sla: %w", err)
-		}
-		dims = append(dims, HealthDimension{
-			Key: "approval", Label: "审批时效", Value: sla,
-			Weight: weights.HealthWeightApproval, Sample: int(decided),
-			Detail: fmt.Sprintf("4h SLA · %d 单", decided),
-		})
 		consistency, detail, sample, err := s.gitopsConsistency(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("gitops consistency: %w", err)

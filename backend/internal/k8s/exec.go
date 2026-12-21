@@ -11,13 +11,12 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/remotecommand"
 )
 
 // execRESTConfig 构建 exec 专用 REST 配置：不带 HTTP 超时，避免长连接被客户端超时切断
 func execRESTConfig(kubeconfig []byte) (*rest.Config, *kubernetes.Clientset, error) {
-	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	config, err := RESTConfigFromCleanKubeconfig(kubeconfig)
 	if err != nil {
 		return nil, nil, fmt.Errorf("kubeconfig 解析失败: %w", err)
 	}

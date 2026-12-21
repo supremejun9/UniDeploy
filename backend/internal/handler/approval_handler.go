@@ -21,18 +21,41 @@ func NewApprovalHandler(svc *service.ApprovalService, members *service.Applicati
 	return &ApprovalHandler{svc: svc, members: members}
 }
 
-// requireDeploymentVisible 审批接口的归属判定（R01）：
+// requireDeploymentVisible 审批写接口（Approve/Reject）的归属判定（R01）：
 // 部署记录不存在或对应应用无归属统一 404（先于审批人列表判定）；
-// 非成员但被指派为该待审批单审批人时放行，仅限审批接口
+// 非成员但被指派为该待审批单审批人（按用户名或有效角色并集）时放行，仅限审批接口
 func (h *ApprovalHandler) requireDeploymentVisible(c *gin.Context, deploymentID string) bool {
 	user := middleware.GetUser(c)
-	err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.Role == model.RoleAdmin)
+	err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.IsAdmin())
 	if err == nil {
 		return true
 	}
 	var appErr *errx.AppError
 	if errors.As(err, &appErr) && appErr.HTTPStatus == http.StatusNotFound {
-		ok, lookupErr := h.svc.IsPendingApprover(c.Request.Context(), deploymentID, user.Username, user.Role)
+		ok, lookupErr := h.svc.IsPendingApprover(c.Request.Context(), deploymentID, user.Username, user.Roles...)
+		if lookupErr != nil {
+			response.Fail(c, lookupErr)
+			return false
+		}
+		if ok {
+			return true
+		}
+	}
+	response.Fail(c, err)
+	return false
+}
+
+// requireApprovalReadable 审批只读详情接口（GetApproval）的归属判定：
+// 成员/admin 放行；非成员若曾被指派或裁决过该审批单（含历史终态），亦允许只读回看
+func (h *ApprovalHandler) requireApprovalReadable(c *gin.Context, deploymentID string) bool {
+	user := middleware.GetUser(c)
+	err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.IsAdmin())
+	if err == nil {
+		return true
+	}
+	var appErr *errx.AppError
+	if errors.As(err, &appErr) && appErr.HTTPStatus == http.StatusNotFound {
+		ok, lookupErr := h.svc.CanViewApproval(c.Request.Context(), deploymentID, user.Username, user.Roles)
 		if lookupErr != nil {
 			response.Fail(c, lookupErr)
 			return false
@@ -63,7 +86,7 @@ type ApprovalDetail struct {
 //	@Failure		404	{object}	response.ErrorEnvelope	"部署记录或审批单不存在"
 //	@Router			/api/v1/deployments/{id}/approval [get]
 func (h *ApprovalHandler) GetApproval(c *gin.Context) {
-	if !h.requireDeploymentVisible(c, c.Param("id")) {
+	if !h.requireApprovalReadable(c, c.Param("id")) {
 		return
 	}
 	approval, err := h.svc.GetApproval(c.Request.Context(), c.Param("id"))

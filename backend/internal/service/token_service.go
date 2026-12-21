@@ -27,6 +27,7 @@ type TokenService struct {
 	tokens *repository.APITokenRepository
 	users  *repository.UserRepository
 	audit  middleware.AuditRecorder
+	roles  RoleNameProvider
 }
 
 func NewTokenService(tokens *repository.APITokenRepository, users *repository.UserRepository) *TokenService {
@@ -37,6 +38,11 @@ func NewTokenService(tokens *repository.APITokenRepository, users *repository.Us
 // （生产就绪第 15 项：Token 首次使用不再走裸 goroutine 直写）
 func (s *TokenService) SetAudit(a middleware.AuditRecorder) {
 	s.audit = a
+}
+
+// SetRoleRepository 注入有效角色解析（可选）：认证成功时附带多角色并集
+func (s *TokenService) SetRoleRepository(roles RoleNameProvider) {
+	s.roles = roles
 }
 
 // TokenCreated 创建结果：明文 token 仅出现在本次响应，服务端不留任何副本
@@ -137,13 +143,20 @@ func (s *TokenService) AuthenticateToken(ctx context.Context, raw string) (middl
 		return zero, errx.Unauthorized("Token 无效或已过期")
 	}
 	scopes := []string(token.Scopes)
-	if scopes == nil {
-		scopes = []string{}
+	if len(scopes) == 0 {
+		// scope 为空的 API Token 会在 TokenScopeGate 按「JWT 请求」放行成全权，
+		// fail-open 不可接受（仅可能来自历史数据/手工插库；服务层创建强制 ≥1 scope）
+		return zero, errx.Unauthorized("Token 无效或已过期")
+	}
+	roles, rerr := effectiveRolesOf(ctx, s.roles, user.ID, user.Role)
+	if rerr != nil {
+		return zero, errx.ServiceUnavailableDetail("角色信息查询失败，请稍后重试", rerr)
 	}
 	return middleware.TokenPrincipal{
 		UserID:      user.ID,
 		Username:    user.Username,
 		Role:        user.Role,
+		Roles:       roles,
 		Scopes:      scopes,
 		TokenID:     token.ID,
 		TokenPrefix: token.Prefix,
@@ -160,7 +173,7 @@ func (s *TokenService) RecordUse(ctx context.Context, principal middleware.Token
 		logger.L.Warn("更新 token 使用时间失败", zap.String("token_id", principal.TokenID), zap.Error(err))
 	}
 	if principal.FirstUse {
-		s.writeAudit(ctx, "token.use", principal.TokenPrefix, principal.UserID, requestID)
+		s.writeAudit(ctx, "token.use", principal.TokenPrefix, principal.UserID, principal.Username, principal.Role, ip, requestID)
 	}
 }
 
@@ -180,17 +193,20 @@ func hashTokenSecret(secret string) string {
 }
 
 // writeAudit token 生命周期审计（创建/删除/首次使用）；写入失败只记应用日志
-func (s *TokenService) writeAudit(ctx context.Context, action string, resourceID string, actorID string, requestID string) {
+func (s *TokenService) writeAudit(ctx context.Context, action, resourceID, actorID, actorUsername, actorRole, ip, requestID string) {
 	if s.audit == nil {
 		return
 	}
 	_ = ctx
 	entry := &model.AuditLog{
-		Action:       action,
-		ResourceType: "api_token",
-		ResourceID:   resourceID,
-		ActorID:      &actorID,
-		RequestID:    requestID,
+		Action:        action,
+		ResourceType:  "api_token",
+		ResourceID:    resourceID,
+		ActorID:       &actorID,
+		ActorUsername: actorUsername,
+		ActorRole:     actorRole,
+		IP:            ip,
+		RequestID:     requestID,
 	}
 	auditCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

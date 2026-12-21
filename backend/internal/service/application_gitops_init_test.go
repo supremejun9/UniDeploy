@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
@@ -249,14 +250,19 @@ func TestGitOpsDeploymentCreatesArgoApplication(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			db := testServiceDB(t)
+			git, gitState := newGitOpsFixtureRepo(t)
 			srv, argo := newFakeArgoWriter(t, "v2", "Healthy", "Synced")
-			app := &model.Application{Name: "bootstrap-deploy", GitRepo: "https://source.example/app.git", CreatedBy: "tester", GitOps: &model.GitOpsBinding{Namespace: "kr-local", RepoURL: "https://git.example/config.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/bootstrap-deploy/values.yaml"}}
+			repo := model.GitLabRepo{Name: "bootstrap-config-" + scenario, URL: git.URL + "/team/config.git", Purpose: model.GitLabRepoPurposeTemplate, Token: "fixture-token", DefaultBranch: "master"}
+			createDeploymentFixtureRow(t, db, &repo)
+			app := &model.Application{Name: "bootstrap-deploy", GitRepo: "https://source.example/app.git", CreatedBy: "tester", GitOps: &model.GitOpsBinding{Namespace: "kr-local", RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/bootstrap-deploy/values.yaml"}}
 			createDeploymentFixtureRow(t, db, app)
+			gitState.setValues(app.GitOps.ValuesPath, strings.ReplaceAll(configFixture, "office-bpm", app.Name))
 			env := &model.Environment{Name: "bootstrap-env", ArgoCDURL: srv.URL, ArgoCDToken: "test", K8sClusterURL: "https://cluster.example", IsActive: true,
 				RequireApproval: scenario == "approved", DefaultApprovers: model.StringList{"reviewer"}}
 			createDeploymentFixtureRow(t, db, env)
 			deploys, approvals := repository.NewDeploymentRepository(db), repository.NewApprovalRepository(db)
 			svc := newPollingTestService(t, db, nil)
+			svc.SetApplicationService(&ApplicationService{apps: repository.NewApplicationRepository(db), gitlabs: repository.NewGitLabRepoRepository(db)})
 			svc.SetPollingGate(func() bool { return false })
 			registerDeploymentFixtureCleanup(t, db, svc, app.ID, env.ID)
 			rec, err := svc.CreateDeployment(ctx, CreateDeploymentInput{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "v2"}, middleware.CurrentUser{Username: "tester", Role: model.RoleAdmin})
@@ -267,8 +273,8 @@ func TestGitOpsDeploymentCreatesArgoApplication(t *testing.T) {
 				t.Fatalf("expected create-only admission: %+v", rec.Target)
 			}
 			if env.RequireApproval {
-				if rec.Status != model.DeploymentStatusPendingApproval || argo.writeCount() != 0 {
-					t.Fatal("application must not be created before approval")
+				if rec.Status != model.DeploymentStatusPendingApproval || argo.writeCount() != 0 || len(gitState.commits()) != 0 {
+					t.Fatal("application must not be created or committed before approval")
 				}
 				reviewer := seedApprovalActor(t, db, "reviewer", model.RoleOps)
 				if ok, err := approvals.ApproveTx(ctx, rec.ID, reviewer.ID, ""); err != nil || !ok {
@@ -295,6 +301,10 @@ func TestGitOpsDeploymentCreatesArgoApplication(t *testing.T) {
 			if meta["annotations"].(map[string]any)[deploymentCreateAnnotation] != rec.ID || saved.Namespace != "kr-local" || !liveHasAutomatedSync(manifest) {
 				t.Fatal("created application lost its ownership marker, namespace or automatic sync")
 			}
+			if argocd.HelmParameterValue(manifest, "image.tag") != "" {
+				t.Fatalf("S5 pure GitOps create must not set image.tag helm parameter: %+v", manifest)
+			}
+			committedValuesTag(t, gitState.commits(), app.GitOps.ValuesPath, "tag: v2", "tag: current")
 			if err := verifyDeploymentImageSpec(manifest, deploymentSpec(*saved.Target, app, "v2")); err != nil {
 				t.Fatal(err)
 			}

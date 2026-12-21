@@ -1,0 +1,326 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import axios from 'axios'
+import { Modal, message } from 'antd'
+import { getApplication, getApplicationRuntimeConfig, getApplicationValues } from '../../api/applications'
+import { getDeploymentStatus, listDeployments, syncDeployment } from '../../api/deployments'
+import { listApplicationPods } from '../../api/pods'
+import { listEnvironments } from '../../api/environments'
+import { usePlatformFeatures } from '../../api/features'
+import { extractErrorMessage } from '../../api/client'
+import { useAuthStore } from '../../stores/authStore'
+import { PERM, hasPerm } from '../../auth/permissions'
+import { resolveEnvironmentBinding } from '../../utils/applicationBinding'
+import type { Environment } from '../../types/environment'
+import {
+  buildEnvTabs,
+  computePodsBadge,
+  getValidDetailTabs,
+  resolveDefaultEnvId,
+} from './applicationDetailUtils'
+
+/**
+ * 应用详情页核心数据与交互状态 Hook：
+ * 聚合应用详情、运行态、环境字典、Values、部署历史、Pods、ArgoCD 状态、URL 同步与草稿离开守卫。
+ */
+export function useApplicationDetail(id?: string) {
+  const queryClient = useQueryClient()
+  const user = useAuthStore((s) => s.user)
+  const storedPermissions = useAuthStore((s) => s.permissions)
+  const features = usePlatformFeatures()
+  const canEdit = hasPerm(user, storedPermissions, PERM.ApplicationsEdit)
+
+  const [deployDraftDirty, setDeployDraftDirty] = useState(false)
+  const [buildDraftDirty, setBuildDraftDirty] = useState(false)
+  const [extraEnvIds, setExtraEnvIds] = useState<string[]>([])
+  const [onboardTargetEnv, setOnboardTargetEnv] = useState<Environment | null>(null)
+
+  // 跨应用跳转（/applications/:id1 → :id2）时重置应用局部状态，避免草稿标记或预接入环境串味
+  useEffect(() => {
+    setExtraEnvIds([])
+    setDeployDraftDirty(false)
+    setBuildDraftDirty(false)
+    setOnboardTargetEnv(null)
+  }, [id])
+
+  const [searchParams, setSearchParams] = useSearchParams()
+  const validTabs = getValidDetailTabs(features.artifacts_enabled)
+  const rawTab = searchParams.get('tab') ?? 'overview'
+  const tab = validTabs.includes(rawTab) ? rawTab : 'overview'
+
+  const appQuery = useQuery({
+    queryKey: ['application', id],
+    queryFn: () => getApplication(id!),
+    enabled: !!id,
+    refetchInterval: (query) => (query.state.data?.takeover?.status === 'registered' ? 30000 : false),
+  })
+  const app = appQuery.data
+
+  const runtimeQuery = useQuery({
+    queryKey: ['application-runtime-config', id],
+    queryFn: () => getApplicationRuntimeConfig(id!),
+    enabled: !!id,
+    refetchInterval: 60000,
+  })
+
+  const environmentsQuery = useQuery({
+    queryKey: ['environments-active'],
+    queryFn: () => listEnvironments({ is_active: true }),
+  })
+
+  const requestedEnv = searchParams.get('env') ?? ''
+
+  const envTabs = useMemo(
+    () => buildEnvTabs(app, runtimeQuery.data, environmentsQuery.data, extraEnvIds, requestedEnv),
+    [app, runtimeQuery.data, environmentsQuery.data, extraEnvIds, requestedEnv],
+  )
+
+  const availableEnvsToAdd = useMemo(
+    () => (environmentsQuery.data ?? []).filter((e) => !envTabs.some((t) => t.id === e.id)),
+    [environmentsQuery.data, envTabs],
+  )
+
+  const defaultEnvId = useMemo(() => resolveDefaultEnvId(app, envTabs), [app, envTabs])
+  const activeEnvId = envTabs.some((e) => e.id === requestedEnv) ? requestedEnv : defaultEnvId
+  const activeEnvName = envTabs.find((e) => e.id === activeEnvId)?.name
+
+  const envRows = useMemo(
+    () => (runtimeQuery.data ?? []).filter((r) => r.environment_id === activeEnvId),
+    [runtimeQuery.data, activeEnvId],
+  )
+  const envBinding = resolveEnvironmentBinding(app, activeEnvId)
+
+  const valuesQuery = useQuery({
+    queryKey: ['application-values', user?.id, id, activeEnvId ?? ''],
+    queryFn: () => getApplicationValues(id!, activeEnvId!),
+    enabled: !!id && !!activeEnvId,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+  const valuesUnbound =
+    valuesQuery.isError &&
+    axios.isAxiosError(valuesQuery.error) &&
+    [404, 409].includes(valuesQuery.error.response?.status ?? 0)
+
+  const deploymentsQuery = useQuery({
+    queryKey: ['application-detail-deployments', id, activeEnvId ?? 'all'],
+    queryFn: () =>
+      listDeployments({
+        application_id: id,
+        ...(activeEnvId ? { environment_id: activeEnvId } : {}),
+        page: 1,
+        page_size: 10,
+      }),
+    enabled: !!id && !!app,
+    placeholderData: keepPreviousData,
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? []
+      const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
+      return hasActive ? 3000 : false
+    },
+  })
+
+  const podsQuery = useQuery({
+    queryKey: ['application-detail-pods', id],
+    queryFn: () => listApplicationPods(id!),
+    enabled: !!id,
+    refetchInterval: 60000,
+  })
+
+  const envDeployments = deploymentsQuery.data?.items ?? []
+  const envLatestDeployment = envDeployments[0] ?? null
+  const deploymentsStale = deploymentsQuery.isPlaceholderData
+
+  const envPods = useMemo(() => {
+    if (envRows.length === 0) return undefined
+    const envName = envRows[0]?.environment_name
+    const all = podsQuery.data ?? []
+    return envName ? all.filter((p) => p.environment === envName) : all
+  }, [envRows, podsQuery.data])
+
+  const argocdStatusQuery = useQuery({
+    queryKey: ['application-argocd-status', activeEnvId ?? 'all', envLatestDeployment?.id],
+    queryFn: () => getDeploymentStatus(envLatestDeployment!.id),
+    enabled: !!envLatestDeployment?.id && !deploymentsStale,
+    refetchInterval: 30000,
+  })
+
+  const updateParams = (mutate: (p: URLSearchParams) => void, opts?: { replace?: boolean }) =>
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      mutate(next)
+      return next
+    }, opts)
+
+  const confirmDiscardDrafts = (action: () => void) => {
+    if (!deployDraftDirty && !buildDraftDirty) {
+      action()
+      return
+    }
+    const kinds = [deployDraftDirty ? '部署配置' : '', buildDraftDirty ? '构建配置' : '']
+      .filter(Boolean)
+      .join('与')
+    Modal.confirm({
+      title: `有未保存的${kinds}修改`,
+      content: '离开当前环境将丢弃未保存的修改，确定继续吗？',
+      okText: '放弃并离开',
+      cancelText: '继续编辑',
+      onOk: () => {
+        setDeployDraftDirty(false)
+        setBuildDraftDirty(false)
+        action()
+      },
+    })
+  }
+
+  const onOpenLogs = () => confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'pods')))
+  const onOpenArtifacts = () =>
+    confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'artifacts')))
+  const onOpenDeployments = () =>
+    confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'deployments')))
+  const onOpenDeploymentConfig = () =>
+    confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'deployconf')))
+
+  const onSwitchEnv = (envId: string) => {
+    if (envId === activeEnvId) return
+    confirmDiscardDrafts(() =>
+      updateParams(
+        (p) => {
+          if (envId === defaultEnvId) p.delete('env')
+          else p.set('env', envId)
+        },
+        { replace: true },
+      ),
+    )
+  }
+
+  const onSwitchTab = (key: string) => {
+    if (key === tab) return
+    const apply = () =>
+      updateParams((p) => {
+        if (key === 'overview') p.delete('tab')
+        else p.set('tab', key)
+      })
+    if (deployDraftDirty || buildDraftDirty) confirmDiscardDrafts(apply)
+    else apply()
+  }
+
+  // 非法/冗余 ?env= 归一化
+  useEffect(() => {
+    if (!activeEnvId) return
+    const expected = activeEnvId === defaultEnvId ? null : activeEnvId
+    const current = searchParams.get('env')
+    if (expected === null ? current === null : current === expected) return
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        if (expected === null) next.delete('env')
+        else next.set('env', expected)
+        return next
+      },
+      { replace: true },
+    )
+  }, [activeEnvId, defaultEnvId, searchParams, setSearchParams])
+
+  const syncMutation = useMutation({
+    mutationFn: () => syncDeployment(envLatestDeployment!.id),
+    onSuccess: () => {
+      message.success('已触发 ArgoCD 重新同步')
+      void queryClient.invalidateQueries({ queryKey: ['application-runtime-config', id] })
+      void queryClient.invalidateQueries({
+        queryKey: ['application-detail-deployments', id, activeEnvId ?? 'all'],
+      })
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+  const syncDisabled =
+    deploymentsQuery.isPlaceholderData ||
+    !envLatestDeployment ||
+    !['pending', 'running', 'approved'].includes(envLatestDeployment.status)
+  const onSync = () => {
+    if (!envLatestDeployment) return
+    syncMutation.mutate()
+  }
+
+  const envArgocdUrl = useMemo(() => {
+    if (!app || !envBinding || envBinding.environment_id !== activeEnvId) return undefined
+    const env = (environmentsQuery.data ?? []).find((e) => e.id === activeEnvId)
+    if (!env?.argocd_url) return undefined
+    const isTakeover = app.takeover?.environment_id === activeEnvId
+    const envName = envTabs.find((e) => e.id === activeEnvId)?.name ?? activeEnvId
+    const argoAppName = isTakeover
+      ? app.takeover!.argocd_application
+      : (envBinding.argocd_application ?? `${app.name}-${envName}`)
+    return argoAppName
+      ? `${env.argocd_url.replace(/\/+$/, '')}/applications/${argoAppName}`
+      : undefined
+  }, [app, envBinding, activeEnvId, environmentsQuery.data, envTabs])
+
+  const podsBadge = useMemo(() => computePodsBadge(envRows), [envRows])
+
+  const onEnvironmentBound = (envId: string) => {
+    setOnboardTargetEnv(null)
+    setExtraEnvIds((prev) => (prev.includes(envId) ? prev : [...prev, envId]))
+    updateParams(
+      (p) => {
+        p.set('env', envId)
+      },
+      { replace: true },
+    )
+  }
+
+  const onSwitchExistingEnv = (envId: string) => {
+    setExtraEnvIds((prev) => (prev.includes(envId) ? prev : [...prev, envId]))
+    updateParams(
+      (p) => {
+        p.set('env', envId)
+      },
+      { replace: true },
+    )
+  }
+
+  return {
+    features,
+    canEdit,
+    tab,
+    app,
+    appQuery,
+    runtimeQuery,
+    environmentsQuery,
+    valuesQuery,
+    valuesUnbound,
+    deploymentsQuery,
+    podsQuery,
+    argocdStatusQuery,
+    envTabs,
+    availableEnvsToAdd,
+    activeEnvId,
+    activeEnvName,
+    envRows,
+    envBinding,
+    envDeployments,
+    envLatestDeployment,
+    deploymentsStale,
+    envPods,
+    envArgocdUrl,
+    podsBadge,
+    syncMutation,
+    syncDisabled,
+    onboardTargetEnv,
+    setOnboardTargetEnv,
+    setDeployDraftDirty,
+    setBuildDraftDirty,
+    confirmDiscardDrafts,
+    onOpenLogs,
+    onOpenArtifacts,
+    onOpenDeployments,
+    onOpenDeploymentConfig,
+    onSwitchEnv,
+    onSwitchTab,
+    onSync,
+    onEnvironmentBound,
+    onSwitchExistingEnv,
+    onRefreshIgnoreFields: () => queryClient.invalidateQueries({ queryKey: ['application', id] }),
+  }
+}

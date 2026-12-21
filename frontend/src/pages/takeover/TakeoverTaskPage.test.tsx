@@ -294,4 +294,54 @@ describe('毕业状态展示', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     expect(screen.getByText('已毕业')).toBeInTheDocument()
   })
+
+  it('仅存在冲突跳过项时重试弹窗默认勾选覆盖且取消勾选后禁用确认按钮，且操作列位于错误列之后', async () => {
+    const d = detail({
+      taskStatus: 'success',
+      itemStatus: 'skipped',
+      error: '模板文件已存在且内容不同: values.yaml',
+    })
+    vi.mocked(getTakeoverTask).mockResolvedValue(d)
+    renderPage()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+    // 验证表头列顺序：错误 / 原因 在 操作 之前
+    const headers = screen.getAllByRole('columnheader').map((th) => th.textContent?.trim())
+    expect(headers.indexOf('错误 / 原因')).toBeGreaterThan(-1)
+    expect(headers.indexOf('操作')).toBe(headers.length - 1)
+    expect(headers.indexOf('错误 / 原因')).toBeLessThan(headers.indexOf('操作'))
+
+    fireEvent.click(screen.getByRole('button', { name: /重试失败应用/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText('重试 1 个失败/冲突应用？')).toBeInTheDocument()
+    const overwriteCb = dialog.getByRole('checkbox')
+    expect(overwriteCb).toBeChecked()
+    const okBtn = dialog.getByRole('button', { name: /重\s*试/ })
+    expect(okBtn).not.toBeDisabled()
+
+    fireEvent.click(overwriteCb)
+    expect(dialog.getByText('重试 0 个失败/冲突应用？')).toBeInTheDocument()
+    expect(okBtn).toBeDisabled()
+  })
+
+  it('S13：顶部面包屑统一为「接管工作台 / 任务详情」，开启审批的环境展示人工同步引导并禁用直接同步', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([
+      {
+        id: 'env-1', name: 'prod', k8s_cluster_url: '', argocd_url: 'https://argocd.example.com',
+        registry_url: '', is_active: true, require_approval: true, default_approvers: ['ops'],
+        is_production: true, rollback_require_approval: true, last_connection_status: 'healthy',
+        last_connection_at: null, created_at: '', updated_at: '',
+      },
+    ])
+    const pending = detail({ taskStatus: 'success', itemStatus: 'success', argoName: 'office-bpm-prod', taskSync: 'pending', itemSync: 'pending' })
+    pending.items[0].application_id = 'app-1'
+    vi.mocked(getTakeoverTask).mockResolvedValue(pending)
+    renderPage()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+    expect(screen.getByText('接管工作台')).toBeInTheDocument()
+    expect(screen.getByText('任务详情')).toBeInTheDocument()
+    expect(screen.getByText(/目标环境「prod」已开启部署审批，暂不支持在任务页直接触发同步/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '同步' })).toBeDisabled()
+  })
 })

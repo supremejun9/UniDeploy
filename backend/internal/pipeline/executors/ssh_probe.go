@@ -2,7 +2,9 @@ package executors
 
 import (
 	"fmt"
+	"net"
 	"strconv"
+	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -57,6 +59,9 @@ func ParseSSHProbeConfig(cfg map[string]any) (*sshConfig, error) {
 	if !sshHostPattern.MatchString(c.host) {
 		return nil, fmt.Errorf("host 非法（仅允许域名或 IPv4）: %s", c.host)
 	}
+	if err := validateSSHProbeHost(c.host); err != nil {
+		return nil, err
+	}
 	if !sshUserPattern.MatchString(c.username) {
 		return nil, fmt.Errorf("username 非法（仅允许字母、数字与 . _ -）: %s", c.username)
 	}
@@ -64,13 +69,31 @@ func ParseSSHProbeConfig(cfg map[string]any) (*sshConfig, error) {
 	return c, nil
 }
 
-// probeScript 渲染探测容器脚本：安装 ssh 客户端（密码模式加 sshpass），
-// 连接目标机远端仅执行 echo 探针标记，退出码即连通性结论
+// validateSSHProbeHost 探测目标安全网段校验：拒绝本机名与环回/链路本地/
+// 未指定/组播 IP 字面量（防探测 Job 被当作访问云元数据或本机的跳板）；
+// 私网与公网目标照常允许（目标机内网部署是正常形态）
+func validateSSHProbeHost(host string) error {
+	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
+		return fmt.Errorf("host 非法（不允许本机地址）: %s", host)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return nil
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("host 非法（不允许环回/链路本地/组播地址）: %s", host)
+	}
+	return nil
+}
+
+// probeScript 渲染探测容器脚本：预装镜像复用自带 ssh 工具、缺失才补装
+// （与部署共用 renderSSHLaunch），连接目标机远端仅执行 echo 探针标记，
+// 退出码即连通性结论
 func probeScript(cfg *sshConfig) string {
+	passwordMode := cfg.authType == "password"
 	authPrefix := "ssh -i /root/.ssh/private_key"
-	pkgs := "openssh-client"
-	if cfg.authType == "password" {
-		pkgs += " sshpass"
+	if passwordMode {
 		authPrefix = "sshpass -f /root/.ssh/password ssh"
 	}
 	opts := fmt.Sprintf(
@@ -83,8 +106,7 @@ func probeScript(cfg *sshConfig) string {
 			sshProbeConnectTimeoutSecs,
 		)
 	}
-	return fmt.Sprintf("set -e\napk add --no-cache %s\nexec %s %s -p %d %s@%s %s\n",
-		pkgs, authPrefix, opts, cfg.port, cfg.username, cfg.host, shQuote("echo SSH_PROBE_OK"))
+	return renderSSHLaunch(passwordMode, authPrefix, opts, cfg.port, cfg.username, cfg.host, "echo SSH_PROBE_OK")
 }
 
 // SSHProbeResources 产出连通性探测的 Job 与凭证 Secret：复用部署 Job 形态
@@ -109,6 +131,8 @@ func SSHProbeResources(name, namespace, image string, cfg model.JSONMap) (*batch
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyNever,
+					// 与 native/job.go 同规则：构建 Pod 不挂载 ServiceAccount Token
+					AutomountServiceAccountToken: newBoolPtr(false),
 					Volumes: []corev1.Volume{{
 						Name: "ssh-auth",
 						VolumeSource: corev1.VolumeSource{

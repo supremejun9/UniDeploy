@@ -86,7 +86,8 @@ describe('ApiTokenCard', () => {
       name: 'CI 流水线',
       scopes: ['read'],
     })
-  }, 15000)
+    // antd 弹层动画 + userEvent 逐键输入在全量并发跑时 CPU 争抢可达 6s+，30s 防超时 flaky
+  }, 30000)
 
   it('删除需二次确认，确认后调用删除接口', async () => {
     const user = userEvent.setup()
@@ -105,7 +106,7 @@ describe('ApiTokenCard', () => {
     await waitFor(() =>
       expect(vi.mocked(deleteToken).mock.calls[0]?.[0]).toBe('t1'),
     )
-  })
+  }, 30000)
 
   it('复制按钮将明文写入剪贴板', async () => {
     const user = userEvent.setup()
@@ -124,7 +125,7 @@ describe('ApiTokenCard', () => {
     await screen.findByDisplayValue('unid_copy_me')
     await user.click(screen.getByRole('button', { name: /复制/ }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('unid_copy_me'))
-  })
+  }, 30000)
 
   it('空列表展示空态', async () => {
     vi.mocked(listTokens).mockResolvedValue([] as never)

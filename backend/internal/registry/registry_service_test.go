@@ -234,3 +234,20 @@ func TestSWRErrorBodyMasked(t *testing.T) {
 		t.Fatalf("错误应包装 ErrRegistryConnectionFailed，实际 %v", err)
 	}
 }
+
+// 链路本地/云元数据地址不属于内网 Harbor 放行范围：即使显式开启内网放行也必须拒绝
+func TestValidateEndpointURLBlocksMetadataEvenWhenPrivateAllowed(t *testing.T) {
+	prev := allowPrivateEndpoints
+	SetAllowPrivateEndpoints(true)
+	t.Cleanup(func() { SetAllowPrivateEndpoints(prev) })
+	for _, raw := range []string{"https://169.254.169.254/latest/meta-data", "http://[fe80::1]:8080"} {
+		if err := ValidateEndpointURL(raw); err == nil {
+			t.Fatalf("链路本地/元数据端点 %q 任何模式都应被拒绝", raw)
+		}
+	}
+	for _, raw := range []string{"http://10.0.0.5:5000", "http://127.0.0.1:8080"} {
+		if err := ValidateEndpointURL(raw); err != nil {
+			t.Fatalf("内网放行模式下私有端点 %q 不应被拒绝: %v", raw, err)
+		}
+	}
+}

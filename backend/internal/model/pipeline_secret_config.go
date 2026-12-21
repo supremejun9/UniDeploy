@@ -5,10 +5,10 @@ import (
 )
 
 // pipelineConfigSecretKeys 节点 JSONB config 中需加密落库的敏感键集合
-// （ssh_deploy 等节点的凭证字段，与 service 层 sensitiveNodeConfigKeys 掩码集合一致）。
+// （ssh_deploy 凭证字段与 notify 的 webhook_url，与 service 层 sensitiveNodeConfigKeys 掩码集合一致）。
 // JSONB 内部分键加密无法套整列 EncryptIfPlain，由此 helper 遍历 map 处理，
 // PipelineNode.Config 与 PipelineRunNode.ConfigSnapshot 共用
-var pipelineConfigSecretKeys = []string{"password", "private_key"}
+var pipelineConfigSecretKeys = []string{"password", "private_key", "webhook_url"}
 
 // EncryptConfigSecrets 就地加密 config map 中的敏感键：明文加 AES-GCM 密文
 // （enc:v1: 前缀），已密文幂等跳过（掩码回退取回的库中原值不得二次加密），

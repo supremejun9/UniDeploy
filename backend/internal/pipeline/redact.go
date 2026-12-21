@@ -1,17 +1,10 @@
 package pipeline
 
-import "regexp"
+import "github.com/unideploy/unideploy/pkg/redact"
 
-// 节点日志脱敏规则（与 jenkins 链路的 RedactSensitive 同源，独立声明避免包反向依赖）：
-// 授权头与常见凭据键值对替换为 [REDACTED]；执行器 WriteLog 的每一行在落库/推送前过滤，
-// 防止脚本误打的密码、token、私钥路径凭据进入 log_snapshot 与日志流
-var (
-	redactAuthHeaderRe = regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*[:=])\s*(?:bearer|basic)?\s*\S+`)
-	redactSecretKVRe   = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|credential|api[_-]?key|private[_-]?key)(\s*[:=]\s*)("[^"]*"|[^\s&"',}\]]+)`)
-)
-
-// RedactLine 脱敏单行日志中的凭据片段
+// RedactLine 脱敏单行日志中的凭据片段。
+// 规则收敛到 pkg/redact：pipeline 日志、原生构建容器日志与 WS 实时流共用同一套
+// 过滤（此前各自维护出现旁路——容器原始日志与 WS 帧未经 RedactLine 直接外发）
 func RedactLine(line string) string {
-	out := redactAuthHeaderRe.ReplaceAllString(line, `${1} [REDACTED]`)
-	return redactSecretKVRe.ReplaceAllString(out, `${1}${2}[REDACTED]`)
+	return redact.Line(line)
 }

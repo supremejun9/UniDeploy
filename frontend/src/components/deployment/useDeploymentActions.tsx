@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Alert, Form, Input, Modal, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import { createDeployment, extractWorkloadChangeDetail, rollbackDeployment } from '../../api/deployments'
+import { invalidateDeployments } from '../../api/queryKeys'
 import { extractErrorMessage } from '../../api/client'
 import WorkloadChangeConfirmModal from './WorkloadChangeConfirmModal'
 import DeploymentDiagnosticsModal from './DeploymentDiagnosticsModal'
@@ -34,7 +35,7 @@ export function useDeploymentActions() {
   const [form] = Form.useForm<{ reason: string }>()
   const rollbackReason = Form.useWatch('reason', form) ?? ''
 
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['deployments'] })
+  const invalidate = () => invalidateDeployments(queryClient)
 
   const closeRollbackModal = () => {
     setRollbackTarget(null)

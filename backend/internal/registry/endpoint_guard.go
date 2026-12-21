@@ -22,8 +22,10 @@ import (
 var ErrRegistryConnectionFailed = errors.New("registry connection failed")
 
 // allowPrivateEndpoints 仓库端点是否允许指向内网/回环地址：
-// 默认允许——内网自建 Harbor 是产品预期部署形态；
-// 公网部署经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=0 收紧。main 启动时按配置显式注入
+// 内网自建 Harbor 是预期部署形态，debug 模式默认放行；
+// release 模式默认拒绝，内网 Harbor 部署经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 显式放行。
+// 链路本地/云元数据地址（169.254.0.0/16 等）不在此开关放行范围内——任何模式都拒绝。
+// main 启动时按配置显式注入
 var allowPrivateEndpoints = true
 
 // SetAllowPrivateEndpoints 显式开关内网端点放行（生产启动路径按配置注入；测试可临时覆盖）
@@ -65,6 +67,14 @@ func ValidateEndpointURL(rawURL string) error {
 		return nil
 	}
 	if allowPrivateEndpoints {
+		// 放行内网 Harbor 不等于放行云元数据：链路本地地址永远不是合法仓库端点
+		if u, err := url.Parse(trimmed); err == nil {
+			if host := u.Hostname(); host != "" {
+				if ip := net.ParseIP(host); ip != nil && (ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()) {
+					return fmt.Errorf("%w: 不允许指向链路本地/云元数据地址: %s", ErrRegistryConnectionFailed, host)
+				}
+			}
+		}
 		return nil
 	}
 	u, err := url.Parse(trimmed)

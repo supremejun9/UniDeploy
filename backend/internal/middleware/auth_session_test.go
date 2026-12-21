@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/pkg/jwtx"
 )
 
@@ -78,4 +79,23 @@ func TestAuthWSRejectsRevokedTicketSession(t *testing.T) {
 
 	w, _ = doProbe(t, r, http.MethodGet, "/probe?ticket=tk-live", "", false)
 	assertStatus(t, w, http.StatusOK, "未吊销的票据")
+}
+
+// B8：Auth 中间件须把 JWT 真实过期时刻注入 CtxTokenExpiresAt，供 Refresh 按实际剩余有效期吊销旧 jti
+func TestAuthSetsTokenExpiresAt(t *testing.T) {
+	m := jwtx.NewManager("test-secret-0123456789abcdef0123456789", "test", 72*time.Hour)
+	token, _ := mustGenerateAndParse(t, m)
+	var gotExp time.Time
+	r := gin.New()
+	r.GET("/probe", Auth(m, okValidator(3), nil), func(c *gin.Context) {
+		if raw, ok := c.Get(CtxTokenExpiresAt); ok {
+			gotExp, _ = raw.(time.Time)
+		}
+		c.Status(http.StatusOK)
+	})
+	w, _ := doProbe(t, r, http.MethodGet, "/probe", token, false)
+	assertStatus(t, w, http.StatusOK, "长 TTL Token 鉴权")
+	if time.Until(gotExp) < 71*time.Hour {
+		t.Fatalf("CtxTokenExpiresAt 应反映真实 72h 过期时间，实际剩余 %v", time.Until(gotExp))
+	}
 }

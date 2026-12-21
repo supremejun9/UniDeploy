@@ -71,8 +71,8 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
 
   const pods = podsQuery.data ?? []
 
-  // 后端语义：日志/Shell 仅生产环境校验权限（dev 登录即可），网络测试全局要求 pods:exec。
-  // 前端只做禁用提示，误判放行时后端仍以 403 兜底。
+  // 后端语义：应用维度日志/Shell/网络测试均对非生产环境放行应用成员，
+  // 生产环境分别校验 pods:logs（日志）与 pods:exec（Shell/网络测试）。
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canLogs = hasPerm(user, permissions, PERM.PodsLogs)
@@ -205,7 +205,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         const isProd = prodEnvs.has(record.environment)
         const logsBlocked = isProd && !canLogs
         const shellBlocked = isProd && !canExec
-        const nettestBlocked = !canExec
+        const nettestBlocked = isProd && !canExec
         const small = { size: 'small' as const }
         return (
           <Space size={4}>
@@ -232,7 +232,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
               </Button>
             )}
             {nettestBlocked ? (
-              <DisabledWithReason reason="网络测试需要 pods:exec 权限,请联系管理员">
+              <DisabledWithReason reason="生产环境 Pod 网络测试需要 pods:exec 权限,请联系管理员">
                 <Button {...small} icon={<GlobalOutlined />} disabled>
                   网络测试
                 </Button>
@@ -247,6 +247,18 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
       },
     },
   ]
+
+  // 空态时去掉列固定宽与 fixed 粘性列：8 列固定宽总和约 1255px，仅取消 scroll.x
+  // 仍会把空表撑破 1440px 容器（1094px）并在底部出现多余横向滚动条
+  const hasPods = pods.length > 0
+  const tableColumns: ColumnsType<PodSummary> = hasPods
+    ? columns
+    : columns.map((col) => {
+        const next = { ...col }
+        delete next.width
+        delete next.fixed
+        return next
+      })
 
   return (
     <div className="pods-panel">
@@ -298,10 +310,11 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
       <Table<PodSummary>
         rowKey={(record) => `${record.environment}/${record.namespace}/${record.name}`}
         size="middle"
-        columns={columns}
+        columns={tableColumns}
         dataSource={pods}
         loading={podsQuery.isLoading}
-        scroll={{ x: 'max-content' }}
+        tableLayout={hasPods ? undefined : 'fixed'}
+        scroll={hasPods ? { x: 'max-content' } : undefined}
         pagination={{ pageSize: 20, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个 Pod` }}
         locale={{
           emptyText: (
@@ -332,6 +345,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         </Suspense>
       )}
       <NetworkTestModal
+        applicationId={applicationId}
         pod={target?.kind === 'nettest' ? target.pod : null}
         onClose={() => setTarget(null)}
       />

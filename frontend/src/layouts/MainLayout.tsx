@@ -10,6 +10,7 @@ import {
   DesktopOutlined,
   ExpandOutlined,
   HistoryOutlined,
+  ImportOutlined,
   KeyOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
@@ -24,20 +25,21 @@ import {
   LockOutlined,
   VerticalAlignTopOutlined,
 } from '@ant-design/icons'
-import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
+import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Space, Tag, Typography } from 'antd'
 import type { MenuProps } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import { useIsMobile } from '../theme/hooks'
-import { amber } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import type { ThemeMode } from '../stores/themeStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
 import { listDeployments } from '../api/deployments'
+import { listPipelineApprovals } from '../api/pipelines'
 import { getDashboardResources } from '../api/dashboard'
 import type { ResourceUsage } from '../types/dashboard'
 import { useSSEStatus } from '../api/useSSEStatus'
+import { usePlatformFeatures } from '../api/features'
 import { getApplication } from '../api/applications'
 import ChangePasswordModal from '../components/ChangePasswordModal'
 import ApiTokenCard from '../components/ApiTokenCard'
@@ -74,19 +76,30 @@ const pageTitles: Record<string, string> = {
   '/pipelines/dag-runs': 'DAG 运行详情',
   '/takeover/tasks': '接管任务详情',
   '/takeover/preview': '反推结果预览',
+  '/takeover': '接管工作台',
   '/artifacts': '制品管理',
   '/environments': '环境管理',
   '/settings': '系统设置',
 }
 
-function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuProps['items'] {
+function buildMenuItems(
+  ctx: MenuContext,
+  pendingApprovalCount?: number,
+  artifactsEnabled = false,
+): MenuProps['items'] {
   const items: MenuProps['items'] = []
   if (can(ctx, PERM.DeploymentsView)) {
     items.push({ key: '/dashboard', icon: <DashboardOutlined />, label: '仪表盘' })
   }
-  items.push({ key: '/applications', icon: <AppstoreOutlined />, label: '应用管理' })
-  items.push({ key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' })
-  items.push({ key: '/records', icon: <HistoryOutlined />, label: '发布记录' })
+  if (can(ctx, PERM.ApplicationsView)) {
+    items.push({ key: '/applications', icon: <AppstoreOutlined />, label: '应用管理' })
+  }
+  if (can(ctx, PERM.DeploymentsView)) {
+    items.push({ key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' })
+  }
+  if (can(ctx, PERM.PipelinesView) || can(ctx, PERM.DeploymentsView)) {
+    items.push({ key: '/records', icon: <HistoryOutlined />, label: '发布记录' })
+  }
   if (can(ctx, PERM.ApprovalsView)) {
     const count = pendingApprovalCount ?? 0
     items.push({
@@ -96,7 +109,7 @@ function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuPr
       title: '待审批',
       label:
         count > 0 ? (
-          // 原型：琥珀色圆角胶囊角标（w-5 h-5 bg-amber-100 text-amber-700 rounded-full）
+          // 原型：琥珀色圆角胶囊角标（深浅主题自适应）
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             <span>待审批</span>
             <span
@@ -110,8 +123,8 @@ function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuPr
                 justifyContent: 'center',
                 fontSize: 12,
                 fontWeight: 700,
-                background: amber[100],
-                color: amber[700],
+                background: 'color-mix(in srgb, var(--ud-warning) 18%, var(--ud-mix-base))',
+                color: 'var(--ud-warning)',
                 borderRadius: 999,
               }}
             >
@@ -123,12 +136,17 @@ function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuPr
         ),
     })
   }
-  items.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
+  if (artifactsEnabled && can(ctx, PERM.ArtifactsView)) {
+    items.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
+  }
+  if (can(ctx, PERM.DeploymentsCreate)) {
+    items.push({ key: '/takeover', icon: <ImportOutlined />, label: '接管工作台' })
+  }
   if (can(ctx, PERM.EnvironmentsView)) {
     items.push({ key: '/environments', icon: <CloudServerOutlined />, label: '环境管理' })
   }
-  // 系统设置聚合入口：所有设置分区收敛到 /settings 单页（按权限显隐分区）
-  if (can(ctx, PERM.SettingsManage) || can(ctx, PERM.UsersManage)) {
+  // 系统设置聚合入口：所有设置分区收敛到 /settings 单页（按权限显隐分区，含 settings:view 审计日志）
+  if (can(ctx, PERM.SettingsManage) || can(ctx, PERM.UsersManage) || can(ctx, PERM.SettingsView)) {
     items.push({
       key: '/settings',
       icon: <SettingOutlined />,
@@ -160,8 +178,12 @@ const THEME_MENU_ITEMS: MenuProps['items'] = [
   { key: 'system', icon: <DesktopOutlined />, label: '跟随系统' },
 ]
 
+const isDeploymentDetailPath = (pathname: string) =>
+  /^\/deployments\/(?!pending-approvals(?:\/|$)|history(?:\/|$))[^/]+$/.test(pathname)
+
 // 路由 → 页面标题（Header 左侧展示）；取最长前缀匹配，详情页归入其列表页标题
 function resolveTitle(pathname: string): string {
+  if (isDeploymentDetailPath(pathname)) return '部署详情'
   let best = ''
   for (const key of Object.keys(pageTitles)) {
     if ((pathname === key || pathname.startsWith(`${key}/`)) && key.length > best.length) {
@@ -208,12 +230,17 @@ function ControlPlaneStatus() {
   const cpu = data?.cpu_percent != null ? `${data.cpu_percent.toFixed(1)}%` : '—'
   const rss =
     data?.memory_rss_bytes != null ? `${(data.memory_rss_bytes / 1024 / 1024).toFixed(0)}M` : '—'
+  const statusLabel = query.data
+    ? '● 在线'
+    : query.isError
+      ? '● 离线'
+      : '● 连接中'
   return (
     <div className="ud-sider-cp" data-testid="sider-control-plane" title="平台后端进程资源（15s 采样）">
       <div className="ud-sider-cp-row">
         <span>控制面实例</span>
         <span className={`ud-sider-cp-state${query.data ? ' is-ok' : ''}`}>
-          {query.data ? '● 在线' : '● 离线'}
+          {statusLabel}
         </span>
       </div>
       <div className="ud-sider-cp-row">
@@ -235,11 +262,14 @@ const ROUTE_TITLES: ReadonlyArray<readonly [string, string]> = [
   ['/artifacts', '制品管理'],
   ['/environments', '环境管理'],
   ['/pipelines', '流水线'],
-  ['/takeover', '接管任务'],
+  ['/takeover/tasks', '接管任务详情'],
+  ['/takeover/preview', '反推结果预览'],
+  ['/takeover', '接管工作台'],
   ['/settings', '系统设置'],
 ]
 
 function routeTitle(pathname: string): string {
+  if (isDeploymentDetailPath(pathname)) return '部署详情'
   return ROUTE_TITLES.find(([prefix]) => pathname.startsWith(prefix))?.[1] ?? ''
 }
 
@@ -289,36 +319,41 @@ export default function MainLayout() {
   const detailAppId = /^\/applications\/([^/]+)$/.exec(location.pathname)?.[1]
   // 构建详情页面包屑（B3）：发布记录 / 构建详情，与其它模块「列表 / 详情」结构一致
   const buildDetailId = /^\/builds\/([^/]+)$/.exec(location.pathname)?.[1]
-  const detailAppName = useQuery({
+  const menuCtx: MenuContext = { user, permissions }
+  const canViewApps = can(menuCtx, PERM.ApplicationsView)
+  const detailAppQuery = useQuery({
     queryKey: ['application', detailAppId],
     queryFn: () => getApplication(detailAppId!),
-    enabled: !!detailAppId,
+    enabled: !!detailAppId && canViewApps,
     staleTime: 30_000,
   })
-  const { data: detailAppData, isLoading: isLoadingDetail } = detailAppName
+  const { data: detailAppData, isLoading: isLoadingDetail } = detailAppQuery
 
   // 应用详情标题跟随具体应用名（B7）：详情数据到达后覆盖路由级「应用管理」
   useEffect(() => {
-    if (detailAppId && detailAppName) {
-      document.title = `${detailAppName} · UniDeploy`
+    if (detailAppId && detailAppData) {
+      document.title = `${detailAppData.name} · UniDeploy`
     }
-  }, [detailAppId, detailAppName])
+  }, [detailAppId, detailAppData])
 
-  // 接管存量已收敛进系统设置（?tab=takeover），其子页面（preview/tasks）保持设置菜单高亮
-  const menuCtx: MenuContext = { user, permissions }
-  // 待审批全局角标：deployment.* SSE 事件即时失效，60s 轮询兜底
-  // （断线、多副本丢推送时的补偿路径）。
+  // 接管工作台为独立导航入口；preview/tasks 子页经最长前缀归入其选中态
+  // 待审批全局角标（S4 统一口径）：合并部署待审批 + DAG 流水线审批节点待审批，
+  // deployment.* 与 pipeline.* SSE 事件即时失效，60s 轮询兜底。
   const canApprove = can(menuCtx, PERM.ApprovalsView)
   const pendingApprovalCount = useQuery({
     queryKey: ['pending-approvals-count'],
     queryFn: async () => {
-      const res = await listDeployments({ status: 'pending_approval', page: 1, page_size: 1 })
-      return res.total
+      const [deployRes, pipelineRes] = await Promise.all([
+        listDeployments({ status: 'pending_approval', page: 1, page_size: 1 }),
+        listPipelineApprovals({ status: 'pending', page: 1, page_size: 1 }).catch(() => ({ total: 0 })),
+      ])
+      return (deployRes?.total ?? 0) + (pipelineRes?.total ?? 0)
     },
     enabled: canApprove,
     refetchInterval: 60_000,
   })
-  const menuItems = buildMenuItems(menuCtx, pendingApprovalCount.data)
+  const features = usePlatformFeatures(!!user)
+  const menuItems = buildMenuItems(menuCtx, pendingApprovalCount.data, features.artifacts_enabled)
   const menuKeys = (menuItems ?? []).map((it) => String(it?.key ?? ''))
   // 子页（如应用详情）按最长前缀归入列表页菜单选中态
   const resolveMenuKey = (pathname: string): string => {
@@ -328,11 +363,7 @@ export default function MainLayout() {
     return hit ?? pathname
   }
   const selectedKey =
-    location.pathname === '/'
-      ? '/dashboard'
-      : location.pathname.startsWith('/takeover')
-        ? '/settings'
-        : resolveMenuKey(location.pathname)
+    location.pathname === '/' ? '/dashboard' : resolveMenuKey(location.pathname)
   const isMobile = useIsMobile()
   const focusMode = isFocusPath(location.pathname)
   // 运行详情预览为整页沉浸式（无侧栏）：保留返回与「查看编排」作为导航出口
@@ -372,10 +403,35 @@ export default function MainLayout() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  const effectiveRoles =
+    user?.roles && user.roles.length > 0
+      ? user.roles
+      : user?.role
+        ? [user.role]
+        : []
   const userMenuItems: MenuProps['items'] = [
     {
       key: 'profile',
-      label: `${user?.username ?? ''}（${roleLabels[user?.role ?? 'developer'] ?? user?.role ?? ''}）`,
+      label: (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <Typography.Text strong style={{ fontSize: 13 }}>
+            {user?.username ?? '未知用户'}
+          </Typography.Text>
+          {effectiveRoles.length > 0 && (
+            <Space size={4} wrap>
+              {effectiveRoles.map((r) => (
+                <Tag
+                  key={r}
+                  color={r === 'admin' ? 'gold' : r === 'ops' ? 'purple' : 'blue'}
+                  style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px' }}
+                >
+                  {roleLabels[r] ?? r}
+                </Tag>
+              ))}
+            </Space>
+          )}
+        </div>
+      ),
       disabled: true,
     },
     { type: 'divider' },
@@ -384,8 +440,8 @@ export default function MainLayout() {
     { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
   ]
 
-  // 标题按真实 pathname 解析：takeover 子页（tasks/preview）不走 selectedKey 的设置折叠，
-  // 才能命中各自条目；根路径与菜单高亮一样归入仪表盘
+  // 标题按真实 pathname 解析：takeover 子页（tasks/preview）须命中各自条目，
+  // 根路径与菜单高亮一样归入仪表盘
   const pageTitle = resolveTitle(location.pathname === '/' ? '/dashboard' : location.pathname)
 
   const brandBlock = (collapsedView: boolean) => (
@@ -466,7 +522,9 @@ export default function MainLayout() {
           {menuBlock(collapsedView)}
           {/* 折叠控制贴在侧栏底部：靠近导航、位置固定，比顶栏图标更易发现 */}
           {!focusMode && <div className={`ud-sider-foot${collapsed ? ' is-collapsed' : ''}`}>
-            {can(menuCtx, PERM.DeploymentsView) && !collapsed && <ControlPlaneStatus />}
+            {(can(menuCtx, PERM.SettingsView) || can(menuCtx, PERM.EnvironmentsManage)) && !collapsed && (
+              <ControlPlaneStatus />
+            )}
             <Button
               type="text"
               data-testid="sider-toggle"
@@ -493,7 +551,7 @@ export default function MainLayout() {
             paddingInline: 16,
             position: 'sticky',
             top: 0,
-            zIndex: 10,
+            zIndex: 100,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -533,6 +591,45 @@ export default function MainLayout() {
                 <Typography.Text type="secondary">/</Typography.Text>
                 <Typography.Text strong data-testid="page-title">
                   构建详情
+                </Typography.Text>
+              </nav>
+            ) : isDeploymentDetailPath(location.pathname) ? (
+              <nav
+                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+                aria-label="面包屑"
+              >
+                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/records?tab=deploys')}>
+                  发布记录
+                </Typography.Link>
+                <Typography.Text type="secondary">/</Typography.Text>
+                <Typography.Text strong data-testid="page-title">
+                  部署详情
+                </Typography.Text>
+              </nav>
+            ) : location.pathname === '/takeover/preview' ? (
+              <nav
+                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+                aria-label="面包屑"
+              >
+                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/takeover')}>
+                  接管工作台
+                </Typography.Link>
+                <Typography.Text type="secondary">/</Typography.Text>
+                <Typography.Text strong data-testid="page-title">
+                  反推结果预览
+                </Typography.Text>
+              </nav>
+            ) : location.pathname.startsWith('/takeover/tasks/') ? (
+              <nav
+                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+                aria-label="面包屑"
+              >
+                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/takeover')}>
+                  接管工作台
+                </Typography.Link>
+                <Typography.Text type="secondary">/</Typography.Text>
+                <Typography.Text strong data-testid="page-title">
+                  接管任务详情
                 </Typography.Text>
               </nav>
             ) : (
@@ -608,6 +705,8 @@ export default function MainLayout() {
             />
             <Dropdown
             trigger={['hover', 'click']}
+            placement="bottomRight"
+            overlayStyle={{ zIndex: 1100 }}
             menu={{
               items: userMenuItems,
               onClick: ({ key }) => {

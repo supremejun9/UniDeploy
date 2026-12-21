@@ -12,10 +12,69 @@ import (
 type UserHandler struct {
 	svc   *service.UserService
 	roles *service.RoleService
+	perms *service.PermissionService
 }
 
 func NewUserHandler(svc *service.UserService, roles *service.RoleService) *UserHandler {
 	return &UserHandler{svc: svc, roles: roles}
+}
+
+// SetPermissionService 注入权限解析器（用于 users:manage 权限天花板校验）
+func (h *UserHandler) SetPermissionService(perms *service.PermissionService) {
+	h.perms = perms
+}
+
+// ensureRoleGrantAllowed 角色与权限天花板：
+//  1. admin 有效角色绕过；
+//  2. 非 admin 不可授予 admin 角色；
+//  3. 非 admin 只能授予权限全部落在自己已有权限集合内的角色（防止仅持 users:manage
+//     的自定义角色通过邀请或分配高权限角色垂直提权）
+func (h *UserHandler) ensureRoleGrantAllowed(c *gin.Context, roles ...string) error {
+	operator := middleware.GetUser(c)
+	if operator.IsAdmin() {
+		return nil
+	}
+	for _, r := range roles {
+		if r == model.RoleAdmin {
+			return errx.Forbidden("角色天花板：仅 admin 可以授予 admin 角色")
+		}
+	}
+	if h.perms == nil || h.roles == nil {
+		return errx.Forbidden("无法核实操作者权限，禁止授予该角色")
+	}
+	targetPerms, err := h.roles.PermissionsForRoles(c.Request.Context(), roles)
+	if err != nil {
+		return err
+	}
+	for _, p := range targetPerms {
+		ok, perr := h.perms.HasPermission(c.Request.Context(), operator.ID, p)
+		if perr != nil {
+			return errx.Forbidden("无法核实操作者权限，禁止授予包含 " + p + " 的角色")
+		}
+		if !ok {
+			return errx.Forbidden("权限天花板：不能授予包含自己不具备权限（" + p + "）的角色")
+		}
+	}
+	return nil
+}
+
+// ListOptions
+//
+//	@Summary		用户目录选项（轻量搜索）
+//	@Description	任意已登录用户按用户名或邮箱搜索活跃用户，仅返回 id/username/email（最多 50 条），供应用成员邀请下拉使用
+//	@Tags			用户
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			q	query		string								false	"按用户名或邮箱模糊搜索"
+//	@Success		200	{object}	response.Envelope{data=[]repository.UserOption}	"成功"
+//	@Router			/api/v1/users/options [get]
+func (h *UserHandler) ListOptions(c *gin.Context) {
+	options, err := h.svc.ListOptions(c.Request.Context(), c.Query("q"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, options)
 }
 
 // List
@@ -39,16 +98,17 @@ func (h *UserHandler) List(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
-	// 附加有效角色名（显式分配优先，回退主角色）
+	// 批量附加有效角色名（单次查询消除 N+1；显式分配优先，回退主角色）
 	type userWithRoles struct {
 		model.User
 		Roles []string `json:"roles"`
 	}
+	rolesByUser := h.roles.UserRolesBatch(c.Request.Context(), users)
 	result := make([]userWithRoles, 0, len(users))
 	for _, u := range users {
 		result = append(result, userWithRoles{
 			User:  u,
-			Roles: h.roles.UserRoles(c.Request.Context(), u.ID, u.Role),
+			Roles: rolesByUser[u.ID],
 		})
 	}
 	response.OK(c, result)
@@ -85,6 +145,10 @@ func (h *UserHandler) Invite(c *gin.Context) {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
 		return
 	}
+	if err := h.ensureRoleGrantAllowed(c, req.Role); err != nil {
+		response.Fail(c, err)
+		return
+	}
 	user, initialPassword, err := h.svc.Invite(c.Request.Context(), req.Username, req.Email, req.Role)
 	if err != nil {
 		response.Fail(c, err)
@@ -116,6 +180,10 @@ func (h *UserHandler) UpdateRole(c *gin.Context) {
 	var req UpdateRoleRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	if err := h.ensureRoleGrantAllowed(c, req.Role); err != nil {
+		response.Fail(c, err)
 		return
 	}
 	user := middleware.GetUser(c)
@@ -170,6 +238,10 @@ func (h *UserHandler) SetRoles(c *gin.Context) {
 	var req SetRolesRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	if err := h.ensureRoleGrantAllowed(c, req.Roles...); err != nil {
+		response.Fail(c, err)
 		return
 	}
 	user := middleware.GetUser(c)

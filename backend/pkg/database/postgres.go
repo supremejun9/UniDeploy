@@ -94,7 +94,6 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.SystemSetting{},
 		&model.ArtifactRepository{},
 		&model.Artifact{},
-		&model.Credential{},
 		&model.RegistryCredential{},
 		&model.NotificationOutbox{},
 		&model.AuditLog{},
@@ -108,6 +107,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.BuildCredential{},
 		&model.BaseImage{},
 		&model.BuildTemplate{},
+		&model.BuildTemplateVersion{},
 		&model.ApplicationBuildConfig{},
 		&model.ApplicationGitOpsBinding{},
 		&model.UserIdentity{},
@@ -172,6 +172,45 @@ func AutoMigrate(db *gorm.DB) error {
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_app_gitops_bindings_app_env
 		    ON application_gitops_bindings (application_id, environment_id)
 		    WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		return err
+	}
+	// 若历史库通过 AutoMigrate 升级，pipelines.application_id 上可能残留旧 UNIQUE INDEX
+	// idx_pipelines_application_id（0077 之前创建），需检测 pg_index.indisunique 并重建为普通索引，
+	// 避免阻断多环境流水线（幂等安全）
+	if db.Dialector.Name() == "postgres" {
+		var isUnique bool
+		if err := db.Raw(`
+			SELECT COALESCE(bool_or(i.indisunique), false)
+			FROM pg_index i
+			JOIN pg_class c ON c.oid = i.indexrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.relname = 'idx_pipelines_application_id'
+			  AND n.nspname = current_schema()
+		`).Scan(&isUnique).Error; err != nil {
+			return err
+		}
+		if isUnique {
+			if err := db.Exec(`DROP INDEX IF EXISTS idx_pipelines_application_id`).Error; err != nil {
+				return err
+			}
+			if err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_pipelines_application_id ON pipelines (application_id)`).Error; err != nil {
+				return err
+			}
+		}
+	}
+	// 补齐按环境流水线的 (应用×环境) 唯一约束（与 migrations/0077 等价，仅约束未软删记录）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS uk_pipelines_app_env_active
+		    ON pipelines (application_id, environment_id)
+		    WHERE deleted_at IS NULL AND environment_id IS NOT NULL
+	`).Error; err != nil {
+		return err
+	}
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS uk_pipelines_app_default_active
+		    ON pipelines (application_id)
+		    WHERE deleted_at IS NULL AND environment_id IS NULL
 	`).Error; err != nil {
 		return err
 	}

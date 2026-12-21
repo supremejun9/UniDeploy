@@ -13,6 +13,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -26,6 +27,7 @@ import {
   updateCredential,
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import { invalidateCredentials } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
 import type { CredentialType, RegistryCredential } from '../../types/setting'
 
@@ -56,6 +58,7 @@ export default function CredentialSettingsPage() {
   const [editing, setEditing] = useState<RegistryCredential | null>(null)
   const [form] = Form.useForm<CredentialFormValues>()
   const credType = Form.useWatch('type', form)
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({})
 
   const listQuery = useQuery({
     queryKey: ['credentials'],
@@ -78,7 +81,7 @@ export default function CredentialSettingsPage() {
     }
   }, [editing, form, modalOpen])
 
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['credentials'] })
+  const invalidate = () => invalidateCredentials(queryClient)
 
   const saveMutation = useMutation({
     mutationKey: ['settings-save'],
@@ -99,6 +102,13 @@ export default function CredentialSettingsPage() {
     },
     onSuccess: () => {
       message.success(editing ? '凭证已更新' : '凭证已创建')
+      if (editing) {
+        setTestResults((prev) => {
+          const next = { ...prev }
+          delete next[editing.id]
+          return next
+        })
+      }
       setModalOpen(false)
       setEditing(null)
       void invalidate()
@@ -120,31 +130,37 @@ export default function CredentialSettingsPage() {
     setTestingId(record.id)
     try {
       const result = await testCredential(record.id)
-      message.success(result.message || '凭证验证通过')
+      const okMsg = result.message || '凭证验证通过'
+      setTestResults((prev) => ({ ...prev, [record.id]: { ok: true, msg: okMsg } }))
+      message.success(okMsg)
     } catch (error) {
-      message.error(extractErrorMessage(error))
+      const errMsg = extractErrorMessage(error)
+      setTestResults((prev) => ({ ...prev, [record.id]: { ok: false, msg: errMsg } }))
+      message.error(errMsg)
     } finally {
       setTestingId(null)
     }
   }
 
   const columns: ColumnsType<RegistryCredential> = [
-    { title: '名称', dataIndex: 'name', width: 200 },
+    { title: '名称', dataIndex: 'name', width: 150, ellipsis: true },
     {
       title: '类型',
       dataIndex: 'type',
-      width: 130,
+      width: 112,
       render: (t: CredentialType) => <Tag color="geekblue">{typeLabels[t] ?? t}</Tag>,
     },
     {
       title: '用户名 / AK',
       dataIndex: 'username',
-      width: 200,
+      width: 140,
+      ellipsis: true,
       render: (v: string) => <Typography.Text code>{v}</Typography.Text>,
     },
     {
       title: '地址 / 区域',
       key: 'target',
+      ellipsis: true,
       render: (_, r) =>
         r.type === 'huaweicloud_swr'
           ? r.region || '-'
@@ -153,21 +169,32 @@ export default function CredentialSettingsPage() {
             : '-',
     },
     {
-      title: '状态',
+      title: '验证状态',
       key: 'status',
-      width: 110,
-      render: () => <Tag color="green">已配置</Tag>,
+      width: 96,
+      render: (_, record) => {
+        const res = testResults[record.id]
+        if (!res) return <Tag color="default">未测试</Tag>
+        if (res.ok) return <Tag color="success">验证通过</Tag>
+        return (
+          <Tooltip title={res.msg}>
+            <Tag color="error">验证失败</Tag>
+          </Tooltip>
+        )
+      },
     },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
       width: 165,
+      responsive: ['xxl'],
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 220,
+      width: 196,
+      fixed: 'right',
       render: (_, record) => (
         <Space>
           <Button
@@ -235,7 +262,8 @@ export default function CredentialSettingsPage() {
       <Table<RegistryCredential>
         rowKey="id"
         size="middle"
-        scroll={{ x: 'max-content' }}
+        tableLayout="fixed"
+        scroll={{ x: 780 }}
         columns={columns}
         dataSource={listQuery.data ?? []}
         loading={listQuery.isLoading}

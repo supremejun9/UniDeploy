@@ -43,6 +43,8 @@ export interface DeploymentRecord {
   image_tag: string
   status: DeploymentStatus
   description: string
+  /** 系统写入的失败原因（error_message），与用户发布备注 description 分离 */
+  error_message?: string
   operator: string
   started_at: string | null
   finished_at: string | null
@@ -75,6 +77,8 @@ export interface DeploymentListParams {
   application_id?: string
   environment_id?: string
   status?: string
+  /** 按关联审批单状态筛选（pending/approved/rejected/expired） */
+  approval_status?: 'pending' | 'approved' | 'rejected' | 'expired'
   /** 模糊匹配操作人/镜像 Tag/revision/说明（部署历史工具栏搜索框） */
   search?: string
   start_time?: string

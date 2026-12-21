@@ -121,7 +121,7 @@ func NewPodHandler(svc *service.PodService, guard *middleware.PermissionGuard, m
 // 应用不存在或当前用户（非 admin）无归属时统一 404
 func (h *PodHandler) requireAppVisible(c *gin.Context, applicationID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return false
 	}
@@ -317,6 +317,63 @@ func (h *PodHandler) NetworkTest(c *gin.Context) {
 	response.OK(c, result)
 }
 
+// AppNetworkTest
+//
+//	@Summary		应用 Pod 网络测试（应用维度）
+//	@Description	校验应用运行位置与 Pod 归属后测试 TCP 连通性；非生产环境与 AppExec 同口径放行应用成员，生产环境额外要求开启全局开关与 pods:exec
+//	@Tags			Pod 管理
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id			path	string				true	"应用 ID（UUID）"
+//	@Param			namespace	path	string				true	"应用命名空间"
+//	@Param			name		path	string				true	"Pod 名称"
+//	@Param			request		body	NetworkTestRequest	true	"测试目标"
+//	@Success		200			{object}	response.Envelope{data=service.NetworkTestResult}	"成功"
+//	@Failure		400			{object}	response.ErrorEnvelope	"参数校验失败"
+//	@Failure		403			{object}	response.ErrorEnvelope	"越权或 prod 环境无 pods:exec 权限"
+//	@Router			/api/v1/applications/{id}/pods/{namespace}/{name}/network-test [post]
+func (h *PodHandler) AppNetworkTest(c *gin.Context) {
+	if !h.requireAppVisible(c, c.Param("id")) {
+		return
+	}
+	var req NetworkTestRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	envParam := strings.TrimSpace(req.Environment)
+	if envParam == "" {
+		envParam = strings.TrimSpace(c.Query("environment"))
+	}
+	if envParam == "" {
+		response.Fail(c, errx.Validation("缺少 environment 参数，无法确定 Pod 所在环境"))
+		return
+	}
+	envName, isProduction, err := h.svc.AppPodEnvName(c.Request.Context(), c.Param("id"), c.Param("namespace"), envParam)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	if isProduction {
+		if !h.prodOpsEnabled {
+			response.Fail(c, errx.Forbidden("生产环境 Pod 网络测试已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）"))
+			return
+		}
+		if !h.guard.Has(c, model.PermPodsExec) {
+			response.Fail(c, errx.Forbidden("生产环境 Pod 网络测试需要 pods:exec 权限"))
+			return
+		}
+	}
+	result, err := h.svc.AppNetworkTest(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Param("name"),
+		req.Container, envName, req.Host, req.Port)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
 // Exec
 //
 //	@Summary		Pod WebSocket 终端
@@ -430,6 +487,7 @@ func (h *PodHandler) runExec(c *gin.Context, target *service.ExecTarget) {
 	defer conn.Close()
 
 	session := newWSTerminal(conn)
+	defer session.endSession()
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 
@@ -448,6 +506,7 @@ func (h *PodHandler) runExec(c *gin.Context, target *service.ExecTarget) {
 	})
 
 	command := []string{target.Shell}
+	defer session.endSession()
 	execErr := k8s.ExecStream(ctx, target.Kubeconfig, target.Namespace, target.Pod, target.Container,
 		command, session, session, session, session)
 	code := websocket.CloseNormalClosure
@@ -474,23 +533,46 @@ type wsTerminal struct {
 	conn      *websocket.Conn
 	sizeQueue chan remotecommand.TerminalSize
 	writeMu   sync.Mutex
+	pending   []byte
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func newWSTerminal(conn *websocket.Conn) *wsTerminal {
 	return &wsTerminal{
 		conn:      conn,
 		sizeQueue: make(chan remotecommand.TerminalSize, 8),
+		done:      make(chan struct{}),
 	}
+}
+
+// endSession 会话结束时释放 Next 的等待者：client-go 的 resize 转发 goroutine
+// 以 Next 返回 nil 为唯一退出条件，不释放会随会话数永久泄漏
+func (t *wsTerminal) endSession() {
+	t.closeOnce.Do(func() { close(t.done) })
 }
 
 // Next 实现 remotecommand.TerminalSizeQueue：阻塞等待下一次 resize
 func (t *wsTerminal) Next() *remotecommand.TerminalSize {
-	size := <-t.sizeQueue
-	return &size
+	select {
+	case size := <-t.sizeQueue:
+		return &size
+	case <-t.done:
+		return nil
+	}
 }
 
-// Read 实现 io.Reader（exec stdin）：二进制帧透传；resize 文本帧转发至 sizeQueue
+// Read 实现 io.Reader（exec stdin）：二进制帧透传（超出 len(p) 的尾部字节缓存到 t.pending，
+// 防止大段粘贴静默截断）；resize 文本帧转发至 sizeQueue
 func (t *wsTerminal) Read(p []byte) (int, error) {
+	if len(t.pending) > 0 {
+		n := copy(p, t.pending)
+		t.pending = t.pending[n:]
+		if len(t.pending) == 0 {
+			t.pending = nil
+		}
+		return n, nil
+	}
 	for {
 		msgType, data, err := t.conn.ReadMessage()
 		if err != nil {
@@ -502,6 +584,9 @@ func (t *wsTerminal) Read(p []byte) (int, error) {
 				continue
 			}
 			n := copy(p, data)
+			if n < len(data) {
+				t.pending = append(t.pending[:0], data[n:]...)
+			}
 			return n, nil
 		case websocket.TextMessage:
 			var ev struct {
@@ -509,11 +594,21 @@ func (t *wsTerminal) Read(p []byte) (int, error) {
 				Cols int    `json:"cols"`
 				Rows int    `json:"rows"`
 			}
-			if json.Unmarshal(data, &ev) == nil && ev.Type == "resize" && ev.Cols > 0 && ev.Rows > 0 {
-				select {
-				case t.sizeQueue <- remotecommand.TerminalSize{Width: uint16(ev.Cols), Height: uint16(ev.Rows)}:
-				default:
+			if json.Unmarshal(data, &ev) != nil {
+				continue
+			}
+			switch ev.Type {
+			case "resize":
+				if ev.Cols > 0 && ev.Rows > 0 {
+					select {
+					case t.sizeQueue <- remotecommand.TerminalSize{Width: uint16(ev.Cols), Height: uint16(ev.Rows)}:
+					default:
+					}
 				}
+			case "ping":
+				// 应用层心跳：浏览器 WebSocket API 不暴露 Ping/Pong 帧事件，
+				// 由客户端定时发 {"type":"ping"}、服务端回 {"type":"pong"} 判别链路存活
+				t.writeText(`{"type":"pong"}`)
 			}
 		case websocket.CloseMessage:
 			return 0, io.EOF
@@ -529,6 +624,13 @@ func (t *wsTerminal) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// writeText 发送文本控制帧（应用层 pong）；与终端输出共用 writeMu 串行化
+func (t *wsTerminal) writeText(payload string) {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	_ = t.conn.WriteMessage(websocket.TextMessage, []byte(payload))
 }
 
 func parseInt64Query(c *gin.Context, key string, def int64) (int64, bool) {

@@ -129,4 +129,37 @@ describe('预览页一致性标签', () => {
     renderAt('')
     expect(screen.getByText(/缺少扫描参数/)).toBeInTheDocument()
   })
+
+  it('S13：存在 major 差异的条目禁用「接管」按钮并从「全部接管」计数中剔除，给出修复指引', async () => {
+    vi.mocked(previewTakeover).mockResolvedValue({
+      previews: [
+        item({ app: 'ok-app', render_consistent: true, severity: 'none' }),
+        item({
+          app: 'major-app',
+          render_consistent: false,
+          severity: 'major',
+          diff: '- a\n+ b\n',
+        }),
+      ],
+    })
+    renderAt('?env_id=env-1&apps=ok-app,major-app')
+
+    // 全部接管计数仅计入 1 个可接管应用
+    const allBtn = await screen.findByRole('button', { name: '全部接管（1）' })
+    expect(allBtn).toBeEnabled()
+    expect(screen.getByText(/共 1 个应用存在重大渲染差异（major），已禁用接管/)).toBeInTheDocument()
+    expect(screen.getByText('存在重大渲染差异，已拦截接管')).toBeInTheDocument()
+
+    // 两个单卡「接管」按钮中：ok-app 可点，major-app 禁用
+    const takeButtons = screen.getAllByRole('button', { name: /^接\s?管$/ })
+    expect(takeButtons).toHaveLength(2)
+    expect(takeButtons[0]).toBeEnabled()
+    expect(takeButtons[1]).toBeDisabled()
+
+    // 点「全部接管（1）」弹出的确认框仅含 ok-app，不含 major-app
+    await userEvent.click(allBtn)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('kr-local/ok-app')
+    expect(dialog.textContent).not.toContain('kr-local/major-app')
+  })
 })

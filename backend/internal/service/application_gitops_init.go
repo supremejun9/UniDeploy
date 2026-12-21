@@ -8,115 +8,151 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
+	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"gopkg.in/yaml.v3"
+	"gorm.io/gorm"
 )
 
 // initializeGitOps creates only the application's values; the shared Chart is never overwritten.
 // A valid pre-existing values file can be reused after an ambiguous Git/DB result, without modifying it.
 func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Application, environmentID, namespace string) error {
+	return s.initializeGitOpsTx(ctx, nil, app, environmentID, namespace)
+}
+
+func (s *ApplicationService) initializeGitOpsTx(ctx context.Context, tx *gorm.DB, app *model.Application, environmentID, namespace string) error {
+	var env *model.Environment
+	if environmentID != "" {
+		found, err := s.envs.FindByID(ctx, environmentID)
+		if err != nil {
+			return err
+		}
+		env = found
+	}
+	created, err := s.initializeEnvGitOps(ctx, app, env, environmentID, namespace, app.CreatedBy)
+	if err != nil {
+		return err
+	}
+	app.GitOps = created
+	// 在同一创建事务内登记主绑定行到 application_gitops_bindings：
+	// 若后续 tx.Save(app) 或事务提交失败，绑定行随主记录一起回滚，不留孤儿绑定阻塞模板仓删除。
+	if environmentID != "" && s.gitopsBindings != nil {
+		row := &model.ApplicationGitOpsBinding{
+			ApplicationID: app.ID, EnvironmentID: environmentID, Namespace: created.Namespace,
+			RepoURL: created.RepoURL, Revision: created.Revision, ChartPath: created.ChartPath, ValuesPath: created.ValuesPath,
+		}
+		if tx != nil {
+			if err := s.gitopsBindings.UpsertTx(ctx, tx, row); err != nil {
+				return err
+			}
+		} else if err := s.gitopsBindings.Save(ctx, row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// initializeEnvGitOps 在部署配置仓初始化指定环境的 values.yaml（不改写 app.GitOps，
+// 供新建应用与「接入环境」绑定新环境共用）。
+func (s *ApplicationService) initializeEnvGitOps(ctx context.Context, app *model.Application, env *model.Environment, environmentID, namespace, operator string) (*model.GitOpsBinding, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	binding, err := s.defaultValuesBinding(ctx, app)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if namespace != "" {
 		binding.Namespace = namespace
 	}
 	binding.EnvironmentID = environmentID
-	// 新建普通应用的 values 落位 apps/<env>/<app>/，与接管三件套同目录规范，
+	// 新建普通应用与新增环境接入的 values 落位 apps/<env>/<app>/，与接管三件套同目录规范，
 	// 避免同名应用跨环境共用一个 values 文件互相覆盖；
 	// 存量应用走已持久化的 GitOps.ValuesPath（旧路径），不在此改写
-	if environmentID != "" {
-		env, err := s.envs.FindByID(ctx, environmentID)
-		if err != nil {
-			return err
-		}
-		if env != nil && strings.TrimSpace(env.Name) != "" {
-			binding.ValuesPath = "apps/" + env.Name + "/" + app.Name + "/values.yaml"
-		}
+	if env != nil && strings.TrimSpace(env.Name) != "" {
+		binding.ValuesPath = "apps/" + env.Name + "/" + app.Name + "/values.yaml"
 	}
 	copy := *app
 	copy.Takeover = binding
 	client, project, err := s.valuesClient(ctx, &copy)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// 初始化写入纳入仓库锁：探测与 create 提交串行化，与部署 patch、接管写入互斥
-	release, lockErr := lockGitOpsRepo(ctx, s.gitOpsLocker, binding.RepoURL)
+	lockCtx, release, lockErr := lockGitOpsRepo(ctx, s.gitOpsLocker, binding.RepoURL)
 	if lockErr != nil {
-		return lockErr
+		return nil, lockErr
 	}
 	defer release()
 	// A missing branch or shared Chart must fail before trying to create values.
-	if _, err = client.GetBranch(ctx, project, binding.Revision); err != nil {
-		return valuesGitError(err)
+	// 锁内操作限时（与 saveValuesTarget/CommitImageTag 同款）：Redis 锁走自动续租，
+	// 续租丢失 lockCtx 立即取消；预算兜底防 GitLab 半挂起时无互斥提交
+	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
+	defer cancel()
+	if _, err = client.GetBranch(opCtx, project, binding.Revision); err != nil {
+		return nil, valuesGitError(err)
 	}
-	if _, err = client.GetFile(ctx, project, binding.ChartPath+"/Chart.yaml", binding.Revision); err != nil {
-		return valuesGitError(err)
+	if _, err = client.GetFile(opCtx, project, binding.ChartPath+"/Chart.yaml", binding.Revision); err != nil {
+		return nil, valuesGitError(err)
 	}
-	file, err := client.GetFile(ctx, project, binding.ValuesPath, binding.Revision)
+	file, err := client.GetFile(opCtx, project, binding.ValuesPath, binding.Revision)
 	if err == nil {
 		if err := validateBootstrapFile(file, app.Name, binding.Namespace); err != nil {
-			return err
+			return nil, err
 		}
 	} else if errors.Is(err, gitlab.ErrNotFound) {
-		defaults, err := client.GetFile(ctx, project, binding.ChartPath+"/values.yaml", binding.Revision)
+		defaults, err := client.GetFile(opCtx, project, binding.ChartPath+"/values.yaml", binding.Revision)
 		if err != nil {
-			return valuesGitError(err)
+			return nil, valuesGitError(err)
 		}
 		content, err := defaults.DecodedContent()
 		if err != nil {
-			return errx.Validation("基础模板 values 无法解码")
+			return nil, errx.Validation("基础模板 values 无法解码")
 		}
 		// 镜像仓库按目标环境的构建配置解析（回退应用级初始值），各环境可用不同仓库
 		cfg, err := s.effectiveBuildConfig(ctx, app, environmentID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		imageURL := cfg.RegistryURL
 		if imageURL == "" && cfg.RegistryCredentialID != "" && s.creds != nil {
 			cred, err := s.creds.FindByID(ctx, cfg.RegistryCredentialID)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			imageURL = cred.RegistryURL
 		}
 		content, err = bootstrapValues(content, app, cfg.RegistryType, imageURL, binding.Namespace)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		_, err = client.CommitFiles(ctx, project, binding.Revision, "feat: initialize "+app.Name+" deployment values", []gitlab.CommitAction{{Action: "create", FilePath: binding.ValuesPath, Content: content}})
+		commitMsg := "feat: initialize " + app.Name + " deployment values"
+		if op := strings.TrimSpace(operator); op != "" {
+			commitMsg += " by " + op
+		}
+		_, err = client.CommitFiles(opCtx, project, binding.Revision, commitMsg, []gitlab.CommitAction{{Action: "create", FilePath: binding.ValuesPath, Content: content}})
 		if err != nil {
 			// The request may have succeeded before a transport timeout; never overwrite or delete a file to retry.
-			existing, readErr := client.GetFile(ctx, project, binding.ValuesPath, binding.Revision)
+			existing, readErr := client.GetFile(opCtx, project, binding.ValuesPath, binding.Revision)
 			if readErr != nil {
-				return valuesGitError(err)
+				return nil, valuesGitError(err)
 			}
 			if err := validateBootstrapFile(existing, app.Name, binding.Namespace); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	} else {
-		return valuesGitError(err)
+		return nil, valuesGitError(err)
 	}
-	app.GitOps = &model.GitOpsBinding{EnvironmentID: environmentID, Namespace: binding.Namespace, RepoURL: binding.RepoURL, Revision: binding.Revision, ChartPath: binding.ChartPath, ValuesPath: binding.ValuesPath}
-	// 同步登记主绑定行到绑定表（按 environmentId 解析的权威来源）；存量全局绑定
-	// （environmentID 为空）不写行，保持 applications.gitops 为其唯一来源。
-	// 非事务写入：失败会让整个创建事务回滚，避免 app.GitOps 与绑定表不一致。
-	if environmentID != "" && s.gitopsBindings != nil {
-		row := &model.ApplicationGitOpsBinding{
-			ApplicationID: app.ID, EnvironmentID: environmentID, Namespace: binding.Namespace,
-			RepoURL: binding.RepoURL, Revision: binding.Revision, ChartPath: binding.ChartPath, ValuesPath: binding.ValuesPath,
-		}
-		if err := s.gitopsBindings.Save(ctx, row); err != nil {
-			return err
-		}
-	}
-	return nil
+	return &model.GitOpsBinding{
+		EnvironmentID: environmentID,
+		Namespace:     binding.Namespace,
+		RepoURL:       binding.RepoURL,
+		Revision:      binding.Revision,
+		ChartPath:     binding.ChartPath,
+		ValuesPath:    binding.ValuesPath,
+	}, nil
 }
 
 func validateBootstrapFile(file *gitlab.File, name, namespace string) error {
@@ -154,8 +190,23 @@ func bootstrapValues(defaults string, app *model.Application, registryType, imag
 		}
 	}
 	values["image"] = map[string]any{"repository": imageRepo, "tag": "latest", "pullPolicy": "IfNotPresent"}
-	values["replicas"] = app.DefaultReplicas
-	values["containers"] = []any{map[string]any{"name": app.Name, "resources": map[string]any{"limits": map[string]any{"cpu": app.CPULimit, "memory": app.MemoryLimit}}}}
+	replicas := app.DefaultReplicas
+	if replicas < 0 {
+		replicas = 1
+	}
+	values["replicas"] = replicas
+	container := map[string]any{"name": app.Name}
+	limits := map[string]any{}
+	if cpu := strings.TrimSpace(app.CPULimit); cpu != "" {
+		limits["cpu"] = cpu
+	}
+	if mem := strings.TrimSpace(app.MemoryLimit); mem != "" {
+		limits["memory"] = mem
+	}
+	if len(limits) > 0 {
+		container["resources"] = map[string]any{"limits": limits}
+	}
+	values["containers"] = []any{container}
 	content, err := yaml.Marshal(values)
 	if err != nil {
 		return "", err

@@ -203,7 +203,8 @@ func TestRegisterTaskFailedRegistrations(t *testing.T) {
 	mustCreate(t, tx, &env)
 	task := model.TakeoverTask{EnvID: env.ID, CreatedBy: "admin", Status: "success"}
 	mustCreate(t, tx, &task)
-	registered := model.TakeoverItem{TaskID: task.ID, AppName: name + "-done", Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: "unused-zh", ApplicationID: "existing-app"}
+	registeredAppID := model.NewUUID() // 0078 起 takeover_items.application_id 为原生 uuid 列
+	registered := model.TakeoverItem{TaskID: task.ID, AppName: name + "-done", Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: "unused-zh", ApplicationID: registeredAppID}
 	pending := model.TakeoverItem{TaskID: task.ID, AppName: name, Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: cfg.Name}
 	pending.ArgoUID, pending.ArgoURL = "batch-registration-fixture-uid", server.URL
 	missing := model.TakeoverItem{TaskID: task.ID, AppName: name + "-missing", Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: missingAppName}
@@ -245,7 +246,7 @@ func TestRegisterTaskFailedRegistrations(t *testing.T) {
 	if err := tx.First(&savedRegistered, "id = ?", registered.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if savedRegistered.ApplicationID != "existing-app" {
+	if savedRegistered.ApplicationID != registeredAppID {
 		t.Fatalf("registered item touched: %s", savedRegistered.ApplicationID)
 	}
 	var savedFailed model.TakeoverItem

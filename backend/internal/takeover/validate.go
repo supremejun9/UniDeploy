@@ -377,11 +377,13 @@ func filterSystemKeys(v any) any {
 }
 
 func isSystemMetadataKey(key string) bool {
-	if key == "pod-template-hash" || key == "controller-revision-hash" {
+	switch key {
+	case "pod-template-hash", "controller-revision-hash",
+		"app.kubernetes.io/instance", "app.kubernetes.io/managed-by":
 		return true
 	}
 	// argocd.argoproj.io/：ArgoCD sync 运行时注入（如 tracking-id），渲染产物天然不含
-	for _, prefix := range []string{"app.kubernetes.io/", "deployment.kubernetes.io/", "kubectl.kubernetes.io/", "cattle.io/", "argocd.argoproj.io/"} {
+	for _, prefix := range []string{"deployment.kubernetes.io/", "kubectl.kubernetes.io/", "cattle.io/", "argocd.argoproj.io/"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}
@@ -522,6 +524,11 @@ func ValidateFromFiles(chartDir string, values map[string]any, existing *appsv1.
 		return nil, err
 	}
 	rendered, err := ExtractRenderedDeployment(files, existing.Name)
+	if err != nil {
+		return nil, err
+	}
+	// 与 live 同一 typed 表达（Quantity 规范化等），避免等价量值字面差异误判
+	rendered, err = NormalizeDeploymentTyped(rendered)
 	if err != nil {
 		return nil, err
 	}

@@ -12,8 +12,9 @@ import {
   listLiveCleanupTargets,
 } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
+import { invalidateApplications } from '../../api/queryKeys'
 import { useAuthStore } from '../../stores/authStore'
-import { PERM, hasPerm } from '../../auth/permissions'
+import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import EmptyState from '../../components/EmptyState'
 import PrimaryButton from '../../components/ui/PrimaryButton'
 import GlassCard from '../../components/ui/GlassCard'
@@ -153,7 +154,7 @@ export default function ApplicationListPage() {
   const validReason = reason.length > 0 && new TextEncoder().encode(reason).length <= 1000
   const cleanupReady = anyCleanupChecked && cleanupNameValid && validReason && !liveCleanupLoading && !liveCleanupError
   const deleteDisabled = !canDelete || managedLoading || !!managedError || !deletionPreview ||
-    (needsVerification && (!cleanupInProgress || deletionPreview.cleanup_git_files || user?.role !== 'admin' || !deletionPreview.confirmation || !validReason))
+    (needsVerification && (!cleanupInProgress || deletionPreview.cleanup_git_files || !isAdminUser(user) || !deletionPreview.confirmation || !validReason))
 
   const deleteMutation = useMutation({
     mutationFn: ({ id, historical, liveCleanup }: { id: string; historical?: { confirmation: string; reason: string }; liveCleanup?: { argoEnvIds: string[]; gitEnvIds: string[]; confirmed: string; reason: string } }) =>
@@ -162,10 +163,7 @@ export default function ApplicationListPage() {
     onSuccess: async () => {
       message.success(anyCleanupChecked ? '应用记录与外部清理已完成' : '平台应用记录已删除')
       setDeleting(null)
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['applications'] }),
-        queryClient.invalidateQueries({ queryKey: ['application-deployment-locations'] }),
-      ])
+      await invalidateApplications(queryClient)
     },
     onError: async (error, { id }) => {
       message.error(extractErrorMessage(error))
@@ -250,7 +248,16 @@ export default function ApplicationListPage() {
             target="_blank"
             rel="noreferrer"
             title={repo}
-            style={{ ...monoText, color: ui.textSecondary }}
+            style={{
+              ...monoText,
+              color: ui.textSecondary,
+              display: 'inline-block',
+              maxWidth: 220,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              verticalAlign: 'bottom',
+            }}
           >
             {repo.replace(/^https?:\/\//, '')}
           </a>
@@ -291,47 +298,45 @@ export default function ApplicationListPage() {
       responsive: ['xxl'],
       render: (t) => <RelativeTime value={t} />,
     },
-    ...(canDelete
-      ? [
-          {
-            title: '操作',
-            key: 'action',
-            width: 108,
-            // 列宽合计超过 1440 视口，操作列固定右侧保证常驻可见；
-            // 删除收进「更多」菜单，避免危险操作与详情按钮常驻并排（设计项 4）
-            fixed: 'right' as const,
-            render: (_: unknown, record: Application) => (
-              <Space size={4}>
-                <Link to={`/applications/${record.id}`}>
-                  <Button size="small" icon={<RightOutlined />}>
-                    详情
-                  </Button>
-                </Link>
-                <Dropdown
-                  trigger={['click']}
-                  menu={{
-                    items: [
-                      {
-                        key: 'delete',
-                        danger: true,
-                        icon: <DeleteOutlined />,
-                        label: '删除应用',
-                      },
-                    ],
-                    onClick: () => {
-                      setCleanupEvidence(null)
-                      setHistoricalSeen(null)
-                      setDeleting(record)
-                    },
-                  }}
-                >
-                  <Button size="small" icon={<MoreOutlined />} aria-label="更多操作" />
-                </Dropdown>
-              </Space>
-            ),
-          } as ColumnsType<Application>[number],
-        ]
-      : []),
+    {
+      title: '操作',
+      key: 'action',
+      width: canDelete ? 108 : 76,
+      // 列宽合计超过 1440 视口，操作列固定右侧保证常驻可见；
+      // 无删除权限时仍保留详情入口，删除动作收进「更多」菜单按 canDelete 门控
+      fixed: 'right' as const,
+      render: (_: unknown, record: Application) => (
+        <Space size={4}>
+          <Link to={`/applications/${record.id}`}>
+            <Button size="small" icon={<RightOutlined />}>
+              详情
+            </Button>
+          </Link>
+          {canDelete && (
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  {
+                    key: 'delete',
+                    danger: true,
+                    icon: <DeleteOutlined />,
+                    label: '删除应用',
+                  },
+                ],
+                onClick: () => {
+                  setCleanupEvidence(null)
+                  setHistoricalSeen(null)
+                  setDeleting(record)
+                },
+              }}
+            >
+              <Button size="small" icon={<MoreOutlined />} aria-label="更多操作" />
+            </Dropdown>
+          )}
+        </Space>
+      ),
+    },
   ]
 
   const pagination: TablePaginationConfig = {
@@ -456,19 +461,40 @@ export default function ApplicationListPage() {
             record.runtime_status?.status === 'unhealthy' ? 'ud-row-bad' : ''
           }
           locale={{
-            emptyText: listError ? (
-              // 接口失败不能落成「还没有应用」空态，否则用户会误以为数据被清空
-              <EmptyState description="应用列表暂时无法加载，请点击上方重新加载" />
-            ) : (
-              <EmptyState
-                description={filtered ? '没有符合条件的应用' : '还没有应用，从新建第一个应用开始'}
-                action={
-                  filtered || !canCreate
-                    ? undefined
-                    : { label: '新建应用', onClick: () => setCreateOpen(true) }
-                }
-              />
-            ),
+            emptyText:
+              isFetching && !data ? (
+                // 首次加载中不闪现「还没有应用」空态
+                <div style={{ minHeight: 160 }} />
+              ) : listError ? (
+                // 接口失败不能落成「还没有应用」空态，否则用户会误以为数据被清空
+                <EmptyState description="应用列表暂时无法加载，请点击上方重新加载" />
+              ) : !filtered && !isAdminUser(user) ? (
+                <div style={{ padding: '24px 16px', maxWidth: 520, margin: '0 auto', textAlign: 'left' }}>
+                  <Alert
+                    type="info"
+                    showIcon
+                    data-testid="member-isolation-empty"
+                    message="当前账号暂无可见应用"
+                    description="平台已启用应用成员权限隔离，列表仅展示您参与的应用。如需访问团队已有应用，请联系管理员或对应应用负责人（owner）将您添加为成员；您也可以直接新建属于自己的应用。"
+                    action={
+                      canCreate ? (
+                        <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
+                          新建应用
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                </div>
+              ) : (
+                <EmptyState
+                  description={filtered ? '没有符合条件的应用' : '还没有应用，从新建第一个应用开始'}
+                  action={
+                    filtered || !canCreate
+                      ? undefined
+                      : { label: '新建应用', onClick: () => setCreateOpen(true) }
+                  }
+                />
+              ),
           }}
         />
       </GlassCard>
@@ -477,7 +503,7 @@ export default function ApplicationListPage() {
         onClose={() => setCreateOpen(false)}
         onSuccess={async () => {
           // 关闭动作交给向导的「去应用列表」；这里只刷新列表，保留创建结果页
-          await queryClient.invalidateQueries({ queryKey: ['applications'] })
+          await invalidateApplications(queryClient)
         }}
       />
       <Modal
@@ -505,7 +531,11 @@ export default function ApplicationListPage() {
           })
         }}
       >
-        <p>历史部署数据将保留用于审计。平台不会删除 ArgoCD 应用、Git 文件或集群工作负载。</p>
+        <p>
+          {anyCleanupChecked
+            ? '历史部署数据将保留用于审计。当前已勾选实时清理项，确认后将同步清理所选环境的 ArgoCD 应用（级联删除集群工作负载）或 GitOps 目录，清理操作不可恢复。'
+            : '历史部署数据将保留用于审计。未勾选实时清理项时，仅删除平台应用记录，不会删除 ArgoCD 应用、Git 文件或集群工作负载。'}
+        </p>
         {needsVerification && (
           <Alert
             type="warning"
@@ -556,7 +586,7 @@ export default function ApplicationListPage() {
             )}
           />
         )}
-        {!needsVerification && user?.role === 'admin' && !!liveTargets.length && (
+        {!needsVerification && isAdminUser(user) && !!liveTargets.length && (
           <div style={{ marginBottom: 12 }}>
             <Alert
               type="warning"
@@ -620,10 +650,10 @@ export default function ApplicationListPage() {
             />
           </div>
         )}
-        {!needsVerification && user?.role !== 'admin' && !!liveTargets.length && (
+        {!needsVerification && !isAdminUser(user) && !!liveTargets.length && (
           <p style={{ color: 'var(--ud-text-tertiary, #94a3b8)' }}>实时清理仅管理员可用，可仅删除平台记录。</p>
         )}
-        {cleanupInProgress && (user?.role !== 'admin' ? (
+        {cleanupInProgress && (!isAdminUser(user) ? (
           <p>请联系管理员核验历史清理。</p>
         ) : deletionPreview?.confirmation ? (
           <Input.TextArea

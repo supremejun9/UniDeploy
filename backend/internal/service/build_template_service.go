@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -24,15 +26,25 @@ func (s *BuildTemplateService) List(ctx context.Context) ([]model.BuildTemplate,
 	return s.templates.List(ctx)
 }
 
-// BuildTemplateOption 应用表单模板下拉选项：不含正文（正文经 Preview 按需取），
-// 带参数 schema 供前端渲染动态参数表单
-type BuildTemplateOption struct {
-	ID           string                     `json:"id"`
-	Name         string                     `json:"name"`
-	Category     string                     `json:"category"`
+// BuildTemplateVersionOption 模板版本快照选项：应用表单按钉住版本渲染参数表单用
+type BuildTemplateVersionOption struct {
 	Version      int                        `json:"version"`
-	IsBuiltin    bool                       `json:"is_builtin"`
 	ParamsSchema []model.BuildTemplateParam `json:"params_schema"`
+	Remarks      string                     `json:"remarks,omitempty"`
+	CreatedAt    time.Time                  `json:"created_at"`
+}
+
+// BuildTemplateOption 应用表单模板下拉选项：不含正文（正文经 Preview 按需取），
+// 带参数 schema 供前端渲染动态参数表单；versions 提供各历史版本参数 schema
+// 供按钉住版本渲染（缺省时前端回退当前 params_schema）
+type BuildTemplateOption struct {
+	ID           string                       `json:"id"`
+	Name         string                       `json:"name"`
+	Category     string                       `json:"category"`
+	Version      int                          `json:"version"`
+	IsBuiltin    bool                         `json:"is_builtin"`
+	ParamsSchema []model.BuildTemplateParam   `json:"params_schema"`
+	Versions     []BuildTemplateVersionOption `json:"versions,omitempty"`
 }
 
 // ListOptions 应用表单下拉（登录即可读取）
@@ -41,8 +53,39 @@ func (s *BuildTemplateService) ListOptions(ctx context.Context) ([]BuildTemplate
 	if err != nil {
 		return nil, err
 	}
+	allVersions, err := s.templates.ListAllVersions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	versionsByTemplate := make(map[string][]BuildTemplateVersionOption, len(templates))
+	for _, v := range allVersions {
+		versionsByTemplate[v.TemplateID] = append(versionsByTemplate[v.TemplateID], BuildTemplateVersionOption{
+			Version:      v.Version,
+			ParamsSchema: v.ParamsSchema,
+			Remarks:      v.Remarks,
+			CreatedAt:    v.CreatedAt,
+		})
+	}
 	out := make([]BuildTemplateOption, 0, len(templates))
 	for _, t := range templates {
+		versions := versionsByTemplate[t.ID]
+		hasCurrent := false
+		for _, v := range versions {
+			if v.Version == t.Version {
+				hasCurrent = true
+				break
+			}
+		}
+		// 历史/直建模板缺少当前版本快照时用模板当前字段兜底，保证参数表单可取
+		if !hasCurrent {
+			versions = append(versions, BuildTemplateVersionOption{
+				Version:      t.Version,
+				ParamsSchema: t.ParamsSchema,
+				Remarks:      t.Remarks,
+				CreatedAt:    t.UpdatedAt,
+			})
+		}
+		sort.Slice(versions, func(i, j int) bool { return versions[i].Version > versions[j].Version })
 		out = append(out, BuildTemplateOption{
 			ID:           t.ID,
 			Name:         t.Name,
@@ -50,6 +93,7 @@ func (s *BuildTemplateService) ListOptions(ctx context.Context) ([]BuildTemplate
 			Version:      t.Version,
 			IsBuiltin:    t.IsBuiltin,
 			ParamsSchema: t.ParamsSchema,
+			Versions:     versions,
 		})
 	}
 	return out, nil
@@ -122,7 +166,7 @@ func (s *BuildTemplateService) Create(ctx context.Context, in SaveBuildTemplateI
 		Remarks:      in.Remarks,
 		CreatedBy:    createdBy,
 	}
-	if err := s.templates.Create(ctx, tmpl); err != nil {
+	if err := s.templates.CreateWithSnapshot(ctx, tmpl); err != nil {
 		return nil, err
 	}
 	return tmpl, nil
@@ -173,13 +217,29 @@ func (s *BuildTemplateService) Update(ctx context.Context, id string, in UpdateB
 	} else if exists {
 		return nil, errx.Conflict("模板名称已存在: " + tmpl.Name)
 	}
-	if in.Content != nil || in.ParamsSchema != nil {
+	bump := in.Content != nil || in.ParamsSchema != nil
+	if bump {
 		tmpl.Version++
 	}
-	if err := s.templates.Update(ctx, tmpl); err != nil {
+	if err := s.templates.UpdateWithSnapshot(ctx, tmpl, bump); err != nil {
 		return nil, err
 	}
 	return tmpl, nil
+}
+
+// ListVersions 模板版本快照历史（新版本在前），设置页版本记录用
+func (s *BuildTemplateService) ListVersions(ctx context.Context, id string) ([]model.BuildTemplateVersion, error) {
+	if _, err := s.findTemplate(ctx, id); err != nil {
+		return nil, err
+	}
+	versions, err := s.templates.ListVersions(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if versions == nil {
+		versions = []model.BuildTemplateVersion{}
+	}
+	return versions, nil
 }
 
 // Delete 删除模板；内置模板不可删，被应用绑定时拒绝
@@ -235,4 +295,57 @@ func (s *BuildTemplateService) findTemplate(ctx context.Context, id string) (*mo
 		return nil, err
 	}
 	return tmpl, nil
+}
+
+// resolveBuildTemplate 按「模板 ID + 钉住版本号」解析模板快照：
+//   - pinnedVersion <= 0：兼容历史数据/旧客户端回退当前模板（保存路径会回写当前版本号钉住）
+//   - pinnedVersion > 0：优先取版本快照（模板后续升级不影响）；快照缺失时仅允许
+//     「模板仍存在且当前版本号一致」兜底（迁移前直建/测试夹具），否则返回版本不存在
+//
+// 返回的错误为 model.ErrBuildTemplateNotFound / ErrBuildTemplateVersionNotFound 哨兵，
+// 或仓储层原始错误
+func resolveBuildTemplate(ctx context.Context, repo *repository.BuildTemplateRepository, templateID string, pinnedVersion int) (*model.BuildTemplate, error) {
+	if pinnedVersion < 0 {
+		return nil, model.ErrBuildTemplateVersionNotFound
+	}
+	current, curErr := repo.FindByID(ctx, templateID)
+	if curErr != nil {
+		if !errors.Is(curErr, model.ErrBuildTemplateNotFound) {
+			return nil, curErr
+		}
+		current = nil
+	}
+	if pinnedVersion == 0 {
+		if current == nil {
+			return nil, model.ErrBuildTemplateNotFound
+		}
+		return current, nil
+	}
+	snap, snapErr := repo.FindVersion(ctx, templateID, pinnedVersion)
+	if snapErr == nil {
+		out := &model.BuildTemplate{
+			ID:           templateID,
+			Version:      snap.Version,
+			ParamsSchema: snap.ParamsSchema,
+			Content:      snap.Content,
+			Remarks:      snap.Remarks,
+			CreatedBy:    snap.CreatedBy,
+		}
+		if current != nil {
+			out.Name = current.Name
+			out.Category = current.Category
+			out.IsBuiltin = current.IsBuiltin
+		}
+		return out, nil
+	}
+	if !errors.Is(snapErr, model.ErrBuildTemplateVersionNotFound) {
+		return nil, snapErr
+	}
+	if current != nil && current.Version == pinnedVersion {
+		return current, nil
+	}
+	if current == nil {
+		return nil, model.ErrBuildTemplateNotFound
+	}
+	return nil, model.ErrBuildTemplateVersionNotFound
 }

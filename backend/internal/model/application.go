@@ -154,8 +154,11 @@ type Application struct {
 	// inline（自定义内容存平台）；空值按 repo 处理（存量应用零迁移）
 	DockerfileSource string `gorm:"column:dockerfile_source;size:20;default:'repo'" json:"dockerfile_source"`
 	// BuildTemplateID template 模式引用的构建模板（模板内容升级不自动波及，
-	// 构建按当前模板内容+参数执行并在构建记录落快照）
+	// 构建按钉住版本的快照解析）
 	BuildTemplateID string `gorm:"column:build_template_id;size:64;default:''" json:"build_template_id,omitempty"`
+	// BuildTemplateVersion 钉住的模板版本快照号（>0 按版本快照解析；0 兼容历史数据/
+	// 旧客户端，保存时按当前模板解析并钉住当前版本）
+	BuildTemplateVersion int `gorm:"column:build_template_version;not null;default:0" json:"build_template_version,omitempty"`
 	// BuildTemplateParams 模板参数（保存时按模板 schema 校验）
 	BuildTemplateParams map[string]string `gorm:"serializer:json;type:jsonb;column:build_template_params" json:"build_template_params,omitempty"`
 	// DockerfileInline inline 模式的 Dockerfile 全文

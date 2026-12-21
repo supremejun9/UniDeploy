@@ -25,6 +25,7 @@ import {
   updateBuildCredential,
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import { invalidateBuildCredentials } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
 import type { BuildCredential, BuildCredentialType } from '../../types/setting'
 
@@ -85,7 +86,7 @@ export default function BuildCredentialSettingsPage() {
     }
   }, [editing, form, modalOpen])
 
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['build-credentials'] })
+  const invalidate = () => invalidateBuildCredentials(queryClient)
 
   const saveMutation = useMutation({
     mutationKey: ['settings-save'],
@@ -142,10 +143,10 @@ export default function BuildCredentialSettingsPage() {
       render: (v: string | undefined) => v || '-',
     },
     {
-      title: '状态',
-      key: 'status',
-      width: 100,
-      render: () => <Tag color="green">已配置</Tag>,
+      title: '存储方式',
+      key: 'storage',
+      width: 108,
+      render: () => <Tag color="default">加密存储</Tag>,
     },
     {
       title: '更新时间',
@@ -214,7 +215,7 @@ export default function BuildCredentialSettingsPage() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="管理 Native 构建的私有依赖库凭证（Maven settings.xml / NPM .npmrc / Git 私仓令牌），构建触发时挂载进构建容器；应用可在流水线配置中绑定"
+        message="统一管理构建期私有依赖凭证与源码 Git 令牌：Maven settings.xml / NPM .npmrc / Git Token 均加密存储，可在 DAG 镜像构建（buildkit）节点直接绑定；其中 Git Token 按 Host 自动同时服务于源码克隆、分支/Tag 下拉及构建期私有 Git 依赖拉取"
       />
       <Table<BuildCredential>
         rowKey="id"
@@ -260,7 +261,7 @@ export default function BuildCredentialSettingsPage() {
               name="host"
               label="私仓 Host"
               rules={[{ required: true, message: 'Git 令牌必须填写私仓 Host' }]}
-              extra="例如 gitlab.company.com；构建期访问该 host 的地址将自动携带令牌"
+              extra="例如 gitlab.company.com；将统一用于该 Host 的源码克隆、分支/Tag 下拉以及构建期私有 Git 依赖拉取"
             >
               <Input placeholder="gitlab.company.com" />
             </Form.Item>

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,6 +15,7 @@ import {
   getDashboardTrends,
 } from '../api/dashboard'
 import { listDeployments } from '../api/deployments'
+import { listPipelineApprovals } from '../api/pipelines'
 import { useAuthStore } from '../stores/authStore'
 import type {
   DashboardHealth,
@@ -66,6 +67,10 @@ vi.mock('../api/applications', () => ({
 
 vi.mock('../api/deployments', () => ({
   listDeployments: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
+}))
+
+vi.mock('../api/pipelines', () => ({
+  listPipelineApprovals: vi.fn(() => Promise.resolve({ items: [], total: 0, page: 1, page_size: 20 })),
 }))
 
 const overviewData = {
@@ -156,6 +161,7 @@ beforeEach(() => {
   vi.mocked(getDashboardHeatmap).mockResolvedValue(emptyHeat)
   vi.mocked(getDashboardDrift).mockResolvedValue({ total_apps: 0, drift_apps: 0, items: [] })
   vi.mocked(listDeployments).mockResolvedValue({ items: [], total: 0 } as never)
+  vi.mocked(listPipelineApprovals).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
 })
 
 describe('DashboardPage 页面骨架', () => {
@@ -168,7 +174,7 @@ describe('DashboardPage 页面骨架', () => {
     expect(screen.getByText('失败原因分布')).toBeInTheDocument()
     expect(screen.getByText('发布时段')).toBeInTheDocument()
     expect(screen.getByText('交付效能')).toBeInTheDocument()
-    expect(screen.getByText('最近部署')).toBeInTheDocument()
+    expect(screen.getByText('最近活动')).toBeInTheDocument()
     // 趋势与热力图均带 14 天窗口参数
     await waitFor(() => expect(getDashboardTrends).toHaveBeenCalledWith(14))
     await waitFor(() => expect(getDashboardHeatmap).toHaveBeenCalledWith(14))
@@ -408,7 +414,7 @@ describe('DashboardPage 失败原因分布与热力图', () => {
 })
 
 describe('DashboardPage 交付效能与最近部署', () => {
-  it('DORA 4 盒渲染数值与评级', async () => {
+  it('DORA 4 盒渲染数值与评级（含变更失败率评级）', async () => {
     renderPage()
     // 部署频率展示口径为次/周（0.23 次/天 × 7 ≈ 1.6）
     expect(await screen.findByText('1.6')).toBeInTheDocument()
@@ -417,12 +423,63 @@ describe('DashboardPage 交付效能与最近部署', () => {
     expect(screen.getByText('变更前置时间')).toBeInTheDocument()
     expect(screen.getByText('变更失败率')).toBeInTheDocument()
     expect(screen.getByText('平均部署耗时')).toBeInTheDocument()
-    // 平均部署耗时 210s → 3m 30s 精英档
+    // 平均部署耗时 210s → 3m 30s 精英档；变更失败率 89% 样本 12 ≥ 10 → 待改进评级徽章渲染
     expect(screen.getByText('3m 30s')).toBeInTheDocument()
-    expect(document.querySelectorAll('.ud-doragrid-cell')).toHaveLength(4)
+    const cells = document.querySelectorAll('.ud-doragrid-cell')
+    expect(cells).toHaveLength(4)
+    expect(cells[2].querySelector('.ud-dora-grade')).toHaveTextContent('待改进')
   })
 
-  it('最近部署表渲染活动流中的部署行', async () => {
+  it('DORA 接口失败时展示错误告警而不是无限骨架屏', async () => {
+    vi.mocked(getDashboardDora).mockRejectedValue(new Error('dora down'))
+    renderPage()
+    expect(await screen.findByText('交付效能数据加载失败')).toBeInTheDocument()
+  })
+
+  it('需要你处理队列汇总 DAG 流水线待审批单', async () => {
+    vi.mocked(listPipelineApprovals).mockResolvedValue({
+      items: [
+        {
+          id: 'pa-1',
+          run_id: 'r-1',
+          node_run_id: 'nr-1',
+          attempt: 1,
+          status: 'pending',
+          approvers: ['admin'],
+          approved_by: null,
+          rejected_by: null,
+          comment: null,
+          expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          created_at: new Date(Date.now() - 1800_000).toISOString(),
+          updated_at: new Date().toISOString(),
+          application_id: 'app-1',
+          application_name: 'pay-svc',
+          node_name: '上线审批',
+          triggered_by: 'alice',
+          run_status: 'running',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    renderPage()
+    expect(await screen.findByText('待审批流水线')).toBeInTheDocument()
+  })
+
+  it('趋势/失败原因/环境状态查询出错时展示错误文案而不叠空态或冒充平稳', async () => {
+    vi.mocked(getDashboardTrends).mockRejectedValue(new Error('trends down'))
+    vi.mocked(getDashboardFailureReasons).mockRejectedValue(new Error('failure down'))
+    vi.mocked(getDashboardEnvironments).mockRejectedValue(new Error('env down'))
+    renderPage()
+    expect(await screen.findByText('趋势数据加载失败')).toBeInTheDocument()
+    expect(screen.queryByText('暂无趋势数据')).not.toBeInTheDocument()
+    expect(await screen.findByText('失败原因分布加载失败，稍后自动重试')).toBeInTheDocument()
+    expect(screen.queryByText('构建与部署运行平稳')).not.toBeInTheDocument()
+    expect(await screen.findByText('环境状态加载失败，稍后自动重试')).toBeInTheDocument()
+  })
+
+  it('最近活动表同时渲染部署与构建行，并区分类型标签', async () => {
     vi.mocked(getDashboardActivity).mockResolvedValue([
       {
         id: '1',
@@ -454,10 +511,23 @@ describe('DashboardPage 交付效能与最近部署', () => {
       },
     ])
     renderPage()
-    expect(await screen.findByText('orders-api')).toBeInTheDocument()
+    expect((await screen.findAllByText('orders-api')).length).toBe(2)
     expect(screen.getByText('v1.2.0')).toBeInTheDocument()
-    // 构建类型行不进最近部署表
-    expect(document.querySelectorAll('.ud-recent-row')).toHaveLength(1)
+    expect(screen.getByText('#42')).toBeInTheDocument()
+    expect(document.querySelectorAll('.ud-recent-row')).toHaveLength(2)
+  })
+
+  it('drift_apps=0 但存在 unavailable_envs 时，队列展示「GitOps 检测受限」并可点开抽屉查看不可达环境', async () => {
+    vi.mocked(getDashboardDrift).mockResolvedValue({
+      total_apps: 0,
+      drift_apps: 0,
+      unavailable_envs: ['prod-hz'],
+      items: [],
+    })
+    renderPage()
+    const item = await screen.findByText('GitOps 检测受限')
+    fireEvent.click(item)
+    expect(await screen.findByText(/以下环境检测不可用：prod-hz/)).toBeInTheDocument()
   })
 })
 

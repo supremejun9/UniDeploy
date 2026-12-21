@@ -5,16 +5,19 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import ApplicationDetailPage from './ApplicationDetail'
 import {
+  bindApplicationEnvironment,
   getApplication,
   getApplicationRuntimeConfig,
   getApplicationValues,
   getApplicationBuildConfig,
+  preflightEnvironmentOnboard,
   saveApplicationBuildConfig,
   updateApplication,
 } from '../../api/applications'
 import { listCredentialOptions, listCredentialProjects } from '../../api/settings'
 import { listDeployments, syncDeployment, getDeploymentStatus } from '../../api/deployments'
 import { listApplicationPods } from '../../api/pods'
+import { listEnvironments } from '../../api/environments'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
@@ -27,6 +30,8 @@ vi.mock('../../api/applications', async (importOriginal) => ({
   getApplicationRuntimeConfig: vi.fn(),
   getApplicationBuildConfig: vi.fn(),
   saveApplicationBuildConfig: vi.fn(),
+  preflightEnvironmentOnboard: vi.fn(),
+  bindApplicationEnvironment: vi.fn(),
 }))
 vi.mock('../../api/pods', () => ({
   listApplicationPods: vi.fn(async () => []),
@@ -708,5 +713,158 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     show()
     await userEvent.click(await screen.findByRole('button', { name: /^查\s?看日志$/ }))
     expect(await screen.findByText('Pod 面板 app-1 env-1')).toBeInTheDocument()
+  })
+
+  it('环境栏「接入环境」：集群无存量时选命名空间并初始化绑定后切入新环境', async () => {
+    const graduated: Application = {
+      ...app,
+      takeover: undefined,
+      gitops: {
+        environment_id: 'env-1',
+        namespace: 'kr-local',
+        repo_url: 'https://git.example/config.git',
+        revision: 'master',
+        chart_path: 'templates/generic',
+        values_path: 'apps/dev/office-bpm/values.yaml',
+      },
+    }
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { id: 'env-1', name: 'dev', is_production: false },
+      { id: 'env-prod', name: 'prod', is_production: true },
+    ] as never)
+    vi.mocked(preflightEnvironmentOnboard).mockResolvedValue({
+      environment_id: 'env-prod',
+      environment_name: 'prod',
+      status: 'ready',
+      namespaces: ['default', 'kr-local'],
+      suggested_namespace: 'kr-local',
+    })
+    vi.mocked(bindApplicationEnvironment).mockResolvedValue({
+      environment_id: 'env-prod',
+      namespace: 'kr-local',
+      repo_url: 'https://git.example/configs.git',
+      revision: 'master',
+      chart_path: 'templates/generic',
+      values_path: 'apps/prod/office-bpm/values.yaml',
+    })
+    show(graduated)
+    const addBtn = await screen.findByTestId('add-env-btn')
+    await userEvent.click(addBtn)
+    await userEvent.click(await screen.findByText('prod'))
+    expect(await screen.findByText('目标集群无存量同名负载，可安全接入')).toBeInTheDocument()
+    const confirmBtn = screen.getByRole('button', { name: '确认接入并初始化配置' })
+    await userEvent.click(confirmBtn)
+    await waitFor(() => {
+      expect(bindApplicationEnvironment).toHaveBeenCalledWith('app-1', {
+        environment_id: 'env-prod',
+        namespace: 'kr-local',
+      })
+    })
+    expect(await screen.findByRole('tab', { name: /prod（生产）/ })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('环境栏「接入环境」：目标集群存在存量同名负载时阻断并引导跳接管工作台（按 deployments:create 门控）', async () => {
+    useAuthStore.getState().setPermissions(['applications:view', 'applications:edit', 'deployments:create'])
+    const graduated: Application = {
+      ...app,
+      takeover: undefined,
+      gitops: {
+        environment_id: 'env-1',
+        namespace: 'kr-local',
+        repo_url: 'https://git.example/config.git',
+        revision: 'master',
+        chart_path: 'templates/generic',
+        values_path: 'apps/uat/office-bpm/values.yaml',
+      },
+    }
+    vi.mocked(getApplication).mockResolvedValue(graduated)
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { id: 'env-1', name: 'uat', is_production: false },
+      { id: 'env-dev', name: 'dev', is_production: false },
+    ] as never)
+    vi.mocked(preflightEnvironmentOnboard).mockResolvedValue({
+      environment_id: 'env-dev',
+      environment_name: 'dev',
+      status: 'existing_workload',
+      reason: '目标环境 dev 集群中已存在同名存量 Deployment，建议前往接管工作台反推配置并安全收编',
+      existing_deployments: [
+        {
+          name: 'office-bpm',
+          namespace: 'kr-local',
+          image: 'harbor.example.com/dist/office-bpm:1.0',
+          replicas: 2,
+          ready_replicas: 2,
+          already_managed: false,
+        },
+      ],
+    })
+    function TakeoverEcho() {
+      const loc = useLocation()
+      return <div data-testid="takeover-loc">{`${loc.pathname}${loc.search}`}</div>
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/applications/app-1']}>
+          <Routes>
+            <Route path="/applications/:id" element={<ApplicationDetailPage />} />
+            <Route path="/takeover" element={<TakeoverEcho />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await userEvent.click(await screen.findByTestId('add-env-btn'))
+    await userEvent.click(await screen.findByText('dev'))
+    expect(await screen.findByText('该环境集群已存在存量同名负载，请走接管工作台反推收编')).toBeInTheDocument()
+    expect(screen.getByText('harbor.example.com/dist/office-bpm:1.0')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '前往接管工作台' }))
+    expect(await screen.findByTestId('takeover-loc')).toHaveTextContent('/takeover?env=env-dev&q=office-bpm')
+  })
+
+  it('接管进行中时禁用「接入环境」入口，并展示托管状态横幅及毕业按钮', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { id: 'env-1', name: 'uat', is_production: false },
+      { id: 'env-dev', name: 'dev', is_production: false },
+    ] as never)
+    show(app)
+    expect(await screen.findByTestId('add-env-btn')).toBeDisabled()
+    const banner = await screen.findByTestId('takeover-status-banner')
+    expect(banner).toHaveTextContent('正处于接管托管状态')
+    expect(within(banner).getByRole('button', { name: /完成毕业/ })).toBeInTheDocument()
+  })
+
+  it('无 applications:edit 权限时隐藏「接入环境」按钮', async () => {
+    useAuthStore.getState().setPermissions(['applications:view'])
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { id: 'env-1', name: 'uat', is_production: false },
+      { id: 'env-dev', name: 'dev', is_production: false },
+    ] as never)
+    show({ ...app, takeover: undefined })
+    await screen.findByText('office-bpm')
+    expect(screen.queryByTestId('add-env-btn')).not.toBeInTheDocument()
+  })
+
+  it('ImagePullBackOff 告警横幅按 artifactsEnabled 与 settings:manage 门控按钮', async () => {
+    useAuthStore.getState().setAuth({ id: 'u2', username: 'dev', email: 'd@b.c', role: 'developer' })
+    useAuthStore.getState().setPermissions(['applications:view'])
+    vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([runtimeRow(0)])
+    vi.mocked(listApplicationPods).mockResolvedValue([
+      {
+        name: 'bad-img-pod',
+        namespace: 'default',
+        environment: 'dev',
+        status: 'Pending',
+        reason: 'ImagePullBackOff',
+        node: 'n1',
+        restarts: 0,
+        created_at: '2026-11-05T10:00:00Z',
+        containers: [{ name: 'app', image: 'reg/app:bad', ready: false, restarts: 0, state: 'Waiting', state_reason: 'ImagePullBackOff' }],
+      },
+    ])
+    show()
+    expect(await screen.findByText(/镜像拉取失败/)).toBeInTheDocument()
+    // artifacts_enabled 默认为 false 且无 settings:manage 权限：两按钮均不渲染
+    expect(screen.queryByRole('button', { name: '在制品中查找该 Tag' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '检查仓库凭证' })).not.toBeInTheDocument()
   })
 })

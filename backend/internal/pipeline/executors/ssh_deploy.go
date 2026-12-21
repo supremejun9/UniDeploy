@@ -1,7 +1,6 @@
 package executors
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"regexp"
@@ -78,9 +77,15 @@ func NewSSHDeployExecutor(client *native.Client, image string) *SSHDeployExecuto
 func (e *SSHDeployExecutor) Type() string { return "ssh_deploy" }
 
 // CancelExternal 恢复重放路径回收孤儿 SSH 部署 Job（统一 Cancel 接口）。
-// 取消中断远端 docker 滚动替换属预期语义：目标机状态以重跑节点为准
+// 取消中断远端 docker 滚动替换属预期语义：目标机状态以重跑节点为准。
+// 重启后 Execute 的 defer 回收已消亡，Job 与凭证 Secret 都要按名补删
 func (e *SSHDeployExecutor) CancelExternal(ctx context.Context, tc *pipeline.TaskContext, externalRef string) {
 	deleteJobOnCancel(ctx, e.client, externalRef, tc, "SSH 部署")
+	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer scancel()
+	if err := e.client.DeleteJobSecrets(sctx, externalRef, sshSecretSuffix); err != nil {
+		tc.WriteLog("回收 SSH 凭证 Secret 失败: " + err.Error())
+	}
 }
 
 // sshConfig 校验后的节点配置
@@ -131,6 +136,9 @@ func (e *SSHDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 	if err := e.client.CreateJob(ctx, job); err != nil {
 		return fmt.Errorf("创建 SSH 部署 Job 失败: %w", err)
 	}
+	if err := e.client.AttachJobOwner(ctx, jobName, secretName); err != nil {
+		tc.WriteLog("设置 SSH 凭证 Secret 级联回收失败（不影响本次执行）: " + err.Error())
+	}
 	tc.SetExternalRef(jobName)
 	tc.WriteLog(fmt.Sprintf("SSH 部署 Job 已创建: %s（%s@%s:%d，镜像 %s，容器 %s）",
 		jobName, cfg.username, cfg.host, cfg.port, cfg.image, cfg.containerName))
@@ -141,12 +149,14 @@ func (e *SSHDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 	return nil
 }
 
-// watch 轮询 Job 终态；日志由独立 goroutine 流式跟读，终态后排空后返回
+// watch 轮询 Job 终态；日志由独立 goroutine 流式跟读（绑定子 logCtx），终态排空后取消防止 goroutine 泄漏
 func (e *SSHDeployExecutor) watch(ctx context.Context, jobName string, tc *pipeline.TaskContext) error {
+	logCtx, logCancel := context.WithCancel(ctx)
+	defer logCancel()
 	logDone := make(chan struct{})
 	go func() {
 		defer close(logDone)
-		e.streamLogs(ctx, jobName, tc)
+		e.streamLogs(logCtx, jobName, tc)
 	}()
 
 	ticker := time.NewTicker(executorPollEvery)
@@ -155,7 +165,8 @@ func (e *SSHDeployExecutor) watch(ctx context.Context, jobName string, tc *pipel
 	for {
 		select {
 		case <-ctx.Done():
-			<-logDone
+			logCancel()
+			waitLogDrain(logDone)
 			deleteJobOnCancel(ctx, e.client, jobName, tc, "SSH 部署")
 			return ctx.Err()
 		case <-ticker.C:
@@ -187,33 +198,7 @@ func (e *SSHDeployExecutor) watch(ctx context.Context, jobName string, tc *pipel
 // streamLogs 等 Pod 出现后跟读主容器日志逐行上报；读取错误静默结束
 // （终态判定以 Job 状态为准，日志是尽力而为的数据面）
 func (e *SSHDeployExecutor) streamLogs(ctx context.Context, jobName string, tc *pipeline.TaskContext) {
-	deadline := time.Now().Add(shellLogWaitTimeout)
-	var pod *corev1.Pod
-	for {
-		pod, _ = e.client.JobPod(ctx, jobName)
-		if pod != nil || time.Now().After(deadline) || ctx.Err() != nil {
-			break
-		}
-		time.Sleep(executorPollEvery)
-	}
-	if pod == nil {
-		return
-	}
-	tc.WriteLog("Pod " + pod.Name + " 已启动，开始跟读部署日志")
-	reader, err := e.client.FollowContainerLog(ctx, pod.Name, sshContainerName)
-	if err != nil {
-		return
-	}
-	defer reader.Close()
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
-	for scanner.Scan() {
-		tc.WriteLog(scanner.Text())
-	}
-	// 扫描异常退出（如超长行外的 IO 错误）不静默：写一行告警便于排查
-	if err := scanner.Err(); err != nil {
-		tc.WriteLog("日志流读取异常终止: " + err.Error())
-	}
+	followPodLogs(ctx, e.client, jobName, sshContainerName, tc, nil)
 }
 
 // parseSSHConfig 读取并校验节点配置：必填项、白名单字符集、端口范围、
@@ -327,22 +312,35 @@ func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// containerScript 渲染 Pod 主容器脚本：安装 ssh 客户端（密码模式加 sshpass），
+// containerScript 渲染 Pod 主容器脚本：预装镜像（alpine-ssh）直接复用自带
+// openssh-client/sshpass，缺哪个补装哪个（在线 apk add 仅作回退）；
 // 经挂载的凭证连接目标机执行远端命令。exec 前置让 ssh 成为 PID 1，
 // 退出码即容器退出码。known_hosts 非空时切换严格指纹校验选项
 func containerScript(cfg *sshConfig) string {
+	passwordMode := cfg.authType == "password"
 	authPrefix := "ssh -i /root/.ssh/private_key"
-	pkgs := "openssh-client"
-	if cfg.authType == "password" {
-		pkgs += " sshpass"
+	if passwordMode {
 		authPrefix = "sshpass -f /root/.ssh/password ssh"
 	}
 	opts := sshOptions
 	if cfg.knownHosts != "" {
 		opts = sshOptionsHostKeyPinned
 	}
-	return fmt.Sprintf("set -e\napk add --no-cache %s\nexec %s %s -p %d %s@%s %s\n",
-		pkgs, authPrefix, opts, cfg.port, cfg.username, cfg.host, shQuote(remoteCommand(cfg)))
+	return renderSSHLaunch(passwordMode, authPrefix, opts, cfg.port, cfg.username, cfg.host, remoteCommand(cfg))
+}
+
+// renderSSHLaunch 渲染 SSH Job 主容器脚本的公共段（部署与探测共用，安装逻辑
+// 保持同源）：逐项探测 ssh/sshpass 是否已预装，只补装缺失包，避免纯 alpine
+// 基础镜像场景下的全量在线安装
+func renderSSHLaunch(passwordMode bool, authPrefix, opts string, port int, username, host, remote string) string {
+	var b strings.Builder
+	b.WriteString("set -e\nneed=\"\"\ncommand -v ssh >/dev/null 2>&1 || need=\"$need openssh-client\"\n")
+	if passwordMode {
+		b.WriteString("command -v sshpass >/dev/null 2>&1 || need=\"$need sshpass\"\n")
+	}
+	fmt.Fprintf(&b, "[ -z \"$need\" ] || apk add --no-cache$need\nexec %s %s -p %d %s@%s %s\n",
+		authPrefix, opts, port, username, host, shQuote(remote))
+	return b.String()
 }
 
 type sshJobInput struct {
@@ -371,6 +369,8 @@ func sshJobSpec(in sshJobInput) *batchv1.Job {
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyNever,
+					// 与 native/job.go 同规则：构建 Pod 不挂载 ServiceAccount Token
+					AutomountServiceAccountToken: newBoolPtr(false),
 					Volumes: []corev1.Volume{{
 						Name: "ssh-auth",
 						VolumeSource: corev1.VolumeSource{

@@ -28,6 +28,8 @@ export interface BuildLogModalProps {
   children?: ReactNode
   /** 头部右侧附加徽标（实时 / 轮询中） */
   liveBadge?: ReactNode
+  /** 模态窗标题行附加操作（如 S6「独立页打开」/「查看 DAG 画布」） */
+  headerExtra?: ReactNode
   /** 一键复制的文本（默认 logs 拼接；可传诊断+日志合并文本） */
   copyText?: string
   emptyText?: string
@@ -67,6 +69,7 @@ export default function BuildLogModal({
   banner,
   children,
   liveBadge,
+  headerExtra,
   copyText,
   emptyText,
   showLineNumbers,
@@ -223,6 +226,7 @@ export default function BuildLogModal({
             </Typography.Text>
           )}
           {liveBadge}
+          {headerExtra}
         </Space>
       }
       styles={{

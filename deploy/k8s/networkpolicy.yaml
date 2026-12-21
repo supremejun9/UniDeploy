@@ -117,7 +117,7 @@ spec:
         - protocol: TCP
           port: 6379
 ---
-# 对象存储（S3 API 9000）：仅平台后端与备份作业（异地备份上传）。
+# 对象存储（S3 API 9000）：仅平台后端与备份/恢复作业（异地备份上传与恢复拉取）。
 # 9001 控制台不设入站（kubectl port-forward 运维使用，不经 Pod 网络入口）
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -138,6 +138,9 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: unideploy-db-backup
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-db-restore
       ports:
         - protocol: TCP
           port: 9000

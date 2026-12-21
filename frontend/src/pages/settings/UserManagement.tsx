@@ -33,15 +33,15 @@ const roleMeta: Record<UserRole, { color: string; text: string }> = {
 }
 
 const roleOptions = [
-  { label: '管理员（全部权限）', value: 'admin' },
-  { label: '运维（部署/审批/环境，无用户与设置管理）', value: 'ops' },
-  { label: '开发（只读 + 基础操作）', value: 'developer' },
+  { label: '管理员（全部权限）', shortLabel: '管理员', value: 'admin' },
+  { label: '运维（部署/审批/环境，无用户与设置管理）', shortLabel: '运维', value: 'ops' },
+  { label: '开发（只读 + 基础操作）', shortLabel: '开发', value: 'developer' },
 ]
 
 function mergeRoleOptions(roles: Role[]) {
   const custom = roles
     .filter((r) => !r.is_system && !['admin', 'ops', 'developer'].includes(r.name))
-    .map((r) => ({ label: `${r.name}（自定义）`, value: r.name }))
+    .map((r) => ({ label: `${r.name}（自定义）`, shortLabel: r.name, value: r.name }))
   return [...roleOptions, ...custom]
 }
 
@@ -64,7 +64,7 @@ export default function UserManagementPage() {
   const [initialPassword, setInitialPassword] = useState<{ username: string; password: string } | null>(null)
   const [roleDraft, setRoleDraft] = useState<{ record: User; roles: string[] } | null>(null)
 
-  const { data, isFetching, refetch } = useQuery({
+  const { data, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['users', roleFilter],
     queryFn: () => listUsers(roleFilter ? { role: roleFilter } : {}),
   })
@@ -112,11 +112,12 @@ export default function UserManagementPage() {
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
+  // 列宽总和 ~744px：1440px 视口下无横向滚动；邮箱给固定宽 + ellipsis，长地址截断不挤压角色列
   const columns: ColumnsType<User> = [
     {
       title: '用户名',
       dataIndex: 'username',
-      width: 160,
+      width: 150,
       render: (name: string, record) => (
         <Space>
           <Typography.Text strong>{name}</Typography.Text>
@@ -127,13 +128,14 @@ export default function UserManagementPage() {
     {
       title: '邮箱',
       dataIndex: 'email',
+      width: 220,
       ellipsis: true,
-      render: (v: string) => v || '-',
+      render: (v: string) => (v ? <Typography.Text ellipsis={{ tooltip: v }}>{v}</Typography.Text> : '-'),
     },
     {
       title: '角色',
       dataIndex: 'roles',
-      width: 260,
+      width: 240,
       render: (_, record) => {
         const roles = record.roles?.length ? record.roles : [record.role]
         if (record.username === currentUser?.username) {
@@ -151,10 +153,12 @@ export default function UserManagementPage() {
           <Select
             size="small"
             mode="multiple"
-            style={{ minWidth: 200 }}
+            style={{ width: '100%', maxWidth: 216 }}
             placeholder="选择角色"
             value={roles}
             options={allRoleOptions}
+            optionLabelProp="shortLabel"
+            popupMatchSelectWidth={320}
             maxTagCount="responsive"
             onChange={(value) => {
               if (!value.length) {
@@ -222,15 +226,31 @@ export default function UserManagementPage() {
         </Space>
       }
     >
+      {isError && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="用户列表加载失败"
+          description={extractErrorMessage(error)}
+          action={
+            <Button size="small" onClick={() => void refetch()}>
+              重试
+            </Button>
+          }
+        />
+      )}
       <Table<User>
         rowKey="id"
-        scroll={{ x: 'max-content' }}
+        scroll={{ x: 744 }}
         columns={columns}
         dataSource={users}
         loading={isFetching && !data}
         pagination={{ pageSize: 15, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 位用户` }}
         locale={{
-          emptyText: (
+          emptyText: isError ? (
+            <EmptyState description="用户列表加载失败，请稍后重试" />
+          ) : (
             <EmptyState
               description="还没有用户，邀请第一位成员加入"
               action={{

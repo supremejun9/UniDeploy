@@ -42,7 +42,7 @@ import { listEnvironments } from '../../api/environments'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
 import { ui } from '../../theme/tokens'
-import { PERM, hasPerm } from '../../auth/permissions'
+import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import type { TakeoverStatus, TakeoverTaskItem } from '../../types/takeover'
 import { syncStatusMeta } from './workbench'
@@ -81,7 +81,7 @@ export default function TakeoverTaskPage() {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canTakeover = hasPerm(user, permissions, PERM.DeploymentsCreate)
-  const canVerifyCleanup = canTakeover && user?.role === 'admin'
+  const canVerifyCleanup = canTakeover && isAdminUser(user)
   const [cleanupEvidence, setCleanupEvidence] = useState<{ item: TakeoverTaskItem; reason: string } | null>(null)
 
   const { data, isLoading, isFetching, error } = useQuery({
@@ -204,14 +204,16 @@ export default function TakeoverTaskPage() {
 
   const [retryModalOpen, setRetryModalOpen] = useState(false)
   const [retryOverwrite, setRetryOverwrite] = useState(false)
+  const retrySelectedCount = retryableFailed + (retryOverwrite ? conflictSkipped : 0)
 
   const columns: ColumnsType<TakeoverTaskItem> = [
     {
       title: '应用名称',
       dataIndex: 'app_name',
-      width: '18%',
+      width: 168,
+      ellipsis: true,
       render: (name: string) => (
-        <Space>
+        <Space size={6}>
           <AppstoreOutlined style={{ color: ui.runningText }} />
           <Typography.Text strong>{name}</Typography.Text>
         </Space>
@@ -220,6 +222,7 @@ export default function TakeoverTaskPage() {
     {
       title: '应用管理',
       key: 'registration',
+      width: 112,
       render: (_, record) => (
         <Space className="task-row-actions" size={8} wrap>
           {record.application_id ? (
@@ -231,7 +234,7 @@ export default function TakeoverTaskPage() {
             <Tag color="warning">登记待核验</Tag>
           ) : null}
           {record.status === 'success' && record.argocd_app_name && !record.graduated_at && !record.cleanup_argo_status &&
-          canTakeover && user?.role === 'admin' && (!record.application_id || record.registration_review_required) ? (
+          canTakeover && isAdminUser(user) && (!record.application_id || record.registration_review_required) ? (
             <Button
               type="link"
               size="small"
@@ -247,17 +250,17 @@ export default function TakeoverTaskPage() {
         </Space>
       ),
     },
-    { title: '命名空间', dataIndex: 'namespace', width: '14%' },
+    { title: '命名空间', dataIndex: 'namespace', width: 108, ellipsis: true },
     {
       title: '模板',
       dataIndex: 'template',
-      width: '14%',
+      width: 96,
       render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : '-'),
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: '12%',
+      width: 120,
       render: (status: TakeoverStatus, record) => {
         if (record.graduated_at) {
           return (
@@ -291,7 +294,8 @@ export default function TakeoverTaskPage() {
     {
       title: 'ArgoCD',
       dataIndex: 'argocd_app_name',
-      width: '16%',
+      width: 170,
+      ellipsis: true,
       render: (v: string, record) =>
         record.status === 'success' && v ? (
           <Typography.Link
@@ -309,7 +313,8 @@ export default function TakeoverTaskPage() {
     {
       title: '操作',
       key: 'operation',
-      width: 120,
+      width: 88,
+      fixed: 'right',
       render: (_, record) => {
         if (canVerifyCleanup && canVerifyItemCleanup(record)) {
           return (
@@ -322,18 +327,31 @@ export default function TakeoverTaskPage() {
         if (!canTakeover || record.graduated_at || record.registration_review_required || record.cleanup_argo_status ||
           !record.application_id || !record.argocd_app_name || record.status !== 'success' ||
           (record.sync_status !== 'pending' && record.sync_status !== 'failed')) return null
+        if (env?.require_approval) {
+          return (
+            <Tooltip title="目标环境已开启部署审批，不支持在此直接同步；请前往应用详情发起部署走审批流程，或在检查差异后由管理员在 ArgoCD 控制台人工同步">
+              <span>
+                <Button type="link" disabled>
+                  {record.sync_status === 'failed' ? '重试同步' : '同步'}
+                </Button>
+              </span>
+            </Tooltip>
+          )
+        }
         return (
-          <Button
-            type="link"
-            loading={syncMutation.isPending && syncMutation.variables === record.id}
-            onClick={() => Modal.confirm({
-              title: `确认同步 ${record.app_name}？`,
-              content: '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
-              okText: '确认同步',
-              cancelText: '取消',
-              onOk: () => syncMutation.mutateAsync(record.id).then(() => undefined),
-            })}
-          >{record.sync_status === 'failed' ? '重试同步' : '同步'}</Button>
+          <Tooltip title="将 GitOps 清单同步到集群（需条目未毕业、同步状态为待同步/失败且环境未开启审批）">
+            <Button
+              type="link"
+              loading={syncMutation.isPending && syncMutation.variables === record.id}
+              onClick={() => Modal.confirm({
+                title: `确认同步 ${record.app_name}？`,
+                content: '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
+                okText: '确认同步',
+                cancelText: '取消',
+                onOk: () => syncMutation.mutateAsync(record.id).then(() => undefined),
+              })}
+            >{record.sync_status === 'failed' ? '重试同步' : '同步'}</Button>
+          </Tooltip>
         )
       },
     },
@@ -367,7 +385,7 @@ export default function TakeoverTaskPage() {
       style={{ width: '100%' }}
     >
       <div className="task-breadcrumb">
-        <Typography.Link onClick={() => navigate('/takeover')}>接管存量应用</Typography.Link>
+        <Typography.Link onClick={() => navigate('/takeover')}>接管工作台</Typography.Link>
         <span>/</span>
         <span>任务详情</span>
       </div>
@@ -404,7 +422,7 @@ export default function TakeoverTaskPage() {
                 loading={retryMutation.isPending}
                 disabled={retryableCount === 0 || !!error || isFetching}
                 onClick={() => {
-                  setRetryOverwrite(false)
+                  setRetryOverwrite(retryableFailed === 0 && conflictSkipped > 0)
                   setRetryModalOpen(true)
                 }}
               >
@@ -441,6 +459,15 @@ export default function TakeoverTaskPage() {
           showIcon
           message="任务查询失败"
           description={extractErrorMessage(error)}
+        />
+      ) : null}
+
+      {env?.require_approval ? (
+        <Alert
+          type="info"
+          showIcon
+          message={`目标环境「${env.name}」已开启部署审批，暂不支持在任务页直接触发同步`}
+          description="请点击明细行「查看应用」进入应用详情发起部署并走审批流程，或在核对差异后由具备权限的管理员在 ArgoCD 控制台执行人工同步。"
         />
       ) : null}
 
@@ -489,11 +516,12 @@ export default function TakeoverTaskPage() {
       </Modal>
 
       <Modal
-        title={`重试 ${retryableFailed + (retryOverwrite ? conflictSkipped : 0)} 个失败/冲突应用？`}
+        title={`重试 ${retrySelectedCount} 个失败/冲突应用？`}
         open={retryModalOpen}
         okText="重试"
         cancelText="取消"
         confirmLoading={retryMutation.isPending}
+        okButtonProps={{ disabled: retrySelectedCount === 0 }}
         onOk={() =>
           retryMutation
             .mutateAsync({ includeOverwriteSkipped: retryOverwrite })
@@ -631,10 +659,11 @@ export default function TakeoverTaskPage() {
                   columns[4],
                   columns[1],
                   columns[6],
-                  columns[7],
                   columns[5],
+                  columns[7],
                 ]}
-                scroll={{ x: 'max-content' }}
+                tableLayout="fixed"
+                scroll={{ x: 960 }}
                 dataSource={items}
                 pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
               />

@@ -11,7 +11,9 @@ import {
   listCredentialProjects,
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import { PERM, hasPerm } from '../../auth/permissions'
 import DockerfileSourceFields from '../../components/build/DockerfileSourceFields'
+import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
 
 interface FormValues {
@@ -22,6 +24,7 @@ interface FormValues {
   dockerfile_path?: string
   dockerfile_source?: 'repo' | 'template' | 'inline'
   build_template_id?: string
+  build_template_version?: number
   build_template_params?: Record<string, string>
   dockerfile_inline?: string
   registry_type?: string
@@ -56,6 +59,11 @@ const itemStyle = { marginBottom: 14 } as const
 
 export default function CreateApplicationModal({ open, onClose, onSuccess }: Props) {
   const navigate = useNavigate()
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
+  const canConfigurePipeline = hasPerm(user, permissions, PERM.PipelinesConfigure)
+  const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const [form] = Form.useForm<FormValues>()
   const [step, setStep] = useState(0)
   const [created, setCreated] = useState<Application | null>(null)
@@ -68,6 +76,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const dockerfileSource = Form.useWatch('dockerfile_source', form)
   const dockerfilePath = Form.useWatch('dockerfile_path', form)
   const buildTemplateId = Form.useWatch('build_template_id', form)
+  const buildTemplateVersion = Form.useWatch('build_template_version', form)
   const matchedType = registryType === 'harbor' || registryType === 'huaweicloud_swr'
 
   const environmentsQuery = useQuery({
@@ -86,18 +95,20 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const credentialsQuery = useQuery({
     queryKey: ['credential-options'],
     queryFn: listCredentialOptions,
+    enabled: open,
     retry: false,
   })
   const projectsQuery = useQuery({
     queryKey: ['credential-projects', credentialId],
     queryFn: () => listCredentialProjects(credentialId!),
-    enabled: matchedType && !!credentialId,
+    enabled: open && matchedType && !!credentialId,
     retry: false,
   })
   // 与 DockerfileSourceFields 共用缓存：确认页需要模板名称
   const templatesQuery = useQuery({
     queryKey: ['build-template-options'],
     queryFn: listBuildTemplateOptions,
+    enabled: open,
     retry: false,
   })
 
@@ -123,7 +134,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const templateName = (templatesQuery.data ?? []).find((t) => t.id === buildTemplateId)?.name
   const dockerfileSummary =
     dockerfileSource === 'template'
-      ? `平台模板 · ${templateName ?? '已选择模板'}`
+      ? `平台模板 · ${templateName ?? '已选择模板'}${buildTemplateVersion ? `（v${buildTemplateVersion}）` : ''}`
       : dockerfileSource === 'inline'
         ? '自定义内容'
         : `仓库内文件 · ${dockerfilePath || '/Dockerfile'}`
@@ -161,7 +172,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       message.error(
         namespacesQuery.isError
           ? extractErrorMessage(namespacesQuery.error)
-          : '请刷新名称空间列表并重新选择',
+          : '请刷新命名空间列表并重新选择',
       )
       return false
     }
@@ -216,6 +227,8 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       dockerfile_source: source,
       dockerfile_path: source === 'repo' ? values.dockerfile_path || undefined : undefined,
       build_template_id: source === 'template' ? values.build_template_id : undefined,
+      build_template_version:
+        source === 'template' ? values.build_template_version : undefined,
       build_template_params: source === 'template' ? values.build_template_params ?? {} : undefined,
       dockerfile_inline: source === 'inline' ? values.dockerfile_inline : undefined,
       registry_type: values.registry_type || undefined,
@@ -308,7 +321,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                     <Select
                       showSearch
                       optionFilterProp="label"
-                      placeholder="选择环境后读取名称空间"
+                      placeholder="选择环境后读取命名空间"
                       loading={environmentsQuery.isFetching}
                       options={(environmentsQuery.data ?? []).map((env) => ({
                         value: env.id,
@@ -322,17 +335,17 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                     name="namespace"
                     label="命名空间"
                     style={{ ...itemStyle, gridColumn: '1 / -1' }}
-                    rules={[{ required: true, message: '请选择名称空间' }]}
-                    extra="来自所选环境的集群名称空间列表；切换环境会清空已选值"
+                    rules={[{ required: true, message: '请选择命名空间' }]}
+                    extra="来自所选环境的集群命名空间列表；切换环境会清空已选值"
                   >
                     <Select
                       showSearch
                       optionFilterProp="label"
-                      placeholder={environmentId ? '选择已有名称空间' : '请先选择 K8s 环境'}
+                      placeholder={environmentId ? '选择已有命名空间' : '请先选择 K8s 环境'}
                       disabled={!environmentId || namespacesQuery.isFetching || namespacesQuery.isError}
                       loading={namespacesQuery.isFetching}
                       options={(namespacesQuery.data ?? []).map((ns) => ({ value: ns, label: ns }))}
-                      notFoundContent="该环境暂无可用名称空间"
+                      notFoundContent="该环境暂无可用命名空间"
                     />
                   </Form.Item>
                   <Form.Item
@@ -377,7 +390,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                     }}
                     style={{ marginBottom: 12 }}
                   >
-                    刷新名称空间
+                    刷新命名空间
                   </Button>
                 )}
 
@@ -478,7 +491,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                 />
 
                 <div className="ud-wz-infobar">
-                  这些值是各环境的<b>初始</b>构建配置。创建后可在应用详情 →「配置」里按环境独立修改（如测试用 Harbor、生产用 SWR）。
+                  这些值是各环境的<b>初始</b>构建配置。创建后可在应用详情 →「构建配置」里按环境独立修改（如测试用 Harbor、生产用 SWR）。
                 </div>
               </div>
 
@@ -517,7 +530,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                     </li>
                     <li>
                       <span className="ck" aria-hidden>✓</span>
-                      <div>写入镜像凭证与构建配置，可在「配置」中按环境调整</div>
+                      <div>写入镜像凭证与构建配置，可在「构建配置 / 部署配置」中按环境调整</div>
                     </li>
                   </ul>
                 </div>
@@ -552,18 +565,45 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                   </div>
                 </div>
                 <div className="ud-wz-infobar" style={{ marginTop: 12 }}>
-                  下一步：发起首次部署，或在「配置」中调整构建与部署参数；也可以先邀请成员。
+                  {canConfigurePipeline
+                    ? '下一步：配置并触发首次流水线构建，或在「构建配置 / 部署配置」中调整参数；也可以先邀请成员。'
+                    : canDeploy
+                      ? '下一步：邀请团队成员、调整构建配置，或在镜像就绪后前往部署控制台发布。'
+                      : '下一步：邀请团队成员或在应用详情中查看配置与状态。'}
                 </div>
                 <div className="ud-wz-done-actions">
                   <Button onClick={() => created && go(`/applications/${created.id}?tab=members`)}>
                     邀请成员
                   </Button>
-                  <Button onClick={() => created && go(`/applications/${created.id}?tab=buildconf`)}>
-                    编辑构建配置
+                  {canEdit && (
+                    <Button onClick={() => created && go(`/applications/${created.id}?tab=buildconf`)}>
+                      编辑构建配置
+                    </Button>
+                  )}
+                  <Button
+                    type={!canConfigurePipeline && !canDeploy ? 'primary' : 'default'}
+                    onClick={() => created && go(`/applications/${created.id}`)}
+                  >
+                    查看应用详情
                   </Button>
-                  <Button type="primary" onClick={() => created && go(`/deployments?application=${created.id}`)}>
-                    发起首次部署
-                  </Button>
+                  {canDeploy && (
+                    <Button
+                      type={!canConfigurePipeline ? 'primary' : 'default'}
+                      onClick={() => {
+                        if (!created) return
+                        const sp = new URLSearchParams({ application: created.id })
+                        if (environmentId) sp.set('env', environmentId)
+                        go(`/deployments?${sp.toString()}`)
+                      }}
+                    >
+                      前往部署
+                    </Button>
+                  )}
+                  {canConfigurePipeline && (
+                    <Button type="primary" onClick={() => created && go(`/applications/${created.id}?tab=pipeline`)}>
+                      去配置流水线
+                    </Button>
+                  )}
                 </div>
               </div>
             </div>
@@ -588,11 +628,15 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
           </div>
 
           <div className="ud-wz-foot">
-            <span className="ud-wz-foot-hint">步骤 {step + 1} / 4 · 可随时返回上一步修改</span>
+            <span className="ud-wz-foot-hint">
+              {step === 3 ? '应用已创建完成' : `步骤 ${step + 1} / 4 · 可随时返回上一步修改`}
+            </span>
             <span style={{ flex: 1 }} />
-            <Button onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>
-              上一步
-            </Button>
+            {step < 3 && (
+              <Button onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>
+                上一步
+              </Button>
+            )}
             {step < 2 && (
               <Button type="primary" onClick={() => void handleNext()}>
                 下一步

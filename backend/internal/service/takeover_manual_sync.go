@@ -14,7 +14,10 @@ import (
 	"go.uber.org/zap"
 )
 
-func (s *TakeoverService) SyncItem(ctx context.Context, id string) (*model.TakeoverItem, error) {
+// SyncItem 手动触发接管应用的 ArgoCD 同步。
+// role/extraRoles 与 Execute/RetryTask 同口径：生产或需审批环境仅 admin/ops 可触发
+// （路由层仅要求 deployments:create，缺此门禁时普通 developer 可直接 Sync 生产接管项）
+func (s *TakeoverService) SyncItem(ctx context.Context, id, role string, extraRoles ...string) (*model.TakeoverItem, error) {
 	item, err := s.takeoverRepo.FindItemByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -26,6 +29,9 @@ func (s *TakeoverService) SyncItem(ctx context.Context, id string) (*model.Takeo
 	env, client, err := s.takeoverOperationEnvironment(ctx, item)
 	if err != nil {
 		return nil, err
+	}
+	if !takeoverRoleAllowed(env, role, extraRoles...) {
+		return nil, errx.Forbidden("生产/需审批环境的接管同步仅 admin/ops 可执行")
 	}
 	if _, err := takeoverSyncPreflight(ctx, client, item, env); err != nil {
 		return nil, err
@@ -55,7 +61,7 @@ func (s *TakeoverService) SyncItem(ctx context.Context, id string) (*model.Takeo
 
 func takeoverSyncPreflight(ctx context.Context, client *argocd.Client, item *model.TakeoverItem, env *model.Environment) (map[string]any, error) {
 	if env.RequireApproval {
-		return nil, errx.Forbidden("该环境要求部署审批，不能直接执行同步")
+		return nil, errx.Forbidden("该环境要求部署审批，不能直接执行同步；请通过部署流程发起变更并审批，由统一部署链路完成同步")
 	}
 	live, err := readBoundTakeoverApp(ctx, client, item, env)
 	if err != nil {

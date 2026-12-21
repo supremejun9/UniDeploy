@@ -20,7 +20,9 @@ export const resourceStatus = (d: ScannedDeployment) =>
         ? 'owned'
         : !d.matched_template
           ? 'unmatched'
-          : 'ready'
+          : d.has_hpa || (d.plaintext_sensitive_env?.length ?? 0) > 0
+            ? 'blocked'
+            : 'ready'
 export interface Preferences {
   env?: string
   q: string
@@ -50,7 +52,9 @@ export function readPreferences(key: string): Preferences {
       env: typeof p.env === 'string' ? p.env : undefined,
       q: typeof p.q === 'string' ? p.q : '',
       namespace: typeof p.namespace === 'string' ? p.namespace : '',
-      status: ['', 'ready', 'managed', 'owned', 'unmatched', 'platform'].includes(p.status) ? p.status : '',
+      status: ['', 'ready', 'blocked', 'managed', 'owned', 'unmatched', 'platform'].includes(p.status)
+        ? p.status
+        : '',
       template: typeof p.template === 'string' ? p.template : '',
       hideSystem: typeof p.hideSystem === 'boolean' ? p.hideSystem : true,
       page: Number.isInteger(p.page) && p.page > 0 ? p.page : 1,

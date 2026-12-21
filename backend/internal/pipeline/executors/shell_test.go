@@ -75,6 +75,9 @@ func TestShellJobSpec(t *testing.T) {
 	if job.Spec.Template.Spec.RestartPolicy != "Never" {
 		t.Fatalf("Pod 不应重启: %s", job.Spec.Template.Spec.RestartPolicy)
 	}
+	if job.Spec.Template.Spec.AutomountServiceAccountToken == nil || *job.Spec.Template.Spec.AutomountServiceAccountToken {
+		t.Fatal("shell Pod 应关闭 automountServiceAccountToken（与 native/job.go 同规则）")
+	}
 	if job.Labels[native.LabelPipelineID] != "p-1" || job.Labels[native.LabelRunID] != "r-1" {
 		t.Fatalf("构建资源标签缺失: %v", job.Labels)
 	}

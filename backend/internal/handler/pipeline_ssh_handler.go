@@ -2,12 +2,13 @@ package handler
 
 import (
 	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/pipeline/sshtest"
 	"github.com/unideploy/unideploy/pkg/response"
 )
 
 // PipelineSSHHandler ssh_deploy 节点连通性测试：编辑器「测试连接」入口，
-// 集群内探测目标机 ssh 可达性（无状态连通性探测，审计显式豁免）
+// 集群内探测目标机 ssh 可达性（按操作人限流，写入审计）
 type PipelineSSHHandler struct {
 	svc *sshtest.Service
 }
@@ -35,7 +36,7 @@ func (h *PipelineSSHHandler) TestConnection(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
-	if err := h.svc.Test(c.Request.Context(), req); err != nil {
+	if err := h.svc.Test(c.Request.Context(), middleware.GetUser(c).ID, req); err != nil {
 		response.Fail(c, err)
 		return
 	}

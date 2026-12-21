@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -12,11 +14,13 @@ import (
 
 // GitLabRepoService GitLab 仓库配置管理（模板仓等用途的接入配置）
 type GitLabRepoService struct {
-	repos *repository.GitLabRepoRepository
+	repos    *repository.GitLabRepoRepository
+	apps     *repository.ApplicationRepository
+	bindings *repository.ApplicationGitOpsBindingRepository
 }
 
-func NewGitLabRepoService(repos *repository.GitLabRepoRepository) *GitLabRepoService {
-	return &GitLabRepoService{repos: repos}
+func NewGitLabRepoService(repos *repository.GitLabRepoRepository, apps *repository.ApplicationRepository, bindings *repository.ApplicationGitOpsBindingRepository) *GitLabRepoService {
+	return &GitLabRepoService{repos: repos, apps: apps, bindings: bindings}
 }
 
 // List 仓库列表（Token 不回显，model json:"-" 天然脱敏）
@@ -91,6 +95,9 @@ func (s *GitLabRepoService) Create(ctx context.Context, in SaveGitLabRepoInput) 
 
 // Update 更新仓库配置（Token 留空表示沿用已保存值）
 func (s *GitLabRepoService) Update(ctx context.Context, id string, in SaveGitLabRepoInput) (*model.GitLabRepo, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return nil, errx.NotFound("仓库不存在")
+	}
 	repo, err := s.repos.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, model.ErrGitLabRepoNotFound) {
@@ -112,6 +119,12 @@ func (s *GitLabRepoService) Update(ctx context.Context, id string, in SaveGitLab
 	} else if exists {
 		return nil, errx.Conflict("仓库名称已存在: " + in.Name)
 	}
+	// 修改仓库地址或用途前检查是否仍被应用/绑定引用，避免孤立现存应用的 GitOps/接管/克隆引用
+	if canonicalRepoURL(in.URL) != canonicalRepoURL(repo.URL) || in.Purpose != repo.Purpose {
+		if err := s.ensureNotReferenced(ctx, repo); err != nil {
+			return nil, err
+		}
+	}
 	repo.Name = in.Name
 	repo.URL = in.URL
 	repo.DefaultBranch = in.DefaultBranch
@@ -126,7 +139,23 @@ func (s *GitLabRepoService) Update(ctx context.Context, id string, in SaveGitLab
 }
 
 // Delete 删除仓库配置
+// Delete 删除仓库配置；仍被引用时拒绝：
+//   - 模板仓：应用 GitOps 绑定的 repo_url（归一化后）指向该仓库
+//   - 克隆凭证：应用源码仓库 host 与该 GitLab 实例相同（凭证按实例匹配）
 func (s *GitLabRepoService) Delete(ctx context.Context, id string) error {
+	if _, err := uuid.Parse(id); err != nil {
+		return errx.NotFound("仓库不存在")
+	}
+	repo, err := s.repos.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrGitLabRepoNotFound) {
+			return errx.NotFound("仓库不存在")
+		}
+		return err
+	}
+	if err := s.ensureNotReferenced(ctx, repo); err != nil {
+		return err
+	}
 	if err := s.repos.Delete(ctx, id); err != nil {
 		if errors.Is(err, model.ErrGitLabRepoNotFound) {
 			return errx.NotFound("仓库不存在")
@@ -136,8 +165,56 @@ func (s *GitLabRepoService) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+func canonicalRepoURL(v string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(v), "/"), ".git")
+}
+
+func (s *GitLabRepoService) ensureNotReferenced(ctx context.Context, repo *model.GitLabRepo) error {
+	if repo.Purpose == model.GitLabRepoPurposeTemplate {
+		target := canonicalRepoURL(repo.URL)
+		if s.bindings != nil {
+			urls, err := s.bindings.ListRepoURLs(ctx)
+			if err != nil {
+				return err
+			}
+			for _, u := range urls {
+				if canonicalRepoURL(u) == target {
+					return errx.Conflict("该模板仓仍被应用的部署配置绑定，请先解除相关应用的环境绑定后再修改或删除")
+				}
+			}
+		}
+		if s.apps != nil {
+			appURLs, err := s.apps.ListTemplateRepoURLs(ctx)
+			if err != nil {
+				return err
+			}
+			for _, u := range appURLs {
+				if canonicalRepoURL(u) == target {
+					return errx.Conflict("该模板仓仍被应用的 GitOps 或接管配置引用，请先解除关联后再修改或删除")
+				}
+			}
+		}
+		return nil
+	}
+	// 克隆凭证按 GitLab 实例（host）匹配，不看具体项目路径
+	urls, err := s.apps.ListGitRepos(ctx)
+	if err != nil {
+		return err
+	}
+	host := gitRepoHost(repo.URL)
+	for _, u := range urls {
+		if gitRepoHost(u) == host {
+			return errx.Conflict("该 GitLab 实例的克隆凭证仍被应用源码仓库使用，请先更换相关应用的克隆凭证后再修改或删除")
+		}
+	}
+	return nil
+}
+
 // Test 测试仓库连通性与 Token 有效性（使用已保存配置）
 func (s *GitLabRepoService) Test(ctx context.Context, id string) error {
+	if _, err := uuid.Parse(id); err != nil {
+		return errx.NotFound("仓库不存在")
+	}
 	repo, err := s.repos.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, model.ErrGitLabRepoNotFound) {

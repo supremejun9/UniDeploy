@@ -74,9 +74,15 @@ export default function TriggerBuildModal({
     >
       <p style={{ color: ui.textTertiary }}>
         {pipeline?.provider === 'dag'
-          ? '选择分支/Tag 后自动以 TAG 触发参数传递（流水线内 TAG → BRANCH → 默认分支依次回退）：'
-          : '选择分支/Tag 后自动以 TAG 参数传给 Jenkins；留空的参数将使用流水线默认值：'}
-        {pipeline ? JSON.stringify(pipeline.jenkins_params ?? {}) : '-'}
+          ? '选择分支/Tag 后自动以 TAG 参数传递（DAG 编排内按 TAG → BRANCH → 默认分支依次回退）。'
+          : '选择分支/Tag 后自动以 TAG 参数传给 Jenkins；未覆盖的参数将沿用流水线默认值。'}
+        {(() => {
+          const entries = Object.entries(pipeline?.jenkins_params ?? {}).filter(
+            ([k, v]) => k.trim() !== '' && String(v ?? '').trim() !== '',
+          )
+          if (entries.length === 0) return null
+          return ` 当前默认参数：${entries.map(([k, v]) => `${k}=${v}`).join('、')}`
+        })()}
       </p>
       <Form<TriggerFormValues> form={form} layout="vertical" onFinish={onSubmit}>
         <Form.Item

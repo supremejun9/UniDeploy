@@ -1142,6 +1142,9 @@ html[data-density='comfortable'] body {
   flex-wrap: wrap;
   min-block-size: 52px;
   padding: 6px 10px;
+  /* 顶栏内挂载 Popconfirm（入场动效期 body 固定定位浮层会错位）：需自身作为定位容器且不裁切 */
+  position: relative;
+  overflow: visible;
   border: 1px solid var(--ud-border);
   border-radius: 12px;
   background: var(--ud-glass-bg);
@@ -1461,13 +1464,13 @@ html[data-density='comfortable'] body {
 .ud-run-lane-node:hover { border-color: var(--ud-primary); }
 
 .ud-run-lane-node.is-failed {
-  border-color: #F5B5B5;
-  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.10);
+  border-color: color-mix(in srgb, var(--ud-error) 50%, var(--ud-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ud-error) 12%, transparent);
 }
 
 .ud-run-lane-node.is-skipped {
   border-style: dashed;
-  background: #FAFBFD;
+  background: var(--ud-bg-faint);
   opacity: 0.68;
 }
 
@@ -1537,6 +1540,24 @@ html[data-density='comfortable'] body {
   border-block-start: 4px solid transparent;
   border-block-end: 4px solid transparent;
   border-inline-start: 6px solid var(--ud-border-strong);
+}
+
+/* 中等桌面（1280px 展开侧栏时画布约 700px）：收紧阶段间距与最小列宽，避免第 2 阶段右缘被微裁 */
+@media (max-width: 1360px) {
+  .ud-run-lanes {
+    gap: 16px;
+    padding: 16px 18px 20px;
+  }
+
+  .ud-run-lane {
+    flex: 1 1 260px;
+    min-inline-size: 256px;
+    padding: 12px 14px 16px;
+  }
+
+  .ud-run-stage-conn {
+    inline-size: 28px;
+  }
 }
 
 /* 窄屏改为纵向阶段栈：避免 300px 最小列宽把画布撑出横向滚动 */
@@ -1771,7 +1792,7 @@ html[data-density='comfortable'] body {
 
 .ud-dag-page .ud-dag-rail {
   border-inline-end: 1px solid var(--ud-border);
-  background: #FCFDFF;
+  background: var(--ud-bg-faint);
 }
 
 .ud-dag-page .ud-dag-panel-head {
@@ -1795,7 +1816,7 @@ html[data-density='comfortable'] body {
   padding-inline: 9px;
   border-color: var(--ud-border);
   border-radius: 8px;
-  background: #fff;
+  background: var(--ud-glass-bg);
   font-size: 11px;
 }
 .ud-dag-page .ud-dag-rail-search .ant-input { font-size: 11px; }
@@ -1812,7 +1833,7 @@ html[data-density='comfortable'] body {
   margin-block-start: 8px;
   border: 1px solid var(--ud-border);
   border-radius: 9px;
-  background: #fff;
+  background: var(--ud-glass-bg);
   overflow: hidden;
 }
 
@@ -1822,7 +1843,7 @@ html[data-density='comfortable'] body {
   gap: 7px;
   margin: 0;
   padding: 8px 9px;
-  border-block-end: 1px solid #EEF1F6;
+  border-block-end: 1px solid var(--ud-border-soft);
   color: var(--ud-text-secondary);
   font-size: 11px;
   font-weight: 400;
@@ -1847,8 +1868,8 @@ html[data-density='comfortable'] body {
   cursor: pointer;
 }
 
-.ud-dag-outline-item:hover { background: #F7F9FD; }
-.ud-dag-outline-item[aria-pressed='true'] { background: #F3F7FF; border-inline-start-color: var(--ud-primary); }
+.ud-dag-outline-item:hover { background: var(--ud-bg-subtle); }
+.ud-dag-outline-item[aria-pressed='true'] { background: var(--ud-info-soft); border-inline-start-color: var(--ud-primary); }
 .ud-dag-outline-copy { display: flex; flex: 1; flex-direction: column; gap: 1px; min-inline-size: 0; }
 .ud-dag-outline-name { color: var(--ud-text-primary); font-size: 12px; font-weight: 500; }
 .ud-dag-outline-sub { color: var(--ud-text-tertiary); font-size: 9px; line-height: 1.2; }
@@ -1877,7 +1898,7 @@ html[data-density='comfortable'] body {
   block-size: 30px;
   border: 1px dashed var(--ud-border-strong);
   border-radius: 8px;
-  background: #fff;
+  background: var(--ud-glass-bg);
   color: var(--ud-text-secondary);
   font-size: 11px;
   cursor: pointer;
@@ -1927,7 +1948,7 @@ html[data-density='comfortable'] body {
   padding: 0 7px;
   border: 1px solid var(--ud-border);
   border-radius: 999px;
-  background: #fff;
+  background: var(--ud-glass-bg);
   color: var(--ud-text-tertiary);
   font-size: 10px;
   line-height: 1;
@@ -1937,9 +1958,9 @@ html[data-density='comfortable'] body {
 .ud-dag-pill-button { cursor: pointer; font-family: inherit; }
 .ud-dag-pill-button:hover:not(:disabled) { color: var(--ud-primary); border-color: color-mix(in srgb, var(--ud-primary) 40%, transparent); }
 .ud-dag-pill-button:disabled { opacity: 0.45; cursor: default; }
-.ud-dag-pill-button.is-active { color: var(--ud-primary); border-color: color-mix(in srgb, var(--ud-primary) 40%, transparent); background: var(--ud-primary-soft, #EFF4FF); }
+.ud-dag-pill-button.is-active { color: var(--ud-primary); border-color: color-mix(in srgb, var(--ud-primary) 40%, transparent); background: var(--ud-info-soft); }
 
-.ud-dag-page .ud-dag-viewport { background: #FAFBFE; }
+.ud-dag-page .ud-dag-viewport { background: var(--ud-bg-faint); }
 
 .ud-dag-page .ud-dag-canvas-footer {
   min-block-size: 40px;
@@ -1954,7 +1975,7 @@ html[data-density='comfortable'] body {
   padding: 4px 10px;
   border: 1px solid var(--ud-border);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.8);
+  background: var(--ud-node-bg-soft);
   color: var(--ud-text-tertiary);
   font-size: 10px;
 }
@@ -1964,7 +1985,7 @@ html[data-density='comfortable'] body {
   padding: 2px;
   border: 1px solid var(--ud-border);
   border-radius: 8px;
-  background: #fff;
+  background: var(--ud-glass-bg);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
@@ -1973,9 +1994,9 @@ html[data-density='comfortable'] body {
 
 /* —— 阶段框与节点卡片 —— */
 .ud-dag-page .ud-dag-lane {
-  border: 1px dashed #CBD5E1;
+  border: 1px dashed var(--ud-border-strong);
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--ud-node-bg-soft);
 }
 
 /* 编辑器泳道：实底白卡，与画布底色拉开层次（运行页泳道保持上方虚线样式） */
@@ -2141,7 +2162,7 @@ html[data-density='comfortable'] body {
   gap: 6px;
   margin-block-start: auto;
   padding-block-start: 6px;
-  border-block-start: 1px solid #F0F3F8;
+  border-block-start: 1px solid var(--ud-border-soft);
   color: var(--ud-text-tertiary);
   font-size: 13px;
 }
@@ -2282,7 +2303,7 @@ html[data-density='comfortable'] body {
 .ud-dag-page .ud-dag-inspector-with-tabs .ant-input-number {
   border-color: var(--ud-border);
   border-radius: 7px;
-  background: #FBFCFE;
+  background: var(--ud-bg-faint);
   font-size: 11px;
 }
 .ud-dag-page .ud-dag-inspector-with-tabs textarea.ant-input {
@@ -2313,12 +2334,25 @@ html[data-density='comfortable'] body {
   white-space: nowrap;
 }
 
+.ud-dag-config-pill.is-incomplete {
+  border-color: color-mix(in srgb, var(--ud-warning) 32%, transparent);
+  background: color-mix(in srgb, var(--ud-warning) 10%, var(--ud-glass-bg));
+  color: var(--ud-warning);
+}
+
+.ud-dag-config-issues {
+  margin: 0;
+  padding-inline-start: 16px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .ud-dag-hintbox {
   margin-block: 12px 14px;
   padding: 9px 10px;
-  border: 1px solid #E3EBFA;
+  border: 1px solid var(--ud-info-border);
   border-radius: 8px;
-  background: #F8FAFF;
+  background: var(--ud-info-soft);
   color: var(--ud-text-secondary);
   font-size: 10px;
   line-height: 1.55;
@@ -2336,8 +2370,8 @@ html[data-density='comfortable'] body {
 .ud-dag-inspector-foot .ant-btn { block-size: 32px; border-radius: 8px; font-size: 12px; }
 .ud-dag-inspector-foot .ant-btn:last-child { margin-inline-start: auto; }
 .ud-dag-inspector-foot .ant-btn-dangerous {
-  border-color: #FAD2D2;
-  background: #fff;
+  border-color: color-mix(in srgb, var(--ud-error) 35%, var(--ud-border));
+  background: var(--ud-glass-bg);
   color: var(--ud-error);
 }
 

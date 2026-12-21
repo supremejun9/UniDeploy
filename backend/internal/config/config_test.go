@@ -12,7 +12,7 @@ func TestAlpineImageConfig(t *testing.T) {
 	t.Setenv("APP_MODE", "debug")
 	t.Setenv("ALPINE_IMAGE", "")
 	cfg := Load()
-	if cfg.Build.AlpineImage != "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20" {
+	if cfg.Build.AlpineImage != "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh" {
 		t.Fatalf("默认任务镜像不符: %s", cfg.Build.AlpineImage)
 	}
 
@@ -155,6 +155,38 @@ func TestValidateNotifyWebhookURLs(t *testing.T) {
 	t.Run("空配置通过", func(t *testing.T) {
 		if err := ValidateNotifyWebhookURLs(&Config{}); err != nil {
 			t.Fatalf("未配置 webhook 不应报错: %v", err)
+		}
+	})
+	t.Run("通知关闭时占位 URL 放行", func(t *testing.T) {
+		// k8s secrets.yaml 原样 apply：provider=none + 占位 webhook，release 启动不得被阻断
+		cfg := &Config{Notify: NotifyConfig{
+			Provider:           "none",
+			DingTalkWebhookURL: "<placeholder-dingtalk-webhook-url>",
+			DingTalkSecret:     "<placeholder-dingtalk-secret>",
+			FeishuWebhookURL:   "<placeholder-feishu-webhook-url>",
+			FeishuSecret:       "<placeholder-feishu-secret>",
+		}}
+		if err := ValidateNotifyWebhookURLs(cfg); err != nil {
+			t.Fatalf("provider=none 的占位 webhook 不应阻断启动: %v", err)
+		}
+	})
+	t.Run("占位值按未配置跳过（provider 开启）", func(t *testing.T) {
+		cfg := &Config{Notify: NotifyConfig{
+			Provider:           "dingtalk",
+			DingTalkWebhookURL: "<placeholder-dingtalk-webhook-url>",
+			FeishuWebhookURL:   "<placeholder-feishu-webhook-url>",
+		}}
+		if err := ValidateNotifyWebhookURLs(cfg); err != nil {
+			t.Fatalf("占位 webhook 应按未配置跳过: %v", err)
+		}
+	})
+	t.Run("通知开启时真实 http 仍拒绝", func(t *testing.T) {
+		cfg := &Config{Notify: NotifyConfig{
+			Provider:           "dingtalk",
+			DingTalkWebhookURL: "http://oapi.dingtalk.com/robot/send?access_token=abc",
+		}}
+		if err := ValidateNotifyWebhookURLs(cfg); err == nil {
+			t.Fatal("通知开启时明文 http webhook 仍应被拒绝")
 		}
 	})
 }
@@ -403,7 +435,7 @@ func TestDSNSSLRootCert(t *testing.T) {
 		Host: "postgres", Port: "5432", User: "unideploy", Password: "pw",
 		Name: "unideploy", SSLMode: "verify-full", SSLRootCert: "/etc/ssl/db-ca.crt",
 	}}
-	want := "host=postgres port=5432 user=unideploy password=pw dbname=unideploy sslmode=verify-full TimeZone=UTC sslrootcert='/etc/ssl/db-ca.crt'"
+	want := "host=postgres port=5432 user=unideploy password='pw' dbname=unideploy sslmode=verify-full TimeZone=UTC sslrootcert='/etc/ssl/db-ca.crt'"
 	if got := DSN(withCA); got != want {
 		t.Fatalf("DSN 应追加 sslrootcert：\n got  %s\n want %s", got, want)
 	}
@@ -415,7 +447,8 @@ func TestDSNSSLRootCert(t *testing.T) {
 	if !strings.Contains(got, `sslrootcert='/x sslmode=disable'`) {
 		t.Fatalf("含空格路径应整体引号包裹（防参数注入）: %s", got)
 	}
-	if !strings.HasSuffix(got, `'`) || strings.Count(got, `'`) != 2 {
+	// password 与 sslrootcert 各自引号包裹：共 4 个引号，恶意值都闭合在引号内
+	if !strings.HasSuffix(got, `'`) || strings.Count(got, `'`) != 4 {
 		t.Fatalf("恶意路径必须完整闭合在引号内，不得终止引号后追加参数: %s", got)
 	}
 	withQuote := &Config{Database: DatabaseConfig{
@@ -424,6 +457,18 @@ func TestDSNSSLRootCert(t *testing.T) {
 	}}
 	if got := DSN(withQuote); !strings.Contains(got, `sslrootcert='/ca\'rt.crt'`) {
 		t.Fatalf("内嵌单引号应转义: %s", got)
+	}
+	// 密码同样引号包裹+转义：含空格/引号的密码既会解析失败，也可注入 sslmode 降级 TLS
+	evilPwd := &Config{Database: DatabaseConfig{
+		Host: "postgres", Port: "5432", User: "unideploy", Password: `p'w sslmode=disable`,
+		Name: "unideploy", SSLMode: "verify-full",
+	}}
+	gotPwd := DSN(evilPwd)
+	if !strings.Contains(gotPwd, `password='p\'w sslmode=disable'`) {
+		t.Fatalf("恶意密码必须整体闭合在引号内且转义内嵌引号: %s", gotPwd)
+	}
+	if !strings.Contains(gotPwd, " sslmode=verify-full TimeZone=UTC") {
+		t.Fatalf("密码注入不得覆盖真实 sslmode 参数（密码值已闭合并转义于引号内）: %s", gotPwd)
 	}
 	withoutCA := &Config{Database: DatabaseConfig{
 		Host: "postgres", Port: "5432", User: "unideploy", Password: "pw",
@@ -567,5 +612,55 @@ func TestValidateS3Credentials(t *testing.T) {
 	dev.S3.AccessKey = "unideploy"
 	if err := dev.ValidateS3Credentials(); err != nil {
 		t.Fatalf("dev 模式应放行: %v", err)
+	}
+}
+
+// JWT_SECRET 占位符回归：文档示例 change-me-... 43 字节可过 HS256 长度门槛，
+// release 模式必须被 checkStrongSecret 拒绝（validate() 接线覆盖）
+func TestCheckStrongSecretJWTPlaceholder(t *testing.T) {
+	placeholder := "change-me-generate-with-openssl-rand-hex-32"
+	if len(placeholder) < MinJWTSecretBytes {
+		t.Fatalf("占位符样例应长于最小门槛，否则用例失真")
+	}
+	if err := checkStrongSecret("JWT_SECRET", placeholder); err == nil {
+		t.Fatalf("占位符应被拒绝")
+	}
+	if err := checkStrongSecret("JWT_SECRET", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"); err != nil {
+		t.Fatalf("强随机密钥不应被拒绝: %v", err)
+	}
+}
+
+func TestRegistryAllowPrivateEndpointsDefault(t *testing.T) {
+	t.Setenv("REGISTRY_ALLOW_PRIVATE_ENDPOINTS", "")
+	t.Setenv("APP_MODE", "debug")
+	if !Load().Registry.AllowPrivateEndpoints {
+		t.Fatal("debug 模式默认应放行内网仓库端点")
+	}
+	// release 模式 Load 会执行完整启动校验，先补齐必需强凭据
+	t.Setenv("JWT_SECRET", strings.Repeat("a1", 32))
+	t.Setenv("INIT_ADMIN_PASSWORD", "Str0ng-Adm1n-Pass!")
+	t.Setenv("DB_PASSWORD", "Str0ng-Db-Pass!")
+	t.Setenv("METRICS_TOKEN", strings.Repeat("b2", 16))
+	t.Setenv("SECRET_ENCRYPT_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("APP_MODE", "release")
+	if Load().Registry.AllowPrivateEndpoints {
+		t.Fatal("release 模式默认应拒绝内网仓库端点（SSRF 防线）")
+	}
+	t.Setenv("REGISTRY_ALLOW_PRIVATE_ENDPOINTS", "1")
+	if !Load().Registry.AllowPrivateEndpoints {
+		t.Fatal("显式 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 应放行")
+	}
+}
+
+func TestTrustedProxiesConfig(t *testing.T) {
+	t.Setenv("APP_MODE", "debug")
+	t.Setenv("TRUSTED_PROXIES", "")
+	if got := Load().Server.TrustedProxies; len(got) != 0 {
+		t.Fatalf("默认不应信任任何代理头: %v", got)
+	}
+	t.Setenv("TRUSTED_PROXIES", "10.0.0.0/8, 172.16.1.5")
+	got := Load().Server.TrustedProxies
+	if len(got) != 2 || got[0] != "10.0.0.0/8" || got[1] != "172.16.1.5" {
+		t.Fatalf("TRUSTED_PROXIES 解析不符: %v", got)
 	}
 }

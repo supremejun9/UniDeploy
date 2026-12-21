@@ -65,6 +65,89 @@ func TestGitOpsMissingImageSummaryFallsBackToBoundDeployment(t *testing.T) {
 	}
 }
 
+// S9：纯 GitOps / 标准部署在 ArgoCD 省略 status.summary.images 时，直查目标集群 Deployment 收敛终态
+func TestPureGitOpsMissingImageSummaryFallsBackToClusterDeployment(t *testing.T) {
+	calls := 0
+	image := "zh-harbor.dev.bitv-ex.com/dist/demo:latest-4"
+	ready := int32(1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/apis/apps/v1/namespaces/kr-local/deployments/demo" {
+			t.Errorf("unexpected workload read: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"apiVersion": "apps/v1",
+			"kind":       "Deployment",
+			"metadata":   map[string]any{"name": "demo", "generation": 2},
+			"spec": map[string]any{
+				"replicas": 1,
+				"template": map[string]any{
+					"spec": map[string]any{
+						"containers": []any{map[string]any{"name": "demo", "image": image}},
+					},
+				},
+			},
+			"status": map[string]any{
+				"observedGeneration": 2,
+				"replicas":           1,
+				"updatedReplicas":    ready,
+				"readyReplicas":      ready,
+				"availableReplicas":  ready,
+			},
+		})
+	}))
+	defer server.Close()
+
+	env := &model.Environment{
+		ID:            "dev",
+		K8sKubeconfig: "apiVersion: v1\nkind: Config\nclusters:\n- name: local\n  cluster:\n    server: " + server.URL + "\ncontexts:\n- name: local\n  context: {cluster: local, user: reader}\ncurrent-context: local\nusers:\n- name: reader\n  user: {}\n",
+	}
+	record := &model.DeploymentRecord{
+		EnvironmentID: "dev",
+		Namespace:     "kr-local",
+		ImageTag:      "latest-4",
+		Target:        &model.DeploymentTarget{ValuesPath: "apps/dev/demo/values.yaml"},
+		Application:   &model.Application{Name: "demo"},
+		Environment:   env,
+	}
+	source := map[string]any{"helm": map[string]any{}}
+	liveOf := func(health, sync string, images []any) map[string]any {
+		return map[string]any{
+			"status": map[string]any{
+				"health":  map[string]any{"status": health},
+				"sync":    map[string]any{"status": sync},
+				"summary": map[string]any{"images": images},
+			},
+		}
+	}
+
+	// 1. summary.images 为空 + 集群已就绪新镜像 → 收敛 success
+	if got, err := observedDeploymentStatus(context.Background(), record, liveOf("Healthy", "Synced", nil), source); err != nil || got != model.DeploymentStatusSuccess || calls != 1 {
+		t.Fatalf("expected success via cluster fallback, got=%q err=%v calls=%d", got, err, calls)
+	}
+	// 2. 集群仍在跑旧镜像 → 不收敛
+	image = "zh-harbor.dev.bitv-ex.com/dist/demo:latest-3"
+	if got, err := observedDeploymentStatus(context.Background(), record, liveOf("Healthy", "Synced", nil), source); err != nil || got != "" {
+		t.Fatalf("old cluster image must not converge, got=%q err=%v", got, err)
+	}
+	// 3. 集群切了新镜像但 rollout 未就绪 → 不收敛
+	image = "zh-harbor.dev.bitv-ex.com/dist/demo:latest-4"
+	ready = 0
+	if got, err := observedDeploymentStatus(context.Background(), record, liveOf("Healthy", "Synced", nil), source); err != nil || got != "" {
+		t.Fatalf("unready rollout must not converge, got=%q err=%v", got, err)
+	}
+	// 4. 新镜像已下发且 ArgoCD Degraded → 立即收敛 failed
+	if got, err := observedDeploymentStatus(context.Background(), record, liveOf("Degraded", "Synced", nil), source); err != nil || got != model.DeploymentStatusFailed {
+		t.Fatalf("degraded new image must converge failed, got=%q err=%v", got, err)
+	}
+	// 5. summary.images 非空且明确是旧镜像 → 权威保留，不走 K8s 兜底
+	before := calls
+	if got, err := observedDeploymentStatus(context.Background(), record, liveOf("Healthy", "Synced", []any{"zh-harbor.dev.bitv-ex.com/dist/demo:latest-3"}), source); err != nil || got != "" || calls != before {
+		t.Fatalf("explicit old summary must not be masked, got=%q err=%v calls=%d/%d", got, err, calls, before)
+	}
+}
+
 func TestGitOpsImageTagsUseValuesRepositoryAndMatchingCredential(t *testing.T) {
 	db := testServiceDB(t)
 	tx := db.Begin()
@@ -178,12 +261,20 @@ func TestGitOpsUnifiedDeploymentLifecycle(t *testing.T) {
 				}
 				return
 			}
-			if record.Status != model.DeploymentStatusPending || record.AppliedAt == nil || record.GitOpsImage != "" || argoState.writeCount() != 1 {
-				t.Fatalf("expected one confirmed patch while rollout is pending, got status=%s writes=%d", record.Status, argoState.writeCount())
+			wantWrites := 1
+			if alreadyMigrated {
+				// S5 纯 GitOps：已迁移且无残留 image.tag 参数时，仅更新 Git values.yaml 并触发刷新，零 ArgoCD PATCH
+				wantWrites = 0
+			}
+			if record.Status != model.DeploymentStatusPending || record.AppliedAt == nil || record.GitOpsImage != "" || argoState.writeCount() != wantWrites {
+				t.Fatalf("expected status=pending writes=%d while rollout is pending, got status=%s writes=%d", wantWrites, record.Status, argoState.writeCount())
+			}
+			if argoState.refreshCount() == 0 {
+				t.Fatalf("S5 pure GitOps must trigger hard refresh after Git commit")
 			}
 			live, err := DefaultArgoCDClientFactory(env).GetApplicationInProject(context.Background(), binding.ArgoCDApplication, binding.Project)
-			if err != nil || argocd.HelmParameterValue(live, "image.tag") != "v2" || !liveHasAutomatedSync(live) {
-				t.Fatalf("expected target tag and automated sync after patch: %v, %v", live, err)
+			if err != nil || argocd.HelmParameterValue(live, "image.tag") != "" || !liveHasAutomatedSync(live) {
+				t.Fatalf("expected no image.tag override and automated sync after patch: %v, %v", live, err)
 			}
 			if scenario == "manual sync" || scenario == "binding changed" {
 				if scenario == "binding changed" {
@@ -294,8 +385,13 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 				waitForBackgroundChain(t, svc, record.ID)
 			}
 			record, err = deploys.FindByID(ctx, record.ID)
-			if err != nil || record.AppliedAt == nil || record.Status != model.DeploymentStatusPending || argoState.writeCount() != 1 || argoState.currentImageTag(binding.ArgoCDApplication) != "v3" {
-				t.Fatalf("expected a single confirmed publish of v3: %+v, %v", record, err)
+			wantWrites := 1
+			if rollback {
+				// rollback 场景下应用已处于纯 GitOps 迁移态（automated=true 且无 image.tag 参数），发 v3 仅写 Git + refresh
+				wantWrites = 0
+			}
+			if err != nil || record.AppliedAt == nil || record.Status != model.DeploymentStatusPending || argoState.writeCount() != wantWrites || argoState.currentImageTag(binding.ArgoCDApplication) != "" {
+				t.Fatalf("expected pure GitOps publish of v3 (writes=%d): %+v, writes=%d, param=%q, %v", wantWrites, record, argoState.writeCount(), argoState.currentImageTag(binding.ArgoCDApplication), err)
 			}
 			committedValuesTag(t, gitState.commits(), binding.ValuesPath, "tag: v3", "tag: current")
 			if !rollback {
@@ -306,8 +402,17 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 				t.Fatalf("publish must finish before rollback: %v", err)
 			}
 			rolled, err := svc.RollbackDeployment(ctx, seed.ID, RollbackInput{Reason: "restore"}, user)
-			if err != nil || rolled.RollbackFrom == nil || *rolled.RollbackFrom != seed.ID || argoState.writeCount() != 2 || argoState.currentImageTag(binding.ArgoCDApplication) != "v2" {
+			if err != nil || rolled.RollbackFrom == nil || *rolled.RollbackFrom != seed.ID {
 				t.Fatalf("expected rollback to the historical tag: %+v, %v", rolled, err)
+			}
+			// 回滚执行链已异步化（脱离 HTTP ctx）：等待后台链结束后再断言写入与镜像
+			waitForBackgroundChain(t, svc, rolled.ID)
+			if argoState.writeCount() != 0 || argoState.currentImageTag(binding.ArgoCDApplication) != "" {
+				t.Fatalf("S5 pure GitOps rollback should commit Git without injecting image.tag param: writes=%d tag=%q",
+					argoState.writeCount(), argoState.currentImageTag(binding.ArgoCDApplication))
+			}
+			if argoState.refreshCount() < 2 {
+				t.Fatalf("expected hard refresh on both deploy and rollback, got %d", argoState.refreshCount())
 			}
 			commits := gitState.commits()
 			if len(commits) != 2 {
@@ -544,5 +649,196 @@ func TestRollbackApprovalFlagIndependent(t *testing.T) {
 	}
 	if record.RollbackFrom == nil || *record.RollbackFrom != target.ID {
 		t.Fatalf("rollback intent must link source record: %+v", record.RollbackFrom)
+	}
+}
+
+// TestUpdateDeploymentApplicationPreservesIgnoreDifferences P1 回归：
+// 全量 spec 覆盖不得抹除 ArgoCD live spec 上的免管规则；同参数二次执行应
+// changed=false 且不产生额外 PATCH；重试共享的 desired 不被回写污染。
+func TestUpdateDeploymentApplicationPreservesIgnoreDifferences(t *testing.T) {
+	db := testServiceDB(t)
+	argo, keeper := newFakeArgoWriter(t, "v1", "Healthy", "Synced")
+	record := seedStartedFixture(t, db, argo.URL)
+	uid := keeper.seedDeployment(t, db, record, "v1", true)
+	pinExistingDeploymentFixture(t, db, record, uid, true)
+	saved, err := repository.NewDeploymentRepository(db).FindByID(context.Background(), record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := deploymentSpec(*saved.Target, saved.Application, "v2")
+	ignoreRules := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "jsonPointers": []any{"/spec/replicas"}},
+		map[string]any{"group": "batch", "kind": "Job", "jqPathExpressions": []any{".spec.template.metadata.labels"}},
+	}
+	keeper.mu.Lock()
+	liveSpec, _ := keeper.apps[spec.Name]["spec"].(map[string]any)
+	liveSpec["ignoreDifferences"] = ignoreRules
+	keeper.mu.Unlock()
+
+	svc := newPollingTestService(t, db, nil)
+	client := argocd.NewClient(argo.URL, saved.Environment.ArgoCDToken)
+	changed, err := svc.updateDeploymentApplication(context.Background(), client, saved.Application, saved.Environment, spec, uid, false, false)
+	if err != nil || !changed {
+		t.Fatalf("首次覆盖应变更 spec：changed=%v err=%v", changed, err)
+	}
+	keeper.mu.Lock()
+	after, _ := keeper.apps[spec.Name]["spec"].(map[string]any)
+	_, stillThere := after["ignoreDifferences"]
+	afterRules, _ := json.Marshal(after["ignoreDifferences"])
+	wantRules, _ := json.Marshal(ignoreRules)
+	gotTag := argocd.HelmParameterValue(map[string]any{"spec": after}, "image.tag")
+	patchesAfterFirst, attemptsAfterFirst := keeper.patches, keeper.writes
+	keeper.mu.Unlock()
+	if !stillThere || string(afterRules) != string(wantRules) {
+		t.Fatalf("全量覆盖后免管规则丢失或被改写: %s", afterRules)
+	}
+	if gotTag != "v2" {
+		t.Fatalf("镜像参数应更新为 v2，实际 %q", gotTag)
+	}
+	if patchesAfterFirst != 1 {
+		t.Fatalf("首次覆盖应只 PATCH 一次，实际 %d", patchesAfterFirst)
+	}
+
+	changed, err = svc.updateDeploymentApplication(context.Background(), client, saved.Application, saved.Environment, spec, uid, false, false)
+	if err != nil || changed {
+		t.Fatalf("同参数重复执行应 changed=false：changed=%v err=%v", changed, err)
+	}
+	keeper.mu.Lock()
+	defer keeper.mu.Unlock()
+	if keeper.patches != patchesAfterFirst || keeper.writes != attemptsAfterFirst {
+		t.Fatalf("幂等重放不应产生额外写入：patch %d→%d write %d→%d",
+			patchesAfterFirst, keeper.patches, attemptsAfterFirst, keeper.writes)
+	}
+	if _, ok := keeper.apps[spec.Name]["spec"].(map[string]any)["ignoreDifferences"]; !ok {
+		t.Fatal("重复执行后免管规则应保持存在")
+	}
+}
+
+// TestPureGitOpsRemovesLegacyImageTagParamAndRefreshes S5 回归：
+// 存量老应用 ArgoCD spec 若残留旧版写入的 helm.parameters[image.tag]，
+// 首次部署自动将其清除并提交 Git values.yaml + 触发 hard refresh；
+// 后续部署 ArgoCD spec 保持干净（零额外 PATCH），仅写 Git + 触发 refresh。
+func TestPureGitOpsRemovesLegacyImageTagParamAndRefreshes(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.DeploymentRecord{}, &model.GitLabRepo{}); err != nil {
+		t.Fatal(err)
+	}
+	git, gitState := newGitOpsFixtureRepo(t)
+	argo, argoState := newFakeArgoWriter(t, "v1", "Healthy", "Synced")
+	seed := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "admin", argo.URL, nil)
+	apps, envs := repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db)
+	app, _ := apps.FindByID(context.Background(), seed.ApplicationID)
+	env, _ := envs.FindByID(context.Background(), seed.EnvironmentID)
+	repo := model.GitLabRepo{Name: "s5-heal-" + app.Name, URL: git.URL + "/team/config.git", Purpose: model.GitLabRepoPurposeTemplate, Token: "fixture-token", DefaultBranch: "master"}
+	createDeploymentFixtureRow(t, db, &repo)
+	app.GitOps = &model.GitOpsBinding{EnvironmentID: env.ID, Namespace: "kr-local", ArgoCDApplication: seed.ArgoCDApplicationName, Project: "zh", RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/" + app.Name + "/values.yaml"}
+	if err := db.Save(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	gitState.setValues(app.GitOps.ValuesPath, strings.ReplaceAll(configFixture, "office-bpm", app.Name))
+	argoState.seedDeployment(t, db, seed, "v1", true)
+	// 注入存量遗留的 image.tag 参数，模拟老版本平台留下的覆盖项
+	argoState.setImageTag(t, app.GitOps.ArgoCDApplication, "v1")
+	if got := argoState.currentImageTag(app.GitOps.ArgoCDApplication); got != "v1" {
+		t.Fatalf("预置遗留参数失败: %q", got)
+	}
+
+	deploys := repository.NewDeploymentRepository(db)
+	svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
+	svc.SetApplicationService(&ApplicationService{apps: apps, gitlabs: repository.NewGitLabRepoRepository(db)})
+	svc.SetPollingGate(func() bool { return false })
+	registerDeploymentFixtureCleanup(t, db, svc, app.ID, env.ID)
+	user := middleware.CurrentUser{Username: "admin", Role: model.RoleAdmin}
+	ctx := context.Background()
+
+	// 第一次部署 v2：Git 提交 v2 + 自动清除 ArgoCD 遗留 image.tag（1 次 PATCH）+ 触发刷新
+	rec1, err := svc.CreateDeployment(ctx, CreateDeploymentInput{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "v2"}, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForBackgroundChain(t, svc, rec1.ID)
+	if got := argoState.currentImageTag(app.GitOps.ArgoCDApplication); got != "" {
+		t.Fatalf("S5 首次部署应清除遗留 image.tag 参数，实际仍为 %q", got)
+	}
+	if argoState.writeCount() != 1 {
+		t.Fatalf("清除遗留参数应只 PATCH 一次，实际 %d", argoState.writeCount())
+	}
+	if argoState.refreshCount() < 1 {
+		t.Fatal("Git 提交后应触发 ArgoCD hard refresh")
+	}
+	committedValuesTag(t, gitState.commits(), app.GitOps.ValuesPath, "tag: v2", "tag: current")
+	argoState.setLiveTag("v2")
+	if _, handled, err := svc.HandleArgoCDStatusChange(ctx, app.GitOps.ArgoCDApplication); err != nil || !handled {
+		t.Fatalf("v2 观测收敛失败: %v", err)
+	}
+
+	// 第二次部署 v3：ArgoCD spec 已干净（零 PATCH），Git 提交 v3 + 刷新，且不得误判 noChange 提前成功
+	refreshesBefore := argoState.refreshCount()
+	rec2, err := svc.CreateDeployment(ctx, CreateDeploymentInput{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "v3"}, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForBackgroundChain(t, svc, rec2.ID)
+	saved2, err := deploys.FindByID(ctx, rec2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved2.Status != model.DeploymentStatusPending || saved2.AppliedAt == nil {
+		t.Fatalf("Git 已改 tag 但 ArgoCD 尚未 rollout v3 时不得误判 noChange 成功: %+v", saved2)
+	}
+	if argoState.writeCount() != 1 {
+		t.Fatalf("干净态部署不应额外 PATCH ArgoCD，实际 writes=%d", argoState.writeCount())
+	}
+	if argoState.refreshCount() <= refreshesBefore {
+		t.Fatal("第二次纯 GitOps 部署应再次触发 hard refresh")
+	}
+	committedValuesTag(t, gitState.commits()[1:], app.GitOps.ValuesPath, "tag: v3", "tag: v2")
+}
+
+// TestPureGitOpsGitFailureAbortsDeployment S5 回归：
+// 纯 GitOps 模式下 Git values.yaml 写入失败必须直接中止部署，不得修改 ArgoCD。
+func TestPureGitOpsGitFailureAbortsDeployment(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.DeploymentRecord{}, &model.GitLabRepo{}); err != nil {
+		t.Fatal(err)
+	}
+	gitFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(gitFail.Close)
+	argo, argoState := newFakeArgoWriter(t, "v1", "Healthy", "Synced")
+	seed := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "admin", argo.URL, nil)
+	apps, envs := repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db)
+	app, _ := apps.FindByID(context.Background(), seed.ApplicationID)
+	env, _ := envs.FindByID(context.Background(), seed.EnvironmentID)
+	repo := model.GitLabRepo{Name: "s5-fail-" + app.Name, URL: gitFail.URL + "/team/config.git", Purpose: model.GitLabRepoPurposeTemplate, Token: "fixture-token", DefaultBranch: "master"}
+	createDeploymentFixtureRow(t, db, &repo)
+	app.GitOps = &model.GitOpsBinding{EnvironmentID: env.ID, Namespace: "kr-local", ArgoCDApplication: seed.ArgoCDApplicationName, Project: "zh", RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/" + app.Name + "/values.yaml"}
+	if err := db.Save(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	argoState.seedDeployment(t, db, seed, "v1", true)
+	argoState.setImageTag(t, app.GitOps.ArgoCDApplication, "v1")
+
+	deploys := repository.NewDeploymentRepository(db)
+	svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
+	svc.SetApplicationService(&ApplicationService{apps: apps, gitlabs: repository.NewGitLabRepoRepository(db)})
+	svc.SetPollingGate(func() bool { return false })
+	registerDeploymentFixtureCleanup(t, db, svc, app.ID, env.ID)
+
+	rec, err := svc.CreateDeployment(context.Background(), CreateDeploymentInput{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "v2"}, middleware.CurrentUser{Username: "admin", Role: model.RoleAdmin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForBackgroundChain(t, svc, rec.ID)
+	saved, err := deploys.FindByID(context.Background(), rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != model.DeploymentStatusFailed || saved.AppliedAt != nil {
+		t.Fatalf("Git 写入失败必须中止部署并标 failed，实际 status=%s applied=%v", saved.Status, saved.AppliedAt)
+	}
+	if argoState.writeCount() != 0 {
+		t.Fatalf("Git 失败时绝不能写入 ArgoCD，实际 writes=%d", argoState.writeCount())
 	}
 }

@@ -19,7 +19,7 @@ func seedDeploymentSnapshot(t *testing.T, db *gorm.DB, record *model.DeploymentR
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := deploymentObservationTarget(saved)
+	target, err := deploymentObservationTarget(saved, saved.Application.GitOps)
 	if err != nil {
 		t.Fatal(err)
 	}

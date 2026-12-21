@@ -15,7 +15,7 @@ func createEnvWithProductionFlag(t *testing.T, server *gin.Engine, name string, 
 	body := map[string]any{
 		"name":            name,
 		"k8s_cluster_url": "https://k8s-" + name + ".example.com:6443",
-		"kubeconfig":      fakeKubeconfig("https://unused.example.com"),
+		"kubeconfig":      fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		"argocd_url":      argocdURL,
 		"argocd_token":    "fake-argo-token",
 		"registry_url":    "registry.example.com/team",

@@ -143,6 +143,9 @@ func assertRollbackFailpathConsistency(t *testing.T, appID, envID, targetID, mar
 	if rec.RollbackFrom == nil || *rec.RollbackFrom != targetID {
 		t.Fatalf("rollback_from 应指向被回滚记录 %s，实际 %v", targetID, rec.RollbackFrom)
 	}
+	if rec.ErrorMessage == "" {
+		t.Fatal("回滚失败应收敛写入系统 error_message")
+	}
 	assertActiveReleased(t, appID, envID)
 }
 
@@ -172,9 +175,17 @@ func TestRollbackPatchFailureConverged(t *testing.T) {
 
 	const marker = "patch 注入故障回滚"
 	fake.setFailMode("patch")
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+targetID+"/rollback", developerTok, map[string]any{
+	envelope := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+targetID+"/rollback", developerTok, map[string]any{
 		"reason": marker,
-	}), http.StatusServiceUnavailable, 50301)
+	}), http.StatusCreated, 0)
+	var result struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(envelope.Data, &result); err != nil || result.ID == "" {
+		t.Fatalf("缺少已受理回滚 ID：%v", err)
+	}
+	cleanupDeploymentRecord(t, result.ID)
+	waitDeploymentConverged(t, result.ID, model.DeploymentStatusFailed)
 
 	assertRollbackFailpathConsistency(t, appID, envID, targetID, marker)
 
@@ -214,6 +225,11 @@ func TestRollbackSyncFailureConverged(t *testing.T) {
 		t.Fatalf("缺少已受理回滚 ID：%v", err)
 	}
 	cleanupDeploymentRecord(t, result.ID)
+	waitForIntegrationCondition(t, "回滚同步拒绝证据落库", func() bool {
+		_, syncs, _ := fake.counts()
+		rec := deploymentStatusByID(t, result.ID)
+		return syncs == syncsBefore+1 && rec.RollbackSyncUnconfirmed()
+	})
 	if rec := deploymentStatusByID(t, result.ID); !rec.RollbackSyncUnconfirmed() || rec.Status != model.DeploymentStatusPending || rec.FinishedAt != nil {
 		t.Fatalf("HTTP 拒绝不能替代本次同步证据：status=%s applied_at=%v", rec.Status, rec.AppliedAt)
 	}
@@ -264,6 +280,11 @@ func TestRollbackSyncUnknownRecoversWithoutResending(t *testing.T) {
 		t.Fatalf("缺少已受理的回滚记录：%v", err)
 	}
 	cleanupDeploymentRecord(t, result.ID)
+	waitForIntegrationCondition(t, "回滚同步派发落库", func() bool {
+		_, syncs, _ := fake.counts()
+		rec := deploymentStatusByID(t, result.ID)
+		return syncs == syncsBefore+1 && rec.RollbackSyncUnconfirmed()
+	})
 	assertUnconfirmed := func() {
 		t.Helper()
 		rec := deploymentStatusByID(t, result.ID)

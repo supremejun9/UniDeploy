@@ -41,7 +41,7 @@ func (s *memorySessionStore) Revoke(_ context.Context, jti string, expiresIn tim
 	if jti == "" {
 		return errors.New("jti 为空")
 	}
-	if expiresIn <= 0 || expiresIn > RevokedSessionTTL {
+	if expiresIn <= 0 {
 		expiresIn = RevokedSessionTTL
 	}
 	s.mu.Lock()
@@ -90,7 +90,7 @@ func (s *redisSessionStore) Revoke(ctx context.Context, jti string, expiresIn ti
 	if jti == "" {
 		return errors.New("jti 为空")
 	}
-	if expiresIn <= 0 || expiresIn > RevokedSessionTTL {
+	if expiresIn <= 0 {
 		expiresIn = RevokedSessionTTL
 	}
 	return s.rdb.Set(ctx, revokedSessionKey(jti), "1", expiresIn).Err()

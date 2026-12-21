@@ -6,6 +6,7 @@ package dashboard
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -20,11 +21,15 @@ const doraMethodology = "部署频率 = success 部署数 / 统计天数；" +
 	"变更前置时长（lead time）为近似口径：取同应用在部署 started_at 前 " +
 	fmtBeforeWindow + " 小时窗口内最近一次 success 构建的 finished_at 与部署 started_at 之差的中位数" +
 	"（应用与镜像制品关联未建立，暂以「应用 + 时间窗口」近似，制品关联建立后会改为精确口径）；" +
-	"MTTR = 同应用 failed 部署到其下一次 success 部署的时长中位数（按应用分组）；" +
+	"MTTR = 同应用同环境 failed 部署到其下一次 success 部署的时长中位数；" +
 	"变更失败率 = failed / (success + failed)；" +
 	"lead time / MTTR / 变更失败率不含接管（接管无构建流水线与平台部署记录）。"
 
 const fmtBeforeWindow = "72"
+
+// reportTimeZone 逐日趋势的翻日时区：DSN 固定 TimeZone=UTC，直接 TO_CHAR 按 UTC
+// 截断——东八区的部署在早上 8 点前全被算进前一天。看板受众固定国内时区
+const reportTimeZone = "Asia/Shanghai"
 
 type DORAResult struct {
 	Days                int            `json:"days"`
@@ -42,8 +47,52 @@ type DORADayPoint struct {
 	Failures    int64  `json:"failures"`    // 当日 failed 部署数
 }
 
-// DORA 统计指定天数窗口内的四个指标；days 会被收敛到 [1, 90]
+// DORA 统计指定天数窗口内的四个指标；days 会被收敛到 [1, 90]。
+// 结果按天数走实例级短缓存 + singleflight，并发刷新只回源一次聚合 SQL
 func (s *Service) DORA(ctx context.Context, days int) (*DORAResult, error) {
+	if days <= 0 {
+		days = 30
+	}
+	if days > 90 {
+		days = 90
+	}
+	if cached := s.cachedDORA(days); cached != nil {
+		return cached, nil
+	}
+	v, err, _ := s.doraGroup.Do(strconv.Itoa(days), func() (any, error) {
+		if cached := s.cachedDORA(days); cached != nil {
+			return cached, nil
+		}
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		res, err := s.dora(callCtx, days)
+		if err != nil {
+			return nil, err
+		}
+		s.doraMu.Lock()
+		if s.doraCache == nil {
+			s.doraCache = make(map[int]cachedValue[*DORAResult])
+		}
+		s.doraCache[days] = cachedValue[*DORAResult]{value: res, expires: time.Now().Add(aggregateCacheTTL)}
+		s.doraMu.Unlock()
+		return res, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*DORAResult), nil
+}
+
+func (s *Service) cachedDORA(days int) *DORAResult {
+	s.doraMu.Lock()
+	defer s.doraMu.Unlock()
+	if cached, ok := s.doraCache[days]; ok && time.Now().Before(cached.expires) {
+		return cached.value
+	}
+	return nil
+}
+
+func (s *Service) dora(ctx context.Context, days int) (*DORAResult, error) {
 	if days <= 0 {
 		days = 30
 	}
@@ -99,9 +148,9 @@ SELECT COUNT(*) AS success FROM (
 	}
 	if err := s.db.WithContext(ctx).
 		Table("deployment_records").
-		Select(`TO_CHAR(created_at, 'YYYY-MM-DD') AS day,
+		Select(fmt.Sprintf(`TO_CHAR(created_at AT TIME ZONE '%s', 'YYYY-MM-DD') AS day,
 			COUNT(*) FILTER (WHERE status = 'success') AS deployments,
-			COUNT(*) FILTER (WHERE status = 'failed') AS failures`).
+			COUNT(*) FILTER (WHERE status = 'failed') AS failures`, reportTimeZone)).
 		Where("created_at >= ? AND created_at < ?", start, now).
 		Group("day").
 		Scan(&dailyRows).Error; err != nil {
@@ -116,8 +165,8 @@ SELECT COUNT(*) AS success FROM (
 		Day         string `json:"day"`
 		Deployments int64  `json:"deployments"`
 	}
-	if err := s.db.WithContext(ctx).Raw(`
-SELECT TO_CHAR(g.ts, 'YYYY-MM-DD') AS day, COUNT(*) AS deployments FROM (
+	if err := s.db.WithContext(ctx).Raw(fmt.Sprintf(`
+SELECT TO_CHAR(g.ts AT TIME ZONE '%s', 'YYYY-MM-DD') AS day, COUNT(*) AS deployments FROM (
 	SELECT MIN(ti.finished_at) AS ts FROM takeover_items ti
 	JOIN takeover_tasks tt ON tt.id = ti.task_id
 	WHERE ti.status = 'success' AND ti.argocd_app_name <> ''
@@ -126,7 +175,7 @@ SELECT TO_CHAR(g.ts, 'YYYY-MM-DD') AS day, COUNT(*) AS deployments FROM (
 		AND (tt.options->>'create_mr') IS DISTINCT FROM 'true'
 	GROUP BY ti.task_id, ti.app_name, ti.namespace
 ) g
-GROUP BY day`, start, now).Scan(&takeoverDailyRows).Error; err != nil {
+GROUP BY day`, reportTimeZone), start, now).Scan(&takeoverDailyRows).Error; err != nil {
 		return nil, err
 	}
 	for _, row := range takeoverDailyRows {
@@ -135,8 +184,17 @@ GROUP BY day`, start, now).Scan(&takeoverDailyRows).Error; err != nil {
 		p.Deployments += row.Deployments
 		byDay[row.Day] = p
 	}
-	for i := 0; i < days; i++ {
-		day := start.AddDate(0, 0, i+1).Format("2006-01-02")
+	// 逐日点按翻日时区生成，覆盖窗口内全部自然日（含首尾两个部分日——
+	// 原实现从 start+1 天开始补点，丢掉了首日部分数据）
+	loc, locErr := time.LoadLocation(reportTimeZone)
+	if locErr != nil {
+		loc = time.UTC
+	}
+	for d := start; !d.After(now); d = d.AddDate(0, 0, 1) {
+		day := d.In(loc).Format("2006-01-02")
+		if n := len(result.Daily); n > 0 && result.Daily[n-1].Date == day {
+			continue
+		}
 		if p, ok := byDay[day]; ok {
 			result.Daily = append(result.Daily, p)
 			continue
@@ -154,7 +212,9 @@ SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY lead_seconds) AS median FROM 
 	SELECT DISTINCT ON (d.id)
 		EXTRACT(EPOCH FROM (d.started_at - r.finished_at))::double precision AS lead_seconds
 	FROM deployment_records d
-	JOIN pipelines p ON p.application_id = d.application_id AND p.deleted_at IS NULL
+	JOIN pipelines p ON p.application_id = d.application_id
+		AND (p.environment_id = d.environment_id OR p.environment_id IS NULL)
+		AND p.deleted_at IS NULL
 	JOIN pipeline_runs r ON r.pipeline_id = p.id
 		AND r.status = 'success' AND r.finished_at IS NOT NULL
 	WHERE d.status = 'success' AND d.started_at IS NOT NULL
@@ -167,7 +227,9 @@ SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY lead_seconds) AS median FROM 
 	}
 	result.LeadTimeSeconds = lead.Median
 
-	// 4) MTTR 中位数：failed → 同应用下一次 success（LATERAL 单语句索引定位，非应用层循环）
+	// 4) MTTR 中位数：failed → 同应用同环境下一次 success（LATERAL 单语句索引定位，
+	// 非应用层循环）。按 (application_id, environment_id) 分组：跨环境的下一次
+	// success 是另一条交付线的事实，不能算作本环境的恢复
 	var mttr struct {
 		Median *float64 `json:"median"`
 	}
@@ -178,6 +240,7 @@ SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY mttr_seconds) AS median FROM 
 	JOIN LATERAL (
 		SELECT s2.started_at FROM deployment_records s2
 		WHERE s2.application_id = f.application_id
+			AND s2.environment_id = f.environment_id
 			AND s2.status = 'success' AND s2.started_at IS NOT NULL
 			AND s2.started_at > f.finished_at
 		ORDER BY s2.started_at

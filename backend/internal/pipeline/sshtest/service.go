@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -15,6 +16,40 @@ import (
 	"github.com/unideploy/unideploy/internal/pipeline/executors"
 	"github.com/unideploy/unideploy/pkg/errx"
 )
+
+// 探测限流：单副本内存按操作人固定窗口计数（编辑器点测频率远低于此，
+// 防止循环调用批量拉起集群内探测 Job）
+const (
+	probeRateLimit  = 10
+	probeRateWindow = time.Minute
+)
+
+type probeLimiter struct {
+	mu   sync.Mutex
+	hits map[string][]time.Time
+}
+
+func newProbeLimiter() *probeLimiter {
+	return &probeLimiter{hits: map[string][]time.Time{}}
+}
+
+func (l *probeLimiter) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cutoff := now.Add(-probeRateWindow)
+	kept := l.hits[key][:0]
+	for _, t := range l.hits[key] {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= probeRateLimit {
+		l.hits[key] = kept
+		return false
+	}
+	l.hits[key] = append(kept, now)
+	return true
+}
 
 // SSHTestRequest 连通性测试请求：ssh_deploy 节点配置原文（host/port/username/
 // auth_type/password|private_key/known_hosts）
@@ -29,14 +64,19 @@ type Service struct {
 	client       *native.Client
 	image        string
 	pollInterval time.Duration
+	limiter      *probeLimiter
 }
 
 func NewService(client *native.Client, image string) *Service {
-	return &Service{client: client, image: image, pollInterval: 2 * time.Second}
+	return &Service{client: client, image: image, pollInterval: 2 * time.Second, limiter: newProbeLimiter()}
 }
 
-// Test 同步执行一次连通性探测：成功返回 nil，失败返回含原因的可读错误
-func (s *Service) Test(ctx context.Context, req SSHTestRequest) error {
+// Test 同步执行一次连通性探测：成功返回 nil，失败返回含原因的可读错误。
+// caller 为发起用户 ID（独立限流桶）
+func (s *Service) Test(ctx context.Context, caller string, req SSHTestRequest) error {
+	if s.limiter != nil && !s.limiter.allow(caller, time.Now()) {
+		return errx.TooManyRequests("连接测试过于频繁，请稍后再试")
+	}
 	name := fmt.Sprintf("ssh-probe-%s", strings.ReplaceAll(uuid.NewString(), "-", "")[:12])
 	job, secret, err := executors.SSHProbeResources(name, s.client.Namespace(), s.image, req.Config)
 	if err != nil {
@@ -50,6 +90,7 @@ func (s *Service) Test(ctx context.Context, req SSHTestRequest) error {
 		s.cleanupProbe(ctx, name)
 		return errx.Internal(fmt.Sprintf("创建探测 Job 失败: %v", err))
 	}
+	_ = s.client.AttachJobOwner(ctx, name, name)
 	defer s.cleanupProbe(ctx, name)
 
 	deadline := time.Now().Add(time.Duration(*job.Spec.ActiveDeadlineSeconds) * time.Second)

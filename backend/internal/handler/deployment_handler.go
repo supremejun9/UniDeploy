@@ -37,7 +37,7 @@ type CreateDeploymentRequest struct {
 // requireAppVisible deployments:create 的归属判定（R01）：目标应用不存在或无归属统一 404
 func (h *DeploymentHandler) requireAppVisible(c *gin.Context, applicationID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return false
 	}
@@ -88,7 +88,7 @@ func (h *DeploymentHandler) Create(c *gin.Context) {
 // 记录不存在或对应应用无归属统一 404
 func (h *DeploymentHandler) requireDeploymentVisible(c *gin.Context, deploymentID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return false
 	}
@@ -142,18 +142,29 @@ func (h *DeploymentHandler) Sync(c *gin.Context) {
 func (h *DeploymentHandler) List(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
+	approvalStatus := c.Query("approval_status")
+	if approvalStatus != "" {
+		switch approvalStatus {
+		case model.ApprovalStatusPending, model.ApprovalStatusApproved, model.ApprovalStatusRejected, model.ApprovalStatusExpired:
+		default:
+			response.Fail(c, errx.Validation("approval_status 仅支持 pending/approved/rejected/expired"))
+			return
+		}
+	}
 	user := middleware.GetUser(c)
 	filter := repository.DeploymentListFilter{
 		ApplicationID:    c.Query("application_id"),
 		EnvironmentID:    c.Query("environment_id"),
 		Status:           c.Query("status"),
+		ApprovalStatus:   approvalStatus,
 		Search:           c.Query("search"),
 		Page:             page,
 		PageSize:         pageSize,
 		MemberUserID:     user.ID,
-		MemberIsAdmin:    user.Role == model.RoleAdmin,
+		MemberIsAdmin:    user.IsAdmin(),
 		ApproverUsername: user.Username,
 		ApproverRole:     user.Role,
+		ApproverRoles:    user.Roles,
 	}
 	if v := c.Query("start_time"); v != "" {
 		t, err := time.Parse(time.RFC3339, v)
@@ -208,7 +219,7 @@ func (h *DeploymentHandler) Rollback(c *gin.Context) {
 	}
 	// deployments:rollback 归属判定（R01）：由部署记录定位应用，非成员统一 404
 	user := middleware.GetUser(c)
-	if err := h.members.RequireDeploymentVisible(c.Request.Context(), c.Param("id"), user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequireDeploymentVisible(c.Request.Context(), c.Param("id"), user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return
 	}
@@ -347,7 +358,7 @@ func (h *DeploymentHandler) Events(c *gin.Context) {
 	if !h.requireDeploymentVisible(c, c.Param("id")) {
 		return
 	}
-	result, err := h.svc.LoadPodEvents(c.Request.Context(), c.Param("id"), c.Query("pod"))
+	result, err := h.svc.LoadPodEvents(c.Request.Context(), c.Param("id"), c.Query("pod"), middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -383,7 +394,7 @@ func (h *DeploymentHandler) PodLogs(c *gin.Context) {
 	}
 	tail, _ := strconv.ParseInt(c.DefaultQuery("tail", "1000"), 10, 64)
 	previous := c.Query("previous") == "true"
-	text, err := h.svc.LoadPodLog(c.Request.Context(), c.Param("id"), pod, c.Query("container"), tail, previous)
+	text, err := h.svc.LoadPodLog(c.Request.Context(), c.Param("id"), pod, c.Query("container"), tail, previous, middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)
 		return

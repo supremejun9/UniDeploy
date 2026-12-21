@@ -13,6 +13,7 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
+  padding-bottom: 56px;
 }
 .ud-dashboard > .ud-page-header { margin-block-end: 0; }
 
@@ -288,7 +289,7 @@
   border: 1px solid color-mix(in srgb, var(--ud-success) 35%, var(--ud-border));
   background: linear-gradient(90deg, color-mix(in srgb, var(--ud-success) 8%, var(--ud-mix-base)) 0%, var(--ud-mix-base) 55%);
 }
-.ud-banner-main { display: flex; align-items-center; gap: 12px; min-width: 0; }
+.ud-banner-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .ud-banner-icon {
   width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;
   font-size: 18px; flex-shrink: 0;
@@ -635,7 +636,7 @@
 .ud-panel-extra{cursor:pointer;font-size:11.5px;color:var(--ud-primary-text)}
 .ud-panel-extra:hover{color:var(--ud-primary-secondary)}
 :root[data-theme=dark] .ud-panel-extra:hover{color:color-mix(in srgb,var(--ud-primary-text) 70%,#FFFFFF)}
-.ud-trend-chart{position:relative;flex:1;min-height:240px;display:flex;flex-direction:column}
+.ud-trend-chart{position:relative;flex:1;min-height:240px;min-width:0;overflow:hidden;display:flex;flex-direction:column}
 .ud-trend-empty{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px;color:var(--ud-text-tertiary);font-size:12px;pointer-events:none}
 .ud-trend-empty-ic{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;font-size:18px;margin-bottom:4px;background:color-mix(in srgb,var(--ud-primary) 7%,var(--ud-mix-base));color:var(--ud-primary-text);border:1px solid var(--ud-border)}
 .ud-trend-empty-t{font-size:12.5px;color:var(--ud-text-secondary);font-weight:500}
@@ -667,9 +668,9 @@
 .ud-dash-grid .ud-glass>.ant-card-body{flex:1;min-height:0;display:flex;flex-direction:column}
 .ud-panel-note{font-size:11.5px;color:var(--ud-text-tertiary);font-weight:400}
 .ud-health{display:flex;flex-direction:column;gap:14px;flex:1}
-.ud-health-body{display:grid;grid-template-columns:132px 1fr;gap:18px;align-items:center;flex:1}
+.ud-health-body{display:grid;grid-template-columns:118px 1fr;gap:14px;align-items:center;flex:1}
 .ud-health-scorecol{display:flex;flex-direction:column;align-items:center;gap:8px}
-.ud-health-gauge{width:126px;height:126px;position:relative;flex:none}
+.ud-health-gauge{width:116px;height:116px;position:relative;flex:none}
 .ud-health-gauge svg{width:100%;height:100%}
 .ud-health-track{fill:none;stroke:var(--ud-border);stroke-width:10}
 .ud-health-arc{fill:none;stroke-width:10;stroke-linecap:round;transform:rotate(-90deg);transform-origin:50% 50%;transition:stroke-dashoffset .8s ease}
@@ -723,7 +724,8 @@
 .ud-queue-foot{margin-top:4px;padding:8px 8px 0;font-size:11.5px;color:var(--ud-text-tertiary);border-top:1px solid var(--ud-glass-border);display:flex;align-items:center;gap:8px}
 .ud-queue-foot-sp{flex:1}
 .ud-envmat{display:flex;flex-direction:column;flex:1}
-.ud-envmat-head,.ud-envmat-row{display:grid;grid-template-columns:minmax(108px,1.6fr) .5fr minmax(52px,.9fr) auto;gap:7px;align-items:center;padding:9px 4px}
+.ud-envmat-head,.ud-envmat-row{display:grid;grid-template-columns:minmax(96px,1.45fr) auto minmax(56px,.9fr) auto;gap:8px;align-items:center;padding:9px 4px}
+.ud-envmat.is-no-sync .ud-envmat-head,.ud-envmat.is-no-sync .ud-envmat-row{grid-template-columns:minmax(96px,1.45fr) auto minmax(56px,.9fr)}
 .ud-envmat-head{font-size:10.5px;letter-spacing:.3px;text-transform:uppercase;color:var(--ud-text-tertiary);border-bottom:1px solid var(--ud-border);padding-block-end:6px}
 .ud-envmat-row{border-bottom:1px solid var(--ud-glass-border)}
 .ud-envmat-row:last-of-type{border-bottom:none}
@@ -733,14 +735,14 @@
 .ud-envmat-pill.is-ok{background:color-mix(in srgb,var(--ud-success) 12%,var(--ud-mix-base));color:var(--ud-success)}
 .ud-envmat-pill.is-bad{background:color-mix(in srgb,var(--ud-error) 11%,var(--ud-mix-base));color:var(--ud-error)}
 .ud-envmat-envname{font-size:12.5px;font-weight:500;color:var(--ud-text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ud-envmat-num{font-size:12.5px;color:var(--ud-text-primary);font-variant-numeric:tabular-nums}
+.ud-envmat-num{font-size:12.5px;color:var(--ud-text-primary);font-variant-numeric:tabular-nums;white-space:nowrap}
 .ud-envmat-num small{font-size:10.5px;color:var(--ud-text-tertiary)}
 .ud-envmat-rate{display:flex;flex-direction:column;gap:3px;min-width:0}
 .ud-envmat-track{display:block;height:4px;border-radius:3px;background:var(--ud-bg-subtle);overflow:hidden}
 :root[data-theme=dark] .ud-envmat-track{background:#ffffff1a}
 .ud-envmat-bar{display:block;height:100%;border-radius:3px;background:var(--ud-success);transition:width .6s ease}
 .ud-envmat-rate em{font-style:normal;font-size:10.5px;font-weight:500;color:var(--ud-text-tertiary);font-variant-numeric:tabular-nums}
-.ud-sync-pill{font-size:11px;font-weight:500;padding:2px 10px;border-radius:99px}
+.ud-sync-pill{display:inline-block;font-size:11px;font-weight:500;padding:2px 10px;border-radius:99px;white-space:nowrap}
 .ud-sync-pill.is-sync{background:color-mix(in srgb,var(--ud-success) 12%,var(--ud-mix-base));color:var(--ud-success)}
 .ud-sync-pill.is-drift{background:color-mix(in srgb,var(--ud-warning) 16%,var(--ud-mix-base));color:var(--ud-warning)}
 .ud-sync-pill.is-unknown{background:var(--ud-bg-subtle);color:var(--ud-text-tertiary)}
@@ -779,7 +781,7 @@
 .ud-doragrid-cell{padding:9px 4px 11px;border-bottom:1px solid var(--ud-glass-border);display:flex;flex-direction:column;gap:3px;min-width:0}
 .ud-doragrid-cell:nth-child(odd){border-inline-end:1px solid var(--ud-glass-border);padding-inline-end:14px}
 .ud-doragrid-cell:nth-child(even){padding-inline-start:14px}
-.ud-doragrid-cell:nth-last-child(-n+2){border-bottom:0;padding-bottom:2px}
+.ud-doragrid-cell:nth-child(n+3){border-bottom:0;padding-bottom:2px}
 .ud-doragrid-cell.is-alert .ud-doragrid-lb{color:var(--ud-error)}
 .ud-doragrid-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .ud-doragrid-lb{font-size:11.5px;color:var(--ud-text-tertiary);white-space:nowrap}
@@ -801,7 +803,7 @@
 .ud-recent-time-h{text-align:right}
 .ud-recent-time{text-align:right}
 .ud-recent-num{font-variant-numeric:tabular-nums}
-@media (max-width: 1199.98px){
+@media (max-width: 1359.98px){
 .ud-dash-span4,.ud-dash-span8{grid-column:span 6}
 }
 @media (max-width: 1199.98px){

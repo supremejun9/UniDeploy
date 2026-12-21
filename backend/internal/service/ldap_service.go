@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 
 	"github.com/unideploy/unideploy/internal/ldap"
 	"github.com/unideploy/unideploy/internal/model"
@@ -48,10 +50,12 @@ func (s *LDAPService) loadConfig(ctx context.Context) (*ldap.Config, error) {
 	if err := setting.Decode(cfg); err != nil {
 		return nil, errx.InternalDetail("解析 LDAP 配置失败: ", err)
 	}
-	// 兼容历史明文数据
-	if v, err := crypto.DecryptIfEncrypted(cfg.BindPassword); err == nil {
-		cfg.BindPassword = v
+	// 兼容历史明文数据；解密失败返回明确错误，避免把密文当作明文密码发起 LDAP Bind
+	decrypted, err := crypto.DecryptIfEncrypted(cfg.BindPassword)
+	if err != nil {
+		return nil, errx.InternalDetail("解密 LDAP Bind 密码失败: ", err)
 	}
+	cfg.BindPassword = decrypted
 	cfg.Defaults()
 	return cfg, nil
 }
@@ -97,15 +101,30 @@ func (s *LDAPService) UpdateConfig(ctx context.Context, cfg *ldap.Config) (*ldap
 	return s.GetConfig(ctx)
 }
 
-// Test 使用已保存（或传入）的配置测试连接
+// Test 使用已保存（或传入）的配置测试连接。
+// 传入配置且未传新密码时，仅在 (Host, Port, BindDN) 三元组与已保存配置完全一致时才复用已存密码，
+// 防止修改目标服务器后借测试连接把已存明文绑定密码外泄（SSRF 防护）。
 func (s *LDAPService) Test(ctx context.Context, override *ldap.Config) error {
-	cfg := override
-	if cfg == nil {
+	var cfg *ldap.Config
+	if override == nil {
 		saved, err := s.loadConfig(ctx)
 		if err != nil {
 			return err
 		}
 		cfg = saved
+	} else {
+		copied := *override
+		copied.Defaults()
+		if copied.BindPassword == "" {
+			saved, err := s.loadConfig(ctx)
+			if err != nil {
+				return err
+			}
+			if saved.Host == copied.Host && saved.Port == copied.Port && saved.BindDN == copied.BindDN {
+				copied.BindPassword = saved.BindPassword
+			}
+		}
+		cfg = &copied
 	}
 	cfg.Defaults()
 	if strings.TrimSpace(cfg.Host) == "" {
@@ -154,8 +173,13 @@ func (s *LDAPService) SyncUsers(ctx context.Context) (created int, skipped int, 
 	if err != nil {
 		return 0, 0, errx.ServiceUnavailableDetail("LDAP 目录操作失败", err)
 	}
+	// 批量加载全部已存在用户名（含已软删除账号）：一次查询消除 N+1，且避免管理员删除的 LDAP 账号被定时同步静默复活
+	existingNames, err := s.users.ListAllUsernamesUnscoped(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
 	for _, u := range ldapUsers {
-		if _, err := s.users.FindByUsername(ctx, u.Username); err == nil {
+		if _, exists := existingNames[u.Username]; exists {
 			skipped++
 			continue
 		}
@@ -179,6 +203,7 @@ func (s *LDAPService) SyncUsers(ctx context.Context) (created int, skipped int, 
 				zap.String("username", u.Username), zap.Error(err))
 			continue
 		}
+		existingNames[u.Username] = struct{}{}
 		created++
 	}
 	logger.L.Info("LDAP 用户同步完成", zap.Int("created", created), zap.Int("skipped", skipped))
@@ -197,9 +222,18 @@ func (s *LDAPService) AuthenticateLogin(ctx context.Context, username string, pa
 	if err != nil {
 		return nil, true, errx.Unauthorized("用户名或密码错误")
 	}
-	// auto-provision：首次登录自动创建平台账号
+	// auto-provision：首次登录自动创建平台账号；必须区分 ErrRecordNotFound 与 DB 故障，
+	// 并通过 Unscoped 查询拒绝已被管理员软删除的 LDAP 账号自动复活
 	user, err := s.users.FindByUsername(ctx, ldapUser.Username)
 	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, true, err
+		}
+		if _, uerr := s.users.FindByUsernameUnscoped(ctx, ldapUser.Username); uerr == nil {
+			return nil, true, errx.Forbidden("该账号已被管理员停用或删除，请联系管理员恢复")
+		} else if !errors.Is(uerr, gorm.ErrRecordNotFound) {
+			return nil, true, uerr
+		}
 		buf := make([]byte, 24)
 		if _, err := rand.Read(buf); err != nil {
 			return nil, true, err

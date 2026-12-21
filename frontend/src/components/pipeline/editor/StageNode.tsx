@@ -1,9 +1,9 @@
-import { memo, useState } from 'react'
+import { memo, useContext, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Dropdown, Input } from 'antd'
 import { NODE_TYPE_META } from '../dagMeta'
-import { useOptionalStagedFlow } from './useStagedFlow'
+import { SSHDeployFeatureContext, useOptionalStagedFlow } from './useStagedFlow'
 import type { StageFlowNode } from './types'
 
 /**
@@ -13,6 +13,7 @@ import type { StageFlowNode } from './types'
  */
 function StageNode({ id, data }: NodeProps<StageFlowNode>) {
   const ctx = useOptionalStagedFlow()
+  const sshDeployEnabled = useContext(SSHDeployFeatureContext)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(data.name)
   const interactive = ctx !== null
@@ -28,7 +29,9 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
   }
 
   const menu = {
-    items: Object.values(NODE_TYPE_META).map((meta) => ({
+    items: Object.values(NODE_TYPE_META)
+      .filter((meta) => sshDeployEnabled || meta.type !== 'ssh_deploy')
+      .map((meta) => ({
       key: meta.type,
       label: (
         <span>

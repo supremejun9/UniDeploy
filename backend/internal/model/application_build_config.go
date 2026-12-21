@@ -17,13 +17,15 @@ type ApplicationBuildConfig struct {
 	ApplicationID string `gorm:"column:application_id;type:uuid;not null" json:"application_id"`
 	EnvironmentID string `gorm:"column:environment_id;type:uuid;not null" json:"environment_id"`
 
-	RegistryType         string            `gorm:"column:registry_type;size:50;default:''" json:"registry_type"`
-	RegistryURL          string            `gorm:"column:registry_url;size:500;default:''" json:"registry_url"`
-	RegistryProject      string            `gorm:"column:registry_project;size:255;default:''" json:"registry_project"`
-	RegistryCredentialID string            `gorm:"column:registry_credential_id;size:64;default:''" json:"registry_credential_id"`
-	DockerfileSource     string            `gorm:"column:dockerfile_source;size:20;default:'repo'" json:"dockerfile_source"`
-	DockerfilePath       string            `gorm:"column:dockerfile_path;size:255;default:/Dockerfile" json:"dockerfile_path"`
-	BuildTemplateID      string            `gorm:"column:build_template_id;size:64;default:''" json:"build_template_id,omitempty"`
+	RegistryType         string `gorm:"column:registry_type;size:50;default:''" json:"registry_type"`
+	RegistryURL          string `gorm:"column:registry_url;size:500;default:''" json:"registry_url"`
+	RegistryProject      string `gorm:"column:registry_project;size:255;default:''" json:"registry_project"`
+	RegistryCredentialID string `gorm:"column:registry_credential_id;size:64;default:''" json:"registry_credential_id"`
+	DockerfileSource     string `gorm:"column:dockerfile_source;size:20;default:'repo'" json:"dockerfile_source"`
+	DockerfilePath       string `gorm:"column:dockerfile_path;size:255;default:/Dockerfile" json:"dockerfile_path"`
+	BuildTemplateID      string `gorm:"column:build_template_id;size:64;default:''" json:"build_template_id,omitempty"`
+	// BuildTemplateVersion 钉住的模板版本快照号（>0 按版本快照解析；0 兼容历史数据）
+	BuildTemplateVersion int               `gorm:"column:build_template_version;not null;default:0" json:"build_template_version,omitempty"`
 	BuildTemplateParams  map[string]string `gorm:"serializer:json;type:jsonb;column:build_template_params" json:"build_template_params,omitempty"`
 	DockerfileInline     string            `gorm:"column:dockerfile_inline;type:text;default:''" json:"dockerfile_inline,omitempty"`
 	// InlineParams inline Dockerfile 的 ARG 参数覆盖值（migrations/0072）：仅存非空值

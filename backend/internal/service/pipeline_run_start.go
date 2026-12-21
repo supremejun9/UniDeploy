@@ -1,0 +1,256 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/pipeline"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/safego"
+	"go.uber.org/zap"
+)
+
+func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
+	// 构建并发互斥：按流水线维度（应用 × 环境）互斥，不同环境的独立流水线互不阻塞
+	if active, err := s.pipelines.FindLatestActiveByPipeline(ctx, pipeline.ID); err != nil && !errors.Is(err, model.ErrPipelineRunNotFound) {
+		return nil, err
+	} else if active != nil {
+		return nil, errx.Conflict("该流水线已有进行中的构建/发布（" + active.Status + "），请等待其结束后再触发")
+	}
+	// DAG 编排流水线不走单构建引擎链路：落 run 后由调度引擎异步接管
+	if pipeline.Provider == model.PipelineProviderDAG {
+		return s.startDAGBuild(ctx, pipeline, paramOverrides, triggeredBy)
+	}
+	app, err := s.apps.FindByID(ctx, pipeline.ApplicationID)
+	if err != nil {
+		return nil, err
+	}
+
+	provider := s.providerFor(pipeline.Provider)
+	if provider == nil || !provider.Configured() {
+		return nil, errx.ServiceUnavailable(providerUnavailableMessage(pipeline.Provider))
+	}
+	merged := model.ParamMap{}
+	for k, v := range pipeline.JenkinsParams {
+		merged[k] = v
+	}
+	for k, v := range paramOverrides {
+		if v != "" {
+			merged[k] = v
+		}
+	}
+	// 分支名白名单：手动触发参数覆盖、流水线配置与 Git Webhook 注入的分支
+	// 统一在此校验（非法值在触发前拒绝，不落库不触发）
+	if err := validateBranchParams(merged); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	run := &model.PipelineRun{
+		PipelineID:      pipeline.ID,
+		ApplicationName: app.Name,
+		Status:          model.PipelineRunStatusPending,
+		Provider:        pipeline.Provider,
+		TriggeredBy:     triggeredBy,
+		Parameters:      merged,
+		StartedAt:       &now,
+	}
+	// 先落库（pending）再触发引擎：本地创建失败时引擎侧未被触发，
+	// 不会产生「引擎已构建但平台无记录」的构建孤儿；
+	// 触发失败时记录已存在，走下方补偿路径收敛为 failed
+	if err := s.pipelines.CreateRun(ctx, run); err != nil {
+		// 在途互斥索引兜底：并发触发越过上方预检时被 0070 部分唯一索引拦截
+		if errors.Is(err, model.ErrPipelineRunActiveConflict) {
+			return nil, errx.Conflict("该应用已有进行中的构建/发布，请等待其结束后再触发")
+		}
+		return nil, err
+	}
+	result, err := provider.TriggerBuild(ctx, pipeline, run.ID, merged, "")
+	if err != nil {
+		// 引擎触发失败：记录收敛 failed（终态时间与失败诊断同一次落库），
+		// 不留孤儿 pending；构建号未知（buildID=nil），原因随后续日志接口可回看
+		requestID := logger.RequestIDFrom(ctx)
+		detail := buildTriggerFailureDetail(err, requestID)
+		if _, ferr := s.finishRun(ctx, run.ID, model.PipelineRunStatusFailed, nil, detail); ferr != nil {
+			logger.L.Error("标记构建触发失败状态时出错", zap.String("run", run.ID), zap.Error(ferr))
+		}
+		// 后台留痕：带 run_id 与脱敏摘要的失败日志
+		logger.L.Error("流水线构建触发失败",
+			zap.String("run", run.ID),
+			zap.String("request_id", requestID),
+			zap.String("category", detail.Category),
+			zap.String("summary", detail.Summary),
+			zap.Error(err),
+		)
+		var appErr *errx.AppError
+		switch {
+		case errors.Is(err, jenkins.ErrJobNotFound):
+			appErr = errx.NotFound("Jenkins Job 不存在: " + pipeline.JenkinsJob)
+		case errors.Is(err, jenkins.ErrUnauthorized):
+			appErr = errx.Validation("Jenkins 认证或权限校验失败，请检查用户名、API Token 与 Job 权限")
+		default:
+			// 原因摘要来自引擎原文（已脱敏），可安全返回前端
+			appErr = errx.ServiceUnavailable("触发构建失败: " + detail.Summary)
+		}
+		return nil, &PipelineTriggerError{RunID: run.ID, RequestID: requestID, Detail: detail, appErr: appErr}
+	}
+	// 回填引擎侧构建标识（触发成功后才能获得）：状态保持 pending 仅补标识。
+	// Jenkins 补构建号，native 补 external_ref（轮询/日志定位的生命线）
+	if result.BuildID > 0 {
+		if _, err := s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusPending, &result.BuildID, nil, nil); err != nil {
+			logger.L.Warn("回填构建号失败", zap.String("run", run.ID), zap.Error(err))
+		}
+		run.JenkinsBuildID = result.BuildID
+	}
+	if result.ExternalRef != "" {
+		if err := s.pipelines.UpdateRunExternalRef(ctx, run.ID, result.ExternalRef); err != nil {
+			logger.L.Warn("回填外部引用失败", zap.String("run", run.ID), zap.Error(err))
+		}
+		run.ExternalRef = result.ExternalRef
+	}
+	// 关联对象随返回值透出（TriggerBuild 的调用方拿到完整 run，
+	// 后续 refreshRun 等路径依赖 run.Pipeline.JobName）
+	run.Pipeline = pipeline
+	s.startPolling(run.ID)
+	logger.L.Info("流水线构建已触发",
+		zap.String("run", run.ID),
+		zap.String("provider", pipeline.Provider),
+		zap.String("job", pipeline.JenkinsJob),
+		zap.Int("build", result.BuildID),
+		zap.String("external_ref", result.ExternalRef),
+		zap.String("triggered_by", triggeredBy),
+	)
+	return run, nil
+}
+
+func (s *PipelineService) ListRuns(ctx context.Context, filter repository.PipelineRunListFilter) (*repository.PipelineRunListResult, error) {
+	return s.pipelines.ListRuns(ctx, filter)
+}
+
+// resolveDeployEnvs 从编排定义解析目标环境 ID 集合：argocd_deploy 节点的 env_name
+// 在触发时定死为环境 ID 快照（环境改名不影响历史 run 归属）。环境仓库未装配时
+// 返回空（run 仍可经部署记录推导归属）；引用的环境不存在属编排错误，触发即拒绝
+func (s *PipelineService) resolveDeployEnvs(ctx context.Context, defs []*model.PipelineNode) (model.StringList, error) {
+	if s.envs == nil {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	var ids model.StringList
+	for _, def := range defs {
+		if def.NodeType != model.NodeTypeArgoCDDeploy {
+			continue
+		}
+		name, _ := def.Config["env_name"].(string)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		env, err := s.envs.FindByName(ctx, name)
+		if err != nil {
+			return nil, errx.Validation(fmt.Sprintf("部署节点 %q 引用的环境 %q 不存在，请修正编排后再触发", def.NodeName, name))
+		}
+		ids = append(ids, env.ID)
+	}
+	return ids, nil
+}
+
+// startDAGBuild DAG 流水线触发：仅落 run（pending）后交调度引擎异步接管
+// （初始化 run_nodes 快照、拓扑并发调度、节点状态与日志落库、事件广播）。
+// 触发前预检编排合法性（无节点/成环/幽灵依赖），引擎内 BuildGraph 二次兜底；
+// 引擎与 HTTP 请求生命周期解耦：请求 ctx 随响应取消，Run 用脱离取消的派生 ctx
+func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
+	if s.dagEngine == nil {
+		return nil, errx.ServiceUnavailable("DAG 调度引擎未就绪")
+	}
+	app, err := s.apps.FindByID(ctx, dag.ApplicationID)
+	if err != nil {
+		return nil, err
+	}
+	defs, err := s.pipelines.FindNodesByPipeline(ctx, dag.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(defs) == 0 {
+		return nil, errx.Validation("流水线尚未配置编排节点，无法触发")
+	}
+	if _, err := pipeline.BuildGraph(defs); err != nil {
+		return nil, errx.Validation("流水线编排非法: " + err.Error())
+	}
+	// 目标环境快照：合并流水线自身绑定环境（0077）与编排 argocd_deploy 目标环境（0071）
+	envIDs, err := s.resolveDeployEnvs(ctx, defs)
+	if err != nil {
+		return nil, err
+	}
+	if boundEnv := dag.EnvID(); boundEnv != "" {
+		has := false
+		for _, id := range envIDs {
+			if id == boundEnv {
+				has = true
+				break
+			}
+		}
+		if !has {
+			envIDs = append([]string{boundEnv}, envIDs...)
+		}
+	}
+	// 参数基底：pipeline.variables（转字符串）+ 触发参数覆盖
+	merged := model.ParamMap{}
+	for k, v := range dag.Variables {
+		merged[k] = fmt.Sprintf("%v", v)
+	}
+	for k, v := range paramOverrides {
+		if v != "" {
+			merged[k] = v
+		}
+	}
+	if err := validateBranchParams(merged); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	run := &model.PipelineRun{
+		PipelineID:      dag.ID,
+		ApplicationName: app.Name,
+		Status:          model.PipelineRunStatusPending,
+		Provider:        model.PipelineProviderDAG,
+		TriggeredBy:     triggeredBy,
+		Parameters:      merged,
+		EnvironmentIDs:  envIDs,
+		StartedAt:       &now,
+	}
+	if err := s.pipelines.CreateRun(ctx, run); err != nil {
+		// 在途互斥索引兜底：并发触发越过 startBuild 预检时被 0070 部分唯一索引拦截
+		if errors.Is(err, model.ErrPipelineRunActiveConflict) {
+			return nil, errx.Conflict("该应用已有进行中的构建/发布，请等待其结束后再触发")
+		}
+		return nil, err
+	}
+	run.Pipeline = dag
+	runID, perr := uuid.Parse(run.ID)
+	if perr != nil {
+		return nil, fmt.Errorf("运行记录 ID 非法: %s", run.ID)
+	}
+	safego.Go("pipeline.dag", func() {
+		engineCtx := context.WithoutCancel(ctx)
+		if err := s.dagEngine.Run(engineCtx, runID); err != nil {
+			logger.L.Error("DAG 流水线执行失败", zap.String("run", run.ID), zap.Error(err))
+		}
+	})
+	logger.L.Info("DAG 流水线已触发",
+		zap.String("run", run.ID),
+		zap.String("pipeline", dag.ID),
+		zap.Int("nodes", len(defs)),
+		zap.String("triggered_by", triggeredBy),
+	)
+	return run, nil
+}
+
+// RunLogsResult 增量日志结果；Next 为下次请求应携带的偏移。
+// Diagnostics 为失败记录的诊断行：与 Jenkins 日志的字节偏移互不影响，前端单独渲染，
+// 避免混入增量轮询造成重复或漏行

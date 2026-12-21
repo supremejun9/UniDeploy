@@ -3,6 +3,7 @@ package integration
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -208,7 +209,7 @@ func TestApplicationMemberDeployAndRollback(t *testing.T) {
 	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 		"name":            "member-rollback-env",
 		"k8s_cluster_url": "https://k8s-mrb.example.com:6443",
-		"kubeconfig":      fakeKubeconfig("https://unused.example.com"),
+		"kubeconfig":      fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		"argocd_url":      argocdSrv.URL,
 		"argocd_token":    "fake-argo-token",
 		"registry_url":    "registry.example.com/team",
@@ -275,7 +276,7 @@ func TestApplicationMemberDeployOps(t *testing.T) {
 	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 		"name":            "member-ops-env",
 		"k8s_cluster_url": "https://k8s-mo.example.com:6443",
-		"kubeconfig":      fakeKubeconfig("https://unused.example.com"),
+		"kubeconfig":      fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		"argocd_url":      argocdSrv.URL,
 		"argocd_token":    "fake-argo-token",
 		"registry_url":    "registry.example.com/team",
@@ -324,14 +325,19 @@ func TestApplicationMemberDeployOps(t *testing.T) {
 	}
 	// success 为终态：sync 被状态机拒绝（409）而非归属拦截（404），即归属放行
 	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+deploymentID+"/sync", dev2Tok, nil), http.StatusConflict, 40901)
-	// resources/events/pod-logs 走真实集群（kubeconfig 不可达 5xx），非 404/403 即归属放行
+	// resources/events/pod-logs 走真实集群（夹具为空集群）：403 或归属拦截语义的
+	// 404（「不存在或无权访问」）才算归属拦截；pod-logs 对空集群返回的
+	// 「Pod 不属于该应用的 Deployment」404 说明已通过归属校验、进入集群侧校验
 	for _, path := range []string{
 		"/api/v1/deployments/" + deploymentID + "/resources",
 		"/api/v1/deployments/" + deploymentID + "/events",
 		"/api/v1/deployments/" + deploymentID + "/pod-logs?pod=pod-0",
 	} {
-		if w := doRequest(t, server, http.MethodGet, path, dev2Tok, nil); w.Code == http.StatusNotFound || w.Code == http.StatusForbidden {
-			t.Fatalf("成员调用 %s 不应被归属拦截，实际 %d", path, w.Code)
+		w := doRequest(t, server, http.MethodGet, path, dev2Tok, nil)
+		ownershipBlocked := w.Code == http.StatusForbidden ||
+			(w.Code == http.StatusNotFound && strings.Contains(w.Body.String(), "无权访问"))
+		if ownershipBlocked {
+			t.Fatalf("成员调用 %s 不应被归属拦截，实际 %d: %s", path, w.Code, w.Body.String())
 		}
 	}
 
@@ -358,7 +364,7 @@ func TestApplicationMemberApprovalFlow(t *testing.T) {
 	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 		"name":              "member-approval-env",
 		"k8s_cluster_url":   "https://k8s-ma.example.com:6443",
-		"kubeconfig":        fakeKubeconfig("https://unused.example.com"),
+		"kubeconfig":        fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		"argocd_url":        argocdSrv.URL,
 		"argocd_token":      "fake-argo-token",
 		"registry_url":      "registry.example.com/team",
@@ -470,4 +476,102 @@ func TestApplicationMemberPipeline(t *testing.T) {
 	if w := doRequest(t, server, http.MethodPost, "/api/v1/pipelines/"+pipeline.ID+"/build", adminTok, map[string]any{}); w.Code == http.StatusNotFound || w.Code == http.StatusForbidden {
 		t.Fatalf("admin 触发构建不应被归属拦截，实际 %d", w.Code)
 	}
+}
+
+// TestDeletedAppAndPipelineHistoricalVisibility 软删应用/流水线后的历史详情回看回归：
+//   - 已软删应用的部署记录：admin 与原成员仍可 GET /deployments/:id/status（返回历史记录与优雅提示，不报 404 应用不存在）；非成员仍 404
+//   - 已软删流水线/应用的构建记录：admin 与原成员仍可 GET /pipeline-runs/:id/status 与 /nodes（不再因 run.Pipeline == nil 触发 500 panic）；非成员仍 404
+//   - 已软删流水线的失败 DAG 运行：POST /pipeline-runs/:id/retry 返回 404 拒绝重试
+func TestDeletedAppAndPipelineHistoricalVisibility(t *testing.T) {
+	server := newTestServer(t)
+	dev2Tok := newSecondDeveloperToken(t)
+	appID := createAppAs(t, server, dev2Tok, "deleted-hist-app")
+
+	envID := "00000000-0000-0000-0000-00000000e099"
+	t.Cleanup(func() {
+		testDB.Unscoped().Where("id = ?", envID).Delete(&model.Environment{})
+	})
+	if err := testDB.Create(&model.Environment{
+		ID: envID, Name: "deleted-hist-env", K8sClusterURL: "https://k8s-dh.example.com",
+		K8sKubeconfig: "fake", ArgoCDURL: "https://argo-dh.example.com", ArgoCDToken: "t",
+	}).Error; err != nil {
+		t.Fatalf("创建环境失败: %v", err)
+	}
+
+	// 1. 创建历史部署记录
+	deployRec := model.DeploymentRecord{
+		ApplicationID:         appID,
+		EnvironmentID:         envID,
+		ImageTag:              "v0.9.0",
+		Status:                model.DeploymentStatusSuccess,
+		Operator:              "dev2-user",
+		ArgoCDApplicationName: "deleted-hist-app-dev",
+		Namespace:             "deleted-hist-app",
+	}
+	if err := testDB.Create(&deployRec).Error; err != nil {
+		t.Fatalf("创建部署记录失败: %v", err)
+	}
+
+	// 2. 创建 DAG 流水线与失败运行记录
+	pipeEnv := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/applications/"+appID+"/pipeline", adminTok, map[string]any{
+		"provider": "dag",
+	}), http.StatusCreated, 0)
+	var pipe struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(pipeEnv.Data, &pipe); err != nil || pipe.ID == "" {
+		t.Fatalf("解析流水线失败: %v", err)
+	}
+	run := model.PipelineRun{
+		PipelineID:  pipe.ID,
+		Provider:    model.PipelineProviderDAG,
+		Status:      model.PipelineRunStatusFailed,
+		TriggeredBy: "dev2-user",
+	}
+	if err := testDB.Create(&run).Error; err != nil {
+		t.Fatalf("创建运行记录失败: %v", err)
+	}
+	t.Cleanup(func() {
+		testDB.Unscoped().Where("id = ?", deployRec.ID).Delete(&model.DeploymentRecord{})
+		testDB.Unscoped().Where("id = ?", run.ID).Delete(&model.PipelineRun{})
+		testDB.Unscoped().Where("id = ?", pipe.ID).Delete(&model.Pipeline{})
+		testDB.Unscoped().Where("id = ?", appID).Delete(&model.Application{})
+	})
+
+	// 软删流水线与应用
+	if err := testDB.Where("id = ?", pipe.ID).Delete(&model.Pipeline{}).Error; err != nil {
+		t.Fatalf("软删流水线失败: %v", err)
+	}
+	requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/applications/"+appID, adminTok, nil), http.StatusOK, 0)
+
+	// ---- 部署详情：admin 200 返回历史记录；应用删除会同步软删成员表，非 admin 统一 404 ----
+	{
+		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+deployRec.ID+"/status", adminTok, nil), http.StatusOK, 0)
+		var resp struct {
+			Record struct {
+				ID string `json:"id"`
+			} `json:"record"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(env.Data, &resp); err != nil || resp.Record.ID != deployRec.ID {
+			t.Fatalf("历史部署记录应可回看，实际 %s", string(env.Data))
+		}
+		if !strings.Contains(resp.Error, "已删除") {
+			t.Fatalf("期望返回应用已删除提示，实际 error=%q", resp.Error)
+		}
+	}
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+deployRec.ID+"/status", dev2Tok, nil), http.StatusNotFound, 40401)
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+deployRec.ID+"/status", developerTok, nil), http.StatusNotFound, 40401)
+
+	// ---- 构建运行详情 / 节点 / 日志：admin 200 无 panic；非 admin 404 ----
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs/"+run.ID+"/status", adminTok, nil), http.StatusOK, 0)
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs/"+run.ID+"/nodes", adminTok, nil), http.StatusOK, 0)
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs/"+run.ID+"/logs", adminTok, nil), http.StatusOK, 0)
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs/"+run.ID+"/status", dev2Tok, nil), http.StatusNotFound, 40401)
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs/"+run.ID+"/nodes", developerTok, nil), http.StatusNotFound, 40401)
+
+	// ---- 已软删应用的写操作：仍被业务层拒绝（404 应用不存在，无法回滚） ----
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+deployRec.ID+"/rollback", adminTok, map[string]any{
+		"reason": "已删除应用不应允许回滚",
+	}), http.StatusNotFound, 40401)
 }

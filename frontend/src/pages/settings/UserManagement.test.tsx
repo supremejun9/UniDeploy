@@ -138,3 +138,13 @@ describe('用户角色变更', () => {
     expect(usersApi.setUserRoles).not.toHaveBeenCalled()
   })
 })
+
+describe('用户列表加载失败错误态', () => {
+  it('接口失败展示错误告警与重试入口，重试后恢复用户列表', async () => {
+    vi.mocked(usersApi.listUsers).mockRejectedValueOnce(new Error('network down'))
+    renderPage()
+    expect(await screen.findByText('用户列表加载失败')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }))
+    expect(await screen.findByText('alice')).toBeInTheDocument()
+  })
+})

@@ -582,6 +582,9 @@ export function useStagedFlow() {
 
 export const StagedFlowContext = createContext<StagedFlowApi | null>(null)
 
+/** S8：控制 DAG 编排器是否允许新增实验性 ssh_deploy 节点（历史节点只读/可编辑不受影响） */
+export const SSHDeployFeatureContext = createContext<boolean>(false)
+
 /** 画布子组件（StageNode/CanvasNode）取泳道操作；无 Provider 时返回 null（复用场景安全降级） */
 export function useOptionalStagedFlow(): StagedFlowApi | null {
   return useContext(StagedFlowContext)

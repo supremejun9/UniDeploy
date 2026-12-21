@@ -60,6 +60,52 @@ func (c *Client) CreateSecret(ctx context.Context, secret *corev1.Secret) error 
 	return nil
 }
 
+// AttachJobOwner 将凭证 Secret 的 OwnerReferences 指向对应构建 Job：
+// Job 终态 TTL 或取消删除时由 K8s GC 级联回收 Secret，覆盖平台崩溃/清理失败残留。
+// Job 需先创建（OwnerReference 依赖 Job UID）；NotFound 的 Secret 幂等跳过。
+func (c *Client) AttachJobOwner(ctx context.Context, jobName string, secretNames ...string) error {
+	cs, err := c.Clientset()
+	if err != nil {
+		return fmt.Errorf("查询构建 Job 失败: %w", err)
+	}
+	job, err := cs.BatchV1().Jobs(c.namespace).Get(ctx, jobName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("查询构建 Job 失败: %w", err)
+	}
+	if job.UID == "" {
+		return nil
+	}
+	controller := true
+	owner := metav1.OwnerReference{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID, Controller: &controller}
+	for _, name := range secretNames {
+		if name == "" {
+			continue
+		}
+		secret, err := cs.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
+		if k8serrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("查询构建凭证 Secret 失败: %w", err)
+		}
+		owned := false
+		for _, ref := range secret.OwnerReferences {
+			if ref.Kind == "Job" && ref.UID == job.UID {
+				owned = true
+				break
+			}
+		}
+		if owned {
+			continue
+		}
+		secret.OwnerReferences = append(secret.OwnerReferences, owner)
+		if _, err := cs.CoreV1().Secrets(c.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("设置凭证 Secret 级联回收失败: %w", err)
+		}
+	}
+	return nil
+}
+
 // DeleteSecretsByRun 按 run-id 标签清理本次构建的凭证 Secret（终态后调用，幂等）：
 // Job 有 TTLSecondsAfterFinished 自清理，Secret 没有，必须由平台显式回收
 func (c *Client) DeleteSecretsByRun(ctx context.Context, runID string) error {
@@ -97,6 +143,21 @@ func (c *Client) DeleteSecret(ctx context.Context, name string) error {
 		return fmt.Errorf("删除 Secret 失败: %w", err)
 	}
 	return nil
+}
+
+// DeleteJobSecrets 按 Job 名派生名回收凭证 Secret（取消/重启重放路径：Job 已删而
+// Execute 内的 defer 回收不会执行，Secret 无 TTL 与 OwnerReferences 必须显式删）。
+// 幂等容 NotFound；单个失败返回错误前仍继续删其余，尽量减少残留
+func (c *Client) DeleteJobSecrets(ctx context.Context, jobName string, suffixes ...string) error {
+	var firstErr error
+	for _, suffix := range suffixes {
+		if err := c.DeleteSecret(ctx, SecretName(jobName, suffix)); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }
 
 // JobPod 返回构建 Job 的 Pod（backoffLimit=0 且 restartPolicy=Never，至多一个；

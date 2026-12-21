@@ -405,3 +405,32 @@ func TestValidateRollingParamsDiffIsMajor(t *testing.T) {
 		t.Fatalf("minReadySeconds 丢失应判 major: %+v", result)
 	}
 }
+
+// 等价资源量（渲染 0.1 vs live 100m）：未经 typed 规范化字面差异判 major，
+// 经 NormalizeDeploymentTyped 后同一表达不再误报（接管预览/漂移回填接线依据）
+func TestNormalizeDeploymentTypedQuantityEquivalent(t *testing.T) {
+	_, existingMap := buildExisting(t, nil)
+	values := baseValues()
+	containers := values["containers"].([]any)
+	requests := containers[0].(map[string]any)["resources"].(map[string]any)["requests"].(map[string]any)
+	requests["cpu"] = "0.1"
+	files, err := RenderChart(chartDirForTest(t), values, "office-bpm", "kr-local")
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
+	rendered, err := ExtractRenderedDeployment(files, "office-bpm")
+	if err != nil {
+		t.Fatalf("提取渲染 Deployment 失败: %v", err)
+	}
+	if raw := ValidateRendering(existingMap, rendered); raw.Consistent {
+		t.Fatalf("未规范化前字面量差异应判不一致: %+v", raw)
+	}
+	normalized, err := NormalizeDeploymentTyped(rendered)
+	if err != nil {
+		t.Fatalf("NormalizeDeploymentTyped 失败: %v", err)
+	}
+	got := ValidateRendering(existingMap, normalized)
+	if !got.Consistent || got.Severity != SeverityNone {
+		t.Fatalf("等价资源量规范化后应完全一致: severity=%s diff=%s", got.Severity, got.Diff)
+	}
+}

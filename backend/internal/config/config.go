@@ -36,6 +36,15 @@ type Config struct {
 	Leader       LeaderConfig
 	S3           S3Config
 	Artifact     ArtifactConfig
+	Features     FeaturesConfig
+}
+
+// FeaturesConfig 平台实验性/按需模块特性开关（后端与前端通过 /api/v1/features 同源消费）
+type FeaturesConfig struct {
+	// SSHDeployEnabled 是否开启 DAG ssh_deploy 节点新建与 /ssh/test 探测（默认 false，历史只读保留）
+	SSHDeployEnabled bool
+	// ArtifactsEnabled 是否在前端展示「制品管理」导航与应用「制品」Tab（默认 false，后端保留）
+	ArtifactsEnabled bool
 }
 
 type ServerConfig struct {
@@ -43,6 +52,10 @@ type ServerConfig struct {
 	Mode        string
 	CORSOrigins []string
 	DocsEnabled bool
+	// TrustedProxies 可信反向代理 IP/CIDR（TRUSTED_PROXIES，逗号分隔）：
+	// 仅当 TCP 对端命中时才采信 X-Forwarded-For/真实 IP 头；默认空=不信任任何代理头，
+	// 防止伪造 XFF 绕过登录限流、污染审计来源 IP。部署在 LB/Nginx 之后按实际入口地址配置。
+	TrustedProxies []string
 }
 
 type DatabaseConfig struct {
@@ -164,8 +177,8 @@ type RegistryConfig struct {
 	DockerHubUsername string
 	DockerHubToken    string
 	// AllowPrivateEndpoints 允许仓库端点指向内网/回环地址（SSRF 白名单开关）：
-	// 默认放行——内网自建 Harbor 是产品预期部署形态；
-	// 公网部署可置 false 收紧 SSRF 防线
+	// release 模式默认拒绝（防指向内网/云元数据），内网自建 Harbor 部署经
+	// REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 显式放行；debug 模式默认放行便于本地联调
 	AllowPrivateEndpoints bool
 }
 
@@ -186,7 +199,8 @@ type BuildConfig struct {
 	Namespace string
 	// BuildkitImage 构建镜像（BUILDKIT_IMAGE，默认 Harbor 镜像；原默认 moby/buildkit:buildx-stable-1-rootless）
 	BuildkitImage string
-	// AlpineImage Shell/SSH 任务镜像（ALPINE_IMAGE，默认 Harbor 镜像；原默认 alpine:3.20）
+	// AlpineImage Shell/SSH 任务镜像（ALPINE_IMAGE，默认 Harbor alpine-ssh 变体，
+	// 预装 openssh-client/sshpass，SSH Job 免在线 apk add）
 	AlpineImage string
 	// GitCloneImage 代码克隆镜像（GIT_CLONE_IMAGE，默认 Harbor 镜像；
 	// 原 Compose 默认 unideploy/git-curl:v1，原代码默认 alpine/git:latest）
@@ -338,13 +352,19 @@ func ResolveDBSSLMode(explicit string, release bool) string {
 }
 
 // ValidateNotifyWebhookURLs 通知机器人回调必须 https：
-// Webhook URL 携带 access_token/secret 凭证，明文 http 会把凭证暴露在传输路径
+// Webhook URL 携带 access_token/secret 凭证，明文 http 会把凭证暴露在传输路径。
+// 两类值不算违规：通知关闭（provider=none）时 URL 不会被使用；未替换的清单
+// 占位值（<placeholder-*> 等）按未配置处理——否则 k8s secrets.yaml 原样 apply
+// 的生产清单会因自带占位 URL 在 release 模式启动即崩
 func ValidateNotifyWebhookURLs(cfg *Config) error {
+	if cfg.Notify.Provider == "none" {
+		return nil
+	}
 	for _, item := range []struct{ label, value string }{
 		{"DINGTALK_WEBHOOK_URL", cfg.Notify.DingTalkWebhookURL},
 		{"FEISHU_WEBHOOK_URL", cfg.Notify.FeishuWebhookURL},
 	} {
-		if strings.TrimSpace(item.value) == "" {
+		if strings.TrimSpace(item.value) == "" || looksLikePlaceholder(item.value) {
 			continue
 		}
 		if !strings.HasPrefix(item.value, "https://") {
@@ -390,10 +410,15 @@ func Load() *Config {
 	release := mode == "release"
 	cfg := &Config{
 		Server: ServerConfig{
-			Port:        getEnvString("SERVER_PORT", "8080"),
-			Mode:        mode,
-			CORSOrigins: splitCSV(getEnvString("CORS_ORIGINS", "http://localhost:5173")),
-			DocsEnabled: getEnvBool("SWAGGER_ENABLED", mode != "release", release),
+			Port:           getEnvString("SERVER_PORT", "8080"),
+			Mode:           mode,
+			CORSOrigins:    splitCSV(getEnvString("CORS_ORIGINS", "http://localhost:5173")),
+			DocsEnabled:    getEnvBool("SWAGGER_ENABLED", mode != "release", release),
+			TrustedProxies: splitCSV(getEnvString("TRUSTED_PROXIES", "")),
+		},
+		Features: FeaturesConfig{
+			SSHDeployEnabled: getEnvBool("SSH_DEPLOY_ENABLED", false, release),
+			ArtifactsEnabled: getEnvBool("ARTIFACTS_ENABLED", false, release),
 		},
 		Database: DatabaseConfig{
 			Host:           getEnvString("DB_HOST", "localhost"),
@@ -446,7 +471,7 @@ func Load() *Config {
 			HarborPassword:        getEnvString("REGISTRY_HARBOR_PASSWORD", ""),
 			DockerHubUsername:     getEnvString("REGISTRY_DOCKERHUB_USERNAME", ""),
 			DockerHubToken:        getEnvString("REGISTRY_DOCKERHUB_TOKEN", ""),
-			AllowPrivateEndpoints: getEnvBool("REGISTRY_ALLOW_PRIVATE_ENDPOINTS", true, release),
+			AllowPrivateEndpoints: getEnvBool("REGISTRY_ALLOW_PRIVATE_ENDPOINTS", !release, release),
 		},
 		Jenkins: JenkinsConfig{
 			URL:          strings.TrimRight(getEnvString("JENKINS_URL", ""), "/"),
@@ -457,7 +482,7 @@ func Load() *Config {
 		Build: BuildConfig{
 			Namespace:      getEnvString("BUILD_NAMESPACE", "unideploy-builds"),
 			BuildkitImage:  getEnvString("BUILDKIT_IMAGE", "zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless"),
-			AlpineImage:    getEnvString("ALPINE_IMAGE", "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20"),
+			AlpineImage:    getEnvString("ALPINE_IMAGE", "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh"),
 			GitCloneImage:  getEnvString("GIT_CLONE_IMAGE", "zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1"),
 			BuildkitdToml:  getEnvString("BUILDKITD_TOML", ""),
 			TimeoutMinutes: getEnvInt("BUILD_TIMEOUT_MINUTES", 30, release),
@@ -686,6 +711,12 @@ func (c *Config) validate() {
 		}
 		log.Println("警告: " + err.Error() + "（开发环境放行）")
 	}
+	// 占位/已知默认值（如文档示例 change-me-... 43 字节可过长度门槛）release 直接拒绝
+	if c.IsRelease() {
+		if err := checkStrongSecret("JWT_SECRET", c.JWT.Secret); err != nil {
+			log.Fatal(err)
+		}
+	}
 	// 弱默认管理员口令/占位符在 release 模式直接拒绝启动（防弱口令上线）
 	if c.IsRelease() {
 		if err := checkStrongSecret("INIT_ADMIN_PASSWORD", c.Admin.Password); err != nil {
@@ -723,6 +754,22 @@ func (c *Config) validate() {
 	// 端点误暴露即泄露；无监控部署应显式生成随机令牌而非裸奔）
 	if err := c.ValidateMetricsToken(); err != nil {
 		log.Fatal(err)
+	}
+	// 弱/占位令牌在 release 同样拒绝：仅查非空挡不住 "123" 这类值
+	if c.IsRelease() {
+		if err := checkStrongSecret("METRICS_TOKEN", c.Security.MetricsToken); err != nil {
+			log.Fatal(err)
+		}
+		if c.Redis.Addr != "" {
+			if err := checkStrongSecret("REDIS_PASSWORD", c.Redis.Password); err != nil {
+				log.Fatal(err)
+			}
+		}
+	}
+	// JWT 有效期上限：吊销名单（logout/改密）按 RevokedSessionTTL=24h 兜底，
+	// TTL 超过 24h 的 Token 登出后到期会复活，release 直接拒绝
+	if c.IsRelease() && c.JWT.TTL > 24*time.Hour {
+		log.Fatalf("JWT_TTL=%s 超过 24h 上限：登出吊销记录最长保留 24h，超长 Token 会吊销到期后复活", c.JWT.TTL)
 	}
 	// 多副本共享原语校验：release + 选主多副本未配 Redis 直接拒绝启动
 	if err := c.ValidateRedisRequirement(); err != nil {
@@ -762,9 +809,15 @@ func (c *Config) validate() {
 }
 
 func DSN(c *Config) string {
+	// 密码与 sslrootcert 同样需要引号+转义：DSN 是空格分隔 key=value，
+	// 含空格/引号/反斜杠的密码既解析失败，也可借"值内空格 + 重复 key 后者生效"
+	// 注入 sslmode=disable 之类的参数降级 TLS
+	password := c.Database.Password
+	password = strings.ReplaceAll(password, `\`, `\\`)
+	password = strings.ReplaceAll(password, `'`, `\'`)
 	dsn := fmt.Sprintf(
-		"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s TimeZone=UTC",
-		c.Database.Host, c.Database.Port, c.Database.User, c.Database.Password, c.Database.Name, c.Database.SSLMode,
+		"host=%s port=%s user=%s password='%s' dbname=%s sslmode=%s TimeZone=UTC",
+		c.Database.Host, c.Database.Port, c.Database.User, password, c.Database.Name, c.Database.SSLMode,
 	)
 	// verify-full 通路：显式 CA 时 libpq 据此校验服务器证书链与主机名（CN/SAN）。
 	// DSN 是空格分隔的 key=value：路径必须单引号包裹并转义内嵌反斜杠/单引号，

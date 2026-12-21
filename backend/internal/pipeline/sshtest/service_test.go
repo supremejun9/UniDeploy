@@ -38,7 +38,7 @@ func TestServiceTest(t *testing.T) {
 	t.Run("配置非法时返回校验错误且不创建任何集群资源", func(t *testing.T) {
 		cs := fake.NewSimpleClientset()
 		svc := newProbeService(cs, time.Millisecond)
-		err := svc.Test(context.Background(), SSHTestRequest{Config: model.JSONMap{"host": "bad host"}})
+		err := svc.Test(context.Background(), "u1", SSHTestRequest{Config: model.JSONMap{"host": "bad host"}})
 		if err == nil {
 			t.Fatal("want validation error")
 		}
@@ -56,7 +56,7 @@ func TestServiceTest(t *testing.T) {
 			return true, job, nil
 		})
 		svc := newProbeService(cs, time.Millisecond)
-		if err := svc.Test(context.Background(), SSHTestRequest{Config: validSSHTestConfig()}); err != nil {
+		if err := svc.Test(context.Background(), "u1", SSHTestRequest{Config: validSSHTestConfig()}); err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
 		deletedJob, deletedSecret := false, false
@@ -89,7 +89,7 @@ func TestServiceTest(t *testing.T) {
 			return true, job, nil
 		})
 		svc := newProbeService(cs, time.Millisecond)
-		err := svc.Test(context.Background(), SSHTestRequest{Config: validSSHTestConfig()})
+		err := svc.Test(context.Background(), "u1", SSHTestRequest{Config: validSSHTestConfig()})
 		if err == nil {
 			t.Fatal("want connection failure error")
 		}
@@ -106,9 +106,28 @@ func TestServiceTest(t *testing.T) {
 		svc := newProbeService(cs, time.Millisecond)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		defer cancel()
-		err := svc.Test(ctx, SSHTestRequest{Config: validSSHTestConfig()})
+		err := svc.Test(ctx, "u1", SSHTestRequest{Config: validSSHTestConfig()})
 		if err == nil {
 			t.Fatal("want timeout error")
 		}
 	})
+}
+
+func TestProbeRateLimiter(t *testing.T) {
+	lim := newProbeLimiter()
+	now := time.Now()
+	for i := 0; i < probeRateLimit; i++ {
+		if !lim.allow("u1", now) {
+			t.Fatalf("第 %d 次应在限额内", i+1)
+		}
+	}
+	if lim.allow("u1", now) {
+		t.Fatal("超过每分钟限额应拒绝")
+	}
+	if !lim.allow("u2", now) {
+		t.Fatal("不同用户应独立计数")
+	}
+	if !lim.allow("u1", now.Add(probeRateWindow+time.Second)) {
+		t.Fatal("窗口过期后应恢复")
+	}
 }

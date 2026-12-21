@@ -135,8 +135,8 @@ func main() {
 		cfg.Registry.DockerHubUsername,
 		cfg.Registry.DockerHubToken,
 	)
-	// SSRF 端点白名单开关：默认放行（内网自建 Harbor 是预期部署形态），
-	// 公网部署可经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=0 收紧
+	// SSRF 端点白名单开关：release 模式默认拒绝内网/回环仓库端点（防云元数据等 SSRF），
+	// 内网自建 Harbor 部署经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 显式放行
 	registry.SetAllowPrivateEndpoints(cfg.Registry.AllowPrivateEndpoints)
 	// 出站 Webhook SSRF 防护无开发模式放行：确需通知内网目标时经
 	// OUTBOUND_WEBHOOK_ALLOWLIST 显式放行（非法条目拒绝启动）
@@ -144,9 +144,11 @@ func main() {
 		logger.L.Fatal("出站 Webhook allowlist 配置非法", zap.Error(err))
 	}
 	authSvc := service.NewAuthService(cfg, userRepo, jwtMgr)
+	authSvc.SetRoleRepository(roleRepo)
 	// 个人 API Token（R21）：认证中间件查表路径 + 个人 CRUD；创建/删除/首次使用入审计
 	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(db), userRepo)
 	tokenSvc.SetAudit(auditOutboxRepo)
+	tokenSvc.SetRoleRepository(roleRepo)
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
@@ -179,6 +181,8 @@ func main() {
 	// 生产环境自定义角色门禁（B9）：注入权限解析，authorize/authorizeRollback
 	// 按显式权限 fail-closed 判定；未注入时生产环境对自定义角色一律拒绝
 	deploySvc.SetPermissionService(permSvc)
+	// 生产环境部署单 Pod 日志/事件读取全局开关（与 PodService 同口径）
+	deploySvc.SetProdOpsEnabled(cfg.Pod.ProdOperationsEnabled)
 	// 全局并发执行上限（批次 3.5）：超限受理在后台链排队（0=不限流）
 	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
 	// 拆出 provider 变量：装配构建号后台回填回调（批次 3.3 快返回）
@@ -189,6 +193,7 @@ func main() {
 	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)
 	podSvc.SetApplicationService(appSvc)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
+	credentialSvc.SetBuildConfigRepo(buildConfigRepo)
 	dashboardSvc := dashboard.NewService(db, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
 	// 制品存储：后端按 ARTIFACT_STORAGE_BACKEND 选择（local 默认 / s3）；
@@ -214,6 +219,7 @@ func main() {
 		}
 	}
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
+	artifactSvc.SetMemberGate(memberSvc)
 
 	// R13 制品用量导出（leader-only，见 leader_tasks.go）的统计入口：
 	// 按后端分派（local 目录扫描 / s3 桶聚合）；制品存储不可用时为 nil，导出任务跳过
@@ -312,6 +318,9 @@ func main() {
 		logger.L.Warn("GITOPS_RETRY_MAX 配置非法（<=0），回退默认 5 次冲突重试")
 	}
 	appSvc.SetGitOpsLocker(gitOpsLocker)
+	// 漂移回填/归因的归属闸（P0 越权封堵）：按 环境名+ArgoCD 应用名 寻址的接口
+	// 必须经应用成员判定
+	appSvc.SetMemberGate(memberSvc)
 	appSvc.SetGitOpsWriterPolicy(gitops.WriterPolicy{MaxAttempts: cfg.GitOps.RetryMax, LockBudget: budget})
 
 	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
@@ -404,13 +413,17 @@ func main() {
 	dagEngine.RegisterExecutor(executors.NewApprovalExecutor(pipelineApprovalRepo, outboxRepo, pipelineRepo, appRepo))
 	pipelineSvc.SetDAGEngine(dagEngine)
 
+	pipelineSvc.SetSSHDeployEnabled(cfg.Features.SSHDeployEnabled)
 	pipelineHandler := handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token)
 	pipelineHandler.SetGuard(middleware.NewPermissionGuard(permSvc))
 	pipelineHandler.SetNativeClient(nativeBuilderClient)
 	pipelineHandler.SetNativeResolver(nativeClusterResolver)
 	pipelineHandler.SetWSUpgrader(handler.NewLogWSUpgrader(cfg.Server.CORSOrigins))
 	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc)
-	pipelineSSHHandler := handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient, cfg.Build.AlpineImage))
+	var pipelineSSHHandler *handler.PipelineSSHHandler
+	if cfg.Features.SSHDeployEnabled {
+		pipelineSSHHandler = handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient, cfg.Build.AlpineImage))
+	}
 	deploySvc.SetApplicationService(appSvc)
 	appSvc.SetPullSecretRefresher(deploySvc.RefreshRegistryPullSecrets)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, takeoverRepo)
@@ -485,54 +498,6 @@ func main() {
 		metrics.SetRedisUp(true)
 	}
 
-	if cfg.Leader.Namespace != "" && cfg.Leader.Mode != "off" {
-		// 多副本（R08）：K8s Lease 选主（lease unideploy-backend-leader@POD_NAMESPACE，
-		// 15s/10s/2s，主动退出即释放）；仅 leader 执行后台任务，非 leader 副本
-		// 正常服务 HTTP/WS。非 K8s 形态（compose/本地）POD_NAMESPACE 为空，
-		// 走 else 分支单实例直跑，行为向后兼容
-		k8sClient, err := newKubernetesClient()
-		if err != nil {
-			logger.L.Fatal("构建 K8s 客户端失败（LEADER_ELECTION 需要）", zap.Error(err))
-		}
-		identity, identityErr := os.Hostname()
-		if identityErr != nil || identity == "" {
-			identity = "unideploy-backend-" + cfg.Server.Port
-		}
-		lock := leader.NewLeaseLock(k8sClient, cfg.Leader.Namespace, identity)
-		// SSE 跨副本桥（批次 3.4）：事件到达任一副本 hub 后广播至全部副本，
-		// 连非 leader 副本的 SSE 客户端实时可收；Redis 未配置/不可用时退化为
-		// 现行为（leader-only 推送 + 前端 60s 兜底轮询）。装配须先于选主启动
-		// （SetPublisher 写对 leader 分发 goroutine 的 OnEvent 读先行可见）
-		if redisClient != nil {
-			sseBridge := eventbus.NewRedisSSEBridge(sseHub, redisClient, identity)
-			sseHub.SetPublisher(sseBridge.Publish)
-			safego.Go("sse.redisBridge", func() { sseBridge.Start(rootCtx) })
-		}
-		// 轮询收敛（D8）：仅 leader 副本本地拉起部署轮询；onStarted/onStopped
-		// 先翻转 State 再执行任务启停，保证 RecoverActiveDeployments 执行时
-		// gate 已放行、失主副本在 DrainPollers 前已拒绝新拉起
-		state := &leader.State{}
-		deploySvc.SetPollingGate(state.IsLeader)
-		safego.Go("leader.election", func() {
-			leader.Run(rootCtx, lock, leader.Options{
-				Namespace: cfg.Leader.Namespace,
-				Identity:  identity,
-			},
-				func(leaderCtx context.Context) {
-					state.Set(true)
-					startTasks(leaderCtx)
-				},
-				func() {
-					state.Set(false)
-					drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
-					stopTasks(drainCtx)
-					drainCancel()
-				})
-		})
-	} else {
-		startTasks(rootCtx)
-	}
-
 	ctx := context.Background()
 	// 启动时优先加载库中的通知配置（覆盖 env 初始值）
 	if err := settingSvc.LoadNotificationSettingsOnStartup(ctx); err != nil {
@@ -552,6 +517,16 @@ func main() {
 		defer ticker.Stop()
 		for range ticker.C {
 			settingSvc.RefreshPlatformSettings(ctx)
+		}
+	})
+	// 同款收敛覆盖通知渠道与 Jenkins 客户端：二者在保存副本外只生效于重启，
+	// 通知派发（leader）与构建触发（任意副本）都会用到过期配置
+	safego.Go("settings.notifyJenkinsRefresh", func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			settingSvc.RefreshNotificationSettings(ctx)
+			settingSvc.RefreshJenkinsSettings(ctx)
 		}
 	})
 	if cfg.Jenkins.URL != "" && cfg.Jenkins.WebhookToken == "" {
@@ -604,7 +579,7 @@ func main() {
 	podHandler := handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled)
 	podHandler.SetAuditRepo(auditRepo)
 
-	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo)
+	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo, appRepo, gitopsBindingRepo)
 
 	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
 	baseImageRepo := repository.NewBaseImageRepository(db)
@@ -628,10 +603,17 @@ func main() {
 	sseHandler := handler.NewSSEHandler(sseHub, memberSvc, handler.NewPlatformEventReplayer(eventRepo))
 	sseHandler.SetDrainContext(sseCtx)
 
+	// 鉴权用户回查器附带有效角色解析：多角色用户的 admin/ops 判定按并集生效
+	tokenValidator := service.NewTokenValidator(userRepo)
+	tokenValidator.SetRoleRepository(roleRepo)
+
+	userHandler := handler.NewUserHandler(userSvc, roleSvc)
+	userHandler.SetPermissionService(permSvc)
+
 	engine := router.New(cfg, router.Handlers{
 		Auth:             authHandler,
 		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
-		User:             handler.NewUserHandler(userSvc, roleSvc),
+		User:             userHandler,
 		Environment:      handler.NewEnvironmentHandler(envSvc),
 		Deployment:       handler.NewDeploymentHandler(deploySvc, memberSvc),
 		Webhook:          handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
@@ -641,7 +623,7 @@ func main() {
 		Dashboard:        dashboard.NewHandler(dashboardSvc),
 		Approval:         handler.NewApprovalHandler(approvalSvc, memberSvc),
 		Setting:          handler.NewSettingHandler(settingSvc, ldapSvc),
-		Role:             handler.NewRoleHandler(roleSvc),
+		Role:             handler.NewRoleHandler(roleSvc, permSvc),
 		LDAP:             handler.NewLDAPHandler(ldapSvc),
 		Artifact:         handler.NewArtifactHandler(artifactSvc),
 		Credential:       handler.NewCredentialHandler(credentialSvc),
@@ -658,10 +640,62 @@ func main() {
 		Permission:       permSvc,
 		WSTickets:        wsTickets,
 		Sessions:         sessionStore,
-		TokenUser:        service.NewTokenValidator(userRepo),
+		TokenUser:        tokenValidator,
 		TokenAuth:        tokenSvc,
 		DBPing:           router.DrainAwarePing(sqlDB.PingContext, &shuttingDown),
 	}, jwtMgr)
+
+	// 选主与后台任务启动（P0-17 顺序修复）：必须在 DB 配置加载（通知/Jenkins/
+	// 平台参数）与全部 Set* 依赖注入（TakeoverGraduator/MemberGate 等）完成之后，
+	// 否则启动期恢复会在依赖就绪前跑——毕业/通知丢失且存在注入竞态。
+	// HTTP 尚未 Listen，此窗口内无请求到达，顺序移动无行为影响
+	if cfg.Leader.Namespace != "" && cfg.Leader.Mode != "off" {
+		// 多副本（R08）：K8s Lease 选主（lease unideploy-backend-leader@POD_NAMESPACE，
+		// 15s/10s/2s，主动退出即释放）；仅 leader 执行后台任务，非 leader 副本
+		// 正常服务 HTTP/WS。非 K8s 形态（compose/本地）POD_NAMESPACE 为空，
+		// 走 else 分支单实例直跑，行为向后兼容
+		k8sClient, err := newKubernetesClient()
+		if err != nil {
+			logger.L.Fatal("构建 K8s 客户端失败（LEADER_ELECTION 需要）", zap.Error(err))
+		}
+		identity, identityErr := os.Hostname()
+		if identityErr != nil || identity == "" {
+			identity = "unideploy-backend-" + cfg.Server.Port
+		}
+		lock := leader.NewLeaseLock(k8sClient, cfg.Leader.Namespace, identity)
+		// SSE 跨副本桥（批次 3.4）：事件到达任一副本 hub 后广播至全部副本，
+		// 连非 leader 副本的 SSE 客户端实时可收；Redis 未配置/不可用时退化为
+		// 现行为（leader-only 推送 + 前端 60s 兜底轮询）。装配须先于选主启动
+		// （SetPublisher 写对 leader 分发 goroutine 的 OnEvent 读先行可见）
+		if redisClient != nil {
+			sseBridge := eventbus.NewRedisSSEBridge(sseHub, redisClient, identity)
+			sseHub.SetPublisher(sseBridge.Publish)
+			safego.Go("sse.redisBridge", func() { sseBridge.Start(rootCtx) })
+		}
+		// 轮询收敛（D8）：仅 leader 副本本地拉起部署轮询；onStarted/onStopped
+		// 先翻转 State 再执行任务启停，保证 RecoverActiveDeployments 执行时
+		// gate 已放行、失主副本在 DrainPollers 前已拒绝新拉起
+		state := &leader.State{}
+		deploySvc.SetPollingGate(state.IsLeader)
+		safego.Go("leader.election", func() {
+			leader.Run(rootCtx, lock, leader.Options{
+				Namespace: cfg.Leader.Namespace,
+				Identity:  identity,
+			},
+				func(leaderCtx context.Context) {
+					state.Set(true)
+					startTasks(leaderCtx)
+				},
+				func() {
+					state.Set(false)
+					drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					stopTasks(drainCtx)
+					drainCancel()
+				})
+		})
+	} else {
+		startTasks(rootCtx)
+	}
 
 	connTracker := graceful.NewConnTracker()
 	srv := &http.Server{
@@ -740,5 +774,5 @@ type workspaceReleaser struct {
 }
 
 func (r workspaceReleaser) ReleaseWorkspace(ctx context.Context, runID uuid.UUID) error {
-	return r.store.DeleteObject(ctx, pipeline.WorkspaceObjectKey(runID))
+	return r.store.DeletePrefix(ctx, pipeline.WorkspaceRunPrefix(runID))
 }

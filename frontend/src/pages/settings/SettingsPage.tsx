@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { useBlocker, useSearchParams } from 'react-router-dom'
+import { useBlocker, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { Input, Modal, Select } from 'antd'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
-import { useIsMobile } from '../../theme/hooks'
 import GlassCard from '../../components/ui/GlassCard'
 import PageHeader from '../../components/ui/PageHeader'
 import NotificationSettingsPage from './NotificationSettings'
@@ -18,7 +17,7 @@ import BuildTemplateSettingsPage from './BuildTemplateSettings'
 import GitLabRepoSettingsPage from './GitLabRepoSettings'
 import RoleManagementPage from './RoleManagement'
 import UserManagementPage from './UserManagement'
-import TakeoverPage from '../takeover/TakeoverPage'
+import AuditLogSettingsPage from './AuditLogSettings'
 
 export default function SettingsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -26,28 +25,69 @@ export default function SettingsPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canManage = hasPerm(user, permissions, PERM.SettingsManage)
   const canUsers = hasPerm(user, permissions, PERM.UsersManage)
-  // 接管存量是业务动作，权限沿用主导航时期的 deployments:create
-  const canTakeover = hasPerm(user, permissions, PERM.DeploymentsCreate)
-  // 设置分区多达 11 个：桌面改左侧分区导航避免顶部拥挤，窄屏仍回退顶部标签
-  // 断点复用全站唯一的 useIsMobile（<992px），比 antd Grid.useBreakpoint 更可靠
-  const isMobile = useIsMobile()
+  const canAudit = hasPerm(user, permissions, PERM.SettingsView)
+  // 设置分区多达 10 个：桌面改左侧分区导航避免顶部拥挤，窄屏仍回退顶部标签
+  // 折叠判定按设置卡内容实际宽度而非视口：1280px 视口展开侧栏时内容仍充足，
+  // 按视口（useIsMobile <992px）虽不会误判，但内容宽度口径对侧栏折叠/聚焦模式等布局变化更稳健
   const rootRef = useRef<HTMLDivElement>(null)
-  const queryClient = useQueryClient()
-  const [dirty, setDirty] = useState(false)
-
-  // 未保存改动检测：只统计表单字段（搜索框/筛选器不算）
+  const [navNarrow, setNavNarrow] = useState(false)
   useEffect(() => {
     const el = rootRef.current
     if (!el) return
+    const observer = new ResizeObserver(([entry]) => {
+      // 左侧导航 210px + 面板与卡片留白 ~84px，右侧审计/用户表需 >= 744px 无横向滚动；
+      // 仅当设置卡宽 >= 1040px（1440px 桌面满屏）保留左侧竖栏，更窄视口切顶部下拉把全宽留给表格
+      setNavNarrow((entry?.contentRect.width ?? Number.POSITIVE_INFINITY) < 1040)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  const isMobile = navNarrow
+  const queryClient = useQueryClient()
+  const [dirty, setDirty] = useState(false)
+  // 脏表单跟踪：input/change 只增不清——弹窗表单取消卸载后若不清 dirty，
+  // useBlocker 会带着已消失的「未保存改动」卡死切 Tab；按表单元素跟踪，
+  // 卸载（含 antd Modal destroyOnHidden）后无在挂脏表单即重置
+  const dirtyFormsRef = useRef<Set<Element>>(new Set())
+
+  // 未保存改动检测：仅统计真实配置表单字段，严格忽略搜索框、筛选下拉及行内筛选表单（如审计日志/用户筛选）
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    const isFilterInput = (target: HTMLElement | null): boolean => {
+      if (!target) return true
+      if (target.getAttribute('type') === 'search') return true
+      if (
+        target.closest(
+          '.ant-input-search, .ant-select-selection-search, .ud-settings-search, .ant-form-inline, [role="search"], [data-settings-filter="true"]',
+        )
+      ) {
+        return true
+      }
+      return false
+    }
     const onEdit = (e: Event) => {
       const target = e.target as HTMLElement | null
-      if (target?.closest('.ant-form')) setDirty(true)
+      if (isFilterInput(target)) return
+      const form = target?.closest('.ant-form')
+      if (!form || !el.contains(form)) return
+      dirtyFormsRef.current.add(form)
+      setDirty(true)
     }
     el.addEventListener('input', onEdit, true)
     el.addEventListener('change', onEdit, true)
+    const observer = new MutationObserver(() => {
+      const forms = dirtyFormsRef.current
+      for (const form of forms) {
+        if (!form.isConnected) forms.delete(form)
+      }
+      if (forms.size === 0) setDirty(false)
+    })
+    observer.observe(el, { childList: true, subtree: true })
     return () => {
       el.removeEventListener('input', onEdit, true)
       el.removeEventListener('change', onEdit, true)
+      observer.disconnect()
     }
   }, [])
 
@@ -61,6 +101,7 @@ export default function SettingsPage() {
         mutation?.state.status === 'success' &&
         mutation.options.mutationKey?.[0] === 'settings-save'
       ) {
+        dirtyFormsRef.current.clear()
         setDirty(false)
       }
     })
@@ -90,19 +131,21 @@ export default function SettingsPage() {
           { key: 'platform', label: '平台设置', group: '通用', children: <PlatformSettingsPage /> },
           { key: 'ldap', label: 'LDAP 配置', group: '认证与集成', children: <LDAPSettingsPage /> },
           { key: 'jenkins', label: 'Jenkins 配置', group: '认证与集成', children: <JenkinsSettingsPage /> },
-          { key: 'gitlab', label: 'GitLab 仓库', group: '认证与集成', children: <GitLabRepoSettingsPage /> },
+          { key: 'gitlab', label: 'GitOps 模板仓库', group: '认证与集成', children: <GitLabRepoSettingsPage /> },
           { key: 'credentials', label: '镜像凭证', group: '构建与制品', children: <CredentialSettingsPage /> },
           { key: 'build-credentials', label: '构建凭证', group: '构建与制品', children: <BuildCredentialSettingsPage /> },
           { key: 'base-images', label: '基础镜像', group: '构建与制品', children: <BaseImageSettingsPage /> },
           { key: 'build-templates', label: '构建模板', group: '构建与制品', children: <BuildTemplateSettingsPage /> },
-          { key: 'roles', label: '角色管理', group: '权限与成员', children: <RoleManagementPage /> },
         ]
+      : []),
+    ...(canManage || canUsers
+      ? [{ key: 'roles', label: '角色管理', group: '权限与成员', children: <RoleManagementPage /> }]
       : []),
     ...(canUsers
       ? [{ key: 'users', label: '用户管理', group: '权限与成员', children: <UserManagementPage /> }]
       : []),
-    ...(canTakeover
-      ? [{ key: 'takeover', label: '接管存量应用', group: '运维', children: <TakeoverPage /> }]
+    ...(canAudit
+      ? [{ key: 'audit-logs', label: '审计日志', group: '权限与成员', children: <AuditLogSettingsPage /> }]
       : []),
   ]
 
@@ -124,6 +167,12 @@ export default function SettingsPage() {
   const tabParam = searchParams.get('tab') ?? ''
   const visibleKeys = tabs.map((t) => t.key)
   const activeKey: string = visibleKeys.includes(tabParam) ? tabParam : visibleKeys[0]
+
+  // 旧深链 ?tab=takeover：接管已迁出为独立运维工作台 /takeover
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (tabParam === 'takeover') navigate('/takeover', { replace: true })
+  }, [tabParam, navigate])
 
   const setTab = (key: string) => {
     setSearchParams(

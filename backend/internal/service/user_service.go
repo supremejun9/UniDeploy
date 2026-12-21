@@ -4,11 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"errors"
 	"strings"
 
 	"golang.org/x/crypto/bcrypt"
-	"gorm.io/gorm"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -34,6 +32,11 @@ func (s *UserService) List(ctx context.Context, filter UserListFilter) ([]model.
 		return nil, errx.Validation("不合法的角色: " + filter.Role)
 	}
 	return s.users.List(ctx, repository.UserListFilter{Role: filter.Role})
+}
+
+// ListOptions 返回轻量活跃用户目录（供应用成员邀请搜索，最多 50 条）
+func (s *UserService) ListOptions(ctx context.Context, q string) ([]repository.UserOption, error) {
+	return s.users.SearchOptions(ctx, q, 50)
 }
 
 // Invite 创建用户并生成一次性初始密码（返回给管理员转交被邀请人）
@@ -89,17 +92,7 @@ func (s *UserService) UpdateRole(ctx context.Context, userID string, role string
 	return user, err
 }
 
-// Delete 删除用户（软删除）；不允许删除自己
+// Delete 删除用户（软删除）；单事务内校验自删、admin 保护与最后活跃 admin 保护
 func (s *UserService) Delete(ctx context.Context, userID string, operator string) error {
-	user, err := s.users.FindByID(ctx, userID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errx.NotFound("用户不存在")
-		}
-		return err
-	}
-	if user.Username == operator {
-		return errx.Validation("不能删除当前登录的账号")
-	}
-	return s.users.Delete(ctx, userID)
+	return s.users.DeleteProtected(ctx, userID, operator)
 }

@@ -19,6 +19,7 @@ const DeploymentConsolePage = lazy(() => import('../pages/DeploymentConsole'))
 const DeploymentDetailPage = lazy(() => import('../pages/DeploymentDetailPage'))
 const BuildDetailPage = lazy(() => import('../pages/BuildDetailPage'))
 const RecordsPage = lazy(() => import('../pages/RecordsPage'))
+const TakeoverPage = lazy(() => import('../pages/takeover/TakeoverPage'))
 const TakeoverPreviewPage = lazy(() => import('../pages/takeover/TakeoverPreviewPage'))
 const TakeoverTaskPage = lazy(() => import('../pages/takeover/TakeoverTaskPage'))
 const PendingApprovalsPage = lazy(() => import('../pages/PendingApprovals'))
@@ -54,11 +55,31 @@ export const router = createBrowserRouter(
         children: [
           { index: true, element: <LazyPage><DashboardPage /></LazyPage> },
           { path: 'dashboard', element: <LazyPage><DashboardPage /></LazyPage> },
-          { path: 'applications', element: <LazyPage><ApplicationListPage /></LazyPage> },
-          { path: 'applications/:id', element: <LazyPage><ApplicationDetailPage /></LazyPage> },
-          { path: 'deployments', element: <LazyPage><DeploymentConsolePage /></LazyPage> },
-          { path: 'deployments/:id', element: <LazyPage><DeploymentDetailPage /></LazyPage> },
-          { path: 'builds/:id', element: <LazyPage><BuildDetailPage /></LazyPage> },
+          {
+            path: 'applications',
+            element: <PermRoute perm={PERM.ApplicationsView} />,
+            children: [{ index: true, element: <LazyPage><ApplicationListPage /></LazyPage> }],
+          },
+          {
+            path: 'applications/:id',
+            element: <PermRoute perm={PERM.ApplicationsView} />,
+            children: [{ index: true, element: <LazyPage><ApplicationDetailPage /></LazyPage> }],
+          },
+          {
+            path: 'deployments',
+            element: <PermRoute perm={PERM.DeploymentsView} />,
+            children: [{ index: true, element: <LazyPage><DeploymentConsolePage /></LazyPage> }],
+          },
+          {
+            path: 'deployments/:id',
+            element: <PermRoute perm={PERM.DeploymentsView} />,
+            children: [{ index: true, element: <LazyPage><DeploymentDetailPage /></LazyPage> }],
+          },
+          {
+            path: 'builds/:id',
+            element: <PermRoute perm={PERM.PipelinesView} />,
+            children: [{ index: true, element: <LazyPage><BuildDetailPage /></LazyPage> }],
+          },
           {
             path: 'pipelines/dag/:pipelineId/edit',
             element: <PermRoute perm={PERM.PipelinesConfigure} />,
@@ -71,7 +92,11 @@ export const router = createBrowserRouter(
           },
           { path: 'deployments/history', element: <LegacyRecordsRedirect tab="deploys" /> },
           { path: 'pipelines', element: <LegacyRecordsRedirect tab="builds" /> },
-          { path: 'records', element: <LazyPage><RecordsPage /></LazyPage> },
+          {
+            path: 'records',
+            element: <PermRoute perms={[PERM.PipelinesView, PERM.DeploymentsView]} />,
+            children: [{ index: true, element: <LazyPage><RecordsPage /></LazyPage> }],
+          },
           {
             path: 'takeover/tasks/:id',
             element: <PermRoute perm={PERM.DeploymentsView} />,
@@ -82,7 +107,11 @@ export const router = createBrowserRouter(
             element: <PermRoute perm={PERM.ApprovalsView} />,
             children: [{ index: true, element: <LazyPage><PendingApprovalsPage /></LazyPage> }],
           },
-          { path: 'artifacts', element: <LazyPage><ArtifactsPage /></LazyPage> },
+          {
+            path: 'artifacts',
+            element: <PermRoute perm={PERM.ArtifactsView} />,
+            children: [{ index: true, element: <LazyPage><ArtifactsPage /></LazyPage> }],
+          },
           {
             path: 'environments',
             element: <PermRoute perm={PERM.EnvironmentsView} />,
@@ -90,21 +119,19 @@ export const router = createBrowserRouter(
           },
           {
             path: 'settings',
-            // 聚合页任一分区可见即可进入：设置管理、用户管理、接管存量（deployments:create）
+            // 聚合页任一分区可见即可进入：设置管理、用户管理、审计日志查看（settings:view）
             element: (
-              <PermRoute
-                perms={[PERM.SettingsManage, PERM.UsersManage, PERM.DeploymentsCreate]}
-              />
+              <PermRoute perms={[PERM.SettingsManage, PERM.UsersManage, PERM.SettingsView]} />
             ),
             children: [{ index: true, element: <LazyPage><SettingsPage /></LazyPage> }],
           },
-          // 旧接管独立入口保留重定向：书签/旧链接收敛到系统设置分区；
-          // preview 等子页面仍走独立路由（由设置分区内的工作台跳转进入）
+          // 接管工作台独立入口（S1 从系统设置迁出）：deployments:create 即可见；
+          // preview/tasks 子页面由工作台跳转进入
           {
             path: 'takeover',
             element: <PermRoute perm={PERM.DeploymentsCreate} />,
             children: [
-              { index: true, element: <Navigate to="/settings?tab=takeover" replace /> },
+              { index: true, element: <LazyPage><TakeoverPage /></LazyPage> },
               { path: 'preview', element: <LazyPage><TakeoverPreviewPage /></LazyPage> },
             ],
           },

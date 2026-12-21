@@ -39,6 +39,25 @@ func (s *PermissionService) HasPermission(ctx context.Context, userID, perm stri
 	return ok, nil
 }
 
+// IsAdmin 判断用户有效角色是否含 admin（多角色并集 + 自定义角色授权均按有效角色判定，
+// 前端据此替代硬编码 user.role === 'admin'）
+func (s *PermissionService) IsAdmin(ctx context.Context, userID string) (bool, error) {
+	id, err := uuid.Parse(userID)
+	if err != nil {
+		return false, nil
+	}
+	roles, err := s.roles.EffectiveRoles(ctx, id.String())
+	if err != nil {
+		return false, err
+	}
+	for _, r := range roles {
+		if r == model.RoleAdmin {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // PermissionList 返回用户有效权限列表（排序后输出，供登录/Profile 响应做前端按钮级控制）
 func (s *PermissionService) PermissionList(ctx context.Context, userID string) ([]string, error) {
 	perms, err := s.permissionsOf(ctx, userID)
@@ -127,6 +146,11 @@ func (s *RoleService) SetUserRoles(ctx context.Context, userID string, roleNames
 	return roles, err
 }
 
+// PermissionsForRoles 解析一组角色名的权限并集（供 UserHandler 权限天花板校验）
+func (s *RoleService) PermissionsForRoles(ctx context.Context, roleNames []string) ([]string, error) {
+	return s.roles.PermissionsForRoles(ctx, roleNames)
+}
+
 // UserRoles 返回用户的有效角色名列表：优先显式分配，否则回退内置主角色
 func (s *RoleService) UserRoles(ctx context.Context, userID string, fallbackRole string) []string {
 	roles, err := s.roles.UserRoles(ctx, userID)
@@ -138,6 +162,27 @@ func (s *RoleService) UserRoles(ctx context.Context, userID string, fallbackRole
 		return names
 	}
 	return []string{fallbackRole}
+}
+
+// UserRolesBatch 批量返回多个用户的有效角色名（优先显式分配，否则回退主角色），避免列表页 N+1 查询
+func (s *RoleService) UserRolesBatch(ctx context.Context, users []model.User) map[string][]string {
+	out := make(map[string][]string, len(users))
+	if len(users) == 0 {
+		return out
+	}
+	ids := make([]string, 0, len(users))
+	for _, u := range users {
+		ids = append(ids, u.ID)
+	}
+	explicit, err := s.roles.UserRolesBatch(ctx, ids)
+	for _, u := range users {
+		if err == nil && len(explicit[u.ID]) > 0 {
+			out[u.ID] = explicit[u.ID]
+		} else {
+			out[u.ID] = []string{u.Role}
+		}
+	}
+	return out
 }
 
 func trimString(s string) string {

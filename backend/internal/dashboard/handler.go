@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
 )
@@ -125,7 +126,8 @@ func (h *Handler) Overview(c *gin.Context) {
 //	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
 //	@Router			/api/v1/dashboard/activity [get]
 func (h *Handler) Activity(c *gin.Context) {
-	items, err := h.svc.Activity(c.Request.Context())
+	user := middleware.GetUser(c)
+	items, err := h.svc.ActivityForUser(c.Request.Context(), user.ID, user.IsAdmin())
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -144,7 +146,8 @@ func (h *Handler) Activity(c *gin.Context) {
 //	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
 //	@Router			/api/v1/dashboard/environments [get]
 func (h *Handler) Environments(c *gin.Context) {
-	items, err := h.svc.Environments(c.Request.Context())
+	user := middleware.GetUser(c)
+	items, err := h.svc.EnvironmentsForUser(c.Request.Context(), user.ID, user.IsAdmin())
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -221,7 +224,8 @@ func (h *Handler) DORA(c *gin.Context) {
 //	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
 //	@Router			/api/v1/dashboard/drift [get]
 func (h *Handler) Drift(c *gin.Context) {
-	result, err := h.svc.GetDriftSummary(c.Request.Context())
+	user := middleware.GetUser(c)
+	result, err := h.svc.GetDriftSummaryForUser(c.Request.Context(), user.ID, user.IsAdmin())
 	if err != nil {
 		response.Fail(c, err)
 		return

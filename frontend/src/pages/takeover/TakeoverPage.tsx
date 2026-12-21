@@ -1,9 +1,9 @@
 import './takeover.css'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Key } from 'react'
-import { useNavigate } from 'react-router-dom'
+import type { Key, ReactNode } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ScanOutlined } from '@ant-design/icons'
+import { InfoCircleOutlined, ScanOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
@@ -35,9 +35,10 @@ import TakeoverHistory from './TakeoverHistory'
 import { defaults, filterResources, readPreferences, resourceKey } from './workbench'
 import type { Preferences } from './workbench'
 
-/** 是否可选：未被本平台接管、未被纳管、无其它 owner、且匹配到了模板 */
+/** 是否可选：未被本平台接管、未被纳管、无其它 owner、匹配到了模板，且无阻断级护栏 */
 function isSelectable(d: ScannedDeployment): boolean {
   if (d.platform_managed) return false
+  if (d.has_hpa || (d.plaintext_sensitive_env?.length ?? 0) > 0) return false
   return !d.already_managed && !d.owner_referenced && d.matched_template !== ''
 }
 
@@ -46,7 +47,7 @@ function blockReason(d: ScannedDeployment): string {
   if (d.platform_managed) {
     if (d.platform_binding_status === 'registered') {
       if (d.platform_cross_env_locked)
-        return `同名应用已在其他环境接管（环境 ${d.platform_managed_env}），待其毕业或回滚后才能接管本环境`
+        return `同名应用已在其他环境接管（环境 ${d.platform_managed_env}），请先完成毕业或删除应用释放应用名后再接管本环境`
       return d.platform_managed_env
         ? `已被本平台接管（环境 ${d.platform_managed_env}），不能重复接管`
         : '已被本平台接管，不能重复接管'
@@ -60,6 +61,9 @@ function blockReason(d: ScannedDeployment): string {
   if (d.already_managed) return '已有管理标记或匹配到 ArgoCD 应用，需核对管理归属'
   if (d.owner_referenced) return '被其它资源（ownerReferences）管理'
   if (d.matched_template === '') return '未匹配到通用模板，无法反推接管'
+  if (d.has_hpa) return '存在指向本 Deployment 的 HPA，接管后副本管理冲突，请先删除 HPA 或调整其目标'
+  if ((d.plaintext_sensitive_env?.length ?? 0) > 0)
+    return `存在明文敏感环境变量（${d.plaintext_sensitive_env!.join('、')}），请改为 Secret 引用后重试`
   return ''
 }
 
@@ -80,13 +84,45 @@ export default function TakeoverPage() {
 }
 function Workbench({ userID }: { userID: string }) {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const requestedEnv = searchParams.get('env') ?? ''
+  const requestedQuery = searchParams.get('q') ?? ''
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canTakeover = hasPerm(user, permissions, PERM.DeploymentsCreate)
 
   const queryClient = useQueryClient()
   const storageKey = `takeover-workbench:v1:${userID}`
-  const [prefs, setPrefs] = useState(() => readPreferences(storageKey))
+  const [prefs, setPrefs] = useState<Preferences>(() => {
+    const stored = readPreferences(storageKey)
+    if (requestedEnv || requestedQuery) {
+      return {
+        ...stored,
+        env: requestedEnv || stored.env,
+        q: requestedQuery || stored.q,
+        namespace: '',
+        status: '',
+        template: '',
+        tab: 'resources',
+        page: 1,
+      }
+    }
+    return stored
+  })
+  useEffect(() => {
+    if (!requestedEnv && !requestedQuery) return
+    setPrefs((p) => ({
+      ...p,
+      env: requestedEnv || p.env,
+      q: requestedQuery || p.q,
+      namespace: '',
+      status: '',
+      template: '',
+      tab: 'resources',
+      page: 1,
+    }))
+    setSelectedNames([])
+  }, [requestedEnv, requestedQuery])
   const envId = prefs.env
   const selectionKey = useMemo(() => ['takeover-preview-selection', userID, envId], [userID, envId])
   const [selectedNames, setSelectedNames] = useState<Key[]>(
@@ -108,6 +144,8 @@ function Workbench({ userID }: { userID: string }) {
   }
   const [executeTarget, setExecuteTarget] = useState<string[]>() // 待确认接管的名单
   const [executeForm] = Form.useForm<ExecuteFormValues>()
+  // S8：说明卡默认折叠，把首屏 1280px 留给环境选择与扫描结果表
+  const [introExpanded, setIntroExpanded] = useState(false)
 
   const { data: environments, isLoading: envLoading } = useQuery({
     queryKey: ['environments-active', userID],
@@ -171,6 +209,8 @@ function Workbench({ userID }: { userID: string }) {
 
   const openExecute = (names: string[]) => {
     if (names.length === 0) return
+    executeForm.resetFields()
+    executeMutation.reset()
     setExecuteTarget(names)
   }
 
@@ -186,7 +226,7 @@ function Workbench({ userID }: { userID: string }) {
     {
       title: '应用名',
       dataIndex: 'name',
-      width: '20%',
+      width: '18%',
       render: (v: string, record) =>
         isSelectable(record) ? (
           v
@@ -196,14 +236,18 @@ function Workbench({ userID }: { userID: string }) {
           </Tooltip>
         ),
     },
-    { title: '命名空间', dataIndex: 'namespace', width: '14%' },
+    { title: '命名空间', dataIndex: 'namespace', width: '12%' },
     {
       title: '镜像版本',
       dataIndex: 'image',
-      width: '24%',
+      width: '22%',
       ellipsis: true,
       render: (v: string) => (
-        <Typography.Text copyable={{ text: v }} style={{ fontSize: 12 }}>
+        <Typography.Text
+          copyable={{ text: v }}
+          ellipsis={{ tooltip: v }}
+          style={{ fontSize: 12, maxWidth: '100%' }}
+        >
           {v}
         </Typography.Text>
       ),
@@ -211,13 +255,13 @@ function Workbench({ userID }: { userID: string }) {
     {
       title: '匹配模板',
       dataIndex: 'matched_template',
-      width: '14%',
+      width: '12%',
       render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : <Tag>未匹配</Tag>),
     },
     {
       title: '置信度',
       dataIndex: 'confidence',
-      width: '10%',
+      width: '8%',
       render: (v: number, record) => {
         if (!record.matched_template) return '-'
         const pct = Math.round(v * 100)
@@ -228,7 +272,7 @@ function Workbench({ userID }: { userID: string }) {
     {
       title: '状态',
       dataIndex: 'status',
-      width: '18%',
+      width: '14%',
       render: (_: string, record) => {
         if (record.platform_managed) {
           if (record.platform_cross_env_locked)
@@ -260,6 +304,12 @@ function Workbench({ userID }: { userID: string }) {
         if (record.already_managed) return <Tag>已有管理标记</Tag>
         if (record.owner_referenced) return <Tag color="warning">被管理</Tag>
         if (!record.matched_template) return <Tag color="error">未匹配模板</Tag>
+        if (record.has_hpa || (record.plaintext_sensitive_env?.length ?? 0) > 0)
+          return (
+            <Tooltip title={blockReason(record)}>
+              <Tag color="error">护栏阻断</Tag>
+            </Tooltip>
+          )
         if (record.platform_cross_env_available)
           return (
             <Tooltip title={crossEnvHint(record)}>
@@ -269,6 +319,39 @@ function Workbench({ userID }: { userID: string }) {
         return <Tag color="processing">待接管</Tag>
       },
     },
+    {
+      title: '护栏',
+      width: '14%',
+      render: (_: unknown, record) => {
+        const tags: ReactNode[] = []
+        if (record.has_hpa)
+          tags.push(
+            <Tooltip key="hpa" title="存在指向本 Deployment 的 HPA，接管后副本管理冲突，已禁止接管">
+              <Tag color="error">HPA 冲突</Tag>
+            </Tooltip>,
+          )
+        if ((record.plaintext_sensitive_env?.length ?? 0) > 0)
+          tags.push(
+            <Tooltip key="env" title={`存在明文敏感环境变量（${record.plaintext_sensitive_env!.join('、')}），已禁止接管，请改为 Secret 引用后重试`}>
+              <Tag color="error">明文敏感 env</Tag>
+            </Tooltip>,
+          )
+        if ((record.companion_workloads?.length ?? 0) > 0)
+          tags.push(
+            <Tooltip key="companion" title={`同应用伴生工作负载（接管后需一并纳入管理）：${record.companion_workloads!.join('、')}`}>
+              <Tag color="warning">伴生负载</Tag>
+            </Tooltip>,
+          )
+        if ((record.sidecars?.length ?? 0) > 0)
+          tags.push(
+            <Tooltip key="sidecar" title={`sidecar 容器（接管后原样保留）：${record.sidecars!.join('、')}`}>
+              <Tag>sidecar</Tag>
+            </Tooltip>,
+          )
+        if (tags.length === 0) return <span style={{ color: 'var(--ud-text-quaternary, #bfbfbf)' }}>-</span>
+        return <Space size={4} wrap>{tags}</Space>
+      },
+    },
   ]
 
   const filtered = useMemo(() => filterResources(deployments, prefs), [deployments, prefs])
@@ -276,7 +359,7 @@ function Workbench({ userID }: { userID: string }) {
   return (
     <Space className="takeover-page" direction="vertical" size={12} style={{ width: '100%' }}>
       <Typography.Title level={4} style={{ margin: 0 }}>
-        接管存量应用
+        接管工作台
       </Typography.Title>
 
       <Tabs
@@ -291,51 +374,63 @@ function Workbench({ userID }: { userID: string }) {
         <TakeoverHistory userID={userID} environments={environments ?? []} />
       ) : (
         <>
-          <Card className="takeover-intro">
-            <div className="takeover-intro-grid">
-              <div>
-                <b>会做什么</b>
-                <span>读取命名空间与 Deployment，生成待接管列表与模板匹配结果</span>
+          {introExpanded && (
+            <Card className="takeover-intro" size="small">
+              <div className="takeover-intro-grid">
+                <div>
+                  <b>会做什么</b>
+                  <span>读取命名空间与 Deployment，生成待接管列表与模板匹配结果</span>
+                </div>
+                <div>
+                  <b>不会改什么</b>
+                  <span>不重启、不修改现有工作负载；确认前不会写入任何配置</span>
+                </div>
+                <div>
+                  <b>接管后</b>
+                  <span>登记 GitOps 绑定，后续发布由平台统一管理与审计</span>
+                </div>
               </div>
-              <div>
-                <b>不会改什么</b>
-                <span>不重启、不修改现有工作负载；确认前不会写入任何配置</span>
-              </div>
-              <div>
-                <b>接管后</b>
-                <span>登记 GitOps 绑定，后续发布由平台统一管理与审计</span>
-              </div>
-            </div>
-          </Card>
+            </Card>
+          )}
           <Card>
-            <Space wrap>
-              <Select
-                showSearch
-                optionFilterProp="label"
-                style={{ width: 280 }}
-                placeholder="选择环境"
-                loading={envLoading}
-                value={envId}
-                onChange={(v) => {
-                  setPrefs((p) => ({ ...defaults, pageSize: p.pageSize, env: v }))
-                  setSelectedNames([])
-                  setExecuteTarget(undefined)
-                }}
-                options={(environments ?? []).map((e) => ({ label: e.name, value: e.id }))}
-              />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+              <Space wrap>
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  style={{ width: 280 }}
+                  placeholder="选择环境"
+                  loading={envLoading}
+                  value={envId}
+                  onChange={(v) => {
+                    setPrefs((p) => ({ ...defaults, pageSize: p.pageSize, env: v }))
+                    setSelectedNames([])
+                    setExecuteTarget(undefined)
+                  }}
+                  options={(environments ?? []).map((e) => ({ label: e.name, value: e.id }))}
+                />
+                <Button
+                  type="primary"
+                  icon={<ScanOutlined />}
+                  loading={scanQuery.isFetching}
+                  disabled={!validEnv}
+                  onClick={() => {
+                    setSelectedNames([])
+                    void scanQuery.refetch()
+                  }}
+                >
+                  {scanQuery.data ? '刷新扫描' : '扫描'}
+                </Button>
+              </Space>
               <Button
-                type="primary"
-                icon={<ScanOutlined />}
-                loading={scanQuery.isFetching}
-                disabled={!validEnv}
-                onClick={() => {
-                  setSelectedNames([])
-                  void scanQuery.refetch()
-                }}
+                type="text"
+                size="small"
+                icon={<InfoCircleOutlined />}
+                onClick={() => setIntroExpanded((v) => !v)}
               >
-                {scanQuery.data ? '刷新扫描' : '扫描'}
+                {introExpanded ? '收起接管说明' : '接管说明（不修改现有负载）'}
               </Button>
-            </Space>
+            </div>
             {scanQuery.isError ? (
               <Alert
                 style={{ marginTop: 12 }}
@@ -418,6 +513,7 @@ function Workbench({ userID }: { userID: string }) {
                     style={{ width: 170 }}
                     options={[
                       { value: 'ready', label: '待接管' },
+                      { value: 'blocked', label: '护栏阻断' },
                       { value: 'managed', label: '已有管理标记' },
                       { value: 'owned', label: '其他控制器管理' },
                       { value: 'unmatched', label: '未匹配模板' },
@@ -468,7 +564,8 @@ function Workbench({ userID }: { userID: string }) {
                 <Table<ScannedDeployment>
                   rowKey={resourceKey}
                   size="middle"
-                  scroll={{ x: 'max-content' }}
+                  tableLayout="fixed"
+                  scroll={{ x: 960 }}
                   loading={scanQuery.isFetching}
                   columns={columns}
                   dataSource={filtered}
@@ -501,6 +598,7 @@ function Workbench({ userID }: { userID: string }) {
         confirmLoading={executeMutation.isPending}
         okText="开始接管"
         cancelText="取消"
+        destroyOnHidden
         onOk={() =>
           executeForm
             .validateFields()

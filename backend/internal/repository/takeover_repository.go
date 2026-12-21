@@ -74,12 +74,87 @@ func (r *TakeoverRepository) CreateTaskWithItems(ctx context.Context, task *mode
 	})
 }
 
+// RecoverStaleTasks 恢复执行进程中断遗留的悬挂任务：status pending/running 且
+// updated_at 早于 staleBefore（执行者已失联）的任务收敛 failed，未完结明细
+// （pending/running）同步收敛 failed 并回填错误，使 RetryTask 可重试；
+// 已完成明细保持原状，任务计数以明细实际状态重算。返回恢复的任务数
+func (r *TakeoverRepository) RecoverStaleTasks(ctx context.Context, staleBefore time.Time) (int64, error) {
+	var recovered int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var tasks []model.TakeoverTask
+		if err := tx.Where("status IN ? AND updated_at < ?",
+			[]string{model.TakeoverStatusPending, model.TakeoverStatusRunning}, staleBefore).
+			Order("updated_at, id").Limit(100).Find(&tasks).Error; err != nil {
+			return err
+		}
+		now := time.Now()
+		for i := range tasks {
+			task := &tasks[i]
+			if err := tx.Model(&model.TakeoverItem{}).
+				Where("task_id = ? AND status IN ?", task.ID, []string{model.TakeoverStatusPending, model.TakeoverStatusRunning}).
+				Updates(map[string]any{
+					"status":      model.TakeoverStatusFailed,
+					"error":       "接管执行进程中断，任务未完成，请重试",
+					"finished_at": now,
+				}).Error; err != nil {
+				return err
+			}
+			var completed, failed int64
+			if err := tx.Model(&model.TakeoverItem{}).Where("task_id = ? AND status = ?", task.ID, model.TakeoverStatusSuccess).
+				Count(&completed).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&model.TakeoverItem{}).Where("task_id = ? AND status = ?", task.ID, model.TakeoverStatusFailed).
+				Count(&failed).Error; err != nil {
+				return err
+			}
+			res := tx.Model(&model.TakeoverTask{}).
+				Where("id = ? AND status IN ? AND updated_at < ?", task.ID,
+					[]string{model.TakeoverStatusPending, model.TakeoverStatusRunning}, staleBefore).
+				Updates(map[string]any{
+					"status":      model.TakeoverStatusFailed,
+					"completed":   completed,
+					"failed":      failed,
+					"finished_at": now,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			recovered += res.RowsAffected
+		}
+		return nil
+	})
+	return recovered, err
+}
+
 func (r *TakeoverRepository) ListItemsByTask(ctx context.Context, taskID string) ([]model.TakeoverItem, error) {
 	var items []model.TakeoverItem
 	if err := r.db.WithContext(ctx).Where("task_id = ?", taskID).Order("created_at ASC").Find(&items).Error; err != nil {
 		return nil, err
 	}
 	return items, nil
+}
+
+// InFlightAppNames 返回指定环境中仍处于 pending/running 任务且明细未终态的应用名，
+// 供 Execute 在途去重（防双击/并发对同一 (env_id, app_name) 重复发起接管）
+func (r *TakeoverRepository) InFlightAppNames(ctx context.Context, envID string, appNames []string) ([]string, error) {
+	if len(appNames) == 0 {
+		return nil, nil
+	}
+	var out []string
+	err := r.db.WithContext(ctx).
+		Table("takeover_items AS i").
+		Joins("JOIN takeover_tasks t ON t.id = i.task_id").
+		Where("t.env_id = ?", envID).
+		Where("i.app_name IN ?", appNames).
+		Where("t.status IN ?", []string{model.TakeoverStatusPending, model.TakeoverStatusRunning}).
+		Where("i.status IN ?", []string{model.TakeoverStatusPending, model.TakeoverStatusRunning}).
+		Distinct().
+		Pluck("i.app_name", &out).Error
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *TakeoverRepository) FindItemByID(ctx context.Context, id string) (*model.TakeoverItem, error) {
@@ -94,7 +169,7 @@ func (r *TakeoverRepository) FindItemByID(ctx context.Context, id string) (*mode
 }
 
 func (r *TakeoverRepository) SaveExecutionItem(ctx context.Context, item *model.TakeoverItem, from string) error {
-	res := r.db.WithContext(ctx).Model(item).Where("status = ? AND application_id = '' AND cleanup_target IS NULL", from).
+	res := r.db.WithContext(ctx).Model(item).Where("status = ? AND application_id IS NULL AND cleanup_target IS NULL", from).
 		Select("Status", "Error", "FinishedAt", "RenderConsistent", "Severity", "Diff", "GitCommitSHA", "ArgoCDAppName",
 			"ArgoProject", "ArgoUID", "ArgoURL", "RepoURL", "Revision", "ChartPath", "ValuesPath", "EnvironmentID", "UpdatedAt").Updates(item)
 	if res.Error != nil {
@@ -108,7 +183,7 @@ func (r *TakeoverRepository) SaveExecutionItem(ctx context.Context, item *model.
 
 func (r *TakeoverRepository) SaveRegistrationError(ctx context.Context, id, message string) error {
 	return r.db.WithContext(ctx).Model(&model.TakeoverItem{}).
-		Where("id = ? AND status = ? AND application_id = '' AND cleanup_target IS NULL", id, model.TakeoverStatusSuccess).
+		Where("id = ? AND status = ? AND application_id IS NULL AND cleanup_target IS NULL", id, model.TakeoverStatusSuccess).
 		Update("registration_error", message).Error
 }
 
@@ -207,7 +282,7 @@ func (r *TakeoverRepository) PrepareTaskRetry(ctx context.Context, task *model.T
 		}
 		for _, item := range items {
 			res := tx.Model(&model.TakeoverItem{}).
-				Where("id = ? AND task_id = ? AND status = ? AND error IS NOT DISTINCT FROM ? AND application_id = '' AND graduated_at IS NULL AND cleanup_target IS NULL",
+				Where("id = ? AND task_id = ? AND status = ? AND error IS NOT DISTINCT FROM ? AND application_id IS NULL AND graduated_at IS NULL AND cleanup_target IS NULL",
 					item.ID, task.ID, item.Status, item.Error).
 				Updates(map[string]any{"status": model.TakeoverStatusPending, "error": "", "finished_at": nil})
 			if res.Error != nil {

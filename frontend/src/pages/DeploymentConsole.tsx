@@ -29,6 +29,7 @@ import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
 import { ui } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
+import { PERM, hasPerm } from '../auth/permissions'
 import type { CreateDeploymentPayload, WorkloadChangeDetail } from '../types/deployment'
 
 const formLabelStyle: CSSProperties = {
@@ -57,8 +58,12 @@ export default function DeploymentConsolePage() {
   const { hash } = useLocation()
   const navigate = useNavigate()
   const userId = useAuthStore((s) => s.user?.id)
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canCreate = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const resumeKey = userId ? `unideploy-last-deployment:${userId}` : null
-  const hasPreset = searchParams.has('application') || searchParams.has('image')
+  const hasPreset =
+    searchParams.has('application') || searchParams.has('env') || searchParams.has('image')
   const [resumedDeploymentId, setResumedDeploymentId] = useState<string | null>(() => {
     if (!resumeKey || hasPreset) return null
     try {
@@ -67,14 +72,25 @@ export default function DeploymentConsolePage() {
       return null
     }
   })
-  // 支持从构建记录页「部署」跳转预填：?application=<id>&image=<tag>
+  // 支持从应用详情 / 构建记录页跳转预填：?application=<id>&env=<envId>&image=<tag>
+  const presetApp = searchParams.get('application')
+  const presetEnv = searchParams.get('env')
+  const presetImage = searchParams.get('image')
   const [applicationId, setApplicationId] = useState<string | undefined>(
-    searchParams.get('application') ?? undefined,
+    presetApp ?? undefined,
   )
-  const [environmentId, setEnvironmentId] = useState<string>()
+  const [environmentId, setEnvironmentId] = useState<string | undefined>(
+    presetEnv ?? undefined,
+  )
   const [imageTag, setImageTag] = useState<string | undefined>(
-    searchParams.get('image') ?? undefined,
+    presetImage ?? undefined,
   )
+  useEffect(() => {
+    if (!presetApp && !presetEnv && !presetImage) return
+    if (presetApp) setApplicationId(presetApp)
+    if (presetEnv) setEnvironmentId(presetEnv)
+    if (presetImage) setImageTag(presetImage)
+  }, [presetApp, presetEnv, presetImage])
   const [description, setDescription] = useState('')
   // prod 二次确认：选择生产环境时点击部署先弹确认 Modal，确认后才真正发起
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -108,6 +124,7 @@ export default function DeploymentConsolePage() {
         if (id) {
           next.set('deployment', id)
           next.delete('application')
+          next.delete('env')
           next.delete('image')
         } else {
           next.delete('deployment')
@@ -131,13 +148,14 @@ export default function DeploymentConsolePage() {
     )
   }, [deploymentId, urlDeploymentId, setSearchParams])
 
-  // 应用/镜像仅在初始跳转时作为预填参数，选择变化后即从 URL 清除，避免残留回填
+  // 应用/环境/镜像仅在初始跳转时作为预填参数，选择变化后即从 URL 清除，避免残留回填
   const consumePresetParams = () => {
-    if (searchParams.has('application') || searchParams.has('image')) {
+    if (searchParams.has('application') || searchParams.has('env') || searchParams.has('image')) {
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev)
           next.delete('application')
+          next.delete('env')
           next.delete('image')
           return next
         },
@@ -151,7 +169,13 @@ export default function DeploymentConsolePage() {
     queryFn: listAllApplications,
   })
   const selectedApp = (apps ?? []).find((app) => app.id === applicationId)
-  const gitOpsApp = selectedApp?.takeover ? selectedApp : undefined
+  // 仅当接管处于活跃托管态（registered）时才按接管环境锁定；已毕业/已回滚应用走普通多环境发布
+  const activeTakeover =
+    selectedApp?.takeover?.status === 'registered' ? selectedApp.takeover : undefined
+  const hasOtherBindings =
+    !!selectedApp?.gitops || (selectedApp?.gitops_bindings?.length ?? 0) > 0
+  const boundEnvironment =
+    activeTakeover && !hasOtherBindings ? activeTakeover.environment_id : undefined
 
   const { data: environments } = useQuery({
     queryKey: ['environments-active'],
@@ -225,15 +249,13 @@ export default function DeploymentConsolePage() {
   }, [status?.record, deploymentId, resumeKey])
 
   const appOptions = (apps ?? []).map((a) => ({ label: a.name, value: a.id }))
-  const selectedEnv = useMemo(
-    () =>
-      (environments ?? []).find(
-        (e) => e.id === (gitOpsApp?.takeover?.environment_id ?? environmentId),
-      ),
-    [environments, environmentId, gitOpsApp],
-  )
-  const boundEnvironment = gitOpsApp?.takeover?.environment_id
   const targetEnvironmentId = boundEnvironment ?? environmentId
+  const selectedEnv = useMemo(
+    () => (environments ?? []).find((e) => e.id === targetEnvironmentId),
+    [environments, targetEnvironmentId],
+  )
+  const isTakeoverTargetLocked =
+    !!activeTakeover && !!targetEnvironmentId && activeTakeover.environment_id === targetEnvironmentId
   // 镜像 Tag 按目标环境的构建配置定位仓库（回退应用级初始值）
   const {
     data: remoteTags,
@@ -263,7 +285,7 @@ export default function DeploymentConsolePage() {
   const envOptions = (environments ?? [])
     .filter((e) => !boundEnvironment || e.id === boundEnvironment)
     .map((e) => ({ label: e.name, value: e.id }))
-  const canDeploy = !!selectedApp && !!selectedEnv && !!imageTag
+  const canDeploy = canCreate && !!selectedApp && !!selectedEnv && !!imageTag
 
   // 右侧上下文：该应用在此环境的最近部署，用于展示当前版本与再次发布
   const { data: recentDeployments } = useQuery({
@@ -364,10 +386,13 @@ export default function DeploymentConsolePage() {
                 disabled={!selectedApp}
                 onChange={(id) => {
                   if (id === targetEnvironmentId) return
+                  const hadEnv = !!targetEnvironmentId
                   setEnvironmentId(id)
-                  // 镜像列表按目标环境的仓库读取，旧 tag 可能在新环境不存在，切环境即清空重选
-                  setImageTag(undefined)
+                  // 镜像列表按目标环境的仓库读取：在已选环境间切换时清空旧 tag；
+                  // 首次从构建记录带着 ?image= 预填过来选环境时，保留预填的镜像 Tag
+                  if (hadEnv) setImageTag(undefined)
                   setConfirmOpen(false)
+                  consumePresetParams()
                 }}
                 options={envOptions}
                 notFoundContent="暂无活跃环境"
@@ -412,13 +437,46 @@ export default function DeploymentConsolePage() {
             </Tooltip>
           </Col>
           <Col xs={24}>
+            {isTakeoverTargetLocked && selectedApp && (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: selectedEnv?.require_approval ? 12 : 0 }}
+                message="当前环境处于接管托管状态"
+                description={
+                  boundEnvironment
+                    ? '该应用当前仅在接管环境托管中，目标环境已自动锁定。在此成功发布新版本后将自动完成毕业，或前往应用详情手动毕业后再接入其他环境。'
+                    : '该应用在所选环境仍处于接管托管中。在此成功发布新版本后将自动完成该环境毕业，您也可前往应用详情查看托管状态或手动毕业。'
+                }
+                action={
+                  <Button
+                    size="small"
+                    onClick={() => navigate(`/applications/${selectedApp.id}?env=${targetEnvironmentId}`)}
+                  >
+                    查看应用详情
+                  </Button>
+                }
+              />
+            )}
             {selectedEnv?.require_approval && (
               <Alert
                 type="warning"
                 showIcon
                 icon={<AuditOutlined />}
                 message="该环境需要审批"
-                description={`提交后将通知审批人（${(selectedEnv.default_approvers ?? []).join('、') || '未配置'}）批准后自动执行部署。`}
+                description={(() => {
+                  const steps = selectedEnv.approval_steps_config ?? []
+                  if (steps.length > 0) {
+                    const summary = steps
+                      .map((s, idx) => {
+                        const members = [...(s.userIds ?? []), ...(s.roles ?? [])].join('、') || '未配置'
+                        return `第${idx + 1}步：${members}（${s.mode === 'all' ? '全员' : '任一'}）`
+                      })
+                      .join(' → ')
+                    return `提交后将按 ${steps.length} 级审批链依次审批（${summary}），全部通过后自动执行部署。`
+                  }
+                  return `提交后将通知审批人（${(selectedEnv.default_approvers ?? []).join('、') || '未配置'}）批准后自动执行部署。`
+                })()}
               />
             )}
           </Col>
@@ -432,7 +490,15 @@ export default function DeploymentConsolePage() {
             />
           </Col>
           <Col xs={24} style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <Tooltip title={canDeploy ? undefined : missingSelectionText(!!selectedApp, !!targetEnvironmentId, !!imageTag)}>
+            <Tooltip
+              title={
+                canDeploy
+                  ? undefined
+                  : !canCreate
+                    ? '当前账号无部署创建权限（deployments:create）'
+                    : missingSelectionText(!!selectedApp, !!targetEnvironmentId, !!imageTag)
+              }
+            >
               <span>
                 <PrimaryButton
                   icon={<RocketOutlined />}
@@ -476,7 +542,9 @@ export default function DeploymentConsolePage() {
               <dt>审批策略</dt>
               <dd>
                 {selectedEnv.require_approval
-                  ? `需审批（${(selectedEnv.default_approvers ?? []).join('、') || '未配置审批人'}）`
+                  ? (selectedEnv.approval_steps_config?.length ?? 0) > 0
+                    ? `需 ${selectedEnv.approval_steps_config!.length} 级审批链`
+                    : `需审批（${(selectedEnv.default_approvers ?? []).join('、') || '未配置审批人'}）`
                   : '无需审批'}
               </dd>
               <dt>最近检测</dt>

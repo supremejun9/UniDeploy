@@ -2,8 +2,10 @@ package k8s
 
 import (
 	"context"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -16,6 +18,19 @@ func DeploymentHasImage(ctx context.Context, kubeconfig []byte, namespace, name,
 	return deploymentHasImage(deployment, image, requireReady), nil
 }
 
+// DeploymentHasImageTag is a read-only fallback when ArgoCD omits status.summary.images
+// for standard / PureGitOps deployments where only the target image tag (and optional repo) is tracked.
+func DeploymentHasImageTag(ctx context.Context, kubeconfig []byte, namespace, name, repo, tag string, requireReady bool) (bool, error) {
+	deployment, err := GetDeployment(ctx, kubeconfig, namespace, name)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return deploymentHasImageTag(deployment, repo, tag, requireReady), nil
+}
+
 // GetDeployment 读取单个 Deployment 完整对象（不存在返回 k8s API 原生错误）
 func GetDeployment(ctx context.Context, kubeconfig []byte, namespace, name string) (*appsv1.Deployment, error) {
 	client, err := newClientset(kubeconfig)
@@ -26,14 +41,40 @@ func GetDeployment(ctx context.Context, kubeconfig []byte, namespace, name strin
 }
 
 func deploymentHasImage(d *appsv1.Deployment, image string, requireReady bool) bool {
-	if image == "" || d.Status.ObservedGeneration < d.Generation {
+	if image == "" {
+		return false
+	}
+	return deploymentMatchesContainerImage(d, func(actual string) bool {
+		return actual == image
+	}, requireReady)
+}
+
+func deploymentHasImageTag(d *appsv1.Deployment, repo, tag string, requireReady bool) bool {
+	if tag == "" {
+		return false
+	}
+	return deploymentMatchesContainerImage(d, func(actual string) bool {
+		tagged, _, _ := strings.Cut(strings.TrimSpace(actual), "@")
+		if !strings.HasSuffix(tagged, ":"+tag) {
+			return false
+		}
+		if repo == "" {
+			return true
+		}
+		actualRepo := strings.TrimSuffix(tagged, ":"+tag)
+		return actualRepo == repo
+	}, requireReady)
+}
+
+func deploymentMatchesContainerImage(d *appsv1.Deployment, match func(string) bool, requireReady bool) bool {
+	if d.Status.ObservedGeneration < d.Generation {
 		return false
 	}
 	containers := d.Spec.Template.Spec.Containers
 	matched := false
 	for _, c := range containers {
 		if c.Name == d.Name || len(containers) == 1 {
-			matched = c.Image == image
+			matched = match(c.Image)
 			break
 		}
 	}

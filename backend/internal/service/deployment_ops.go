@@ -1,0 +1,509 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/safego"
+	"go.uber.org/zap"
+)
+
+func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	record, err := s.deploys.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrDeploymentNotFound) {
+			return nil, errx.NotFound("部署记录不存在")
+		}
+		return nil, err
+	}
+	if !model.CanTransition(model.DeploymentStatus(record.Status), model.DeploymentStatusRunning) {
+		return nil, errx.Conflict("部署记录当前状态为 " + record.Status + "，不允许手动同步")
+	}
+	if record.Target == nil {
+		return nil, errx.Conflict("历史发布记录缺少目标快照，只能查看状态；请重新发起部署")
+	}
+	if record.Application == nil {
+		return nil, errx.NotFound("应用不存在，无法同步")
+	}
+	if record.Environment == nil {
+		return nil, errx.ServiceUnavailable("环境已删除，无法同步")
+	}
+	if err := s.authorize(ctx, record.Environment, user); err != nil {
+		return nil, err
+	}
+	if record.Status == model.DeploymentStatusApproved {
+		binding, err := s.envBinding(ctx, record.Application, record.EnvironmentID)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := deploymentTargetForRecord(record, record.Application, record.Environment, binding); err != nil {
+			return nil, err
+		}
+		return s.ExecuteApprovedDeployment(ctx, record.ID)
+	}
+	deadline, _ := ctx.Deadline()
+	_, release, err := claimApplicationWrite(ctx, s.apps, record.ApplicationID, deadline, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	record, err = s.deploys.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	app, env := record.Application, record.Environment
+	if app == nil || env == nil || !deploymentCanTrack(record) || record.Target == nil || record.Target.ArgoUID == "" {
+		return nil, errx.Conflict("发布不再处于可同步状态，或尚未确认 ArgoCD 应用身份")
+	}
+	if err := s.authorize(ctx, env, user); err != nil {
+		return nil, err
+	}
+	binding, err := s.envBinding(ctx, app, env.ID)
+	if err != nil {
+		return nil, err
+	}
+	target, err := deploymentTargetForRecord(record, app, env, binding)
+	if err != nil {
+		return nil, err
+	}
+	client := s.argo(env)
+	live, err := readAppliedDeployment(ctx, client, record, deploymentSpec(target, app, record.ImageTag))
+	if err != nil {
+		return nil, err
+	}
+	if takeoverArgoOperationActive(live) {
+		return nil, errx.Conflict("ArgoCD 应用正在执行操作，不能重复同步")
+	}
+	current, err := s.deploys.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !deploymentCanTrack(current) || current.Application == nil || current.Environment == nil || current.ImageTag != record.ImageTag ||
+		current.Target == nil || *current.Target != target || !current.AppliedAt.Equal(*record.AppliedAt) ||
+		current.Environment.ArgoCDToken != env.ArgoCDToken {
+		return nil, errx.Conflict("发布状态或目标已变化，不能同步")
+	}
+	binding, err = s.envBinding(ctx, current.Application, current.EnvironmentID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := deploymentTargetForRecord(current, current.Application, current.Environment, binding); err != nil {
+		return nil, err
+	}
+	if err := s.authorize(ctx, current.Environment, user); err != nil {
+		return nil, err
+	}
+	if err := client.SyncApplicationInProject(ctx, target.Name, target.Project); err != nil {
+		return nil, deploymentArgoWriteError(err)
+	}
+	updated, err := s.deploys.UpdateStatusIfActive(ctx, record.ID, model.DeploymentStatusRunning, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !updated {
+		return s.deploys.FindByID(ctx, record.ID)
+	}
+	record.Status = model.DeploymentStatusRunning
+	// 多副本非 leader 副本 startPolling 被 gate 拦截，轮询由 leader 消费部署
+	// 事件拉起（D8）：手动同步发布独立 synced 主题——同一记录的 created 事件
+	// 已存在，PublishDeploymentOnce 按 (topic, aggregate) 去重会吞掉重复的
+	// created，leader 永远收不到唤醒；失败路径不发布（与受理路径语义一致）
+	s.publishDeploymentEvent(ctx, model.TopicDeploymentSynced, record, app, env)
+	s.startPolling(record)
+	return record, nil
+}
+
+type RollbackInput struct {
+	Reason string
+}
+
+// CancelDeployment 仅撤回待审或已批准但尚未领取的部署。
+func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
+	record, err := s.deploys.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrDeploymentNotFound) {
+			return nil, errx.NotFound("部署记录不存在")
+		}
+		return nil, err
+	}
+	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
+	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("目标环境不存在")
+		}
+		return nil, err
+	}
+	if err := s.authorizeCancel(ctx, env, record, user); err != nil {
+		return nil, err
+	}
+	switch record.Status {
+	case model.DeploymentStatusPendingApproval:
+		updated, err := s.deploys.WithdrawPendingApproval(ctx, id, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		if !updated {
+			return nil, errx.Conflict("部署状态已变更，请刷新后重试")
+		}
+		s.publishTerminalEvent(id, model.DeploymentStatusRejected)
+	case model.DeploymentStatusApproved:
+		updated, err := s.deploys.TransitionToFailedWithMessage(ctx, id, model.DeploymentStatusApproved, time.Now(), "部署已取消")
+		if err != nil {
+			return nil, err
+		}
+		if !updated {
+			return nil, errx.Conflict("部署状态已变更，请刷新后重试")
+		}
+		s.publishTerminalEvent(id, model.DeploymentStatusFailed)
+	default:
+		return nil, errx.Conflict("仅待审批或已批准的部署可取消")
+	}
+	return s.deploys.FindByID(ctx, id)
+}
+
+// authorizeCancel 取消授权（3.2）：取消是审批链的旁路动作，门槛不得低于对应操作本身——
+//   - pending_approval（撤回待审申请）：发起人本人，或通过环境部署授权
+//     （s.authorize 与发起同门槛；审批人拒绝走既有 reject 入口）
+//   - approved（撤销已批准待执行的部署=否决审批）：仅管理员/运维或该部署的审批人，
+//     developer 不得取消他人的已批准部署
+func (s *DeploymentService) authorizeCancel(ctx context.Context, env *model.Environment, record *model.DeploymentRecord, user middleware.CurrentUser) error {
+	if user.HasRole(model.RoleAdmin) || user.HasRole(model.RoleOps) {
+		return nil
+	}
+	if record.Status == model.DeploymentStatusPendingApproval {
+		if record.Operator == user.Username {
+			return nil
+		}
+		return s.authorize(ctx, env, user)
+	}
+	approval, err := s.approvals.FindByDeploymentID(ctx, record.ID)
+	if err == nil && approval != nil {
+		for _, approver := range approval.Approvers {
+			if approver == user.Username || user.HasRole(approver) {
+				return nil
+			}
+		}
+	}
+	return errx.Forbidden("仅管理员、运维或审批人可取消已批准的部署")
+}
+
+// RollbackDeployment 回滚镜像，不重放历史 spec；只有确认工作负载成功后才改写历史。
+func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, in RollbackInput, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
+	reason := strings.TrimSpace(in.Reason)
+	if reason == "" {
+		return nil, errx.Validation("回滚原因不能为空")
+	}
+	target, err := s.deploys.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrDeploymentNotFound) {
+			return nil, errx.NotFound("部署记录不存在")
+		}
+		return nil, err
+	}
+	if target.Status == model.DeploymentStatusPending || target.Status == model.DeploymentStatusRunning {
+		return nil, errx.Conflict("部署正在进行中（" + target.Status + "），不能回滚")
+	}
+	// 回滚语义是「回到历史成功状态」：failed/rejected/cancelled 记录从未成功上线
+	// （failed 多为审批后执行失败），以其为回滚目标等于把未验证镜像走回滚通道重发；
+	// 需要 该镜像 应走正常发布流程（含审批与互斥）
+	if target.Status != model.DeploymentStatusSuccess {
+		return nil, errx.Conflict("只能回滚到已成功上线的历史发布（该记录状态为 " + target.Status + "）")
+	}
+	env, err := s.envs.FindByID(ctx, target.EnvironmentID)
+	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.ServiceUnavailable("环境已删除，无法回滚")
+		}
+		return nil, err
+	}
+	if err := s.authorizeRollback(ctx, env, user); err != nil {
+		return nil, err
+	}
+	// 回滚前同样检查并发互斥：已有在途部署时禁止回滚，避免状态互相覆盖
+	if active, err := s.deploys.FindActiveByAppAndEnv(ctx, target.ApplicationID, target.EnvironmentID); err != nil {
+		return nil, err
+	} else if active != nil {
+		return nil, errx.Conflict("该应用在此环境已有进行中的部署（" + active.Status + "），不能回滚")
+	}
+	if target.ArgoCDApplicationName == "" {
+		return nil, errx.Validation("该部署记录缺少 ArgoCD 应用信息，无法回滚")
+	}
+	app, err := s.apps.FindByID(ctx, target.ApplicationID)
+	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在，无法回滚")
+		}
+		return nil, err
+	}
+	binding, err := s.envBinding(ctx, app, env.ID)
+	if err != nil {
+		return nil, err
+	}
+	current, err := resolveDeploymentTarget(app, env, "", "", binding)
+	if err != nil {
+		return nil, err
+	}
+	if target.Target == nil || target.Target.ArgoUID == "" {
+		return nil, errx.Conflict("历史发布没有可核验的 ArgoCD 应用标识，不能回滚；请通过正常发布流程部署所需镜像")
+	}
+	if target.ArgoCDApplicationName != current.Name || !sameDeploymentDestination(*target.Target, current) {
+		return nil, errx.Conflict("回滚记录不属于当前发布位置")
+	}
+	current.ArgoUID = target.Target.ArgoUID
+	live, err := s.argo(env).GetApplicationInProject(ctx, current.Name, current.Project)
+	if err != nil {
+		return nil, deploymentArgoWriteError(err)
+	}
+	if err := checkDeploymentArgoUID(live, current.ArgoUID); err != nil {
+		return nil, errx.Conflict("历史发布所属的 ArgoCD 应用与当前对象不同，未回滚")
+	}
+	source, err := rollbackDeploymentSource(live, deploymentSpec(current, app, target.ImageTag), current.ValuesPath != "", isTakeoverEnv(app, env.ID))
+	if err != nil {
+		return nil, err
+	}
+	if current.ValuesPath == "" {
+		current.Path, _ = source["path"].(string)
+		current.Revision, _ = source["targetRevision"].(string)
+		if current.Path == "" || current.Revision == "" {
+			return nil, errx.Conflict("无法确认当前部署的 Git 来源")
+		}
+	}
+
+	// 回滚审批独立开关（rollback_require_approval，默认 false）：
+	// 回滚是故障恢复动作而非变更动作，默认免审批以保证 MTTR；
+	// reason 记录在 description 与操作日志中（审计），rollback_from 关联原始记录。
+	// 独立于部署审批开关（require_approval）判定（3.6）：只开回滚审批的
+	// 环境回滚同样走审批流（含审批链，R22）
+	if env.RollbackRequireApproval {
+		chainSteps := expandApprovalChain(env)
+		if len(chainSteps) == 0 && len(env.DefaultApprovers) == 0 {
+			return nil, errx.Validation("该环境已开启审批，但未配置审批人（default_approvers 或审批链）")
+		}
+		now := time.Now()
+		intent := &model.DeploymentRecord{
+			ApplicationID:         target.ApplicationID,
+			EnvironmentID:         target.EnvironmentID,
+			ImageTag:              target.ImageTag,
+			Status:                model.DeploymentStatusPendingApproval,
+			Description:           fmt.Sprintf("[回滚] %s", reason),
+			Operator:              user.Username,
+			ArgoCDApplicationName: current.Name,
+			Namespace:             current.Namespace,
+			RollbackFrom:          &target.ID,
+			TargetRevision:        &current.Revision,
+			Path:                  &current.Path,
+			Target:                &current,
+		}
+		approvers := chainApproverUnion(env, chainSteps)
+		if len(approvers) == 0 {
+			approvers = env.DefaultApprovers
+		}
+		// 回滚意图与审批单原子创建（语义同部署路径，防止孤儿 pending_approval）；
+		// deployment.created / approval.requested / 首步 step_requested 事件随同一事务发布
+		if err := s.approvals.CreateWithDeploymentTx(ctx, intent, func(rec *model.DeploymentRecord) *model.DeploymentApproval {
+			return &model.DeploymentApproval{
+				DeploymentID: rec.ID,
+				Approvers:    approvers,
+				Status:       model.ApprovalStatusPending,
+				ExpiresAt:    now.Add(s.approvalExpireWindow()),
+			}
+		}, app, env, chainSteps...); err != nil {
+			if repository.IsDuplicateActiveDeployment(err) {
+				return nil, errx.Conflict("该应用在此环境已有进行中的部署，不能回滚")
+			}
+			return nil, err
+		}
+		logger.L.Info("回滚已提交审批",
+			zap.String("deployment", intent.ID),
+			zap.String("rollback_from", target.ID),
+			zap.Strings("approvers", approvers),
+			zap.String("operator", user.Username),
+		)
+		return intent, nil
+	}
+
+	now := time.Now()
+	record := &model.DeploymentRecord{
+		ApplicationID:         target.ApplicationID,
+		EnvironmentID:         target.EnvironmentID,
+		ImageTag:              target.ImageTag,
+		Status:                model.DeploymentStatusPending,
+		Description:           reason,
+		Operator:              user.Username,
+		StartedAt:             &now,
+		ArgoCDApplicationName: current.Name,
+		Namespace:             current.Namespace,
+		RollbackFrom:          &target.ID,
+		TargetRevision:        &current.Revision,
+		Path:                  &current.Path,
+		Target:                &current,
+	}
+	if err := s.deploys.CreateRollbackTx(ctx, record); err != nil {
+		if repository.IsDuplicateActiveDeployment(err) {
+			return nil, errx.Conflict("该应用在此环境已有进行中的部署，不能回滚")
+		}
+		return nil, err
+	}
+	// 执行链脱离请求生命周期（审批执行同规则）：ArgoCD 写入生效后浏览器断开
+	// 不应把已生效的回滚标失败；失败由 finish(failed) 统一收敛。
+	// 预算 pollTimeout+30s 与 goExecuteDeployment 对齐
+	rollbackCtx, cancel := context.WithTimeout(context.Background(), s.pollTimeout+30*time.Second)
+	s.executing.Store(record.ID, struct{}{})
+	safego.Go("deployment.rollback", func() {
+		defer cancel()
+		defer s.executing.Delete(record.ID)
+		chainCtx := logger.WithDeploymentID(rollbackCtx, record.ID)
+		if err := s.applyAndTrack(chainCtx, record.ID, false); err != nil {
+			s.finish(record.ID, model.DeploymentStatusFailed, err.Error())
+		}
+	})
+	logger.L.Info("发起回滚",
+		zap.String("deployment", record.ID),
+		zap.String("rollback_from", target.ID),
+		zap.String("image_tag", record.ImageTag),
+		zap.String("operator", user.Username),
+	)
+	return record, nil
+}
+
+func (s *DeploymentService) ListDeployments(ctx context.Context, filter repository.DeploymentListFilter) (*repository.DeploymentListResult, error) {
+	return s.deploys.List(ctx, filter)
+}
+
+// 同名 Webhook 只触发回读；有歧义时各记录按自己的绑定轮询。
+func (s *DeploymentService) HandleArgoCDStatusChange(ctx context.Context, appName string) (*model.DeploymentRecord, bool, error) {
+	record, err := s.deploys.FindUnambiguousActiveByArgoName(ctx, appName)
+	if err != nil || record == nil || !deploymentCanTrack(record) {
+		return record, false, err
+	}
+	terminal, err := s.observeDeployment(ctx, record)
+	if err != nil {
+		return record, false, err
+	}
+	updated, err := s.recordDeploymentObservation(ctx, record, terminal, observedDeploymentFailureReason(record, terminal))
+	return record, updated, err
+}
+
+// FindDeploymentRecord 按 ID 只读加载部署记录（含应用/环境关联），
+// 供 DAG 部署节点轮询部署状态；记录不存在返回 model.ErrDeploymentNotFound
+func (s *DeploymentService) FindDeploymentRecord(ctx context.Context, id string) (*model.DeploymentRecord, error) {
+	return s.deploys.FindByID(ctx, id)
+}
+
+func (s *DeploymentService) ConfirmDeploymentWrite(ctx context.Context, id string, user middleware.CurrentUser, reason, ip string) (*model.DeploymentRecord, error) {
+	audit, err := newLifecycleAudit(ctx, user, model.AuditDeploymentConfirmWrite, "deployment", id, reason, ip)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	record, err := s.deploys.FindByID(ctx, id)
+	if errors.Is(err, model.ErrDeploymentNotFound) {
+		return nil, errx.NotFound("部署记录不存在")
+	}
+	if err != nil {
+		return nil, err
+	}
+	uid, err := s.confirmArgoWrite(ctx, record, audit)
+	if err != nil {
+		return nil, err
+	}
+	if uid == "" {
+		return nil, errx.Conflict("该发布已无可确认回执，请刷新状态")
+	}
+	current, err := s.deploys.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.EnsurePolling(ctx, id); err != nil {
+		logger.WithCtx(ctx).Warn("回执已确认，等待后台重新建立观察", zap.String("deployment", id), zap.Error(err))
+	}
+	return current, nil
+}
+
+func newLifecycleAudit(ctx context.Context, user middleware.CurrentUser, action, resource, id, reason, ip string) (*model.AuditLog, error) {
+	if user.ID == "" || !user.IsAdmin() {
+		return nil, errx.Forbidden("仅管理员可核对外部操作回执")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" || len(reason) > 1000 {
+		return nil, errx.Validation("请填写核验依据或工单编号（不超过 1000 字节，请勿填写凭据）")
+	}
+	statusCode := 200
+	return &model.AuditLog{
+		ActorID: &user.ID, Action: action, ResourceType: resource, ResourceID: id,
+		Detail: model.JSONValue{"reason": reason}, IP: ip, RequestID: logger.RequestIDFrom(ctx), StatusCode: &statusCode,
+	}, nil
+}
+
+func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) (*DeploymentStatusResult, error) {
+	record, err := s.deploys.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrDeploymentNotFound) {
+			return nil, errx.NotFound("部署记录不存在")
+		}
+		return nil, err
+	}
+	s.attachQueuePosition(ctx, record)
+	result := &DeploymentStatusResult{Record: record, AppliedAt: record.AppliedAt, UnconfirmedWrite: record.UnconfirmedArgoWrite()}
+	switch result.UnconfirmedWrite {
+	case model.DeploymentWriteRollbackSync:
+		result.Error = "回滚同步结果待确认；平台会回查 ArgoCD，不会自动重发"
+		return result, nil
+	case model.DeploymentWriteCreate:
+		result.Error = "应用创建结果待确认；平台会回查 ArgoCD，不会自动重发，持续 10 分钟确认不到应用将自动置为失败"
+		return result, nil
+	}
+	if record.ArgoCDApplicationName == "" {
+		return result, nil
+	}
+	if record.Application == nil {
+		result.Error = "该部署关联的应用已删除，仅展示历史部署记录（无法查询实时 ArgoCD 状态）"
+		return result, nil
+	}
+	binding, err := s.envBinding(ctx, record.Application, record.EnvironmentID)
+	if err != nil {
+		result.Error = err.Error()
+		return result, nil
+	}
+	target, err := deploymentObservationTarget(record, binding)
+	if err != nil {
+		result.Error = err.Error()
+		return result, nil
+	}
+	key := fmt.Sprintf("%q|%q|%#v", record.ApplicationID, record.EnvironmentID, target)
+	snap, err := s.statusCache.get(key, func() (*argoStatusSnapshot, error) {
+		client := s.argo(record.Environment)
+		application, _, err := readDeploymentApplication(ctx, client, record, target)
+		if err != nil {
+			return nil, err
+		}
+		live := argocd.StatusFromApplication(application)
+		metadata, _ := application["metadata"].(map[string]any)
+		appNamespace, _ := metadata["namespace"].(string)
+		resources, _ := client.GetResourceTreeInProject(ctx, target.Name, target.Project, appNamespace)
+		return &argoStatusSnapshot{live: &ArgoCDLiveStatus{Health: live.Health, Sync: live.Sync}, resources: resources}, nil
+	})
+	if err != nil {
+		result.Error = "无法获取 ArgoCD 状态，请核对应用绑定或稍后重试"
+		if errors.Is(err, errDeploymentTargetDrift) {
+			result.Error = err.Error()
+		}
+		return result, nil
+	}
+	result.Argocd = snap.live
+	result.Resources = snap.resources
+	return result, nil
+}

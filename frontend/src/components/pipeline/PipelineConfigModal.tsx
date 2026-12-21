@@ -36,6 +36,7 @@ interface PipelineConfigModalProps {
   buildCredentialError: boolean
   onCancel: () => void
   onSubmit: (values: PipelineFormValues) => void
+  onFinishFailed?: () => void
   /** 「进入编排画布」：先置位跳转标记再走保存提交，成功后由 Panel 跳画布 */
   onEnterCanvas: () => void
 }
@@ -54,17 +55,52 @@ export default function PipelineConfigModal({
   buildCredentialError,
   onCancel,
   onSubmit,
+  onFinishFailed,
   onEnterCanvas,
 }: PipelineConfigModalProps) {
+  const watchedProvider = Form.useWatch('provider', form)
+  const isDag = watchedProvider === 'dag'
+
   return (
     <Modal
       title={pipeline ? '修改流水线配置' : '配置流水线'}
       open={open}
       onCancel={onCancel}
-      onOk={() => form.submit()}
-      confirmLoading={submitting}
-      okText="保存"
-      cancelText="取消"
+      footer={
+        isDag ? (
+          <Space>
+            <Button onClick={onCancel} disabled={submitting}>
+              取消
+            </Button>
+            <Button onClick={() => form.submit()} loading={submitting} disabled={!canManage}>
+              仅保存配置
+            </Button>
+            <Button
+              type="primary"
+              icon={<PartitionOutlined />}
+              loading={submitting}
+              disabled={!canManage}
+              onClick={onEnterCanvas}
+            >
+              保存并进入编排画布
+            </Button>
+          </Space>
+        ) : (
+          <Space>
+            <Button onClick={onCancel} disabled={submitting}>
+              取消
+            </Button>
+            <Button
+              type="primary"
+              loading={submitting}
+              disabled={!canManage}
+              onClick={() => form.submit()}
+            >
+              保存
+            </Button>
+          </Space>
+        )
+      }
       destroyOnHidden
       width={560}
     >
@@ -73,7 +109,10 @@ export default function PipelineConfigModal({
         layout="vertical"
         initialValues={{ auto_trigger: false }}
         onFinish={onSubmit}
-        onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
+        onFinishFailed={({ errorFields }) => {
+          onFinishFailed?.()
+          if (errorFields[0]) form.scrollToField(errorFields[0].name)
+        }}
       >
         <Form.Item name="provider" label="构建引擎">
           <Radio.Group
@@ -82,7 +121,7 @@ export default function PipelineConfigModal({
               { value: 'jenkins', label: 'Jenkins' },
               // 2026-12-14 隐藏「原生构建」新建/切换入口（无存量使用，UAT 10 条全 dag）；
               // 下方 native 条件块保留供历史 native 流水线回看编辑，后端链路仍被 DAG buildkit 节点复用
-              { value: 'dag', label: '可视化编排 (DAG)' },
+              { value: 'dag', label: 'DAG 编排' },
             ]}
           />
         </Form.Item>
@@ -155,27 +194,13 @@ export default function PipelineConfigModal({
             )
             if (getFieldValue('provider') === 'dag')
               return (
-                <>
-                  <Alert
-                    type="info"
-                    showIcon
-                    style={{ marginBottom: 16 }}
-                    message="DAG 流水线的节点与依赖关系在编排画布中维护，此处无需填写构建配置"
-                  />
-                  <Button
-                    type="primary"
-                    size="large"
-                    block
-                    icon={<PartitionOutlined />}
-                    disabled={!canManage}
-                    onClick={onEnterCanvas}
-                  >
-                    进入编排画布
-                  </Button>
-                  <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
-                    将先保存引擎配置，再打开画布编辑节点与连线
-                  </Typography.Text>
-                </>
+                <Alert
+                  type="info"
+                  showIcon
+                  style={{ marginBottom: 16 }}
+                  message="DAG 编排的节点与依赖关系在编排画布中维护"
+                  description="点击下方「保存并进入编排画布」将先保存引擎与全局变量配置，再直接打开画布编辑节点与连线。"
+                />
               )
             return (
               <Form.Item

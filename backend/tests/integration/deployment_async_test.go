@@ -62,6 +62,19 @@ func startSlowFakeArgoCD(t *testing.T, delay time.Duration, failStatus int) *htt
 	return server
 }
 
+// waitForIntegrationCondition 轮询等待后台执行链推进到条件满足（异步写入在请求返回后执行）
+func waitForIntegrationCondition(t *testing.T, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("10 秒内未满足条件：%s", desc)
+}
+
 // waitDeploymentConverged 轮询 DB 等待记录到达期望终态
 func waitDeploymentConverged(t *testing.T, id string, want string) model.DeploymentRecord {
 	t.Helper()

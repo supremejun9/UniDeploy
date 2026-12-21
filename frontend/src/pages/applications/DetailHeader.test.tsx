@@ -94,10 +94,14 @@ describe('DetailHeader 接管状态与毕业入口', () => {
       },
     }))
     expect(screen.getByText('已接管（托管中）')).toBeInTheDocument()
+    // 顶栏按钮数与毕业应用保持一致（不在顶栏额外塞长链接按钮导致整组按钮换行）
+    expect(screen.queryByRole('button', { name: /前往接管工作台同步/ })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(await screen.findByText('前往接管工作台同步')).toBeInTheDocument()
     await user.click(await screen.findByText('毕业（归属转移）'))
     const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveTextContent('绑定元组随登记快照留痕')
+    expect(dialog).toHaveTextContent('原接管历史记录中该项将保留快照并标记为「已毕业」')
+    expect(dialog).not.toHaveTextContent('整批回滚')
     // 非跨环境（首次毕业，无既有 gitops 绑定）不应出现转正/解除选项
     expect(within(dialog).queryByRole('radio', { name: /转正保留/ })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('radio', { name: /解除离开/ })).not.toBeInTheDocument()
@@ -158,6 +162,81 @@ describe('DetailHeader 接管状态与毕业入口', () => {
     expect(okButton).toBeEnabled()
     await user.click(okButton)
     await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1', { unbindOnly: true }))
+  })
+
+  it('S3：页头渲染「发起部署」主按钮，具备 deployments:create 权限时可用', () => {
+    useAuthStore.getState().setPermissions(['applications:view', 'deployments:create'])
+    renderHeader(app({}))
+    expect(screen.getByRole('button', { name: /发起部署/ })).toBeEnabled()
+  })
+
+  it('新接入环境无 deployment_locations 时从 environments 字典解析环境名而不显示原始 UUID', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <DetailHeader
+            app={app({
+              gitops_bindings: [
+                {
+                  environment_id: 'env-uuid-99',
+                  namespace: 'default',
+                  argocd_application: 'app-a-staging',
+                  project: 'staging',
+                  repo_url: 'https://git.example.com/ops.git',
+                  revision: 'main',
+                  chart_path: 'charts/app',
+                  values_path: 'apps/staging/app-a/values.yaml',
+                },
+              ],
+            })}
+            environmentId="env-uuid-99"
+            environments={[{ id: 'env-uuid-99', name: 'staging', is_production: false } as never]}
+            onSync={() => {}}
+            syncing={false}
+            syncDisabled
+            onOpenLogs={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText('staging')).toBeInTheDocument()
+    expect(screen.queryByText('env-uuid-99')).not.toBeInTheDocument()
+  })
+
+  it('仅存在 gitops_bindings（无单环境 app.gitops）时跨环境毕业同样展示转正保留选项', async () => {
+    const user = userEvent.setup()
+    renderHeader(
+      app({
+        takeover: {
+          status: 'registered',
+          environment_id: 'env-1',
+          namespace: 'ns',
+          argocd_application: 'app-a-dev',
+          project: 'dev',
+          repo_url: 'https://git.example.com/ops.git',
+          revision: 'main',
+          chart_path: 'charts/app',
+          values_path: 'apps/dev/app-a/values.yaml',
+        },
+        gitops_bindings: [
+          {
+            environment_id: 'env-2',
+            namespace: 'ns',
+            argocd_application: 'app-a-prod',
+            project: 'prod',
+            repo_url: 'https://git.example.com/ops.git',
+            revision: 'main',
+            chart_path: 'charts/app',
+            values_path: 'apps/prod/app-a/values.yaml',
+          },
+        ],
+      }),
+    )
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByText('毕业（归属转移）'))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('radio', { name: /转正保留/ })).toBeInTheDocument()
   })
 })
 

@@ -79,15 +79,51 @@ func (r *BuildCredentialRepository) ExistsByName(ctx context.Context, name strin
 	return n > 0, err
 }
 
-// CountBoundPipelines 统计绑定该凭证的流水线数量（删除前提示用）。
-// build_credential_ids 为逗号分隔字符串（ParamMap 值仅支持 string），
-// 两侧补逗号后精确匹配，规避子串误报（UUID 不含逗号，边界安全）；
+// FindGitTokenByHost 按私仓 host 查找最新的 git_token 构建凭证（大小写不敏感）。
+// S2 凭证中心收敛：源码克隆与分支/Tag 下拉优先复用构建凭证中的 git_token，
+// 未命中返回 (nil, nil) 供调用方平滑回退存量 gitlab_repos(purpose=clone)。
+func (r *BuildCredentialRepository) FindGitTokenByHost(ctx context.Context, host string) (*model.BuildCredential, error) {
+	if host == "" {
+		return nil, nil
+	}
+	var cred model.BuildCredential
+	err := r.db.WithContext(ctx).
+		Where("type = ? AND LOWER(host) = LOWER(?)", model.BuildCredentialTypeGitToken, host).
+		Order("created_at DESC").
+		First(&cred).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &cred, nil
+}
+
+// CountBoundPipelines 统计绑定该凭证的流水线与 DAG 节点数量（删除前提示用）。
+// 联合扫描 pipelines.native_config 与未归档 pipeline_nodes.config 中的 build_credential_ids
+// （支持逗号分隔字符串与 JSON 数组两种存储形态），避免误删 DAG buildkit 节点正在引用的凭证；
 // Model 驱动以注入软删作用域：应用删除级联软删的流水线不计为绑定
 func (r *BuildCredentialRepository) CountBoundPipelines(ctx context.Context, credID string) (int64, error) {
-	var n int64
-	err := r.db.WithContext(ctx).
+	var pipelineCount int64
+	if err := r.db.WithContext(ctx).
 		Model(&model.Pipeline{}).
 		Where("(',' || COALESCE(native_config->>'build_credential_ids', '') || ',') LIKE ?", "%,"+credID+",%").
-		Count(&n).Error
-	return n, err
+		Count(&pipelineCount).Error; err != nil {
+		return 0, err
+	}
+	var dagNodeCount int64
+	if err := r.db.WithContext(ctx).
+		Model(&model.PipelineNode{}).
+		Where("archived = FALSE AND node_type = ?", model.NodeTypeBuildKit).
+		Where("EXISTS (SELECT 1 FROM pipelines p WHERE p.id = pipeline_nodes.pipeline_id AND p.deleted_at IS NULL)").
+		Where(
+			"(jsonb_typeof(config->'build_credential_ids') = 'array' AND jsonb_exists(config->'build_credential_ids', ?::text)) "+
+				"OR (jsonb_typeof(config->'build_credential_ids') = 'string' AND (',' || (config->>'build_credential_ids') || ',') LIKE ?)",
+			credID, "%,"+credID+",%",
+		).
+		Count(&dagNodeCount).Error; err != nil {
+		return 0, err
+	}
+	return pipelineCount + dagNodeCount, nil
 }

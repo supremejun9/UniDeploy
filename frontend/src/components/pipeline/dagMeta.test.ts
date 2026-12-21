@@ -217,6 +217,8 @@ describe('nodeSummary（节点卡片执行摘要）', () => {
     expect(nodeSummary('shell', { preset: 'notify', webhook_url: 'https://hook.example.com/x' })).toBe(
       'Webhook: hook.example.com',
     )
+    expect(nodeSummary('shell', { preset: 'notify', webhook_url: '******' })).toBe('Webhook: 已配置')
+    expect(nodeSummary('notify', { webhook_url: '******' })).toBe('Webhook: 已配置')
     expect(nodeSummary('shell', { preset: 'notify', webhook_url: '' })).toBeUndefined()
     expect(nodeSummary('shell', { preset: 'notify', webhook_url: '::bad::' })).toBe('Webhook: 未配置')
   })

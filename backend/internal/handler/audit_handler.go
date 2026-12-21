@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"encoding/csv"
-	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -86,8 +85,11 @@ func (h *AuditHandler) List(c *gin.Context) {
 //	@Router			/api/v1/audit-logs/export [get]
 func (h *AuditHandler) Export(c *gin.Context) {
 	// R14 流式导出：csv.Writer + 每批 500 条的键集游标查询直接写响应，
-	// 不再一次性载入最多 10 万行（内存峰值与首字节延迟均大幅下降）
-	const batchSize = 500
+	// 并设置单次导出上限防止超大表无界流式导出拖垮服务端
+	const (
+		batchSize     = 500
+		maxExportRows = 100000
+	)
 	filename := "audit-logs-" + time.Now().Format("20060102150405") + ".csv"
 	c.Header("Content-Disposition", "attachment; filename="+filename)
 	c.Header("Content-Type", "text/csv; charset=utf8")
@@ -99,8 +101,15 @@ func (h *AuditHandler) Export(c *gin.Context) {
 	rows := 0
 	var cursor *time.Time
 	cursorID := ""
-	for {
-		batch, err := h.repo.ExportBatch(c.Request.Context(), cursor, cursorID, batchSize)
+	for rows < maxExportRows {
+		if c.Request.Context().Err() != nil {
+			break
+		}
+		limit := batchSize
+		if remain := maxExportRows - rows; remain < limit {
+			limit = remain
+		}
+		batch, err := h.repo.ExportBatch(c.Request.Context(), cursor, cursorID, limit)
 		if err != nil {
 			// 响应头已发出，无法改为错误码；中断并留痕（CSV 缺尾即导出失败信号）
 			logger.L.Error("审计导出分批查询失败", zap.Int("written", rows), zap.Error(err))
@@ -114,19 +123,19 @@ func (h *AuditHandler) Export(c *gin.Context) {
 			}
 			_ = w.Write([]string{
 				l.CreatedAt.Format(time.RFC3339),
-				csvEscape(l.ActorUsername),
-				csvEscape(l.ActorRole),
-				csvEscape(l.Action),
-				csvEscape(l.ResourceType),
-				csvEscape(l.ResourceID),
-				csvEscape(l.IP),
-				csvEscape(l.RequestID),
+				csvSafeCell(l.ActorUsername),
+				csvSafeCell(l.ActorRole),
+				csvSafeCell(l.Action),
+				csvSafeCell(l.ResourceType),
+				csvSafeCell(l.ResourceID),
+				csvSafeCell(l.IP),
+				csvSafeCell(l.RequestID),
 				status,
 			})
 			rows++
 		}
 		w.Flush()
-		if len(batch) < batchSize {
+		if len(batch) < limit {
 			break
 		}
 		last := batch[len(batch)-1]
@@ -169,29 +178,17 @@ func (h *AuditHandler) writeExportAudit(c *gin.Context, rows int) {
 	}(entry)
 }
 
-func csvEscape(s string) string {
+// csvSafeCell 防 CSV 公式注入（Excel/LibreOffice 以 =/+/-/@/\t/\r 开头触发公式）：
+// 引号与逗号转义完全交给标准 encoding/csv.Writer，不再手工重复包裹双引号。
+func csvSafeCell(s string) string {
 	if s == "" {
 		return ""
 	}
-	needsQuote := false
-	for _, r := range s {
-		if r == ',' || r == '"' || r == '\n' || r == '\r' {
-			needsQuote = true
-			break
-		}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
 	}
-	if !needsQuote {
-		return s
-	}
-	escaped := ""
-	for _, r := range s {
-		if r == '"' {
-			escaped += "\"\""
-		} else {
-			escaped += string(r)
-		}
-	}
-	return fmt.Sprintf("\"%s\"", escaped)
+	return s
 }
 
 func parseAuditTime(c *gin.Context, key string) (*time.Time, error) {

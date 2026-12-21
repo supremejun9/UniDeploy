@@ -32,7 +32,7 @@ func (s *DeploymentPollSubscriber) Name() string { return "deployment-poll" }
 // 事件退避重试（轮询丢失会让记录悬挂，重试是正确性手段而非优化）
 func (s *DeploymentPollSubscriber) OnEvent(ctx context.Context, evt Event) error {
 	switch evt.Topic {
-	case model.TopicDeploymentCreated, model.TopicDeploymentStarted, model.TopicDeploymentRolledBack:
+	case model.TopicDeploymentCreated, model.TopicDeploymentStarted, model.TopicDeploymentRolledBack, model.TopicDeploymentSynced:
 	default:
 		return nil
 	}

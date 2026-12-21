@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Badge } from 'antd'
-import { CloseCircleFilled } from '@ant-design/icons'
+import { Alert, Badge, Button, Space } from 'antd'
+import { CloseCircleFilled, ExportOutlined, PartitionOutlined } from '@ant-design/icons'
 import {
   buildRunLogsWebSocketUrl,
   getPipelineRunLogs,
@@ -14,12 +14,17 @@ import { isSSEHealthy } from '../../api/sse'
 import BuildLogModal from '../BuildLogModal'
 import PipelineStages from './PipelineStages'
 import { BUILD_STATUS_TEXT } from '../ui/statusMeta'
+import { useBatchedLogLines } from '../../utils/useBatchedLogLines'
 import type { PipelineRun, PipelineRunStatus } from '../../types/pipeline'
 
 export interface BuildLogDrawerProps {
   run: PipelineRun
   onClose: () => void
   onRunUpdate: (run: PipelineRun) => void
+  /** S6 形态互通：在独立构建详情页（/builds/:id）打开 */
+  onOpenDetailPage?: () => void
+  /** S6 形态互通：对 DAG 运行在画布运行页（/pipelines/dag-runs/:id）打开 */
+  onOpenDagRun?: () => void
 }
 
 // 与后端 FailureDetail.FormatLines 同构：诊断行本地即时渲染，轮询返回后覆盖
@@ -43,7 +48,13 @@ function formatFailureLines(
   return lines
 }
 
-export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProps) {
+export default function BuildLogDrawer({
+  run,
+  onClose,
+  onRunUpdate,
+  onOpenDetailPage,
+  onOpenDagRun,
+}: BuildLogDrawerProps) {
   const runQuery = useQuery({
     queryKey: ['pipeline-run-detail', run.id],
     queryFn: () => getPipelineRunStatus(run.id),
@@ -54,7 +65,7 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
     retry: false,
   })
   const currentRun = runQuery.data ?? run
-  const [lines, setLines] = useState<string[]>([])
+  const { lines, appendLines, replaceLines, resetLines, flushLines } = useBatchedLogLines()
   const [status, setStatus] = useState<PipelineRunStatus>(run.status)
   // 诊断信息与引擎日志分开存放：不进字节偏移轮询，避免重复或漏行
   const [diagnostics, setDiagnostics] = useState<string[]>([])
@@ -94,9 +105,9 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
         if (run.provider === 'dag') {
           // DAG 聚合日志非前缀稳定，后端运行中每次全量返回：替换而非追加，
           // 避免节点日志增长导致重复行；终态快照仍走增量
-          setLines(result.lines)
+          replaceLines(result.lines)
         } else {
-          setLines((prev) => [...prev, ...result.lines])
+          appendLines(result.lines)
           offsetRef.current = result.next
         }
       }
@@ -109,17 +120,17 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
     } finally {
       pollingRef.current = false
     }
-  }, [run, status, onRunUpdate])
+  }, [run, status, onRunUpdate, appendLines, replaceLines])
 
   useEffect(() => {
     offsetRef.current = 0
-    setLines([])
+    resetLines()
     setWsFailed(false)
     setDiagnostics(run.failure_detail ? formatFailureLines(run.failure_detail, run.id) : [])
     setStatus(run.status)
     void poll()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run.id])
+  }, [run.id, resetLines])
 
   useEffect(() => {
     if (!isActiveRun || useNativeWS) return
@@ -134,6 +145,7 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
   useEffect(() => {
     if (!useNativeWS) return
     let disposed = false
+    let finished = false
     let socket: WebSocket | null = null
     const fallback = () => {
       if (!disposed) setWsFailed(true)
@@ -154,7 +166,7 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
           switch (frame.type) {
             case 'log':
               if (frame.content !== undefined && frame.content !== '') {
-                setLines((prev) => [...prev, frame.content as string])
+                appendLines(frame.content as string)
               }
               break
             case 'status':
@@ -164,6 +176,8 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
               }
               break
             case 'done':
+              finished = true
+              flushLines()
               if (frame.status) {
                 setStatus(frame.status)
                 onRunUpdate({ ...run, status: frame.status })
@@ -176,6 +190,7 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
               socket?.close()
               break
             case 'error':
+              finished = true
               fallback()
               socket?.close()
               break
@@ -183,6 +198,11 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
         }
         socket.onerror = () => {
           fallback()
+        }
+        socket.onclose = () => {
+          if (wsRef.current === socket) wsRef.current = null
+          // 非预期断开（后端重启/网络抖动）：保留已收日志并回退增量轮询补齐
+          if (!disposed && !finished) fallback()
         }
       } catch {
         fallback()
@@ -214,6 +234,22 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
       status={currentRun.status}
       statusText={BUILD_STATUS_TEXT[currentRun.status]}
       liveBadge={liveBadge}
+      headerExtra={
+        (onOpenDetailPage || (currentRun.provider === 'dag' && onOpenDagRun)) ? (
+          <Space size={4}>
+            {currentRun.provider === 'dag' && onOpenDagRun && (
+              <Button size="small" icon={<PartitionOutlined />} onClick={onOpenDagRun}>
+                DAG 画布
+              </Button>
+            )}
+            {onOpenDetailPage && (
+              <Button size="small" icon={<ExportOutlined />} onClick={onOpenDetailPage}>
+                独立页打开
+              </Button>
+            )}
+          </Space>
+        ) : undefined
+      }
       logs={lines}
       copyText={copyText}
     >

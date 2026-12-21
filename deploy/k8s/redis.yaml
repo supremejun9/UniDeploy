@@ -6,6 +6,9 @@
 #     GitOps 锁等待超时快速失败（业务重试即可）；
 #   - 持久化：AOF（everysec）仅缩小进程重启的丢数据窗口；存储卷仍是 emptyDir，
 #     Pod 重建即丢全部数据，业务影响不变（见上）。数据可丢是明确的设计取舍
+#     ——注意 JWT 会话吊销名单（登出黑名单）也存 Redis：Pod 重建后 TTL 内的
+#     已登出 Token 会短暂复活，须保证 JWT_TTL 远小于重启频率（当前 24h，登出
+#     场景敏感的环境应改用 PVC 持久化）
 #   - 认证：requirepass 必配（密码与 backend 同源 unideploy-secrets/REDIS_PASSWORD），
 #     防同集群内其他工作负载未授权访问
 apiVersion: apps/v1
@@ -48,12 +51,16 @@ spec:
             # 非 root 运行：官方 entrypoint 检测到非 root 时跳过 chown 直接启动（兼容）
           command: ["redis-server"]
           args:
-            # 密码经 Secret 注入环境变量，args 中 $(VAR) 由 kubelet 展开（非 shell）
+            # 密码经 Secret 注入环境变量，args 中 $(VAR) 由 kubelet 展开（非 shell）；
+            # 每个参数必须是独立数组元素（redis-server 不接受 --foo bar 合并在一个元素里）
             - --requirepass
             - "$(REDIS_PASSWORD)"
-            - --save "" # RDB 关闭：短生命周期数据用 AOF(everysec) 即可，避免双持久化语义
-            - --appendonly yes
-            - --appendfsync everysec
+            - --save
+            - "" # 空串 = 关闭 RDB：短生命周期数据用 AOF(everysec) 即可，避免双持久化语义
+            - --appendonly
+            - "yes"
+            - --appendfsync
+            - everysec
           env:
             - name: REDIS_PASSWORD
               valueFrom:

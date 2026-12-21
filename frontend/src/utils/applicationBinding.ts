@@ -29,3 +29,31 @@ export function resolveEnvironmentBinding(
   if (app.gitops?.environment_id === environmentId) return app.gitops
   return undefined
 }
+
+/**
+ * S9：从本环境 GitOps values.yaml 解析顶层 image.tag（纯 GitOps 单一真相源），
+ * 避免接管或发布后误取历史失败部署记录里的旧 Tag。
+ */
+export function extractExpectedImageTag(yamlContent?: string | null): string | undefined {
+  if (!yamlContent) return undefined
+  let inImageBlock = false
+  let imageIndent = -1
+  for (const rawLine of yamlContent.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const indent = rawLine.length - rawLine.trimStart().length
+    if (indent === 0) {
+      inImageBlock = /^image\s*:/.test(trimmed)
+      imageIndent = inImageBlock ? 0 : -1
+      continue
+    }
+    if (inImageBlock && indent > imageIndent) {
+      const m = /^tag\s*:\s*(.+)$/.exec(trimmed)
+      if (m) {
+        const cleaned = m[1].replace(/\s+#.*$/, '').trim().replace(/^['"]|['"]$/g, '').trim()
+        return cleaned || undefined
+      }
+    }
+  }
+  return undefined
+}

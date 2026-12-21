@@ -3,7 +3,7 @@
 // 密文格式与算法不变（仍为 pkg/crypto 的 enc:v1: AES-GCM），仅替换密钥；
 // 覆盖 environments.k8s_kubeconfig/argocd_token、registry_credentials.secret、
 // build_credentials.secret、system_settings JSONB 内的加密字段、pipeline_nodes.config 与
-// pipeline_run_nodes.config_snapshot JSONB 内的 password/private_key。
+// pipeline_run_nodes.config_snapshot JSONB 内的 password/private_key/webhook_url。
 // 覆盖清单见 CoveredColumns（新增加密字段须同步登记）。
 // 单行失败即中止并报告行 ID，全量写回在单个事务内提交（要么全部成功，要么库保持原状）。
 package reencrypt
@@ -28,8 +28,8 @@ func CoveredColumns() map[string][]string {
 		"registry_credentials": {"secret"},
 		"build_credentials":    {"secret"},
 		"system_settings":      {"value(JSONB 树内 enc:v1 字段)"},
-		"pipeline_nodes":       {"config(password/private_key)"},
-		"pipeline_run_nodes":   {"config_snapshot(password/private_key)"},
+		"pipeline_nodes":       {"config(password/private_key/webhook_url)"},
+		"pipeline_run_nodes":   {"config_snapshot(password/private_key/webhook_url)"},
 	}
 }
 
@@ -137,7 +137,7 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 	}
 
 	// 节点 config 类 JSONB（pipeline_nodes.config / pipeline_run_nodes.config_snapshot）：
-	// 仅顶层 password/private_key 两键参与轮换，其余键原样保留
+	// 仅顶层 password/private_key/webhook_url 参与轮换，其余键原样保留
 	for _, spec := range []struct {
 		table  string
 		column string
@@ -215,9 +215,9 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 }
 
 // nodeSecretKeys 节点 config 类 JSONB 参与轮换的顶层键（与 model.EncryptConfigSecrets 同集合）
-var nodeSecretKeys = []string{"password", "private_key"}
+var nodeSecretKeys = []string{"password", "private_key", "webhook_url"}
 
-// decryptNodeConfig 解密节点 config 顶层两键（旧密钥阶段）：
+// decryptNodeConfig 解密节点 config 顶层敏感键（旧密钥阶段）：
 // 非敏感键与历史明文原样保留，与 model.DecryptConfigSecrets 语义一致
 func decryptNodeConfig(cfg map[string]any, table, id string) (map[string]any, error) {
 	out := make(map[string]any, len(cfg))
@@ -238,7 +238,7 @@ func decryptNodeConfig(cfg map[string]any, table, id string) (map[string]any, er
 	return out, nil
 }
 
-// encryptNodeConfig 用新密钥加密节点 config 顶层两键：
+// encryptNodeConfig 用新密钥加密节点 config 顶层敏感键：
 // 明文（含轮换解密出的原密文）加密，非敏感键原样保留
 func encryptNodeConfig(cfg map[string]any, table, id string) (map[string]any, error) {
 	out := make(map[string]any, len(cfg))

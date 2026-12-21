@@ -66,14 +66,18 @@ func (r *BaseImageRepository) ExistsByName(ctx context.Context, name string, exc
 	return n > 0, err
 }
 
-// CountBoundPipelines 统计 base_image 已配置为该镜像地址的流水线数量（删除前提示用）。
-// 镜像以字符串快照写入 native_config.base_image，按地址匹配而非 ID；
+// CountBoundPipelines 统计引用该镜像地址的流水线数量（删除前提示用）。
+// 镜像以字符串快照写入 native_config（编译/运行基础镜像）与 DAG buildkit 节点
+// config（base_image/runtime_base_image 节点级覆盖），按地址匹配而非 ID；
+// 归档节点是历史运行占位行、执行链路不读，不计为引用；
 // Model 驱动以注入软删作用域：应用删除级联软删的流水线不计为引用
 func (r *BaseImageRepository) CountBoundPipelines(ctx context.Context, imageRef string) (int64, error) {
 	var n int64
+	const nodeBinding = "id IN (SELECT pipeline_id FROM pipeline_nodes WHERE archived = ? AND node_type = ? AND (config->>'base_image' = ? OR config->>'runtime_base_image' = ?))"
 	err := r.db.WithContext(ctx).
 		Model(&model.Pipeline{}).
-		Where("native_config->>'base_image' = ?", imageRef).
+		Where("native_config->>'base_image' = ? OR native_config->>'runtime_base_image' = ? OR "+nodeBinding,
+			imageRef, imageRef, false, model.NodeTypeBuildKit, imageRef, imageRef).
 		Count(&n).Error
 	return n, err
 }

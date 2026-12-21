@@ -41,7 +41,7 @@ func TestAuditLogs(t *testing.T) {
 		resp := doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 			"name":            "audit-env",
 			"k8s_cluster_url": "https://k8s-audit.example.com:6443",
-			"kubeconfig":      fakeKubeconfig("https://unused.example.com"),
+			"kubeconfig":      fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 			"argocd_url":      argoSrv.URL,
 			"argocd_token":    "super-secret-argo-token",
 			"registry_url":    "registry.example.com/team",

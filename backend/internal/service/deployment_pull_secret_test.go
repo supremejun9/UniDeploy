@@ -76,6 +76,11 @@ func TestRegistryDockerConfigJSONSWR(t *testing.T) {
 	if !strings.Contains(string(data), `"swr.cn-north-4.myhuaweicloud.com"`) {
 		t.Fatalf("SWR host 应按 Region 派生: %s", data)
 	}
+	// SWR 登录凭证须按官方规则派生：用户名 region@AK、密码 hex(HMAC(key=SK, msg=AK))，
+	// 裸 AK/SK 直接作 docker 凭证会 401
+	if !strings.Contains(string(data), `"cn-north-4@ak"`) || !strings.Contains(string(data), `"password":"`) {
+		t.Fatalf("SWR 凭证应派生 region@AK 登录名: %s", data)
+	}
 	// Region 缺失时明确报错而非下发空 host 的 Secret
 	if _, err := registryDockerConfigJSON(&model.RegistryCredential{Type: model.CredentialTypeHuaweiCloudSWR, Username: "ak", Secret: "sk"}); err == nil {
 		t.Fatal("SWR 凭证缺 Region 应报错")

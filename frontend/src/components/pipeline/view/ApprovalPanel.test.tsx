@@ -32,9 +32,15 @@ vi.mock('../../../api/pipelines', () => ({
   rejectNodeApproval: vi.fn(),
 }))
 
-/** 以指定用户身份渲染（审批权限按 username/role 命中 approvers 判定） */
-function login(username: string, role: 'admin' | 'ops' | 'developer' = 'developer') {
-  useAuthStore.getState().setAuth({ id: 'u1', username, email: '', role })
+const APPROVAL_PERMS = ['approvals:view', 'approvals:approve', 'approvals:reject']
+
+/** 以指定用户身份渲染（审批资格按 username/role 命中 approvers，操作按钮还要求审批权限键） */
+function login(
+  username: string,
+  role: 'admin' | 'ops' | 'developer' = 'developer',
+  permissions: string[] | null = APPROVAL_PERMS,
+) {
+  useAuthStore.getState().setAuth({ id: 'u1', username, email: '', role }, permissions)
 }
 
 describe('ApprovalPanel 审批面板', () => {
@@ -115,6 +121,17 @@ describe('ApprovalPanel 审批面板', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
   })
 
+  it('命中审批人但缺 approvals:approve/reject 权限：隐藏操作按钮并提示无审批权限', async () => {
+    const { getNodeApproval } = await import('../../../api/pipelines')
+    vi.mocked(getNodeApproval).mockResolvedValue(approval({}))
+    login('alice', 'developer', ['approvals:view'])
+    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" awaiting />)
+    await screen.findByTestId('approval-panel')
+    expect(screen.queryByTestId('approval-approve')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('approval-reject')).not.toBeInTheDocument()
+    expect(screen.getByTestId('approval-forbidden')).toHaveTextContent('当前账号无审批权限')
+  })
+
   it('终态单不渲染操作按钮，展示状态与意见', async () => {
     const { getNodeApproval } = await import('../../../api/pipelines')
     vi.mocked(getNodeApproval).mockResolvedValue(approval({ status: 'approved', approved_by: 'bob', comment: 'ok' }))
@@ -123,5 +140,14 @@ describe('ApprovalPanel 审批面板', () => {
     expect(screen.getByText('已通过')).toBeInTheDocument()
     expect(screen.queryByTestId('approval-approve')).not.toBeInTheDocument()
     expect(screen.getByText(/意见：ok/)).toBeInTheDocument()
+  })
+
+  it('S9：发起人本人查看审批面板时置灰禁用「通过」按钮，保留「拒绝」可用', async () => {
+    const { getNodeApproval } = await import('../../../api/pipelines')
+    vi.mocked(getNodeApproval).mockResolvedValue(approval({ approvers: ['alice'] }))
+    login('alice', 'ops')
+    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" awaiting triggeredBy="alice" />)
+    expect(await screen.findByTestId('approval-approve')).toBeDisabled()
+    expect(screen.getByTestId('approval-reject')).toBeEnabled()
   })
 })

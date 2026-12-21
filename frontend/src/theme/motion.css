@@ -57,6 +57,12 @@
 :root[data-theme='dark'] .ant-tag-purple { color: #D3ADF7; }
 :root[data-theme='dark'] .ant-tag-geekblue { color: #85A5FF; }
 
+/* 暗色下 default 次按钮默认描边（--ud-color-border #262626）与容器底色过近：
+   提到 --ud-border-strong（#3F3F3F）保证「部署此构建」等次按钮可辨识 */
+:root[data-theme='dark'] .ant-btn-default {
+  border-color: var(--ud-border-strong);
+}
+
 /* React Flow 归属标识默认白底半透明：暗色下是一块浅色补丁，文字对比也不足 */
 :root[data-theme='dark'] .react-flow__attribution {
   background: color-mix(in srgb, var(--ud-glass-bg) 75%, transparent) !important;
@@ -172,7 +178,8 @@
 
 .ud-deploy-table {
   /* 时间列必须固定宽：每行是独立 grid，max-content 会随时长文字长短带动 fr 列漂移 */
-  --ud-deploy-cols: minmax(0, 2.1fr) 112px minmax(0, 1.8fr) 104px 150px 96px;
+  /* 首列需同时容纳「应用名 + 镜像版本 + #短 ID」，给 3.2fr 避免长名称/Tag 折成多行；环境/命名空间保留 150px 下限 */
+  --ud-deploy-cols: minmax(240px, 3.2fr) 96px minmax(150px, 1.3fr) 96px 144px 92px;
   display: grid;
   gap: 6px;
 }
@@ -1135,8 +1142,9 @@
   background: rgba(37, 99, 235, 0.35);
 }
 
-/* 主按钮：纯主色更利落（渐变仅保留给品牌 mark 等点缀元素），压过 antd CSS-in-JS 的后置注入 */
-.ant-btn.ud-primary-btn {
+/* 主按钮：纯主色更利落（渐变仅保留给品牌 mark 等点缀元素），压过 antd CSS-in-JS 的后置注入；
+ * 仅对可用态生效，避免禁用态出现亮蓝底叠加暗灰字（S8） */
+.ant-btn.ud-primary-btn:not(:disabled):not(.ant-btn-disabled) {
   background: var(--ud-primary);
 }
 

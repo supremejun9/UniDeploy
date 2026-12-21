@@ -194,6 +194,9 @@ func TestEventBusApprovalEvents(t *testing.T) {
 	if requested.AggregateID != recordID {
 		t.Fatalf("approval.requested 聚合 ID 应为部署 ID，实际 %s", requested.AggregateID)
 	}
+	if multi, _ := requested.Payload["multi_step"].(bool); multi {
+		t.Fatalf("单级审批 approval.requested 不应带 multi_step 标记: %v", requested.Payload)
+	}
 	approvers, _ := requested.Payload["approvers"].([]any)
 	if len(approvers) == 0 || approvers[0] != "admin-user" {
 		t.Fatalf("approval.requested 应携带审批人列表: %v", requested.Payload)
@@ -208,6 +211,21 @@ func TestEventBusApprovalEvents(t *testing.T) {
 		createdEvt.Payload["application_name"] != "eventbus-approval-svc" ||
 		createdEvt.Payload["namespace"] != "eventbus-approval-svc" {
 		t.Fatalf("审批路径 deployment.created payload 缺少可读字段: %v", createdEvt.Payload)
+	}
+	// 单级审批申请通知：分发后转写一条 approval_request（无多级步骤事件，不得重复/遗漏）
+	dispatcher := eventbus.NewDispatcher(
+		repository.NewPlatformEventRepository(testDB),
+		eventbus.NewNotificationBridge(repository.NewOutboxRepository(testDB)),
+	)
+	runEventDispatch(t, dispatcher)
+	var requestOutbox int64
+	if err := testDB.Model(&model.NotificationOutbox{}).
+		Where("deployment_id = ? AND topic = ?", recordID, model.OutboxTopicApprovalRequest).
+		Count(&requestOutbox).Error; err != nil {
+		t.Fatal(err)
+	}
+	if requestOutbox != 1 {
+		t.Fatalf("单级审批申请应转写 1 条通知，实际 %d", requestOutbox)
 	}
 
 	// 审批通过：approval.approved 事务内落库

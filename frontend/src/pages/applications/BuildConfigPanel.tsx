@@ -9,6 +9,22 @@ import { hasPerm, PERM } from '../../auth/permissions'
 import RegistryRepoFields from '../../components/registry/RegistryRepoFields'
 import DockerfileSourceFields from '../../components/build/DockerfileSourceFields'
 
+function cfgFormValues(c: Awaited<ReturnType<typeof getApplicationBuildConfig>>) {
+  return {
+    registry_type: c.registry_type || undefined,
+    registry_credential_id: c.registry_credential_id || undefined,
+    registry_project: c.registry_project || undefined,
+    registry_url: c.registry_url || undefined,
+    dockerfile_source: c.dockerfile_source || 'repo',
+    dockerfile_path: c.dockerfile_path,
+    build_template_id: c.build_template_id || undefined,
+    build_template_version: c.build_template_version || undefined,
+    build_template_params: c.build_template_params || {},
+    dockerfile_inline: c.dockerfile_inline,
+    inline_params: c.inline_params || {},
+  }
+}
+
 /** 环境区「构建配置」：镜像仓库 + Dockerfile 按环境独立读写（回退应用级初始值）；
  * Git 仓库应用级共享仅回显。 */
 export default function BuildConfigPanel({
@@ -44,25 +60,25 @@ export default function BuildConfigPanel({
   const cfg = query.data
   useEffect(() => {
     if (cfg) {
-      form.setFieldsValue({
-        registry_type: cfg.registry_type || undefined,
-        registry_credential_id: cfg.registry_credential_id || undefined,
-        registry_project: cfg.registry_project || undefined,
-        registry_url: cfg.registry_url || undefined,
-        dockerfile_source: cfg.dockerfile_source || 'repo',
-        dockerfile_path: cfg.dockerfile_path,
-        build_template_id: cfg.build_template_id || undefined,
-        build_template_params: cfg.build_template_params || {},
-        dockerfile_inline: cfg.dockerfile_inline,
-        inline_params: cfg.inline_params || {},
-      })
+      form.setFieldsValue(cfgFormValues(cfg))
       setDirty(false)
     }
   }, [cfg, form])
   const mutation = useMutation({
-    mutationFn: async () => {
-      const values = await form.validateFields()
-      return saveApplicationBuildConfig(app.id, environmentId!, {
+    mutationFn: async (values: {
+      registry_type?: string
+      registry_url?: string
+      registry_project?: string
+      registry_credential_id?: string
+      dockerfile_source?: 'repo' | 'template' | 'inline'
+      dockerfile_path?: string
+      build_template_id?: string
+      build_template_version?: number
+      build_template_params?: Record<string, string>
+      dockerfile_inline?: string
+      inline_params?: Record<string, string>
+    }) =>
+      saveApplicationBuildConfig(app.id, environmentId!, {
         registry_type: values.registry_type ?? '',
         registry_url: values.registry_url,
         registry_project: values.registry_project,
@@ -70,11 +86,14 @@ export default function BuildConfigPanel({
         dockerfile_source: values.dockerfile_source ?? 'repo',
         dockerfile_path: values.dockerfile_path,
         build_template_id: values.build_template_id,
+        build_template_version:
+          (values.dockerfile_source ?? 'repo') === 'template'
+            ? values.build_template_version || undefined
+            : undefined,
         build_template_params: values.build_template_params,
         dockerfile_inline: values.dockerfile_inline,
         inline_params: values.inline_params,
-      })
-    },
+      }),
     onSuccess: (saved) => {
       setEditing(false)
       setDirty(false)
@@ -124,7 +143,9 @@ export default function BuildConfigPanel({
     cfg.dockerfile_source === 'repo'
       ? cfg.dockerfile_path || '/Dockerfile'
       : cfg.dockerfile_source === 'template'
-        ? '平台构建模板'
+        ? cfg.build_template_version
+          ? `平台构建模板（v${cfg.build_template_version}）`
+          : '平台构建模板'
         : '自定义内容（存平台）'
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -160,6 +181,7 @@ export default function BuildConfigPanel({
               disabled={!permitted}
               onClick={() => {
                 mutation.reset()
+                form.setFieldsValue(cfgFormValues(cfg))
                 setEditing(true)
                 setDirty(false)
               }}
@@ -172,20 +194,31 @@ export default function BuildConfigPanel({
           ) : null}
         </>
       ) : (
-        <Form form={form} layout="vertical" disabled={mutation.isPending} onValuesChange={() => setDirty(true)}>
+        <Form
+          form={form}
+          layout="vertical"
+          initialValues={cfgFormValues(cfg)}
+          disabled={mutation.isPending}
+          onValuesChange={() => setDirty(true)}
+        >
           <RegistryRepoFields form={form} />
           <DockerfileSourceFields form={form} />
           <Space wrap>
             <Button
               type="primary"
               loading={mutation.isPending}
-              onClick={() => {
-                Modal.confirm({
-                  title: `保存${environmentName ? ` ${environmentName} ` : '本环境'}构建配置？`,
-                  content:
-                    '保存后该环境的镜像仓库与 Dockerfile 即与本环境绑定，后续构建按此执行，不影响其他环境。',
-                  onOk: () => mutation.mutate(),
-                })
+              onClick={async () => {
+                try {
+                  const values = await form.validateFields()
+                  Modal.confirm({
+                    title: `保存${environmentName ? ` ${environmentName} ` : '本环境'}构建配置？`,
+                    content:
+                      '保存后该环境的镜像仓库与 Dockerfile 即与本环境绑定，后续构建按此执行，不影响其他环境。',
+                    onOk: () => mutation.mutate(values),
+                  })
+                } catch {
+                  // 校验错误由 Form.Item 就地展示，不弹确认框也不触发 mutation 报错
+                }
               }}
             >
               保存
@@ -193,16 +226,18 @@ export default function BuildConfigPanel({
             <Button
               disabled={mutation.isPending}
               onClick={() => {
-                if (form.isFieldsTouched()) {
+                const cancelEdit = () => {
+                  setEditing(false)
+                  setDirty(false)
+                  form.resetFields()
+                  form.setFieldsValue(cfgFormValues(cfg))
+                }
+                if (dirty || form.isFieldsTouched()) {
                   Modal.confirm({
                     title: '放弃未保存的修改？',
-                    onOk: () => {
-                      setEditing(false)
-                      setDirty(false)
-                      if (cfg) form.resetFields()
-                    },
+                    onOk: cancelEdit,
                   })
-                } else setEditing(false)
+                } else cancelEdit()
               }}
             >
               取消编辑

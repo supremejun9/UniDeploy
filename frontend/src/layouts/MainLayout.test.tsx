@@ -7,6 +7,7 @@ import MainLayout from './MainLayout'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import * as deploymentsApi from '../api/deployments'
+import * as pipelinesApi from '../api/pipelines'
 
 vi.mock('../api/auth', () => ({ logout: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('../api/applications', () => ({
@@ -23,10 +24,17 @@ vi.mock('../components/ApiTokenCard', () => ({ default: () => <div /> }))
 vi.mock('../api/dashboard', () => ({
   getDashboardResources: vi.fn().mockResolvedValue({ cpu_percent: 1.5, memory_rss_bytes: 1024 }),
 }))
-// 待审批角标轮询源：默认 mock pending total=3
+vi.mock('../api/features', () => ({
+  usePlatformFeatures: vi.fn().mockReturnValue({ ssh_deploy_enabled: false, artifacts_enabled: false }),
+}))
+// 待审批角标轮询源：默认 mock pending total=3（部署 3 + 流水线 0）
 vi.mock('../api/deployments', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/deployments')>()),
   listDeployments: vi.fn().mockResolvedValue({ items: [], total: 3, page: 1, page_size: 1 }),
+}))
+vi.mock('../api/pipelines', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../api/pipelines')>()),
+  listPipelineApprovals: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 1 }),
 }))
 
 function renderLayout(path = '/dashboard') {
@@ -74,13 +82,14 @@ describe('MainLayout', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe('light')
   })
 
-  it('渲染品牌区与全部基础菜单', () => {
+  it('渲染品牌区与全部基础菜单（默认隐藏实验性制品管理）', () => {
     renderLayout()
     expect(screen.getByText('UniDeploy')).toBeInTheDocument()
     // /dashboard 下 Header 页面标题与菜单项文本相同，需用 All 变体
     expect(screen.getAllByText('仪表盘').length).toBeGreaterThan(0)
     expect(screen.getByText('部署控制台')).toBeInTheDocument()
     expect(screen.getByText('发布记录')).toBeInTheDocument()
+    expect(screen.queryByText('制品管理')).not.toBeInTheDocument()
   })
 
   it('Header 显示当前页面标题', () => {
@@ -158,6 +167,9 @@ describe('待审批角标', () => {
     vi.mocked(deploymentsApi.listDeployments).mockReset().mockResolvedValue({
       items: [], total: 3, page: 1, page_size: 1,
     })
+    vi.mocked(pipelinesApi.listPipelineApprovals).mockReset().mockResolvedValue({
+      items: [], total: 0, page: 1, page_size: 1,
+    })
     useAuthStore.setState({
       user: { id: 'u1', username: 'ops1', email: 'ops1@example.com', role: 'ops' },
       permissions: null,
@@ -200,5 +212,63 @@ describe('待审批角标', () => {
     await waitFor(() => expect(queryClient.getQueryData(['pending-approvals-count'])).toBe(0))
     expect(await screen.findByRole('menuitem', { name: /待审批/ })).toBeInTheDocument()
     expect(screen.queryByTestId('pending-approval-badge')).not.toBeInTheDocument()
+  })
+
+  it('S4：侧栏待审批角标合并部署审批与 DAG 流水线审批总数', async () => {
+    vi.mocked(deploymentsApi.listDeployments).mockResolvedValue({
+      items: [], total: 3, page: 1, page_size: 1,
+    })
+    vi.mocked(pipelinesApi.listPipelineApprovals).mockResolvedValue({
+      items: [], total: 2, page: 1, page_size: 1,
+    })
+    renderLayout()
+    const badge = await screen.findByText('5')
+    expect(screen.getByText('待审批').closest('li')).toContainElement(badge)
+  })
+
+  it('/deployments/:id 显示「部署详情」标题，且菜单项按路由权限严格门控', () => {
+    useAuthStore.setState({
+      user: { id: 'u3', username: 'viewer', email: 'v@a.b', role: 'developer' },
+      permissions: ['deployments:view'],
+    })
+    renderLayout('/deployments/dep-123')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('部署详情')
+    // 无 applications:view 权限时不渲染「应用管理」菜单
+    expect(screen.queryByRole('menuitem', { name: /应用管理/ })).not.toBeInTheDocument()
+    // 无 settings:view / environments:manage 权限时不渲染控制面资源状态
+    expect(screen.queryByTestId('sider-control-plane')).not.toBeInTheDocument()
+  })
+
+  it('S13：/deployments/:id、/takeover/preview、/takeover/tasks/:id 顶栏渲染完整面包屑，用户下拉展示多角色标签', async () => {
+    useAuthStore.setState({
+      user: {
+        id: 'u-multi',
+        username: 'alice',
+        email: 'a@b.c',
+        role: 'ops',
+        roles: ['ops', 'developer'],
+      },
+      permissions: ['deployments:view', 'settings:view'],
+    })
+
+    const { unmount: u1 } = renderLayout('/takeover/preview')
+    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('接管工作台')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('反推结果预览')
+    u1()
+
+    const { unmount: u2 } = renderLayout('/takeover/tasks/task-1')
+    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('接管工作台')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('接管任务详情')
+    u2()
+
+    renderLayout('/deployments/dep-99')
+    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('发布记录')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('部署详情')
+    expect(screen.getByTestId('sider-control-plane')).toBeInTheDocument()
+
+    // 打开用户菜单验证多角色标签
+    await userEvent.click(screen.getByRole('button', { name: /alice/ }))
+    expect(await screen.findByText('运维人员')).toBeInTheDocument()
+    expect(await screen.findByText('开发人员')).toBeInTheDocument()
   })
 })

@@ -1,6 +1,8 @@
 export interface Pipeline {
   id: string
   application_id: string
+  /** 归属环境 ID（按应用 × 环境隔离，缺省表示历史未绑定环境的默认行） */
+  environment_id?: string | null
   jenkins_job_name: string
   jenkins_params: Record<string, string>
   /** 构建引擎：jenkins（默认）/ native（平台内建构建）/ dag（DAG 编排引擎） */
@@ -83,6 +85,8 @@ export interface TriggerFailureData {
 }
 
 export interface UpsertPipelinePayload {
+  /** 归属环境 ID（按应用 × 环境隔离） */
+  environment_id?: string
   jenkins_job_name: string
   jenkins_params?: Record<string, string>
   /** 构建引擎：空视为 jenkins（向后兼容）；dag 时表单需原样回传避免引擎被改写 */
@@ -183,4 +187,13 @@ export interface PipelineNodeApproval {
   expires_at: string
   created_at: string
   updated_at: string
+}
+
+/** 统一待审批中心使用的 DAG 审批单行（含应用/节点/触发人上下文） */
+export interface PipelineApprovalItem extends PipelineNodeApproval {
+  application_id: string
+  application_name: string
+  node_name: string
+  triggered_by: string
+  run_status: PipelineRunStatus
 }

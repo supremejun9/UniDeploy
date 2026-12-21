@@ -3,10 +3,14 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/errx"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type EnvironmentListFilter struct {
@@ -68,6 +72,97 @@ func (r *EnvironmentRepository) Update(ctx context.Context, env *model.Environme
 
 func (r *EnvironmentRepository) Delete(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Delete(&model.Environment{}, "id = ?", id).Error
+}
+
+// checkEnvironmentReferencesTx 在给定事务内校验环境是否存在在途部署、接管绑定、GitOps 绑定或关联流水线
+func checkEnvironmentReferencesTx(tx *gorm.DB, id string, action string) error {
+	var activeDeploys int64
+	if err := tx.Model(&model.DeploymentRecord{}).
+		Where("environment_id = ? AND status IN ?", id, ActiveDeploymentStatuses()).
+		Count(&activeDeploys).Error; err != nil {
+		return err
+	}
+	if activeDeploys > 0 {
+		return errx.Conflict(fmt.Sprintf("环境存在 %d 条在途部署（待审批/执行中），请先取消或等待完成后再%s", activeDeploys, action))
+	}
+
+	var takeoverApps []model.Application
+	if err := tx.Select("name").
+		Where("takeover IS NOT NULL AND takeover->>'status' = 'registered' AND takeover->>'environment_id' = ?", id).
+		Find(&takeoverApps).Error; err != nil {
+		return err
+	}
+	if len(takeoverApps) > 0 {
+		names := make([]string, 0, len(takeoverApps))
+		for _, a := range takeoverApps {
+			names = append(names, a.Name)
+		}
+		if len(names) > 5 {
+			names = append(names[:5], "…")
+		}
+		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 registered 接管应用（%s），请先整批回滚后再%s", len(takeoverApps), strings.Join(names, "、"), action))
+	}
+
+	var gitopsApps []model.Application
+	if err := tx.Select("name").
+		Where("(gitops IS NOT NULL AND gitops->>'environment_id' = ?) OR id IN (SELECT application_id FROM application_gitops_bindings WHERE environment_id = ? AND deleted_at IS NULL)", id, id).
+		Find(&gitopsApps).Error; err != nil {
+		return err
+	}
+	if len(gitopsApps) > 0 {
+		names := make([]string, 0, len(gitopsApps))
+		for _, a := range gitopsApps {
+			names = append(names, a.Name)
+		}
+		if len(names) > 5 {
+			names = append(names[:5], "…")
+		}
+		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 GitOps 绑定应用（%s），请先删除或迁移这些应用后再%s", len(gitopsApps), strings.Join(names, "、"), action))
+	}
+
+	var pipelineCount int64
+	if err := tx.Model(&model.Pipeline{}).
+		Where("environment_id = ?", id).
+		Count(&pipelineCount).Error; err != nil {
+		return err
+	}
+	if pipelineCount > 0 {
+		return errx.Conflict(fmt.Sprintf("环境存在 %d 条关联流水线，请先删除或调整相关流水线后再%s", pipelineCount, action))
+	}
+	return nil
+}
+
+// CheckRenameAllowed 校验环境重命名前置条件：存在绑定应用、关联流水线或在途部署时禁止改名，
+// 避免 ArgoCD 应用名（<app>-<env>）、GitOps 目录路径（apps/<env>/<app>）与历史快照失配
+func (r *EnvironmentRepository) CheckRenameAllowed(ctx context.Context, id string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var env model.Environment
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&env, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errx.NotFound("环境不存在")
+			}
+			return err
+		}
+		return checkEnvironmentReferencesTx(tx, id, "重命名")
+	})
+}
+
+// DeleteGuarded 在单事务内锁定环境行并执行全部前置引用校验（在途部署/接管应用/GitOps 绑定/流水线），
+// 通过后同事务软删环境，消除检查与删除之间的 TOCTOU 窗口
+func (r *EnvironmentRepository) DeleteGuarded(ctx context.Context, id string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var env model.Environment
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&env, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errx.NotFound("环境不存在")
+			}
+			return err
+		}
+		if err := checkEnvironmentReferencesTx(tx, id, "删除"); err != nil {
+			return err
+		}
+		return tx.Delete(&env).Error
+	})
 }
 
 func (r *EnvironmentRepository) ExistsByName(ctx context.Context, name string, excludeID string) (bool, error) {

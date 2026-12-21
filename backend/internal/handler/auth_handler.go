@@ -72,6 +72,18 @@ func (h *AuthHandler) permissionsOf(c *gin.Context, userID string) []string {
 	return perms
 }
 
+// isAdminOf 计算用户是否具备管理员有效角色（失败时按非管理员处理，不阻断登录）
+func (h *AuthHandler) isAdminOf(c *gin.Context, userID string) bool {
+	if h.perms == nil {
+		return false
+	}
+	ok, err := h.perms.IsAdmin(c.Request.Context(), userID)
+	if err != nil {
+		return false
+	}
+	return ok
+}
+
 type LoginRequest struct {
 	Username string `json:"username" binding:"required" example:"admin"`
 	Password string `json:"password" binding:"required" example:"admin123"`
@@ -119,6 +131,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	response.OK(c, gin.H{
 		"user":        result.User,
 		"permissions": h.permissionsOf(c, result.User.ID),
+		"is_admin":    h.isAdminOf(c, result.User.ID),
 	})
 }
 
@@ -178,8 +191,14 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 //	@Failure		503	{object}	response.ErrorEnvelope	"会话续期存储不可用"
 //	@Router			/api/v1/auth/refresh [post]
 func (h *AuthHandler) Refresh(c *gin.Context) {
+	var remaining time.Duration
+	if raw, ok := c.Get(middleware.CtxTokenExpiresAt); ok {
+		if exp, ok := raw.(time.Time); ok && !exp.IsZero() {
+			remaining = time.Until(exp)
+		}
+	}
 	token, err := h.svc.RefreshSession(c.Request.Context(),
-		c.GetString(middleware.CtxUserID), c.GetString(middleware.CtxTokenJTI))
+		c.GetString(middleware.CtxUserID), c.GetString(middleware.CtxTokenJTI), remaining)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -250,6 +269,7 @@ func (h *AuthHandler) Profile(c *gin.Context) {
 	response.OK(c, gin.H{
 		"user":        profile,
 		"permissions": h.permissionsOf(c, profile.ID),
+		"is_admin":    h.isAdminOf(c, profile.ID),
 	})
 }
 

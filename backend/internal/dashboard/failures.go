@@ -1,5 +1,5 @@
 // failures.go 失败原因聚合（合并方案新增）：近 N 小时构建与部署失败原因
-// 归一化合并计数。原始 reason（部署 description / 构建 failure_detail.summary）
+// 归一化合并计数。原始 reason（部署 error_message / 构建 failure_detail.summary）
 // 在应用侧做空白折叠与截断后分组，避免同一原因因空白差异被拆成多行；
 // 明细行上限 500，超出部分不计入分布（窗口内失败量异常时前端以 top 8 展示）。
 package dashboard
@@ -57,7 +57,7 @@ func (s *Service) FailureReasons(ctx context.Context, hours int) (*FailureReason
 	}
 	err := s.db.WithContext(ctx).Raw(`
 SELECT reason FROM (
-	SELECT NULLIF(TRIM(d.description), '') AS reason
+	SELECT NULLIF(TRIM(d.error_message), '') AS reason
 	FROM deployment_records d
 	WHERE d.status IN ('failed','aborted') AND d.created_at >= ?
 	ORDER BY d.created_at DESC

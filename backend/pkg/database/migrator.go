@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,13 +24,15 @@ import (
 //
 // 语义：
 //   - 版本表 schema_migrations 记录已应用版本，按文件名前缀版本号升序只执行未应用文件
+//     （文件命名与历史缺号——0050——见 backend/migrations/README.md；禁止回填缺号）
 //   - 每文件单事务原子应用：DDL 与版本记录同事务提交，失败整体回滚、版本不落库，
 //     因此不存在 golang-migrate 的 dirty 半执行状态，重启后直接重放
 //   - 多语句支持走 Postgres simple query 协议：整文件作为单条消息由服务器端解析，
 //     CREATE TABLE + CREATE INDEX、$$ 函数体、字符串内分号都天然正确
 //     （psycopg 风格 multi-statement；pgx 默认 extended protocol 不支持单 Exec 多语句）
 //   - 含 CREATE INDEX CONCURRENTLY 的文件不能进事务块：自动降级为逐语句非事务执行，
-//     失败即报错返回（版本不记录），迁移脚本全部幂等，重启重放安全；
+//     语句边界由 splitSQLStatements 词法切分（字符串/注释/dollar-quote 内的分号不切，
+//     见 sql_split.go），失败即报错返回（版本不记录），迁移脚本全部幂等，重启重放安全；
 //     CIC 执行后校验 indisvalid——中断残留的 INVALID 同名索引会挡住重放落库，
 //     避免坏索引随"重放成功"永久留存
 //   - 会话级 advisory lock 互斥：滚动更新多副本同时启动时后到者阻塞等待，不并发竞争
@@ -249,15 +250,13 @@ func applyInTransaction(ctx context.Context, conn *sql.Conn, m migration) error 
 // 索引，IF NOT EXISTS 只查名字存在性，重放会"成功"跳过并把版本落库，INVALID
 // 索引永久留存（优化器不用但写入持续维护）——校验失败报错，版本不落库
 func applyNonTransaction(ctx context.Context, conn *sql.Conn, m migration) error {
-	for i, stmt := range strings.Split(string(m.body), ";") {
-		trimmed := strings.TrimSpace(stmt)
-		if trimmed == "" {
-			continue
-		}
-		if _, err := conn.ExecContext(ctx, trimmed); err != nil {
+	// 词法级切分：字符串/标识符/注释/dollar-quote 内的分号不切分（strings.Split
+	// 会把函数体内的分号错切，见 sql_split.go）
+	for i, stmt := range splitSQLStatements(string(m.body)) {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("第 %d 条语句失败: %w", i+1, err)
 		}
-		if idx := concurrentIndexName(trimmed); idx != "" {
+		if idx := concurrentIndexName(stmt); idx != "" {
 			if err := verifyConcurrentIndex(ctx, conn, idx); err != nil {
 				return fmt.Errorf("第 %d 条语句: %w", i+1, err)
 			}

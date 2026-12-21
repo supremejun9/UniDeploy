@@ -26,7 +26,7 @@ import {
   getDeploymentStatus,
 } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
-import { PERM, hasPerm } from '../../auth/permissions'
+import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import type { ResourceNode } from '../../types/deployment'
 import { deploymentActive, queuePositionText } from '../../types/deployment'
@@ -89,7 +89,8 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
-  const canVerifyWrite = user?.role === 'admin' && hasPerm(user, permissions, PERM.DeploymentsView)
+  const canVerifyWrite = isAdminUser(user) && hasPerm(user, permissions, PERM.DeploymentsView)
+  const canCancelDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const [writeEvidence, setWriteEvidence] = useState<{ id: string; reason: string } | null>(null)
   const [diagnosis, setDiagnosis] = useState<DiagnosticsMode | null>(null)
 
@@ -143,22 +144,24 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
   })
 
   const resourceColumns: ColumnsType<ResourceNode> = [
-    { title: '类型', dataIndex: 'kind', width: 140 },
-    { title: '名称', dataIndex: 'name' },
-    { title: '命名空间', dataIndex: 'namespace', width: 140, responsive: ['md'] },
+    { title: '类型', dataIndex: 'kind', width: 100 },
+    { title: '名称', dataIndex: 'name', ellipsis: true },
+    { title: '命名空间', dataIndex: 'namespace', width: 112, responsive: ['md'], ellipsis: true },
     {
       title: '健康',
       dataIndex: 'health',
-      width: 120,
+      width: 92,
       render: (h: string) => <StatusPill tone={argoTone('health', h)}>{h}</StatusPill>,
     },
     {
+      // 双按钮 + 单元格内边距实际需要 ~212px：196px 会在 1440px 视口裁掉「查看 Events」尾字
       title: '操作诊断',
       key: 'diagnosis',
-      width: 220,
+      width: 216,
       align: 'right',
+      fixed: 'right',
       render: () => (
-        <Space size={8}>
+        <Space size={6}>
           <Button size="small" icon={<FileTextOutlined />} onClick={() => setDiagnosis('logs')}>
             查看日志
           </Button>
@@ -214,7 +217,7 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
                 收起详情
               </Button>
             )}
-            {!unconfirmedWrite && (record?.status === 'pending_approval' || record?.status === 'approved') && (
+            {canCancelDeploy && !unconfirmedWrite && (record?.status === 'pending_approval' || record?.status === 'approved') && (
               <Popconfirm
                 title="取消部署"
                 description="取消后将释放该应用在此环境的在途互斥，确定取消？"
@@ -324,7 +327,13 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
               <MetaItem label="状态">
                 <StatusTag status={record.status} text={queuePositionText(record)} />
               </MetaItem>
-              <MetaItem label="应用">{record.application?.name ?? record.application_id}</MetaItem>
+              <MetaItem label="应用">
+                {record.application?.name ?? (
+                  <Tooltip title={record.application_id}>
+                    已删除应用 {record.application_id.slice(0, 8)}
+                  </Tooltip>
+                )}
+              </MetaItem>
               <MetaItem label="环境">
                 {record.environment?.name ??
                   (record.environment_id ? (
@@ -392,7 +401,8 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
                 <Table<ResourceNode>
                   rowKey={(n) => `${n.kind}/${n.namespace}/${n.name}`}
                   size="small"
-                  scroll={{ x: 'max-content' }}
+                  tableLayout="fixed"
+                  scroll={{ x: 700 }}
                   columns={resourceColumns}
                   dataSource={status?.resources ?? []}
                   loading={statusLoading && !status}

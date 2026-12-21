@@ -1,6 +1,5 @@
-import { apiBaseUrl, client } from './client'
+import { apiBaseUrl, apiGet } from './client'
 import { useAuthStore } from '../stores/authStore'
-import type { ApiEnvelope } from '../types/api'
 
 /** SSE 推送体（与后端 handler/sse_handler.go 全量透传的事件 payload 对齐） */
 export interface SSEEvent {
@@ -88,7 +87,7 @@ const SSE_HEALTHY_WINDOW_MS = 30_000
 let lastEventAt = 0
 
 async function fetchTicket(): Promise<string> {
-  const res = await client.get<ApiEnvelope<{ ticket: string }>, ApiEnvelope<{ ticket: string }>>(
+  const res = await apiGet<{ ticket: string }>(
     '/v1/ws-ticket',
   )
   return res.data.ticket

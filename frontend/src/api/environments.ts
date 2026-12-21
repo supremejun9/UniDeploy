@@ -1,5 +1,5 @@
-import { client } from './client'
-import type { ApiEnvelope } from '../types/api'
+import { apiDelete, apiGet, apiPost, apiPut } from './client'
+
 import type {
   ConnectionTestResult,
   CreateEnvironmentPayload,
@@ -8,7 +8,7 @@ import type {
 } from '../types/environment'
 
 export async function listEnvironments(params?: { is_active?: boolean }): Promise<Environment[]> {
-  const res = await client.get<ApiEnvelope<Environment[]>, ApiEnvelope<Environment[]>>(
+  const res = await apiGet<Environment[]>(
     '/v1/environments',
     { params },
   )
@@ -16,14 +16,14 @@ export async function listEnvironments(params?: { is_active?: boolean }): Promis
 }
 
 export async function listEnvironmentNamespaces(id: string): Promise<string[]> {
-  const res = await client.get<ApiEnvelope<string[]>, ApiEnvelope<string[]>>(
+  const res = await apiGet<string[]>(
     `/v1/environments/${id}/namespaces`,
   )
   return res.data
 }
 
 export async function createEnvironment(payload: CreateEnvironmentPayload): Promise<Environment> {
-  const res = await client.post<ApiEnvelope<Environment>, ApiEnvelope<Environment>>(
+  const res = await apiPost<Environment>(
     '/v1/environments',
     payload,
   )
@@ -34,7 +34,7 @@ export async function updateEnvironment(
   id: string,
   payload: UpdateEnvironmentPayload,
 ): Promise<Environment> {
-  const res = await client.put<ApiEnvelope<Environment>, ApiEnvelope<Environment>>(
+  const res = await apiPut<Environment>(
     `/v1/environments/${id}`,
     payload,
   )
@@ -42,13 +42,10 @@ export async function updateEnvironment(
 }
 
 export async function deleteEnvironment(id: string): Promise<void> {
-  await client.delete(`/v1/environments/${id}`)
+  await apiDelete<void>(`/v1/environments/${id}`)
 }
 
 export async function testEnvironmentConnection(id: string): Promise<ConnectionTestResult> {
-  const res = await client.post<
-    ApiEnvelope<ConnectionTestResult>,
-    ApiEnvelope<ConnectionTestResult>
-  >(`/v1/environments/${id}/test-connection`)
+  const res = await apiPost<ConnectionTestResult>(`/v1/environments/${id}/test-connection`)
   return res.data
 }

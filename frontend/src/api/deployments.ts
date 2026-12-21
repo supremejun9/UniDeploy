@@ -1,6 +1,7 @@
+import { apiGet, apiPost } from './client'
 import axios from 'axios'
-import { client } from './client'
-import type { ApiEnvelope, ApiErrorEnvelope, Paged } from '../types/api'
+
+import type { ApiErrorEnvelope, Paged } from '../types/api'
 import type {
   CreateDeploymentPayload,
   DeploymentApproval,
@@ -13,7 +14,7 @@ import type {
 export async function createDeployment(
   payload: CreateDeploymentPayload,
 ): Promise<DeploymentRecord> {
-  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+  const res = await apiPost<DeploymentRecord>(
     '/v1/deployments',
     payload,
   )
@@ -39,7 +40,7 @@ export function extractWorkloadChangeDetail(error: unknown): WorkloadChangeDetai
 export async function listDeployments(
   params: DeploymentListParams,
 ): Promise<Paged<DeploymentRecord>> {
-  const res = await client.get<ApiEnvelope<Paged<DeploymentRecord>>, ApiEnvelope<Paged<DeploymentRecord>>>(
+  const res = await apiGet<Paged<DeploymentRecord>>(
     '/v1/deployments',
     { params },
   )
@@ -47,7 +48,7 @@ export async function listDeployments(
 }
 
 export async function rollbackDeployment(id: string, reason: string): Promise<DeploymentRecord> {
-  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+  const res = await apiPost<DeploymentRecord>(
     `/v1/deployments/${id}/rollback`,
     { reason },
   )
@@ -55,21 +56,21 @@ export async function rollbackDeployment(id: string, reason: string): Promise<De
 }
 
 export async function cancelDeployment(id: string): Promise<DeploymentRecord> {
-  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+  const res = await apiPost<DeploymentRecord>(
     `/v1/deployments/${id}/cancel`,
   )
   return res.data
 }
 
 export async function getDeploymentApproval(id: string): Promise<DeploymentApproval> {
-  const res = await client.get<ApiEnvelope<DeploymentApproval>, ApiEnvelope<DeploymentApproval>>(
+  const res = await apiGet<DeploymentApproval>(
     `/v1/deployments/${id}/approval`,
   )
   return res.data
 }
 
 export async function approveDeployment(id: string, comment?: string): Promise<DeploymentRecord> {
-  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+  const res = await apiPost<DeploymentRecord>(
     `/v1/deployments/${id}/approval/approve`,
     comment ? { comment } : {},
   )
@@ -77,7 +78,7 @@ export async function approveDeployment(id: string, comment?: string): Promise<D
 }
 
 export async function rejectDeployment(id: string, comment: string): Promise<DeploymentRecord> {
-  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+  const res = await apiPost<DeploymentRecord>(
     `/v1/deployments/${id}/approval/reject`,
     { comment },
   )
@@ -125,15 +126,12 @@ export interface PodLogResult {
 }
 
 export async function getDeploymentResources(id: string): Promise<WorkloadDeployment[]> {
-  const res = await client.get<
-    ApiEnvelope<WorkloadDeployment[]>,
-    ApiEnvelope<WorkloadDeployment[]>
-  >(`/v1/deployments/${id}/resources`)
+  const res = await apiGet<WorkloadDeployment[]>(`/v1/deployments/${id}/resources`)
   return res.data
 }
 
 export async function getDeploymentEvents(id: string, pod?: string): Promise<PodEvent[]> {
-  const res = await client.get<ApiEnvelope<PodEvent[]>, ApiEnvelope<PodEvent[]>>(
+  const res = await apiGet<PodEvent[]>(
     `/v1/deployments/${id}/events`,
     { params: pod ? { pod } : undefined },
   )
@@ -147,7 +145,7 @@ export async function getDeploymentPodLog(
   tail = 1000,
   previous = false,
 ): Promise<PodLogResult> {
-  const res = await client.get<ApiEnvelope<PodLogResult>, ApiEnvelope<PodLogResult>>(
+  const res = await apiGet<PodLogResult>(
     `/v1/deployments/${id}/pod-logs`,
     { params: { pod, container, tail, ...(previous ? { previous: true } : undefined) } },
   )
@@ -155,14 +153,14 @@ export async function getDeploymentPodLog(
 }
 
 export async function syncDeployment(id: string): Promise<DeploymentRecord> {
-  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+  const res = await apiPost<DeploymentRecord>(
     `/v1/deployments/${id}/sync`,
   )
   return res.data
 }
 
 export async function confirmDeploymentWrite(id: string, reason: string): Promise<DeploymentRecord> {
-  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+  const res = await apiPost<DeploymentRecord>(
     `/v1/deployments/${id}/confirm-argo-write`,
     { reason },
   )
@@ -170,7 +168,7 @@ export async function confirmDeploymentWrite(id: string, reason: string): Promis
 }
 
 export async function getDeploymentStatus(id: string): Promise<DeploymentStatusResult> {
-  const res = await client.get<ApiEnvelope<DeploymentStatusResult>, ApiEnvelope<DeploymentStatusResult>>(
+  const res = await apiGet<DeploymentStatusResult>(
     `/v1/deployments/${id}/status`,
   )
   return res.data
