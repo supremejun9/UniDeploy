@@ -222,6 +222,8 @@ describe('部署记录视图切换', () => {
     await user.click(screen.getByText('卡片'))
     expect(await screen.findByRole('button', { name: /回\s*滚/ }, { timeout: 5000 })).toBeInTheDocument()
     expect(document.querySelector('.ud-deploy-trow')).not.toBeNull()
+    expect(document.querySelector('.ud-deploy-card')).not.toBeNull()
+    expect(screen.queryByRole('columnheader', { name: '应用 / 版本' })).toBeNull()
     expect(localStorage.getItem('unideploy-records-view')).toBe('cards')
   })
 })

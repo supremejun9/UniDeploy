@@ -65,4 +65,17 @@ describe('DeploymentRecordCard 诊断入口（P4）', () => {
     expect(screen.getByRole('button', { name: '详情' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /回\s*滚/ })).toBeNull()
   })
+
+  it('卡片形态（variant=card）渲染独立卡片并支持晋升与回滚回调', () => {
+    const onPromote = vi.fn()
+    const onRollback = vi.fn()
+    const successRecord = { ...record, status: 'success' as const }
+    renderCard({ record: successRecord, variant: 'card', onPromote, onRollback })
+    expect(document.querySelector('.ud-deploy-card')).not.toBeNull()
+    const promoteBtn = screen.getByRole('button', { name: /晋\s*升/ })
+    fireEvent.click(promoteBtn)
+    expect(onPromote).toHaveBeenCalledWith(successRecord)
+    fireEvent.click(screen.getByRole('button', { name: /回\s*滚/ }))
+    expect(onRollback).toHaveBeenCalledWith(successRecord)
+  })
 })

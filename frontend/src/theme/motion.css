@@ -187,8 +187,8 @@
 }
 
 .ud-deploy-table {
-  /* 时间列与操作列固定宽，其余列按比例收敛，保证「详情 + 回滚」单行完整展示不裁切 */
-  --ud-deploy-cols: minmax(180px, 2.5fr) 86px minmax(128px, 1.2fr) 84px 136px 124px;
+  /* 时间列与操作列自适应收敛，保证「详情 + 回滚」单行完整展示不裁切 */
+  --ud-deploy-cols: minmax(160px, 2.2fr) 82px minmax(112px, 1.1fr) 76px 128px max-content;
   display: grid;
   gap: 6px;
   max-width: 100%;
@@ -338,9 +338,58 @@
   justify-content: flex-end;
 }
 
-.ud-deploy-title strong {
+/* 发布记录「卡片」视图的部署卡片：三段横向均衡排布，无表头，视觉与构建记录卡片统一 */
+.ud-deploy-card {
+  display: block;
+  padding: 12px 14px;
+}
+
+.ud-deploy-card-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  min-width: 0;
+}
+
+.ud-deploy-card-left {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.ud-deploy-card-sub {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 12px;
+  color: var(--ud-text-secondary);
+}
+
+.ud-deploy-card-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 12px;
+  color: var(--ud-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ud-deploy-card .ud-deploy-actions {
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.ud-deploy-title strong,
+.ud-deploy-c-app strong {
   color: var(--ud-text-primary);
   font-size: 14px;
+  white-space: nowrap;
 }
 
 .ud-deploy-meta {
@@ -447,20 +496,12 @@
   justify-content: flex-end;
 }
 
-@container (max-width: 720px) {
-  .ud-record-toolbar {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .ud-record-toolbar .ud-record-search {
-    grid-column: 1 / -1;
-  }
-
+@container (max-width: 860px) {
   .ud-deploy-thead {
     display: none;
   }
 
-  .ud-deploy-item {
+  .ud-deploy-item:not(.ud-deploy-card) {
     grid-template-columns: minmax(0, 1fr);
     justify-items: start;
   }
@@ -473,25 +514,38 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .ud-deploy-actions {
-    padding-block-start: 6px;
-    border-block-start: 1px solid var(--ud-border-soft);
-  }
-
+  .ud-deploy-card-main,
   .ud-build-card-main {
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
   }
 
+  .ud-deploy-card .ud-deploy-actions,
   .ud-build-card-right {
     justify-content: flex-start;
+    flex-wrap: wrap;
     padding-block-start: 6px;
     border-block-start: 1px solid var(--ud-border-soft);
   }
 
   .ud-build-card .ud-build-actions {
     justify-content: flex-start;
+  }
+}
+
+@container (max-width: 720px) {
+  .ud-record-toolbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ud-record-toolbar .ud-record-search {
+    grid-column: 1 / -1;
+  }
+
+  .ud-deploy-actions {
+    padding-block-start: 6px;
+    border-block-start: 1px solid var(--ud-border-soft);
   }
 }
 

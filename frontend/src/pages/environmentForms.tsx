@@ -7,6 +7,7 @@ import {
   listCredentialOptions,
   listCredentialProjects,
   listDeployHostOptions,
+  listPipelineTemplateOptions,
   listRoles,
 } from '../api/settings'
 import { listUsers } from '../api/users'
@@ -371,6 +372,14 @@ function EnvironmentDefaultFields({ enabled, isHost }: { enabled: boolean; isHos
     enabled: enabled && !!credId && supportsProjects,
     retry: false,
   })
+  const envType: EnvironmentType = isHost ? 'host' : 'gitops'
+  const pipelineTemplatesQuery = useQuery({
+    queryKey: ['pipeline-template-options', envType],
+    queryFn: () => listPipelineTemplateOptions(envType),
+    enabled,
+    staleTime: 60_000,
+    retry: false,
+  })
 
   return (
     <>
@@ -417,6 +426,23 @@ function EnvironmentDefaultFields({ enabled, isHost }: { enabled: boolean; isHos
           <Input placeholder="如 default / dev-apps（可留空）" />
         </Form.Item>
       )}
+      <Form.Item
+        name="default_pipeline_template_id"
+        label="默认流水线模板（可选）"
+        extra="该环境在 DAG 画布选择模板时将置顶推荐该模板（留空则按环境类型自动推荐内置模板）"
+      >
+        <Select
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          placeholder="不预设（按环境类型自动推荐）"
+          loading={pipelineTemplatesQuery.isLoading}
+          options={(pipelineTemplatesQuery.data ?? []).map((t) => ({
+            value: t.id,
+            label: `${t.name}${t.is_builtin ? '（内置）' : ''}`,
+          }))}
+        />
+      </Form.Item>
     </>
   )
 }
@@ -435,6 +461,7 @@ interface CreateEnvironmentFormValues extends ApprovalFormValues {
   default_registry_credential_id?: string
   default_registry_project?: string
   default_namespace?: string
+  default_pipeline_template_id?: string
 }
 
 export function CreateEnvironmentModal({
@@ -504,6 +531,10 @@ export function CreateEnvironmentModal({
           // 名称含 prod 时预填生产开关；用户手动拨过开关后不再覆盖
           if (changed.name !== undefined && !form.isFieldTouched('is_production')) {
             form.setFieldValue('is_production', changed.name.toLowerCase().includes('prod'))
+          }
+          // 切换环境类型时清空默认流水线模板，避免 K8s 与 Host 模板错配
+          if (changed.env_type !== undefined) {
+            form.setFieldValue('default_pipeline_template_id', undefined)
           }
         }}
         onFinishFailed={({ errorFields }) => {
@@ -623,6 +654,7 @@ interface EditEnvironmentFormValues extends ApprovalFormValues {
   default_registry_credential_id?: string
   default_registry_project?: string
   default_namespace?: string
+  default_pipeline_template_id?: string
 }
 
 function envToFormValues(env: Environment): EditEnvironmentFormValues {
@@ -640,6 +672,7 @@ function envToFormValues(env: Environment): EditEnvironmentFormValues {
     default_registry_credential_id: env.default_registry_credential_id || undefined,
     default_registry_project: env.default_registry_project || undefined,
     default_namespace: env.default_namespace || undefined,
+    default_pipeline_template_id: env.default_pipeline_template_id || undefined,
     ...approvalFormDefaults(env),
   }
 }
@@ -683,6 +716,7 @@ export function EditEnvironmentModal({
         default_registry_credential_id: values.default_registry_credential_id ?? '',
         default_registry_project: values.default_registry_project ?? '',
         default_namespace: isHost ? '' : (values.default_namespace ?? ''),
+        default_pipeline_template_id: values.default_pipeline_template_id ?? '',
       }),
     onSuccess: async () => {
       message.success('环境已更新')

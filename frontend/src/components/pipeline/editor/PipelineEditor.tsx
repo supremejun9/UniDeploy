@@ -747,6 +747,7 @@ function EditorInner({
         open={templatePickerOpen}
         pipelineId={pipelineId}
         envType={lockedEnvType}
+        defaultTemplateId={lockedEnvObj?.default_pipeline_template_id}
         hasExistingNodes={nodes.length > 0}
         onClose={() => setTemplatePickerOpen(false)}
         onApplied={(res) => {

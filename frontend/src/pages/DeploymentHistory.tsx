@@ -153,7 +153,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
             {r.application?.name || appNameById.get(r.application_id) || `已删除应用 ${r.application_id.slice(0, 8)}`}
           </strong>
           <span className="ud-mono">{r.image_tag}</span>
-          <Typography.Text type="secondary" className="ud-mono" style={{ fontSize: 11 }} title={r.id}>
+          <Typography.Text type="secondary" className="ud-mono" style={{ fontSize: 12 }} title={r.id}>
             #{r.id.slice(0, 6)}
           </Typography.Text>
         </Space>
@@ -374,23 +374,16 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
             }
           />
         ) : cards ? (
-          <div className="ud-deploy-table" role="table" aria-label="部署结果">
-            <div className="ud-deploy-thead" role="row">
-              <span role="columnheader">应用 / 版本</span>
-              <span role="columnheader">状态</span>
-              <span role="columnheader">环境 / 命名空间</span>
-              <span role="columnheader">操作人</span>
-              <span role="columnheader">时间 · 耗时</span>
-              <span role="columnheader">操作</span>
-            </div>
+          <div className="ud-deploy-list" role="list" aria-label="部署结果">
             {groupByDay(items, (r) => r.created_at).map((group) => (
               <Fragment key={group.label}>
-                <div className="ud-record-day" role="row">
-                  <span role="cell">{group.label}</span>
+                <div className="ud-record-day" role="listitem">
+                  {group.label}
                 </div>
                 {group.rows.map((r) => (
                   <DeploymentRecordCard
                     key={r.id}
+                    variant="card"
                     record={r}
                     applicationName={appNameById.get(r.application_id)}
                     highlighted={r.id === highlightId}
@@ -399,6 +392,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
                     canRollback={canRollback}
                     onRetry={handleRetry}
                     onRollback={openRollback}
+                    onPromote={openPromote}
                     onDiagnose={openDiagnosis}
                   />
                 ))}

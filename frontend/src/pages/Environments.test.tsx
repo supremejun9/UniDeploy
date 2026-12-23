@@ -346,4 +346,21 @@ describe('环境表单状态隔离、空审批链校验与高亮定位', () => {
       expect(row).toHaveClass('deployment-row-highlight')
     })
   })
+
+  it('编辑环境弹窗展示默认流水线模板字段并透传提交', async () => {
+    const user = userEvent.setup()
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { ...makeEnv(), default_pipeline_template_id: 'tpl-k8s-1' },
+    ])
+    vi.mocked(updateEnvironment).mockResolvedValue({ ...makeEnv(), default_pipeline_template_id: 'tpl-k8s-1' })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: /编辑/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('默认流水线模板（可选）')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: /保\s*存/ }))
+    await waitFor(() => expect(updateEnvironment).toHaveBeenCalled())
+    expect(vi.mocked(updateEnvironment).mock.calls[0][1]).toMatchObject({
+      default_pipeline_template_id: 'tpl-k8s-1',
+    })
+  })
 })

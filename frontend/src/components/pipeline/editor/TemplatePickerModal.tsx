@@ -10,6 +10,7 @@ interface TemplatePickerModalProps {
   open: boolean
   pipelineId: string
   envType?: 'gitops' | 'host'
+  defaultTemplateId?: string
   hasExistingNodes: boolean
   onClose: () => void
   onApplied: (result: SavePipelineNodesResult, templateName: string) => void
@@ -19,6 +20,7 @@ export default function TemplatePickerModal({
   open,
   pipelineId,
   envType,
+  defaultTemplateId,
   hasExistingNodes,
   onClose,
   onApplied,
@@ -69,8 +71,17 @@ export default function TemplatePickerModal({
         <Empty description="暂无可用的流水线模板" />
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxHeight: 480, overflowY: 'auto' }}>
-          {(query.data ?? []).map((tmpl) => {
-            const recommended = envType && tmpl.target_env_type === envType
+          {[...(query.data ?? [])]
+            .sort((a, b) => {
+              if (defaultTemplateId) {
+                if (a.id === defaultTemplateId && b.id !== defaultTemplateId) return -1
+                if (b.id === defaultTemplateId && a.id !== defaultTemplateId) return 1
+              }
+              return 0
+            })
+            .map((tmpl) => {
+            const isEnvDefault = Boolean(defaultTemplateId && tmpl.id === defaultTemplateId)
+            const recommended = isEnvDefault || Boolean(envType && tmpl.target_env_type === envType)
             const applyBtn = (
               <Button
                 type={recommended ? 'primary' : 'default'}
@@ -88,7 +99,7 @@ export default function TemplatePickerModal({
                 title={
                   <Space size={6} wrap>
                     <span>{tmpl.name}</span>
-                    {recommended ? <Tag color="green">推荐</Tag> : null}
+                    {isEnvDefault ? <Tag color="purple">环境默认</Tag> : recommended ? <Tag color="green">推荐</Tag> : null}
                     {tmpl.is_builtin ? <Tag color="blue">内置</Tag> : null}
                     <Tag>v{tmpl.version}</Tag>
                   </Space>

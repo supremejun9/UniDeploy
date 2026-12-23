@@ -32,6 +32,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   margin-inline-end: 0;
+  font-family: var(--ud-font-mono);
+  font-size: 12px;
 }
 
 .pods-panel__ip {

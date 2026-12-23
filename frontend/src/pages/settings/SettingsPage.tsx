@@ -40,8 +40,8 @@ export default function SettingsPage() {
     const el = rootRef.current
     if (!el) return
     const observer = new ResizeObserver(([entry]) => {
-      // 左侧导航 196px + 面板留白，内容区宽 >= 820px（1280px/1440px 桌面端）始终保留左侧分组导航，窄屏切顶部下拉
-      setNavNarrow((entry?.contentRect.width ?? Number.POSITIVE_INFINITY) < 820)
+      // 左侧导航 196px + 面板留白，内容区宽 >= 740px（含 1120px+ 分屏与 1280px/1440px 桌面端）始终保留左侧分组导航，窄屏切顶部下拉
+      setNavNarrow((entry?.contentRect.width ?? Number.POSITIVE_INFINITY) < 740)
     })
     observer.observe(el)
     return () => observer.disconnect()
