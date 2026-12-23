@@ -521,6 +521,11 @@
     gap: 8px;
   }
 
+  .ud-deploy-card-left,
+  .ud-build-card-left {
+    flex: 0 0 auto;
+  }
+
   .ud-deploy-card .ud-deploy-actions,
   .ud-build-card-right {
     justify-content: flex-start;
