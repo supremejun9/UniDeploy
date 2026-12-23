@@ -154,6 +154,15 @@ export default function ApiTokenCard() {
     },
   ]
 
+  const hasTokens = (tokens?.length ?? 0) > 0
+  const tableColumns: ColumnsType<ApiToken> = hasTokens
+    ? columns
+    : columns.map((col) => {
+        const next = { ...col }
+        delete next.width
+        return next
+      })
+
   return (
     <Card
       title={
@@ -179,8 +188,9 @@ export default function ApiTokenCard() {
       <Table
         rowKey="id"
         size="small"
-        scroll={(tokens?.length ?? 0) > 0 ? { x: 'max-content' } : undefined}
-        columns={columns}
+        tableLayout={hasTokens ? undefined : 'fixed'}
+        scroll={hasTokens ? { x: 'max-content' } : undefined}
+        columns={tableColumns}
         dataSource={tokens ?? []}
         loading={isLoading}
         pagination={false}

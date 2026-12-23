@@ -147,7 +147,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: 'Pod IP',
       dataIndex: 'ip',
-      width: 152,
+      width: 146,
       render: (ip?: string) =>
         ip ? (
           <Typography.Text copyable={{ text: ip, tooltips: ['复制 IP', '已复制'] }} className="pods-panel__ip">
@@ -160,7 +160,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '镜像版本',
       key: 'image-version',
-      width: 196,
+      width: 184,
       render: (_, record) => {
         const containers = record.containers ?? []
         if (containers.length === 0) return '-'
@@ -203,7 +203,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '操作',
       key: 'actions',
-      width: 218,
+      width: 238,
       align: 'right',
       render: (_, record) => {
         const isProd = prodEnvs.has(record.environment)
