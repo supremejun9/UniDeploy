@@ -236,12 +236,12 @@ func (r *ApplicationRepository) AttachLatestDeployments(ctx context.Context, ite
 				d.image_tag,
 				d.environment_id::text AS environment_id,
 				COALESCE(e.name, '') AS environment_name,
-				COALESCE(d.deployed_by, '') AS deployed_by,
-				COALESCE(d.completed_at, d.created_at) AS deployed_at
+				COALESCE(d.operator, '') AS deployed_by,
+				COALESCE(d.finished_at, d.created_at) AS deployed_at
 			FROM deployment_records d
 			LEFT JOIN environments e ON e.id = d.environment_id
 			WHERE d.application_id IN ? AND d.status = 'success' AND d.image_tag <> ''
-			ORDER BY d.application_id, COALESCE(d.completed_at, d.created_at) DESC, d.id DESC
+			ORDER BY d.application_id, COALESCE(d.finished_at, d.created_at) DESC, d.id DESC
 		`, ids).Scan(&rows).Error
 		if err != nil {
 			return err

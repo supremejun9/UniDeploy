@@ -660,3 +660,131 @@ func TestRenewExternalWriteRequiresMatchingLease(t *testing.T) {
 		t.Fatalf("续期失败时不应改动租约: %+v", after.ExternalWriteUntil)
 	}
 }
+
+func TestApplicationAttachLatestDeployments(t *testing.T) {
+	db := repoTestDB(t)
+	tx := db.Begin()
+	defer tx.Rollback()
+
+	ctx := context.Background()
+	r := NewApplicationRepository(tx)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	envK8s := &model.Environment{
+		Name:          fmt.Sprintf("ut-ld-k8s-%d", time.Now().UnixNano()),
+		K8sClusterURL: "https://k8s-ut.example.com:6443",
+		K8sKubeconfig: "fake-kubeconfig",
+		ArgoCDURL:     "https://argo-ut.example.com",
+		ArgoCDToken:   "fake-token",
+		RegistryURL:   "registry.example.com/team",
+		IsActive:      true,
+	}
+	envHost := &model.Environment{
+		Name:     fmt.Sprintf("ut-ld-host-%d", time.Now().UnixNano()),
+		EnvType:  model.EnvTypeHost,
+		IsActive: true,
+	}
+	if err := tx.Create(envK8s).Error; err != nil {
+		t.Fatalf("create k8s env: %v", err)
+	}
+	if err := tx.Create(envHost).Error; err != nil {
+		t.Fatalf("create host env: %v", err)
+	}
+
+	appK8s := &model.Application{Name: fmt.Sprintf("ut-ld-app-k8s-%d", time.Now().UnixNano()), CreatedBy: "ut"}
+	appHost := &model.Application{Name: fmt.Sprintf("ut-ld-app-host-%d", time.Now().UnixNano()), CreatedBy: "ut"}
+	if err := tx.Create(appK8s).Error; err != nil {
+		t.Fatalf("create k8s app: %v", err)
+	}
+	if err := tx.Create(appHost).Error; err != nil {
+		t.Fatalf("create host app: %v", err)
+	}
+
+	older := now.Add(-10 * time.Minute)
+	newer := now.Add(-1 * time.Minute)
+	if err := tx.Create(&model.DeploymentRecord{
+		ApplicationID: appK8s.ID,
+		EnvironmentID: envK8s.ID,
+		ImageTag:      "v1.0.0",
+		Status:        model.DeploymentStatusSuccess,
+		Operator:      "alice",
+		FinishedAt:    &older,
+	}).Error; err != nil {
+		t.Fatalf("create old deployment: %v", err)
+	}
+	if err := tx.Create(&model.DeploymentRecord{
+		ApplicationID: appK8s.ID,
+		EnvironmentID: envK8s.ID,
+		ImageTag:      "v1.2.3",
+		Status:        model.DeploymentStatusSuccess,
+		Operator:      "bob",
+		FinishedAt:    &newer,
+	}).Error; err != nil {
+		t.Fatalf("create new deployment: %v", err)
+	}
+
+	pipe := &model.Pipeline{
+		ApplicationID: appHost.ID,
+		EnvironmentID: &envHost.ID,
+		JenkinsJob:    "host-job",
+		Provider:      model.PipelineProviderDAG,
+	}
+	if err := tx.Create(pipe).Error; err != nil {
+		t.Fatalf("create pipeline: %v", err)
+	}
+	nodeDef := &model.PipelineNode{
+		PipelineID: pipe.ID,
+		NodeName:   "ssh_deploy",
+		NodeType:   model.NodeTypeSSHDeploy,
+	}
+	if err := tx.Create(nodeDef).Error; err != nil {
+		t.Fatalf("create pipeline node: %v", err)
+	}
+	run := &model.PipelineRun{
+		PipelineID:  pipe.ID,
+		Provider:    model.PipelineProviderDAG,
+		Status:      model.PipelineRunStatusSuccess,
+		TriggeredBy: "carol",
+		FinishedAt:  &newer,
+	}
+	if err := tx.Create(run).Error; err != nil {
+		t.Fatalf("create pipeline run: %v", err)
+	}
+	runNode := &model.PipelineRunNode{
+		RunID:      run.ID,
+		NodeID:     nodeDef.ID,
+		NodeName:   "ssh_deploy",
+		NodeType:   model.NodeTypeSSHDeploy,
+		Status:     model.NodeStatusSuccess,
+		Outputs:    model.JSONMap{"DEPLOY_IMAGE": "registry.example.com/team/web:v2.5.0"},
+		FinishedAt: &newer,
+	}
+	if err := tx.Create(runNode).Error; err != nil {
+		t.Fatalf("create pipeline run node: %v", err)
+	}
+
+	items := []model.Application{*appK8s, *appHost}
+	if err := r.AttachLatestDeployments(ctx, items); err != nil {
+		t.Fatalf("AttachLatestDeployments failed: %v", err)
+	}
+
+	if items[0].LatestDeployment == nil {
+		t.Fatalf("expected k8s app LatestDeployment to be populated")
+	}
+	if items[0].LatestDeployment.ImageTag != "v1.2.3" ||
+		items[0].LatestDeployment.DeployedBy != "bob" ||
+		items[0].LatestDeployment.EnvironmentName != envK8s.Name ||
+		items[0].LatestDeployment.Source != "deployment" {
+		t.Fatalf("unexpected k8s LatestDeployment: %+v", items[0].LatestDeployment)
+	}
+
+	if items[1].LatestDeployment == nil {
+		t.Fatalf("expected host app LatestDeployment to be populated")
+	}
+	if items[1].LatestDeployment.ImageTag != "v2.5.0" ||
+		items[1].LatestDeployment.DeployedBy != "carol" ||
+		items[1].LatestDeployment.EnvironmentName != envHost.Name ||
+		items[1].LatestDeployment.Source != "pipeline" {
+		t.Fatalf("unexpected host LatestDeployment: %+v", items[1].LatestDeployment)
+	}
+}
