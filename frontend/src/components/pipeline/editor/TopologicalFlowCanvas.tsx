@@ -1,4 +1,4 @@
-import { Fragment, useMemo } from 'react'
+import { Fragment, useMemo, useRef } from 'react'
 import {
   AppstoreOutlined,
   CheckCircleFilled,
@@ -88,6 +88,14 @@ export default function TopologicalFlowCanvas({
 }: TopologicalFlowCanvasProps) {
   const { nodes, edgePairs } = flow.model
   const layers = useMemo(() => computeTopologicalLayers(nodes, edgePairs), [nodes, edgePairs])
+  const viewportRef = useRef<HTMLDivElement>(null)
+
+  const scrollCanvasToEnd = () => {
+    requestAnimationFrame(() => {
+      const el = viewportRef.current
+      if (el) el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' })
+    })
+  }
 
   const upstreamMap = useMemo(() => {
     const map = new Map<string, string[]>()
@@ -128,6 +136,7 @@ export default function TopologicalFlowCanvas({
       </div>
 
       <div
+        ref={viewportRef}
         data-testid="dag-canvas"
         className="ud-topo-viewport"
         tabIndex={0}
@@ -346,7 +355,29 @@ export default function TopologicalFlowCanvas({
         <div className="ud-dag-legend-pill">
           固定位置自动横排 · 点卡片间「+」插串行步骤 · 点下方「+ 并行任务」加分支 · 删节点自动桥接
         </div>
-        <span className="ud-dag-pill">100% 清晰视图</span>
+        <div className="ud-dag-footer-actions">
+          {layers.length > 0 && (
+            <Dropdown
+              trigger={['click']}
+              menu={buildNodePickerMenu(sshDeployEnabled, (spec) => {
+                const id = flow.insertSerialAfterLayer(layers.length - 1, spec)
+                if (id) {
+                  handleSelect(id)
+                  scrollCanvasToEnd()
+                }
+              })}
+            >
+              <button
+                type="button"
+                className="ud-topo-footer-add"
+                data-testid="topo-footer-add-next"
+              >
+                <PlusOutlined aria-hidden="true" /> 追加下一步节点
+              </button>
+            </Dropdown>
+          )}
+          <span className="ud-dag-pill">100% 清晰视图</span>
+        </div>
       </div>
     </section>
   )

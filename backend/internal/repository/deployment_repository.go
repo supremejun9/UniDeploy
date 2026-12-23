@@ -721,6 +721,10 @@ func transitionDeploymentToFailed(db *gorm.DB, id string, fromStatus string, fin
 		"status":      model.DeploymentStatusFailed,
 		"finished_at": finishedAt,
 		"updated_at":  finishedAt,
+		"duration_seconds": gorm.Expr(
+			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (CAST(? AS timestamptz) - started_at))::int) ELSE NULL END",
+			finishedAt,
+		),
 	}
 	if errorMessage != "" {
 		updates["error_message"] = errorMessage

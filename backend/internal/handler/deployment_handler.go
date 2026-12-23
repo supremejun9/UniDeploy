@@ -279,8 +279,8 @@ func (h *DeploymentHandler) Promote(c *gin.Context) {
 
 // Cancel
 //
-//	@Summary		取消部署
-//	@Description	取消待审批或已批准的在途部署（pending_approval → rejected / approved → failed），释放应用×环境互斥
+//	@Summary		取消/中止部署
+//	@Description	取消或手动中止在途部署（pending_approval → rejected；approved/pending/running → failed），释放应用×环境互斥锁
 //	@Tags			部署
 //	@Produce		json
 //	@Security		BearerAuth

@@ -137,7 +137,10 @@ type PromoteInput struct {
 	Force               bool
 }
 
-// CancelDeployment 仅撤回待审或已批准但尚未领取的部署。
+// CancelDeployment 取消或手动中止在途部署：
+//   - pending_approval → rejected（撤回待审批申请并关闭审批单）
+//   - approved → failed（撤销已批准待领取部署）
+//   - pending / running → failed（手动中止卡死/异常部署，释放 app×env 互斥锁，不自动回滚集群现状）
 func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
 	record, err := s.deploys.FindByID(ctx, id)
 	if err != nil {
@@ -175,17 +178,36 @@ func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, use
 			return nil, errx.Conflict("部署状态已变更，请刷新后重试")
 		}
 		s.publishTerminalEvent(id, model.DeploymentStatusFailed)
+	case model.DeploymentStatusPending, model.DeploymentStatusRunning:
+		if record.UnconfirmedArgoWrite() != "" {
+			return nil, errx.Conflict("本次外部写入结果待确认，请先完成回执核验后再操作")
+		}
+		reason := fmt.Sprintf("由 %s 手动中止部署（原状态：%s）；平台已释放发布锁，集群当前状态未自动回滚", user.Username, record.Status)
+		updated, err := s.deploys.TransitionToFailedWithMessage(ctx, id, record.Status, time.Now(), reason)
+		if err != nil {
+			return nil, err
+		}
+		if !updated {
+			return nil, errx.Conflict("部署状态已变更，请刷新后重试")
+		}
+		s.stopPolling(id)
+		s.publishTerminalEvent(id, model.DeploymentStatusFailed)
+		logger.L.Warn("部署已手动中止",
+			zap.String("deployment", id),
+			zap.String("prev_status", record.Status),
+			zap.String("operator", user.Username),
+		)
 	default:
-		return nil, errx.Conflict("仅待审批或已批准的部署可取消")
+		return nil, errx.Conflict("该部署已处于终态，不可取消或中止")
 	}
 	return s.deploys.FindByID(ctx, id)
 }
 
-// authorizeCancel 取消授权（3.2）：取消是审批链的旁路动作，门槛不得低于对应操作本身——
+// authorizeCancel 取消/中止授权：
+//   - admin / ops：全部环境全状态放行
 //   - pending_approval（撤回待审申请）：发起人本人，或通过环境部署授权
-//     （s.authorize 与发起同门槛；审批人拒绝走既有 reject 入口）
-//   - approved（撤销已批准待执行的部署=否决审批）：仅管理员/运维或该部署的审批人，
-//     developer 不得取消他人的已批准部署
+//   - pending / running（手动中止执行中部署）：生产环境仅管理员/运维；非生产环境允许管理员/运维或部署发起人本人
+//   - approved（撤销已批准待执行的部署=否决审批）：仅管理员/运维或该部署的审批人
 func (s *DeploymentService) authorizeCancel(ctx context.Context, env *model.Environment, record *model.DeploymentRecord, user middleware.CurrentUser) error {
 	if user.HasRole(model.RoleAdmin) || user.HasRole(model.RoleOps) {
 		return nil
@@ -195,6 +217,15 @@ func (s *DeploymentService) authorizeCancel(ctx context.Context, env *model.Envi
 			return nil
 		}
 		return s.authorize(ctx, env, user)
+	}
+	if record.Status == model.DeploymentStatusPending || record.Status == model.DeploymentStatusRunning {
+		if env.IsProduction {
+			return errx.Forbidden("生产环境进行中的部署仅管理员或运维可中止")
+		}
+		if record.Operator == user.Username {
+			return nil
+		}
+		return errx.Forbidden("仅管理员、运维或部署发起人可中止进行中的部署")
 	}
 	approval, err := s.approvals.FindByDeploymentID(ctx, record.ID)
 	if err == nil && approval != nil {
@@ -422,6 +453,21 @@ func (s *DeploymentService) PromoteDeployment(ctx context.Context, sourceID stri
 	}
 	if targetEnv.IsHost() {
 		return nil, errx.Validation("环境晋升仅支持 K8s / GitOps 目标环境")
+	}
+	if s.applicationSvc != nil {
+		check := s.applicationSvc.VerifyImageTagForEnv(ctx, source.ApplicationID, source.EnvironmentID, targetEnvID, source.ImageTag)
+		if check.Checked && !check.Exists {
+			if check.SourceRepo != "" && check.TargetRepo != "" && !sameImageRepository(check.SourceRepo, check.TargetRepo) {
+				return nil, errx.Validation(fmt.Sprintf(
+					"目标环境（%s）镜像仓库 %s 中不存在版本 %s（来源环境 %s 使用仓库 %s），请先同步镜像至目标仓库后再晋升",
+					targetEnv.Name, check.TargetRepo, source.ImageTag, source.EnvName(), check.SourceRepo,
+				))
+			}
+			return nil, errx.Validation(fmt.Sprintf(
+				"目标环境（%s）镜像仓库 %s 中不存在版本 %s，请确认镜像已推送后再晋升",
+				targetEnv.Name, check.TargetRepo, source.ImageTag,
+			))
+		}
 	}
 	desc := strings.TrimSpace(in.Description)
 	if desc == "" {

@@ -136,11 +136,17 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
 
   const cancelMutation = useMutation({
     mutationFn: cancelDeployment,
-    onSuccess: (record) => {
-      message.success(
-        record.status === 'rejected' ? '已撤回部署申请，审批单已关闭' : '已取消部署',
-      )
+    onSuccess: (updatedRecord) => {
+      if (updatedRecord.status === 'rejected') {
+        message.success('已撤回部署申请，审批单已关闭')
+      } else if (record?.status === 'pending' || record?.status === 'running') {
+        message.success('已中止部署并释放发布锁；如需恢复旧版本请点击「回滚」')
+      } else {
+        message.success('已取消部署')
+      }
       refetchStatus()
+      void queryClient.invalidateQueries({ queryKey: ['deployments'] })
+      void queryClient.invalidateQueries({ queryKey: ['applications'] })
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
@@ -233,6 +239,21 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
                 </Button>
               </Popconfirm>
             )}
+            {canCancelDeploy && !unconfirmedWrite && (record?.status === 'pending' || record?.status === 'running') && (
+              <Popconfirm
+                title="中止进行中的部署？"
+                description="中止后会立即标记本次部署失败并释放发布锁，不再等待超时，但不会自动回滚集群现状；如需恢复旧版本请在中止后执行「回滚」。"
+                okText="确认中止"
+                okButtonProps={{ danger: true }}
+                cancelText="返回"
+                overlayStyle={{ maxWidth: 340 }}
+                onConfirm={() => cancelMutation.mutate(deploymentId)}
+              >
+                <Button size="small" danger loading={cancelMutation.isPending}>
+                  中止部署
+                </Button>
+              </Popconfirm>
+            )}
           </Space>
         }
       >
@@ -288,7 +309,7 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
               unhealthyResources.length > 0
                 ? `${unhealthyResources.length} 个资源处于 Degraded / Missing。`
                 : ''
-            }建议立即查看下方资源诊断或 Pod 日志，必要时取消部署。`}
+            }建议立即查看下方资源诊断或 Pod 日志，必要时点击右上角「中止部署」释放发布锁并回滚。`}
           />
         )}
         {awaitingApproval && (

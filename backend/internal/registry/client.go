@@ -21,6 +21,12 @@ type Client interface {
 	ListTags(ctx context.Context, repo string, limit int) ([]TagInfo, error)
 }
 
+// TagExistenceChecker 可选接口：精确查询单个镜像 Tag 是否存在于仓库中
+// （避免仅拉取最新 N 条 Tag 时误判较旧的已存在版本）。
+type TagExistenceChecker interface {
+	TagExists(ctx context.Context, repo, tag string) (bool, error)
+}
+
 var (
 	ErrUnauthorized       = errors.New("registry authentication failed")
 	ErrRepositoryNotFound = errors.New("repository not found")

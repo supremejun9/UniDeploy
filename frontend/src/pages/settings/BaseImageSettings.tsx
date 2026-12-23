@@ -92,43 +92,59 @@ export default function BaseImageSettingsPage() {
   })
 
   const columns: ColumnsType<BaseImage> = [
-    { title: '名称', dataIndex: 'name', width: 210, ellipsis: true },
     {
-      title: '镜像地址',
-      dataIndex: 'image_ref',
-      ellipsis: { showTitle: false },
-      render: (v: string) => (
-        <Tooltip title={v}>
-          <Typography.Text code copyable style={{ maxWidth: '100%' }} ellipsis>
-            {v}
+      title: '名称',
+      dataIndex: 'name',
+      width: 190,
+      render: (name: string, record) => (
+        <div style={{ minWidth: 0 }}>
+          <Typography.Text strong style={{ display: 'block', wordBreak: 'break-word' }}>
+            {name}
           </Typography.Text>
-        </Tooltip>
+          {record.remarks && (
+            <Tooltip title={record.remarks}>
+              <Typography.Text
+                type="secondary"
+                ellipsis
+                style={{ display: 'block', fontSize: 12, marginTop: 2, maxWidth: '100%' }}
+              >
+                {record.remarks}
+              </Typography.Text>
+            </Tooltip>
+          )}
+        </div>
       ),
     },
     {
-      title: '备注',
-      dataIndex: 'remarks',
-      width: 140,
-      ellipsis: true,
-      render: (v: string | undefined) => v || '-',
+      title: '镜像地址',
+      dataIndex: 'image_ref',
+      render: (v: string) => (
+        <Typography.Text
+          code
+          copyable
+          style={{ wordBreak: 'break-all', whiteSpace: 'normal', fontSize: 12.5, lineHeight: 1.5 }}
+        >
+          {v}
+        </Typography.Text>
+      ),
     },
     {
       title: '状态',
       key: 'status',
-      width: 80,
+      width: 72,
       render: () => <Tag color="green">可用</Tag>,
     },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
-      width: 165,
+      width: 160,
       responsive: ['xxl'],
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 136,
+      width: 128,
       fixed: 'right',
       render: (_, record) => (
         <Space>

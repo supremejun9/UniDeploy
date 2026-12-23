@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -654,6 +655,36 @@ func TestCancelDeployment(t *testing.T) {
 	done := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-cancel", "", nil)
 	if _, err := svc.CancelDeployment(ctx, done.ID, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin}); err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
 		t.Fatalf("终态部署应拒绝取消(409),实际: %v", err)
+	}
+
+	// running / pending 支持手动中止（释放 app×env 互斥，不自动回滚集群）：
+	// 非生产环境发起人可中止，其他 developer 拒绝（403），admin/ops 可中止
+	runningRec := seedDeploymentFixture(t, db, model.DeploymentStatusRunning, "ut-abort-run", "", nil)
+	if _, err := svc.CancelDeployment(ctx, runningRec.ID, middleware.CurrentUser{Username: "other-dev", Role: model.RoleDeveloper}); err == nil || errx.Code(err) != errx.Code(errx.Forbidden("")) {
+		t.Fatalf("非发起人 developer 不应中止他人 running 部署(403), 实际: %v", err)
+	}
+	abortedRun, err := svc.CancelDeployment(ctx, runningRec.ID, middleware.CurrentUser{Username: runningRec.Operator, Role: model.RoleDeveloper})
+	if err != nil {
+		t.Fatalf("非生产环境发起人应可中止 running 部署, 实际: %v", err)
+	}
+	if abortedRun.Status != model.DeploymentStatusFailed || abortedRun.FinishedAt == nil || !strings.Contains(abortedRun.ErrorMessage, "手动中止部署") {
+		t.Fatalf("中止后应落 failed+finished_at+中止说明, 实际: %+v", abortedRun)
+	}
+
+	// 生产环境 running 部署：即使发起人本人（developer）也拒绝（403），管理员/运维可中止
+	prodRunning := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-abort-prod", "", nil)
+	if err := db.Model(&model.Environment{}).Where("id = ?", prodRunning.EnvironmentID).Update("is_production", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CancelDeployment(ctx, prodRunning.ID, middleware.CurrentUser{Username: prodRunning.Operator, Role: model.RoleDeveloper}); err == nil || errx.Code(err) != errx.Code(errx.Forbidden("")) {
+		t.Fatalf("生产环境进行中部署不应允许 developer 中止(403), 实际: %v", err)
+	}
+	abortedProd, err := svc.CancelDeployment(ctx, prodRunning.ID, middleware.CurrentUser{Username: "ops-user", Role: model.RoleOps})
+	if err != nil {
+		t.Fatalf("生产环境运维应可中止 pending 部署, 实际: %v", err)
+	}
+	if abortedProd.Status != model.DeploymentStatusFailed || abortedProd.FinishedAt == nil {
+		t.Fatalf("中止生产环境 pending 部署后应为 failed, 实际: %+v", abortedProd)
 	}
 }
 

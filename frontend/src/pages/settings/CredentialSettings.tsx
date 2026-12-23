@@ -143,24 +143,23 @@ export default function CredentialSettingsPage() {
   }
 
   const columns: ColumnsType<RegistryCredential> = [
-    { title: '名称', dataIndex: 'name', width: 128, ellipsis: true },
+    { title: '名称', dataIndex: 'name', width: 118, ellipsis: true },
     {
       title: '类型',
       dataIndex: 'type',
-      width: 100,
+      width: 94,
       render: (t: CredentialType) => <Tag color="geekblue">{typeLabels[t] ?? t}</Tag>,
     },
     {
       title: '用户名 / AK',
       dataIndex: 'username',
-      width: 116,
+      width: 108,
       ellipsis: true,
       render: (v: string) => <Typography.Text code>{v}</Typography.Text>,
     },
     {
       title: '地址 / 区域',
       key: 'target',
-      ellipsis: { showTitle: false },
       render: (_, r) => {
         const val =
           r.type === 'huaweicloud_swr'
@@ -168,19 +167,27 @@ export default function CredentialSettingsPage() {
             : r.type === 'harbor'
               ? r.registry_url || '-'
               : '-'
+        if (val === '-') return <Typography.Text type="secondary">-</Typography.Text>
         return (
-          <Tooltip title={val !== '-' ? val : undefined}>
-            <Typography.Text ellipsis style={{ maxWidth: '100%', fontFamily: 'var(--ud-font-mono)', fontSize: 12 }}>
-              {val}
-            </Typography.Text>
-          </Tooltip>
+          <Typography.Text
+            copyable
+            style={{
+              fontFamily: 'var(--ud-font-mono)',
+              fontSize: 12.5,
+              lineHeight: 1.5,
+              wordBreak: 'break-all',
+              whiteSpace: 'normal',
+            }}
+          >
+            {val}
+          </Typography.Text>
         )
       },
     },
     {
       title: '验证状态',
       key: 'status',
-      width: 96,
+      width: 88,
       render: (_, record) => {
         const res = testResults[record.id]
         if (!res) return <Tag color="default">未测试</Tag>
@@ -195,14 +202,14 @@ export default function CredentialSettingsPage() {
     {
       title: '更新时间',
       dataIndex: 'updated_at',
-      width: 165,
+      width: 160,
       responsive: ['xxl'],
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 196,
+      width: 184,
       fixed: 'right',
       render: (_, record) => (
         <Space>

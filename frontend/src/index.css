@@ -2236,6 +2236,42 @@ html[data-density='comfortable'] body {
   border-block-start: 1px solid var(--ud-border);
 }
 
+.ud-dag-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ud-topo-footer-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--ud-primary) 38%, transparent);
+  background: color-mix(in srgb, var(--ud-primary) 8%, var(--ud-surface));
+  color: var(--ud-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+.ud-topo-footer-add:hover {
+  background: color-mix(in srgb, var(--ud-primary) 14%, var(--ud-surface));
+  border-color: var(--ud-primary);
+}
+
+/* 提升 DAG 编排器内输入框 / 分支 Tag 选择器占位提示可读对比度 */
+.ud-dag-page .ant-input::placeholder,
+.ud-dag-page .ant-input-number-input::placeholder,
+.ud-dag-page .ant-select-selection-placeholder,
+.ud-dag-page .ant-select-selection-search-input::placeholder {
+  color: var(--ud-text-tertiary);
+  opacity: 0.9;
+}
+
 .ud-dag-legend-pill {
   display: inline-flex;
   align-items: center;
