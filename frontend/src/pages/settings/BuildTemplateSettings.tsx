@@ -14,6 +14,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -136,38 +137,65 @@ export default function BuildTemplateSettingsPage() {
     {
       title: '名称',
       dataIndex: 'name',
-      width: 220,
+      width: 230,
       render: (v: string, record) => (
-        <Space>
-          <span>{v}</span>
-          {record.is_builtin ? <Tag color="blue">内置</Tag> : null}
-        </Space>
+        <div style={{ minWidth: 0 }}>
+          <Space size={6} wrap={false} style={{ maxWidth: '100%' }}>
+            <Tooltip title={v}>
+              <Typography.Text strong ellipsis style={{ maxWidth: record.is_builtin ? 156 : 206 }}>
+                {v}
+              </Typography.Text>
+            </Tooltip>
+            {record.is_builtin ? <Tag color="blue" style={{ margin: 0, flexShrink: 0 }}>内置</Tag> : null}
+          </Space>
+          {record.category && record.category !== record.name ? (
+            <div style={{ fontSize: 12, color: 'var(--ud-text-secondary)', marginTop: 2 }}>
+              {record.category}
+            </div>
+          ) : null}
+        </div>
       ),
     },
-    { title: '形态', dataIndex: 'category', width: 150, responsive: ['xxl'], render: (v: string) => v || '-' },
-    { title: '版本', dataIndex: 'version', width: 70, responsive: ['xxl'], render: (v: number) => `v${v}` },
+    {
+      title: '版本',
+      dataIndex: 'version',
+      width: 64,
+      render: (v: number) => `v${v}`,
+    },
     {
       title: '参数',
       key: 'params',
-      width: 90,
-      responsive: ['xxl'],
+      width: 72,
       render: (_, record) => `${record.params_schema?.length ?? 0} 个`,
     },
-    { title: '备注', dataIndex: 'remarks', ellipsis: true, render: (v: string | undefined) => v || '-' },
+    {
+      title: '备注',
+      dataIndex: 'remarks',
+      ellipsis: { showTitle: false },
+      render: (v: string | undefined) =>
+        v ? (
+          <Tooltip title={v}>
+            <Typography.Text ellipsis style={{ display: 'block' }}>
+              {v}
+            </Typography.Text>
+          </Tooltip>
+        ) : (
+          <Typography.Text type="secondary">-</Typography.Text>
+        ),
+    },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
-      width: 165,
+      width: 148,
       responsive: ['xxl'],
-      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 250,
-      fixed: 'right',
+      width: 248,
       render: (_, record) => (
-        <Space>
+        <Space size={6}>
           <Button
             size="small"
             onClick={() => {
@@ -183,19 +211,27 @@ export default function BuildTemplateSettingsPage() {
           <Button size="small" icon={<HistoryOutlined />} onClick={() => setHistoryTemplate(record)}>
             版本
           </Button>
-          <Popconfirm
-            title="确认删除该模板？"
-            description="被应用绑定的模板无法删除"
-            onConfirm={() => deleteMutation.mutate(record.id)}
-            okText="删除"
-            cancelText="取消"
-            disabled={record.is_builtin}
-          >
-            <Button size="small" danger disabled={record.is_builtin} loading={deleteMutation.isPending}>
-              删除
-            </Button>
-          </Popconfirm>
-          {record.is_builtin && <Typography.Text type="secondary">内置模板不可删除</Typography.Text>}
+          {record.is_builtin ? (
+            <Tooltip title="内置模板不可删除">
+              <span style={{ display: 'inline-block' }}>
+                <Button size="small" danger disabled>
+                  删除
+                </Button>
+              </span>
+            </Tooltip>
+          ) : (
+            <Popconfirm
+              title="确认删除该模板？"
+              description="被应用绑定的模板无法删除"
+              onConfirm={() => deleteMutation.mutate(record.id)}
+              okText="删除"
+              cancelText="取消"
+            >
+              <Button size="small" danger loading={deleteMutation.isPending}>
+                删除
+              </Button>
+            </Popconfirm>
+          )}
         </Space>
       ),
     },
@@ -228,13 +264,14 @@ export default function BuildTemplateSettingsPage() {
       <Alert
         type="info"
         showIcon
-        style={{ marginBottom: 16 }}
-        message="平台托管 Dockerfile 模板：应用选择「平台模板」后按参数构建，无需项目仓库内维护 Dockerfile。参数经 build-arg 注入模板 ARG 声明；内容或参数变更自动升版本并保留历史快照，应用固定所选版本，模板升级不自动波及存量应用"
+        style={{ marginBottom: 14 }}
+        message="托管 Dockerfile 模板，通过 build-arg 注入参数；修改自动升版本，存量应用固定所选版本不受影响。"
       />
       <Table<BuildTemplate>
         rowKey="id"
         size="middle"
-        scroll={{ x: 'max-content' }}
+        tableLayout="fixed"
+        scroll={{ x: 760 }}
         columns={columns}
         dataSource={listQuery.data ?? []}
         loading={listQuery.isLoading}

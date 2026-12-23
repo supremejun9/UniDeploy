@@ -58,12 +58,8 @@ func (h *AuditHandler) List(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
-	if filter.Page, err = strconv.Atoi(c.DefaultQuery("page", "1")); err != nil {
-		response.Fail(c, errx.Validation("page 必须为正整数"))
-		return
-	}
-	if filter.PageSize, err = strconv.Atoi(c.DefaultQuery("page_size", "20")); err != nil {
-		response.Fail(c, errx.Validation("page_size 必须为正整数"))
+	if filter.Page, filter.PageSize, err = parsePaginationStrict(c, 20); err != nil {
+		response.Fail(c, err)
 		return
 	}
 	result, err := h.repo.List(c.Request.Context(), filter)

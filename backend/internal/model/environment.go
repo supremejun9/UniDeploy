@@ -30,8 +30,8 @@ type Environment struct {
 	ArgoCDURL     string     `gorm:"column:argocd_url;size:255;not null;default:''" json:"argocd_url"`
 	ArgoCDToken   string     `gorm:"column:argocd_token;size:500;not null;default:''" json:"-"`
 	// RegistryURL 历史遗留字段（已由应用/环境构建配置 + 镜像凭证取代，保留列兼容旧响应与回滚，不再必填）
-	RegistryURL   string `gorm:"column:registry_url;size:255;not null;default:''" json:"registry_url"`
-	IsActive      bool   `gorm:"column:is_active;default:true" json:"is_active"`
+	RegistryURL string `gorm:"column:registry_url;size:255;not null;default:''" json:"registry_url"`
+	IsActive    bool   `gorm:"column:is_active;default:true" json:"is_active"`
 	// 生产部署审批配置
 	RequireApproval  bool       `gorm:"column:require_approval;default:false" json:"require_approval"`
 	DefaultApprovers StringList `gorm:"column:default_approvers;type:jsonb" json:"default_approvers"`
@@ -44,6 +44,11 @@ type Environment struct {
 	// 生产环境显式标记：角色限制（部署/回滚）与 Pod 生产操作开关均以此为准，
 	// 不再依赖环境命名约定（name=="prod"）
 	IsProduction bool `gorm:"column:is_production;default:false" json:"is_production"`
+	// 环境级应用接入默认配置（S16）：新建应用选择该环境时自动带入，降低新人接入成本
+	DefaultRegistryCredentialID string `gorm:"column:default_registry_credential_id;size:64;not null;default:''" json:"default_registry_credential_id,omitempty"`
+	DefaultRegistryProject      string `gorm:"column:default_registry_project;size:255;not null;default:''" json:"default_registry_project,omitempty"`
+	DefaultNamespace            string `gorm:"column:default_namespace;size:128;not null;default:''" json:"default_namespace,omitempty"`
+	DefaultPipelineTemplateID   string `gorm:"column:default_pipeline_template_id;size:64;not null;default:''" json:"default_pipeline_template_id,omitempty"`
 	// 连通性测试结果（test-connection 时写入，仪表盘复用）
 	LastConnectionStatus string         `gorm:"column:last_connection_status;size:20;default:'unknown'" json:"last_connection_status"`
 	LastConnectionAt     *time.Time     `gorm:"column:last_connection_at" json:"last_connection_at"`

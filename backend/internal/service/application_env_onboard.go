@@ -13,6 +13,9 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 const (
@@ -313,17 +316,29 @@ func (s *ApplicationService) BindEnvironment(ctx context.Context, appID string, 
 					EnvironmentID: &eid,
 					Provider:      model.PipelineProviderDAG,
 				}
-				if _, uerr := s.pipelines.Upsert(ctx, p); uerr == nil && p.ID != "" {
-					if nodes, nerr := buildInitialHostDAGNodes(nil, p.ID, app, env, nil); nerr == nil && len(nodes) > 0 {
+				if _, uerr := s.pipelines.Upsert(ctx, p); uerr != nil {
+					logger.L.Warn("接入主机环境后初始化默认流水线失败", zap.String("app_id", app.ID), zap.String("env_id", env.ID), zap.Error(uerr))
+				} else if p.ID != "" {
+					var dbHandle *gorm.DB
+					if s.apps != nil && s.apps.DB() != nil {
+						dbHandle = s.apps.DB().WithContext(ctx)
+					}
+					nodes, nerr := buildInitialHostDAGNodes(dbHandle, p.ID, app, env, nil)
+					if nerr != nil {
+						logger.L.Warn("构建主机环境默认 DAG 节点失败", zap.String("app_id", app.ID), zap.String("env_id", env.ID), zap.Error(nerr))
+					} else if len(nodes) > 0 {
 						ptrs := make([]*model.PipelineNode, len(nodes))
 						for i := range nodes {
 							ptrs[i] = &nodes[i]
 						}
-						_ = s.pipelines.ReplaceNodes(ctx, p.ID, ptrs)
+						if rerr := s.pipelines.ReplaceNodes(ctx, p.ID, ptrs); rerr != nil {
+							logger.L.Warn("写入主机环境默认 DAG 节点失败", zap.String("pipeline_id", p.ID), zap.Error(rerr))
+						}
 					}
 				}
 			}
 		}
+		s.notifyEnvCountsChanged()
 		return row.ToBinding(), nil
 	}
 

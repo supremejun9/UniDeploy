@@ -3,7 +3,12 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button, Divider, Form, Input, Modal, Radio, Select, Space, Switch, Tag, message } from 'antd'
 import { createEnvironment, listEnvironments, updateEnvironment } from '../api/environments'
-import { listDeployHostOptions, listRoles } from '../api/settings'
+import {
+  listCredentialOptions,
+  listCredentialProjects,
+  listDeployHostOptions,
+  listRoles,
+} from '../api/settings'
 import { listUsers } from '../api/users'
 import { extractErrorMessage } from '../api/client'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -346,6 +351,76 @@ function HostEnvFields({ enabled }: { enabled: boolean }) {
   )
 }
 
+/** 环境级应用接入默认配置（S16）：配置一次后，研发新建应用选择该环境时自动带入，减少重复填表 */
+function EnvironmentDefaultFields({ enabled, isHost }: { enabled: boolean; isHost: boolean }) {
+  const form = Form.useFormInstance()
+  const credId = Form.useWatch('default_registry_credential_id', form) as string | undefined
+  const credsQuery = useQuery({
+    queryKey: ['credential-options'],
+    queryFn: listCredentialOptions,
+    enabled,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const selectedCred = (credsQuery.data ?? []).find((c) => c.id === credId)
+  const supportsProjects =
+    selectedCred?.type === 'harbor' || selectedCred?.type === 'huaweicloud_swr'
+  const projectsQuery = useQuery({
+    queryKey: ['credential-projects', credId ?? ''],
+    queryFn: () => listCredentialProjects(credId!),
+    enabled: enabled && !!credId && supportsProjects,
+    retry: false,
+  })
+
+  return (
+    <>
+      <Form.Item
+        name="default_registry_credential_id"
+        label="默认镜像凭证（可选）"
+        extra="新建应用选中该环境时自动预填该镜像凭证，研发可按需修改"
+      >
+        <Select
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          placeholder="不预设（新建应用时手动选择）"
+          loading={credsQuery.isLoading}
+          options={(credsQuery.data ?? []).map((c) => ({
+            value: c.id,
+            label: `${c.name}（${c.type} · ${c.username}）`,
+          }))}
+          onChange={() => form.setFieldValue('default_registry_project', '')}
+        />
+      </Form.Item>
+      <Form.Item
+        name="default_registry_project"
+        label="默认镜像项目 / 组织（可选）"
+        extra="搭配默认镜像凭证使用，如 Harbor 项目名或 SWR 组织名"
+      >
+        {supportsProjects && (projectsQuery.data?.length ?? 0) > 0 ? (
+          <Select
+            allowClear
+            showSearch
+            placeholder="选择默认项目"
+            options={(projectsQuery.data ?? []).map((p) => ({ value: p, label: p }))}
+          />
+        ) : (
+          <Input placeholder="如 team-backend（可留空）" />
+        )}
+      </Form.Item>
+      {!isHost && (
+        <Form.Item
+          name="default_namespace"
+          label="默认 K8s 命名空间（可选）"
+          extra="新建 K8s 应用选择该环境时自动预选该命名空间（若集群存在）"
+        >
+          <Input placeholder="如 default / dev-apps（可留空）" />
+        </Form.Item>
+      )}
+    </>
+  )
+}
+
 interface CreateEnvironmentFormValues extends ApprovalFormValues {
   name: string
   env_type: EnvironmentType
@@ -357,6 +432,9 @@ interface CreateEnvironmentFormValues extends ApprovalFormValues {
   argocd_token?: string
   is_active: boolean
   is_production: boolean
+  default_registry_credential_id?: string
+  default_registry_project?: string
+  default_namespace?: string
 }
 
 export function CreateEnvironmentModal({
@@ -519,6 +597,10 @@ export function CreateEnvironmentModal({
           </>
         )}
         <Divider plain orientation="left">
+          应用接入默认配置（可选）
+        </Divider>
+        <EnvironmentDefaultFields enabled={open} isHost={isHost} />
+        <Divider plain orientation="left">
           审批策略
         </Divider>
         <ApprovalFields requireApproval={requireApproval} />
@@ -538,6 +620,9 @@ interface EditEnvironmentFormValues extends ApprovalFormValues {
   argocd_token?: string
   is_active: boolean
   is_production: boolean
+  default_registry_credential_id?: string
+  default_registry_project?: string
+  default_namespace?: string
 }
 
 function envToFormValues(env: Environment): EditEnvironmentFormValues {
@@ -552,6 +637,9 @@ function envToFormValues(env: Environment): EditEnvironmentFormValues {
     argocd_token: undefined,
     is_active: env.is_active,
     is_production: env.is_production,
+    default_registry_credential_id: env.default_registry_credential_id || undefined,
+    default_registry_project: env.default_registry_project || undefined,
+    default_namespace: env.default_namespace || undefined,
     ...approvalFormDefaults(env),
   }
 }
@@ -592,6 +680,9 @@ export function EditEnvironmentModal({
         rollback_require_approval: values.rollback_require_approval,
         default_approvers: values.default_approvers ?? [],
         approval_steps_config: normalizeApprovalChain(values),
+        default_registry_credential_id: values.default_registry_credential_id ?? '',
+        default_registry_project: values.default_registry_project ?? '',
+        default_namespace: isHost ? '' : (values.default_namespace ?? ''),
       }),
     onSuccess: async () => {
       message.success('环境已更新')
@@ -697,6 +788,10 @@ export function EditEnvironmentModal({
             </Form.Item>
           </>
         )}
+        <Divider plain orientation="left">
+          应用接入默认配置（可选）
+        </Divider>
+        <EnvironmentDefaultFields enabled={!!env} isHost={isHost} />
         <Divider plain orientation="left">
           审批策略
         </Divider>

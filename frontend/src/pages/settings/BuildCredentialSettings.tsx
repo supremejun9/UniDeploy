@@ -13,6 +13,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -122,46 +123,54 @@ export default function BuildCredentialSettingsPage() {
   })
 
   const columns: ColumnsType<BuildCredential> = [
-    { title: '名称', dataIndex: 'name', width: 220 },
+    { title: '名称', dataIndex: 'name', width: 170, ellipsis: true },
     {
       title: '类型',
       dataIndex: 'type',
-      width: 150,
+      width: 132,
       render: (t: BuildCredentialType) => (
-        <Tag color={typeTagColors[t] ?? 'default'}>{typeLabels[t] ?? t}</Tag>
+        <Tag color={typeTagColors[t] ?? 'default'} style={{ margin: 0 }}>{typeLabels[t] ?? t}</Tag>
       ),
     },
     {
       title: 'Host',
       dataIndex: 'host',
+      width: 150,
+      ellipsis: true,
       render: (v: string | undefined, r) => (r.type === 'git_token' ? v || '-' : '-'),
     },
     {
       title: '备注',
       dataIndex: 'remarks',
-      ellipsis: true,
-      render: (v: string | undefined) => v || '-',
+      ellipsis: { showTitle: false },
+      render: (v: string | undefined) =>
+        v ? (
+          <Tooltip title={v}>
+            <Typography.Text ellipsis style={{ display: 'block' }}>{v}</Typography.Text>
+          </Tooltip>
+        ) : (
+          <Typography.Text type="secondary">-</Typography.Text>
+        ),
     },
     {
       title: '存储方式',
       key: 'storage',
-      width: 108,
-      render: () => <Tag color="default">加密存储</Tag>,
+      width: 96,
+      render: () => <Tag color="default" style={{ margin: 0 }}>加密存储</Tag>,
     },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
-      width: 165,
+      width: 148,
       responsive: ['xxl'],
-      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 150,
-      fixed: 'right',
+      width: 136,
       render: (_, record) => (
-        <Space>
+        <Space size={6}>
           <Button
             size="small"
             onClick={() => {
@@ -214,13 +223,14 @@ export default function BuildCredentialSettingsPage() {
       <Alert
         type="info"
         showIcon
-        style={{ marginBottom: 16 }}
-        message="统一管理构建期私有依赖凭证与源码 Git 令牌：Maven settings.xml / NPM .npmrc / Git Token 均加密存储，可在 DAG 镜像构建（buildkit）节点直接绑定；其中 Git Token 按 Host 自动同时服务于源码克隆、分支/Tag 下拉及构建期私有 Git 依赖拉取"
+        style={{ marginBottom: 14 }}
+        message="统一加密管理 Maven / NPM / Git 私有构建凭证，在构建节点直接绑定（Git Token 同时用于源码拉取）。"
       />
       <Table<BuildCredential>
         rowKey="id"
         size="middle"
-        scroll={{ x: 'max-content' }}
+        tableLayout="fixed"
+        scroll={{ x: 760 }}
         columns={columns}
         dataSource={listQuery.data ?? []}
         loading={listQuery.isLoading}

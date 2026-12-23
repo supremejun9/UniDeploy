@@ -27,7 +27,7 @@ func buildInitialHostDAGNodes(
 
 	var allHosts []model.DeployHost
 	if tx != nil && tx.Migrator().HasTable(&model.DeployHost{}) {
-		if err := tx.Order("name ASC").Find(&allHosts).Error; err != nil {
+		if err := tx.Select("id", "name", "tags").Order("name ASC").Find(&allHosts).Error; err != nil {
 			return nil, err
 		}
 	}
@@ -148,4 +148,48 @@ func buildInitialHostDAGNodes(
 			PositionY:  &y3,
 		},
 	}, nil
+}
+
+// buildInitialK8sDAGNodes 为新建 K8s 应用初始化标准 3 节点 DAG（git_clone → buildkit → argocd_deploy），
+// 创建完成后研发无需手动拼画布即可在「发布」弹窗中一键从代码构建并发布。
+func buildInitialK8sDAGNodes(
+	pipelineID string,
+	app *model.Application,
+	targetEnv *model.Environment,
+) []model.PipelineNode {
+	x1, y1 := 60, 140
+	x2, y2 := 320, 140
+	x3, y3 := 580, 140
+	return []model.PipelineNode{
+		{
+			PipelineID: pipelineID,
+			NodeName:   "clone-1",
+			NodeType:   model.NodeTypeGitClone,
+			Config:     model.JSONMap{"git_ref": "", "depth": "1"},
+			DependsOn:  model.StringSlice{},
+			PositionX:  &x1,
+			PositionY:  &y1,
+		},
+		{
+			PipelineID: pipelineID,
+			NodeName:   "buildkit-1",
+			NodeType:   model.NodeTypeBuildKit,
+			Config:     model.JSONMap{"source": "upstream", "image_tag": ""},
+			DependsOn:  model.StringSlice{"clone-1"},
+			PositionX:  &x2,
+			PositionY:  &y2,
+		},
+		{
+			PipelineID: pipelineID,
+			NodeName:   "argocd-deploy-1",
+			NodeType:   model.NodeTypeArgoCDDeploy,
+			Config: model.JSONMap{
+				"app_name": app.Name,
+				"env_name": targetEnv.Name,
+			},
+			DependsOn: model.StringSlice{"buildkit-1"},
+			PositionX: &x3,
+			PositionY: &y3,
+		},
+	}
 }

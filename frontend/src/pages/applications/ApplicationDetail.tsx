@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { Alert, Button, Skeleton, Space, Typography } from 'antd'
+import { Alert, Button, Skeleton, Space, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import { extractExpectedImageTag } from '../../utils/applicationBinding'
 import ApplicationDetailTabs from './ApplicationDetailTabs'
@@ -10,6 +10,7 @@ import GitOpsHealthBanner from './GitOpsHealthBanner'
 import HostDeployModal from './HostDeployModal'
 import OnboardEnvironmentModal from './OnboardEnvironmentModal'
 import TakeoverStatusBanner from './TakeoverStatusBanner'
+import UnifiedPublishModal from './UnifiedPublishModal'
 import { useApplicationDetail } from './useApplicationDetail'
 
 export default function ApplicationDetailPage() {
@@ -19,24 +20,30 @@ export default function ApplicationDetailPage() {
   const detail = useApplicationDetail(id)
   const { app, appQuery, runtimeQuery, environmentsQuery, valuesQuery, deploymentsQuery, podsQuery, argocdStatusQuery } = detail
   const [hostDeployOpen, setHostDeployOpen] = useState(false)
+  const [k8sPublishOpen, setK8sPublishOpen] = useState(false)
 
   const activeEnv = (environmentsQuery.data ?? []).find((e) => e.id === detail.activeEnvId)
   const isHostEnv = activeEnv?.env_type === 'host'
 
-  // 支持从新建主机应用向导「立即发起部署」（?deploy=1）直达一键发布弹窗
+  // 支持从新建应用向导或工作台「去发布」（?deploy=1）直达统一发布弹窗
   useEffect(() => {
-    if (isHostEnv && searchParams.get('deploy') === '1') {
-      setHostDeployOpen(true)
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev)
-          next.delete('deploy')
-          return next
-        },
-        { replace: true },
-      )
+    if (searchParams.get('deploy') !== '1') return
+    if (!environmentsQuery.isSuccess) return
+    if (activeEnv) {
+      if (isHostEnv) setHostDeployOpen(true)
+      else setK8sPublishOpen(true)
+    } else {
+      message.info('当前应用尚未接入部署环境，请先接入环境后再发起发布')
     }
-  }, [isHostEnv, searchParams, setSearchParams])
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete('deploy')
+        return next
+      },
+      { replace: true },
+    )
+  }, [activeEnv, environmentsQuery.isSuccess, isHostEnv, searchParams, setSearchParams])
 
   if (appQuery.isLoading) {
     return <Skeleton active paragraph={{ rows: 8 }} title />
@@ -78,11 +85,13 @@ export default function ApplicationDetailPage() {
         environmentName={detail.activeEnvName}
         onOpenDeploymentConfig={detail.onOpenDeploymentConfig}
         onOpenPipeline={() => setHostDeployOpen(true)}
+        onOpenPublish={() => (isHostEnv ? setHostDeployOpen(true) : setK8sPublishOpen(true))}
         isHostEnv={isHostEnv}
         environments={environmentsQuery.data}
         argocd={argocdStatusQuery.data?.argocd ?? null}
         argocdUrl={detail.envArgocdUrl}
         latestDeployment={detail.envLatestDeployment}
+        envDeployments={detail.envDeployments}
         dataStale={detail.deploymentsStale}
         onSync={detail.onSync}
         syncing={detail.syncMutation.isPending}
@@ -196,13 +205,21 @@ export default function ApplicationDetailPage() {
         onSwitchExistingEnv={detail.onSwitchExistingEnv}
       />
 
-      {isHostEnv && (
+      {isHostEnv ? (
         <HostDeployModal
           open={hostDeployOpen}
           app={app}
           env={activeEnv}
           onClose={() => setHostDeployOpen(false)}
           onOpenDeployConfig={detail.onOpenDeploymentConfig}
+          onOpenPipeline={detail.onOpenPipeline}
+        />
+      ) : (
+        <UnifiedPublishModal
+          open={k8sPublishOpen}
+          app={app}
+          env={activeEnv}
+          onClose={() => setK8sPublishOpen(false)}
           onOpenPipeline={detail.onOpenPipeline}
         />
       )}

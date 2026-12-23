@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
-import { Alert, Button, Descriptions, Input, Modal, Space, Tag, Typography, Skeleton } from 'antd'
+import { Alert, Button, Collapse, Descriptions, Input, Modal, Space, Tag, Typography, Skeleton } from 'antd'
 import {
   getApplicationValues,
   saveApplicationValues,
@@ -12,6 +12,7 @@ import type { Application } from '../../types/application'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
+import { fontMono } from '../../theme/tokens'
 
 export default function DeploymentTemplatePanel({
   app,
@@ -155,30 +156,74 @@ export default function DeploymentTemplatePanel({
     )
   }
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Alert
-        type="info"
-        showIcon
-        message={
-          environmentId
-            ? `编辑 GitOps 部署配置${environmentName ? `（环境：${environmentName}）` : ''}`
-            : '编辑 GitOps 部署配置'
-        }
-        description="同步 GitLab 只提交该环境的 values 文件，不主动执行 ArgoCD 同步。若 ArgoCD 已开启自动同步，本次提交可能自动部署到集群。"
-      />
+    <Space direction="vertical" size={14} style={{ width: '100%' }}>
+      {snapshot.deployment_config && (
+        <div
+          style={{
+            padding: '12px 14px',
+            borderRadius: 10,
+            border: '1px solid var(--ud-border)',
+            background: 'var(--ud-bg-faint)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <Space size={16} wrap>
+            <div>
+              <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
+                当前环境常用运行参数{environmentName ? `（${environmentName}）` : ''}
+              </Typography.Text>
+              <Space size={12} wrap style={{ marginTop: 4 }}>
+                <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                  副本数：{snapshot.deployment_config.replicas}
+                </Tag>
+                {snapshot.deployment_config.containers.map((c) => (
+                  <Tag key={c.name} style={{ marginInlineEnd: 0 }}>
+                    {snapshot.deployment_config!.containers.length > 1 ? `${c.name} · ` : ''}
+                    CPU {c.cpu_limit || '不限'} / 内存 {c.memory_limit || '不限'}
+                  </Tag>
+                ))}
+              </Space>
+            </div>
+          </Space>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            日常调副本和 CPU/内存可直接点顶部「编辑应用」；改环境变量、探针等高级项在下方编辑 YAML。
+          </Typography.Text>
+        </div>
+      )}
       {snapshot.env_note ? <Alert type="warning" showIcon message={snapshot.env_note} /> : null}
-      {/* 固定两列：antd 响应式 column 对象在桌面断点回退默认 3 列，span=2 的长内容会被压缩错位 */}
-      <Descriptions bordered size="small" column={2}>
-        <Descriptions.Item label="GitOps 仓库" span={2}>
-          {snapshot.repo_url}
-        </Descriptions.Item>
-        <Descriptions.Item label="分支">{snapshot.branch}</Descriptions.Item>
-        <Descriptions.Item label="Chart 路径">{snapshot.chart_path}</Descriptions.Item>
-        <Descriptions.Item label="Values 路径">{snapshot.file_path}</Descriptions.Item>
-        <Descriptions.Item label="文件版本">
-          <Typography.Text copyable>{snapshot.last_commit_id}</Typography.Text>
-        </Descriptions.Item>
-      </Descriptions>
+      <Collapse
+        size="small"
+        items={[
+          {
+            key: 'gitops-meta',
+            label: (
+              <Space size={8} wrap>
+                <span>高级：部署配置仓库与文件元信息</span>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {snapshot.branch} · {snapshot.file_path}
+                </Typography.Text>
+              </Space>
+            ),
+            children: (
+              <Descriptions bordered size="small" column={2}>
+                <Descriptions.Item label="配置仓库" span={2}>
+                  {snapshot.repo_url}
+                </Descriptions.Item>
+                <Descriptions.Item label="分支">{snapshot.branch}</Descriptions.Item>
+                <Descriptions.Item label="模板路径">{snapshot.chart_path}</Descriptions.Item>
+                <Descriptions.Item label="配置文件路径">{snapshot.file_path}</Descriptions.Item>
+                <Descriptions.Item label="当前版本">
+                  <Typography.Text copyable>{snapshot.last_commit_id}</Typography.Text>
+                </Descriptions.Item>
+              </Descriptions>
+            ),
+          },
+        ]}
+      />
       {snapshot.read_only_reason ? (
         <Alert type="warning" showIcon message={snapshot.read_only_reason} />
       ) : null}
@@ -301,7 +346,7 @@ export default function DeploymentTemplatePanel({
                 readOnly
                 value={snapshot.content}
                 rows={14}
-                style={{ fontFamily: 'monospace' }}
+                style={{ fontFamily: fontMono }}
               />
             </div>
             <div>
@@ -311,7 +356,7 @@ export default function DeploymentTemplatePanel({
                 readOnly
                 value={content}
                 rows={14}
-                style={{ fontFamily: 'monospace' }}
+                style={{ fontFamily: fontMono }}
               />
             </div>
           </div>

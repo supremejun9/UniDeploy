@@ -130,4 +130,21 @@ describe('FailedDeploymentPanel', () => {
     )
     expect(await screen.findByText(/panic: runtime error/)).toBeInTheDocument()
   })
+
+  it('自动识别 CrashLoopBackOff 白话根因并支持一键跳转 Pod 日志', async () => {
+    mockedEvents.mockResolvedValue(events)
+    mockedResources.mockResolvedValue(resources)
+    mockedPodLog.mockResolvedValue({
+      pod: 'order-service-aaaa',
+      container: 'app',
+      fetched_at: '2026-09-11T01:07:00Z',
+      log: 'fatal: missing DB_PASSWORD\n',
+    })
+    renderPanel()
+
+    expect(await screen.findByText(/可能原因：应用启动后反复崩溃/)).toBeInTheDocument()
+    const user = (await import('@testing-library/user-event')).default.setup()
+    await user.click(screen.getByRole('button', { name: '查看 Pod 日志' }))
+    expect(await screen.findByText(/fatal: missing DB_PASSWORD/)).toBeInTheDocument()
+  })
 })

@@ -32,7 +32,7 @@ import { useIsMobile } from '../theme/hooks'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import type { ThemeMode } from '../stores/themeStore'
-import { PERM, hasPerm } from '../auth/permissions'
+import { PERM, hasPerm, isOpsOrAdminUser } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
 import { listDeployments } from '../api/deployments'
 import { listPipelineApprovals } from '../api/pipelines'
@@ -88,13 +88,16 @@ function buildMenuItems(
   artifactsEnabled = false,
 ): MenuProps['items'] {
   const items: MenuProps['items'] = []
+  const isOpsOrAdmin = isOpsOrAdminUser(ctx.user)
   if (can(ctx, PERM.DeploymentsView)) {
-    items.push({ key: '/dashboard', icon: <DashboardOutlined />, label: '仪表盘' })
+    items.push({ key: '/dashboard', icon: <DashboardOutlined />, label: isOpsOrAdmin ? '仪表盘' : '工作台' })
   }
   if (can(ctx, PERM.ApplicationsView)) {
     items.push({ key: '/applications', icon: <AppstoreOutlined />, label: '应用管理' })
   }
-  if (can(ctx, PERM.DeploymentsView)) {
+  // 角色视图减法：普通研发直接从「工作台」或「应用详情 → 发布」发起部署，隐藏多余的独立部署控制台入口；
+  // 运维/管理员保留部署控制台用于跨应用批量操作（/deployments 路由仍保持直达兼容）
+  if (isOpsOrAdmin && can(ctx, PERM.DeploymentsView)) {
     items.push({ key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' })
   }
   if (can(ctx, PERM.PipelinesView) || can(ctx, PERM.DeploymentsView)) {
@@ -139,10 +142,11 @@ function buildMenuItems(
   if (artifactsEnabled && can(ctx, PERM.ArtifactsView)) {
     items.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
   }
-  if (can(ctx, PERM.DeploymentsCreate)) {
-    items.push({ key: '/takeover', icon: <ImportOutlined />, label: '接管工作台' })
+  // 存量纳管（接管工作台）属运维操作，仅运维/管理员或具备环境管理权限者可见，不对普通研发暴露
+  if ((isOpsOrAdmin || can(ctx, PERM.EnvironmentsManage)) && can(ctx, PERM.DeploymentsCreate)) {
+    items.push({ key: '/takeover', icon: <ImportOutlined />, label: '存量纳管' })
   }
-  if (can(ctx, PERM.EnvironmentsView)) {
+  if ((isOpsOrAdmin || can(ctx, PERM.EnvironmentsManage)) && can(ctx, PERM.EnvironmentsView)) {
     items.push({ key: '/environments', icon: <CloudServerOutlined />, label: '环境管理' })
   }
   // 系统设置聚合入口：所有设置分区收敛到 /settings 单页（按权限显隐分区，含 settings:view 审计日志）
@@ -290,12 +294,20 @@ export default function MainLayout() {
   const [announcement, setAnnouncement] = useState('')
   const [showBackTop, setShowBackTop] = useState(false)
 
-  // 长页面滚动后显示「回到顶部」
+  // 长页面滚动后显示「回到顶部」（兼容容器内滚动与 window 滚动）
   useEffect(() => {
-    const onScroll = () => setShowBackTop(window.scrollY > 480)
+    const el = mainRef.current
+    const onScroll = () => {
+      const top = Math.max(el?.scrollTop ?? 0, window.scrollY ?? 0)
+      setShowBackTop(top > 480)
+    }
+    el?.addEventListener('scroll', onScroll, { passive: true })
     window.addEventListener('scroll', onScroll, { passive: true })
     onScroll()
-    return () => window.removeEventListener('scroll', onScroll)
+    return () => {
+      el?.removeEventListener('scroll', onScroll)
+      window.removeEventListener('scroll', onScroll)
+    }
   }, [])
 
   // 路由切换：更新浏览器标题、播报页面名，并把焦点移交主内容。
@@ -479,7 +491,7 @@ export default function MainLayout() {
   )
 
   return (
-    <Layout style={{ minHeight: '100vh' }} className="ud-page-bg">
+    <Layout className="ud-page-bg ud-app-shell">
       {/* 键盘用户跳转链接：Tab 首次聚焦时浮出，直达主内容 */}
       <a className="ud-skip-link" href="#ud-main-content">
         跳到主内容
@@ -512,9 +524,7 @@ export default function MainLayout() {
           theme="light"
           className="ud-sider-shell"
           style={{
-            position: 'sticky',
-            top: 0,
-            height: '100vh',
+            height: '100%',
             overflow: 'auto',
           }}
         >
@@ -539,7 +549,7 @@ export default function MainLayout() {
           </div>}
         </Sider>
       )}
-      <Layout style={{ background: 'transparent' }}>
+      <Layout className="ud-app-shell-body">
         {/* 专注模式（DAG 编辑 / 运行）：页面自带面包屑顶栏，隐藏全局 Header 与页面标题 */}
         {(!focusMode || isMobile) && (
         <Header
@@ -549,8 +559,7 @@ export default function MainLayout() {
             justifyContent: 'space-between',
             alignItems: 'center',
             paddingInline: 16,
-            position: 'sticky',
-            top: 0,
+            flexShrink: 0,
             zIndex: 100,
           }}
         >
@@ -769,14 +778,13 @@ export default function MainLayout() {
               icon={<VerticalAlignTopOutlined />}
               aria-label="回到顶部"
               title="回到顶部"
-              onClick={() =>
-                window.scrollTo({
-                  top: 0,
-                  behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
-                    ? 'auto'
-                    : 'smooth',
-                })
-              }
+              onClick={() => {
+                const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                  ? 'auto'
+                  : 'smooth'
+                mainRef.current?.scrollTo?.({ top: 0, behavior })
+                window.scrollTo?.({ top: 0, behavior })
+              }}
             />
           )}
         </Content>

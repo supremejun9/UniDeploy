@@ -342,7 +342,7 @@ export default function ExpectedVsActualCard({
         // 固定布局：镜像等长串不能撑开列宽（auto 布局下 nowrap 内容会把卡片推出视口），
         // 「集群实际」单元格的 ellipsis+Tooltip 依赖列宽被约束后才生效
         tableLayout="fixed"
-        loading={loading && dataSource.length === 0}
+        loading={loading && dataSource.length === 0 && !expectedValuesError}
         rowKey="key"
         columns={columns}
         dataSource={dataSource}

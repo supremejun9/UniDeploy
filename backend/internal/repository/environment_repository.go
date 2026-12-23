@@ -48,6 +48,18 @@ func (r *EnvironmentRepository) FindByID(ctx context.Context, id string) (*model
 	return &env, nil
 }
 
+// FindByIDs 批量按 ID 查询环境，避免并发路径中 N+1 查库或持锁查库。
+func (r *EnvironmentRepository) FindByIDs(ctx context.Context, ids []string) ([]model.Environment, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var envs []model.Environment
+	if err := r.db.WithContext(ctx).Where("id IN ?", ids).Find(&envs).Error; err != nil {
+		return nil, err
+	}
+	return envs, nil
+}
+
 func (r *EnvironmentRepository) FindByName(ctx context.Context, name string) (*model.Environment, error) {
 	var env model.Environment
 	if err := r.db.WithContext(ctx).Where("name = ?", name).First(&env).Error; err != nil {

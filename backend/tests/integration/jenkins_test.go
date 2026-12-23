@@ -370,7 +370,7 @@ func TestPipelineConfigAndBuild(t *testing.T) {
 	})
 
 	t.Run("构建历史列表", func(t *testing.T) {
-		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipelines/"+pipelineID+"/runs?page=1&page_size=10", developerTok, nil), http.StatusOK, 0)
+		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs?pipeline_id="+pipelineID+"&page=1&page_size=10", developerTok, nil), http.StatusOK, 0)
 		var result struct {
 			Total int64 `json:"total"`
 			Items []struct {

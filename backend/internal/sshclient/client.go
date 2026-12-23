@@ -7,6 +7,10 @@ package sshclient
 import (
 	"bufio"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1" //nolint:gosec // OpenSSH hashed known_hosts (|1|salt|hash) 协议规范强制使用 HMAC-SHA1
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -96,9 +100,20 @@ func ValidatePort(port int) error {
 	return nil
 }
 
+// ShellQuote 使用 POSIX 单引号安全包裹参数，内部单引号转义为 '\''。
+func ShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func checkSafeIP(raw string, ip net.IP) error {
 	if ip == nil {
 		return fmt.Errorf("无法解析目标地址: %s", raw)
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+		if ip[0] == 0 {
+			return fmt.Errorf("host 非法（不允许 0.0.0.0/8 地址）: %s", raw)
+		}
 	}
 	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
 		return fmt.Errorf("host 非法（不允许环回/链路本地/云元数据/组播地址）: %s", raw)
@@ -206,7 +221,44 @@ func buildClientConfig(cfg Config) (*ssh.ClientConfig, error) {
 	}, nil
 }
 
-// hostKeyCallbackFromKnownHosts 从多行 known_hosts 文本构造严格主机指纹校验回调
+// matchKnownHostEntry 按 OpenSSH 规范匹配单条 known_hosts 主机条目（支持明文主机与 |1|salt|hash 哈希格式）
+func matchKnownHostEntry(pattern, normalized, hostOnly string) bool {
+	if pattern == normalized || pattern == hostOnly {
+		return true
+	}
+	if !strings.HasPrefix(pattern, "|1|") {
+		return false
+	}
+	parts := strings.Split(pattern[3:], "|")
+	if len(parts) != 2 {
+		return false
+	}
+	salt, err1 := base64.StdEncoding.DecodeString(parts[0])
+	wantMAC, err2 := base64.StdEncoding.DecodeString(parts[1])
+	if err1 != nil || err2 != nil || len(salt) == 0 || len(wantMAC) == 0 {
+		return false
+	}
+	for _, candidate := range []string{normalized, hostOnly} {
+		mac := hmac.New(sha1.New, salt) //nolint:gosec // OpenSSH known_hosts |1| 格式规范
+		_, _ = mac.Write([]byte(candidate))
+		if subtle.ConstantTimeCompare(mac.Sum(nil), wantMAC) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateKnownHosts 校验多行 OpenSSH known_hosts 文本格式是否合法（空串视为合法）。
+func ValidateKnownHosts(content string) error {
+	if strings.TrimSpace(content) == "" {
+		return nil
+	}
+	_, err := hostKeyCallbackFromKnownHosts(content)
+	return err
+}
+
+// hostKeyCallbackFromKnownHosts 从多行 known_hosts 文本构造严格主机指纹校验回调：
+// 同一主机可能登记多条不同算法公钥（如 ssh-rsa + ssh-ed25519），遍历完所有命中行后再判定不匹配。
 func hostKeyCallbackFromKnownHosts(content string) (ssh.HostKeyCallback, error) {
 	type entry struct {
 		hosts []string
@@ -235,15 +287,19 @@ func hostKeyCallbackFromKnownHosts(content string) (ssh.HostKeyCallback, error) 
 			hostOnly = normalized
 		}
 		want := key.Marshal()
+		hostMatched := false
 		for _, e := range entries {
 			for _, h := range e.hosts {
-				if h == normalized || h == hostOnly || knownhosts.HashHostname(hostOnly) == h {
-					if string(e.key.Marshal()) == string(want) {
+				if matchKnownHostEntry(h, normalized, hostOnly) {
+					hostMatched = true
+					if subtle.ConstantTimeCompare(e.key.Marshal(), want) == 1 {
 						return nil
 					}
-					return fmt.Errorf("主机 %s 指纹不匹配（疑似中间人攻击或主机重装）", hostname)
 				}
 			}
+		}
+		if hostMatched {
+			return fmt.Errorf("主机 %s 指纹不匹配（疑似中间人攻击或主机重装）", hostname)
 		}
 		return fmt.Errorf("主机 %s 不在已登记的 known_hosts 中", hostname)
 	}, nil
@@ -383,6 +439,10 @@ func Exec(ctx context.Context, cfg Config, command string, stdin io.Reader, onLi
 		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for sc.Scan() {
 			emit(sc.Text())
+		}
+		// 若遇到超长行导致 Scanner 提前退出，必须排空剩余流防止远端进程卡死在满 SSH 通道缓冲上
+		if sc.Err() != nil {
+			_, _ = io.Copy(io.Discard, r)
 		}
 	}
 	wg.Add(2)

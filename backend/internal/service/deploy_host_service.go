@@ -13,6 +13,8 @@ import (
 	"github.com/unideploy/unideploy/internal/sshclient"
 	"github.com/unideploy/unideploy/pkg/crypto"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -79,7 +81,7 @@ func (s *DeployHostService) List(ctx context.Context) ([]model.DeployHost, error
 
 // ListOptions 返回脱敏后的主机选项；传入 envID 且对应环境为 host 型时，按环境的 host_tags 自动过滤安全范围
 func (s *DeployHostService) ListOptions(ctx context.Context, envID string) ([]DeployHostOption, error) {
-	hosts, err := s.hosts.List(ctx)
+	hosts, err := s.hosts.ListSummary(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +181,10 @@ func (s *DeployHostService) Create(ctx context.Context, in SaveDeployHostInput, 
 	if exists {
 		return nil, errx.Conflict("部署主机名称已存在: " + name)
 	}
+	knownHosts := strings.TrimSpace(in.KnownHosts)
+	if err := sshclient.ValidateKnownHosts(knownHosts); err != nil {
+		return nil, errx.Validation("known_hosts 格式非法: " + err.Error())
+	}
 	entity := &model.DeployHost{
 		Name:       name,
 		Host:       host,
@@ -187,7 +193,7 @@ func (s *DeployHostService) Create(ctx context.Context, in SaveDeployHostInput, 
 		AuthType:   authType,
 		Password:   password,
 		PrivateKey: privateKey,
-		KnownHosts: strings.TrimSpace(in.KnownHosts),
+		KnownHosts: knownHosts,
 		Tags:       cleanHostTags(in.Tags),
 		Remarks:    strings.TrimSpace(in.Remarks),
 		CreatedBy:  createdBy,
@@ -271,15 +277,25 @@ func (s *DeployHostService) Update(ctx context.Context, id string, in UpdateDepl
 		}
 		entity.PrivateKey = *in.PrivateKey
 	}
-	// 切换认证方式后确认对应凭证已存在
-	if entity.AuthType == model.SSHAuthTypePassword && entity.Password == "" {
-		return nil, errx.Validation("切换为密码认证时必须填写密码")
+	// 切换认证方式后确认对应凭证已存在，并清空不再使用的旧凭证避免密文滞留
+	if entity.AuthType == model.SSHAuthTypePassword {
+		if entity.Password == "" {
+			return nil, errx.Validation("切换为密码认证时必须填写密码")
+		}
+		entity.PrivateKey = ""
 	}
-	if entity.AuthType == model.SSHAuthTypePrivateKey && strings.TrimSpace(entity.PrivateKey) == "" {
-		return nil, errx.Validation("切换为私钥认证时必须填写私钥")
+	if entity.AuthType == model.SSHAuthTypePrivateKey {
+		if strings.TrimSpace(entity.PrivateKey) == "" {
+			return nil, errx.Validation("切换为私钥认证时必须填写私钥")
+		}
+		entity.Password = ""
 	}
 	if in.KnownHosts != nil {
-		entity.KnownHosts = strings.TrimSpace(*in.KnownHosts)
+		knownHosts := strings.TrimSpace(*in.KnownHosts)
+		if err := sshclient.ValidateKnownHosts(knownHosts); err != nil {
+			return nil, errx.Validation("known_hosts 格式非法: " + err.Error())
+		}
+		entity.KnownHosts = knownHosts
 	}
 	if in.Tags != nil {
 		entity.Tags = cleanHostTags(*in.Tags)
@@ -314,6 +330,21 @@ func (s *DeployHostService) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+// deployHostSSHConfig 将部署主机实体转换为 sshclient.Config，统一凭证与超时装配。
+func deployHostSSHConfig(h *model.DeployHost, requireKnownHosts bool, timeout time.Duration) sshclient.Config {
+	return sshclient.Config{
+		Host:              h.Host,
+		Port:              h.Port,
+		Username:          h.Username,
+		AuthType:          h.AuthType,
+		Password:          h.Password,
+		PrivateKey:        h.PrivateKey,
+		KnownHosts:        h.KnownHosts,
+		ConnectTimeout:    timeout,
+		RequireKnownHosts: requireKnownHosts,
+	}
+}
+
 func (s *DeployHostService) TestConnection(ctx context.Context, id string) (*DeployHostTestResult, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, errx.NotFound("部署主机不存在")
@@ -325,24 +356,20 @@ func (s *DeployHostService) TestConnection(ctx context.Context, id string) (*Dep
 		}
 		return nil, err
 	}
-	probeRes, probeErr := sshclient.ProbeWithHostKey(ctx, sshclient.Config{
-		Host:       host.Host,
-		Port:       host.Port,
-		Username:   host.Username,
-		AuthType:   host.AuthType,
-		Password:   host.Password,
-		PrivateKey: host.PrivateKey,
-		KnownHosts: host.KnownHosts,
-	})
+	probeRes, probeErr := sshclient.ProbeWithHostKey(ctx, deployHostSSHConfig(host, false, 0))
 	now := time.Now()
 	if probeErr != nil {
-		_ = s.hosts.UpdateConnectionStatus(ctx, host.ID, "unhealthy", &now)
+		if uerr := s.hosts.UpdateConnectionStatus(ctx, host.ID, "unhealthy", &now); uerr != nil {
+			logger.L.Warn("回写部署主机连通性状态失败", zap.String("host_id", host.ID), zap.Error(uerr))
+		}
 		return &DeployHostTestResult{
 			OK:      false,
 			Message: probeErr.Error(),
 		}, nil
 	}
-	_ = s.hosts.UpdateConnectionStatus(ctx, host.ID, "healthy", &now)
+	if uerr := s.hosts.UpdateConnectionStatus(ctx, host.ID, "healthy", &now); uerr != nil {
+		logger.L.Warn("回写部署主机连通性状态失败", zap.String("host_id", host.ID), zap.Error(uerr))
+	}
 	dockerVer := probeRes.DockerVersion
 	msg := "SSH 连接成功"
 	if dockerVer != "" {

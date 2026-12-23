@@ -5,10 +5,10 @@ import {
   Panel,
   ReactFlow,
 } from '@xyflow/react'
-import { BulbOutlined, CloseOutlined, QuestionOutlined } from '@ant-design/icons'
+import { BulbOutlined, CloseOutlined, PlusOutlined, QuestionOutlined } from '@ant-design/icons'
 import { Button } from 'antd'
 import EmptyState from '../../EmptyState'
-import { useStagedFlow, SSHDeployFeatureContext } from './useStagedFlow'
+import { useStagedFlow, NodeIssuesContext, SSHDeployFeatureContext } from './useStagedFlow'
 import { StagedFlowProvider } from './StagedFlowProvider'
 import CanvasNode from './CanvasNode'
 import SameStageEdge from './SameStageEdge'
@@ -50,6 +50,7 @@ interface EditorCanvasProps {
   onNodeDragStop: NonNullable<ReactFlowProps['onNodeDragStop']>
   fitGraph: () => void
   revealProperties: () => void
+  issuesByNode?: Map<string, string[]>
 }
 
 type ReactFlowProps = Parameters<typeof ReactFlow>[0]
@@ -74,6 +75,7 @@ export default function EditorCanvas({
   onNodeDragStop,
   fitGraph,
   revealProperties,
+  issuesByNode,
 }: EditorCanvasProps) {
   const resolvedMode = useThemeStore((s) => s.resolvedMode)
   const isDark = resolvedMode === 'dark'
@@ -115,6 +117,7 @@ export default function EditorCanvas({
         onDoubleClick={onCanvasDoubleClick}
       >
       <SSHDeployFeatureContext.Provider value={features.ssh_deploy_enabled}>
+      <NodeIssuesContext.Provider value={issuesByNode ?? new Map()}>
       <StagedFlowProvider value={flow}>
         <div style={{ position: 'relative', height: '100%' }}>
           {stageCount === 0 && (
@@ -182,6 +185,19 @@ export default function EditorCanvas({
                 nodeStrokeWidth={2}
               />
             )}
+            <Panel position="bottom-left">
+              <button
+                type="button"
+                className="ud-dag-canvas-quickstage"
+                onClick={() => {
+                  flow.addStage()
+                  window.requestAnimationFrame(() => fitGraph())
+                }}
+                title="在画布右侧追加一个新阶段"
+              >
+                <PlusOutlined /> 新增阶段
+              </button>
+            </Panel>
             <Panel position="bottom-right">
               {helpOpen ? (
                 <div className="ud-canvas-help" data-testid="canvas-help">
@@ -221,6 +237,7 @@ export default function EditorCanvas({
           </ReactFlow>
         </div>
       </StagedFlowProvider>
+      </NodeIssuesContext.Provider>
       </SSHDeployFeatureContext.Provider>
       </div>
       <div className="ud-dag-canvas-footer">

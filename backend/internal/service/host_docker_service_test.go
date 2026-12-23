@@ -51,10 +51,16 @@ func TestVerifyContainerOwnershipUnit(t *testing.T) {
 		wantNotFnd bool
 	}{
 		{"same app+env label", "app-1\tenv-1", "anything", false, false},
+		{"prefixed same app+env label", "__UD_OWNER__=app-1\tenv-1", "anything", false, false},
 		{"other app label", "app-2\tenv-1", "order-api", true, false},
+		{"prefixed other app label", "__UD_OWNER__=app-2\tenv-1", "order-api", true, false},
 		{"other env label", "app-1\tenv-2", "order-api", true, false},
 		{"unlabeled matching prefix", "\t", "order-api-web-1", false, false},
 		{"unlabeled other app", "\t", "billing-api", true, false},
+		{"go template no value matching prefix", "__UD_OWNER__=<no value>\t<no value>", "order-api", false, false},
+		{"go template no value other app", "__UD_OWNER__=<no value>\t<no value>", "billing-api", true, false},
+		{"mock wrapper output matching prefix", "[mock-docker] inspect --format ...", "order-api", false, false},
+		{"mock wrapper output other app", "[mock-docker] inspect --format ...", "billing-api", true, false},
 		{"missing container", "__NOT_FOUND__", "order-api", false, true},
 	}
 	for _, tc := range cases {
@@ -195,6 +201,19 @@ func TestHostDockerContainerOwnershipAndProdGuard(t *testing.T) {
 	}
 	if err := svc.RestartContainer(ctx, appA.ID, uatEnv.ID, uatHost.ID, "other-service"); !isForbiddenErr(err) {
 		t.Fatalf("legacy unlabeled container for other app must be forbidden, got: %v", err)
+	}
+
+	// 3b. Go template 输出 <no value> 或 SSH 包装器非标签回显时不得误判为跨应用，仍回退前缀严格校验
+	inspectReply = "__UD_OWNER__=<no value>\t<no value>"
+	if _, _, err := svc.GetContainerLogs(ctx, appA.ID, uatEnv.ID, uatHost.ID, appA.Name, 50); err != nil {
+		t.Fatalf("<no value> template output for owned container should fall back to prefix check: %v", err)
+	}
+	inspectReply = "[mock-docker] inspect --format ..."
+	if _, _, err := svc.GetContainerLogs(ctx, appA.ID, uatEnv.ID, uatHost.ID, appA.Name, 50); err != nil {
+		t.Fatalf("non-label wrapper output for owned container should fall back to prefix check: %v", err)
+	}
+	if err := svc.RestartContainer(ctx, appA.ID, uatEnv.ID, uatHost.ID, "other-service"); !isForbiddenErr(err) {
+		t.Fatalf("non-label wrapper output for other app must still be forbidden, got: %v", err)
 	}
 
 	// 4. 生产环境默认禁止容器日志/重启（POD_PROD_OPERATIONS_ENABLED=false）

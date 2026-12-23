@@ -1,5 +1,5 @@
 import { Typography } from 'antd'
-import { terminal } from '../../theme/tokens'
+import { fontMono, terminal } from '../../theme/tokens'
 
 interface YamlBlockProps {
   /** 展示的 YAML 文本 */
@@ -25,8 +25,7 @@ export default function YamlBlock({ value, maxHeight = 420 }: YamlBlockProps) {
           color: terminal.foreground,
           fontSize: 12,
           lineHeight: 1.6,
-          fontFamily:
-            "'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace",
+          fontFamily: fontMono,
         }}
       >
         {value}

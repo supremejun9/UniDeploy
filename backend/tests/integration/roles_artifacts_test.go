@@ -170,8 +170,8 @@ func TestRoleChangesVisibleAcrossReplicas(t *testing.T) {
 		"permissions": []string{model.PermApplicationsView},
 	}), http.StatusOK, 0)
 	requireEnvelope(t, doRequest(t, second, http.MethodGet, "/api/v1/users", token, nil), http.StatusForbidden, 40301)
-	requireEnvelope(t, doRequest(t, first, http.MethodPut, path+"/role", adminTok, map[string]any{
-		"role": model.RoleDeveloper,
+	requireEnvelope(t, doRequest(t, first, http.MethodPut, path+"/roles", adminTok, map[string]any{
+		"roles": []string{model.RoleDeveloper},
 	}), http.StatusOK, 0)
 	var links []model.UserRole
 	if err := testDB.Preload("Role").Find(&links, "user_id = ?", user.ID).Error; err != nil {
@@ -317,8 +317,8 @@ func TestLDAPConfigSettings(t *testing.T) {
 	})
 
 	t.Run("未启用时同步与列表返回 400", func(t *testing.T) {
-		requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/ldap/sync", adminTok, nil), http.StatusBadRequest, 40001)
-		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/ldap/users", adminTok, nil), http.StatusBadRequest, 40001)
+		requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/settings/ldap/sync", adminTok, nil), http.StatusBadRequest, 40001)
+		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/settings/ldap/users", adminTok, nil), http.StatusBadRequest, 40001)
 	})
 }
 

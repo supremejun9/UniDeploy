@@ -188,7 +188,7 @@ export default function DeployHostSettingsPage() {
     {
       title: '主机名称',
       dataIndex: 'name',
-      width: 180,
+      width: 176,
       render: (name: string, record) => (
         <div>
           <Typography.Text strong>{name}</Typography.Text>
@@ -201,7 +201,7 @@ export default function DeployHostSettingsPage() {
     {
       title: '连接地址',
       key: 'addr',
-      width: 220,
+      width: 180,
       render: (_, r) => (
         <span className="ud-mono">
           {r.username}@{r.host}:{r.port}
@@ -211,7 +211,7 @@ export default function DeployHostSettingsPage() {
     {
       title: '认证',
       dataIndex: 'auth_type',
-      width: 96,
+      width: 72,
       render: (t: SSHAuthType) => (t === 'private_key' ? <Tag color="purple">私钥</Tag> : <Tag>密码</Tag>),
     },
     {
@@ -233,7 +233,7 @@ export default function DeployHostSettingsPage() {
     {
       title: '连通状态',
       dataIndex: 'last_connection_status',
-      width: 110,
+      width: 86,
       render: (status: DeployHost['last_connection_status']) => {
         if (status === 'healthy') return <StatusPill tone="success">正常</StatusPill>
         if (status === 'unhealthy') return <StatusPill tone="error">异常</StatusPill>
@@ -250,8 +250,7 @@ export default function DeployHostSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 220,
-      fixed: 'right',
+      width: 186,
       render: (_, record) => (
         <Space>
           <Button
@@ -343,7 +342,7 @@ export default function DeployHostSettingsPage() {
           columns={columns}
           dataSource={filteredHosts}
           pagination={{ pageSize: 10, showSizeChanger: false }}
-          scroll={{ x: 960 }}
+          scroll={{ x: 740 }}
         />
       )}
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { SettingOutlined } from '@ant-design/icons'
-import { Alert, Button, Form, Input, InputNumber, Select, Spin, Switch, Tag, message } from 'antd'
+import { Button, Form, Input, InputNumber, Select, Spin, Switch, Tag, message } from 'antd'
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
 import { testNotifyWebhook } from '../../../api/pipelines'
 import { listUsers } from '../../../api/users'
@@ -13,6 +13,8 @@ import { useAuthStore } from '../../../stores/authStore'
 import BuildKitPropertiesForm from './BuildKitPropertiesForm'
 import GitRefSelect from './GitRefSelect'
 import SshDeployPropertiesForm from './SshDeployPropertiesForm'
+import VariableInsertButton from './VariableInsertButton'
+import type { UpstreamVarItem } from './upstreamVariables'
 import { nodeConfigErrors } from './nodeValidation'
 import type { Stage } from './stageModel'
 import type { DagFlowNode, DagNodeData } from './types'
@@ -33,6 +35,8 @@ interface PropertiesPanelProps {
   fixedEnvName?: string
   /** 当前流水线所属环境 ID：ssh_deploy 节点按环境主机标签过滤可用部署主机池 */
   fixedEnvId?: string
+  /** 当前节点真实可达的上游变量与全局触发变量（供属性表单点选插入） */
+  availableVars?: UpstreamVarItem[]
   /** 节点重命名回调（编辑器模式提供；返回是否成功）；缺省时隐藏改名输入框（如只读复用场景） */
   onRename?: (newName: string) => boolean
 }
@@ -56,6 +60,7 @@ export default function PropertiesPanel({
   fixedAppName,
   fixedEnvName,
   fixedEnvId,
+  availableVars,
   onRename,
 }: PropertiesPanelProps) {
   const [testing, setTesting] = useState(false)
@@ -168,20 +173,12 @@ export default function PropertiesPanel({
         </span>
       </div>
       {configIssues.length > 0 && (
-        <Alert
-          type="warning"
-          showIcon
-          data-testid="prop-config-issues"
-          style={{ marginBottom: 12 }}
-          message="节点配置待完善"
-          description={
-            <ul className="ud-dag-config-issues">
-              {configIssues.map((issue) => (
-                <li key={`${issue.field}-${issue.message}`}>{`${issue.label}：${issue.message}`}</li>
-              ))}
-            </ul>
-          }
-        />
+        <div className="ud-prop-issues-strip" role="alert" data-testid="prop-config-issues">
+          <span className="ud-prop-issues-title">⚠ 待完善：</span>
+          <span className="ud-prop-issues-list">
+            {configIssues.map((issue) => `${issue.label}：${issue.message}`).join('；')}
+          </span>
+        </div>
       )}
       <Form layout="vertical" size="small" component={false}>
         <SectionTitle>基础信息</SectionTitle>
@@ -233,7 +230,20 @@ export default function PropertiesPanel({
                 style={{ width: '100%' }}
               />
             </Form.Item>
-            <Form.Item label="消息内容" required style={{ marginBottom: 10 }}>
+            <Form.Item
+              label={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <span>消息内容</span>
+                  <VariableInsertButton
+                    vars={availableVars}
+                    testId="insert-var-notify-message"
+                    onInsert={(token) => setConfig('message', `${str('message')}${token}`)}
+                  />
+                </span>
+              }
+              required
+              style={{ marginBottom: 10 }}
+            >
               <Input.TextArea
                 data-testid="prop-notify-message"
                 rows={5}
@@ -346,7 +356,20 @@ export default function PropertiesPanel({
                 onChange={(e) => setNotify({ webhook_url: e.target.value })}
               />
             </Form.Item>
-            <Form.Item label="消息内容" required style={{ marginBottom: 10 }}>
+            <Form.Item
+              label={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <span>消息内容</span>
+                  <VariableInsertButton
+                    vars={availableVars}
+                    testId="insert-var-notify-message"
+                    onInsert={(token) => setNotify({ message: `${str('message')}${token}` })}
+                  />
+                </span>
+              }
+              required
+              style={{ marginBottom: 10 }}
+            >
               <Input.TextArea
                 data-testid="prop-notify-message"
                 rows={5}
@@ -375,7 +398,20 @@ export default function PropertiesPanel({
                 onChange={(e) => setConfig('image', e.target.value)}
               />
             </Form.Item>
-            <Form.Item label="脚本（sh）" required style={{ marginBottom: 10 }}>
+            <Form.Item
+              label={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <span>脚本（sh）</span>
+                  <VariableInsertButton
+                    vars={availableVars}
+                    testId="insert-var-shell-script"
+                    onInsert={(token) => setConfig('script', `${str('script')}${token}`)}
+                  />
+                </span>
+              }
+              required
+              style={{ marginBottom: 10 }}
+            >
               <Input.TextArea
                 data-testid="prop-shell-script"
                 rows={8}
@@ -488,6 +524,7 @@ export default function PropertiesPanel({
             nodeId={selected.id}
             config={config}
             fixedEnvId={fixedEnvId}
+            availableVars={availableVars}
             str={str}
             setConfig={setConfig}
             onPatchConfig={(patch) => onChange({ config: { ...config, ...patch } })}

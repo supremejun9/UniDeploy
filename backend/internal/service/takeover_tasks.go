@@ -257,12 +257,5 @@ func (s *TakeoverService) runItems(spec runSpec) {
 	}
 }
 
-func rollbackTaskStatus(rollbackFailed int) string {
-	if rollbackFailed > 0 {
-		return model.TakeoverStatusFailed
-	}
-	return model.TakeoverStatusSuccess
-}
-
 // Preview 预览反推结果：生成三个文件内容并渲染验证一致性，不写入任何系统。
 // operator 为当前操作人（写入 meta.yaml 审计字段）

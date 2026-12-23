@@ -12,7 +12,7 @@ import {
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Modal, Popconfirm, Select, Space, Table, Tag, Tooltip, message } from 'antd'
+import { Alert, Button, Modal, Popconfirm, Segmented, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { deleteEnvironment, listEnvironments, testEnvironmentConnection } from '../api/environments'
 import { invalidateEnvironments } from '../api/queryKeys'
@@ -23,6 +23,7 @@ import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
 import EmptyState from '../components/EmptyState'
 import { CreateEnvironmentModal, EditEnvironmentModal } from './environmentForms'
+import DeployHostSettingsPage from './settings/DeployHostSettings'
 import PrimaryButton from '../components/ui/PrimaryButton'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
@@ -79,6 +80,19 @@ export default function EnvironmentsPage() {
   const [testingId, setTestingId] = useState<string | null>(null)
   const [highlightId, setHighlightId] = useState<string | null>(null)
   const canManage = hasPerm(user, storedPermissions, PERM.EnvironmentsManage)
+  const canManageHosts = hasPerm(user, storedPermissions, PERM.SettingsManage)
+  const activeSection = canManageHosts && searchParams.get('tab') === 'hosts' ? 'hosts' : 'envs'
+  const setActiveSection = (next: 'envs' | 'hosts') => {
+    setSearchParams(
+      (prev) => {
+        const sp = new URLSearchParams(prev)
+        if (next === 'hosts') sp.set('tab', 'hosts')
+        else sp.delete('tab')
+        return sp
+      },
+      { replace: true },
+    )
+  }
 
   const { data, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['environments', activeFilter],
@@ -207,7 +221,7 @@ export default function EnvironmentsPage() {
     {
       title: '环境',
       dataIndex: 'name',
-      width: 210,
+      width: 170,
       render: (name: string, record) => (
         <div>
           <Space size={4} wrap>
@@ -244,14 +258,14 @@ export default function EnvironmentsPage() {
     {
       title: '类型',
       dataIndex: 'is_production',
-      width: 96,
+      width: 78,
       render: (isProduction: boolean) =>
         isProduction ? <Tag color="red">生产</Tag> : <Tag>非生产</Tag>,
     },
     {
       title: '连接',
       key: 'conn',
-      width: 104,
+      width: 88,
       render: (_, record) => {
         const conn = connStates[record.id]
         if (conn) {
@@ -273,7 +287,7 @@ export default function EnvironmentsPage() {
     {
       title: '应用 / 部署',
       dataIndex: 'counts',
-      width: 150,
+      width: 118,
       render: (_, record) => {
         const c = record.counts
         if (!c) return '-'
@@ -283,7 +297,7 @@ export default function EnvironmentsPage() {
     {
       title: '审批',
       dataIndex: 'require_approval',
-      width: 120,
+      width: 100,
       render: (requireApproval: boolean, record) => {
         if (!requireApproval) return <Tag>无需审批</Tag>
         const chain = record.approval_steps_config ?? []
@@ -314,16 +328,14 @@ export default function EnvironmentsPage() {
     {
       title: '最近检测',
       dataIndex: 'last_connection_at',
-      width: 110,
+      width: 96,
       render: (value: string | null) =>
         value ? <RelativeTime value={value} /> : <span style={{ color: 'var(--ud-text-tertiary)' }}>—</span>,
     },
     {
       title: '操作',
       key: 'action',
-      width: 190,
-      // 平板宽度下操作列常驻右侧，避免删除按钮落在横向可视区外（设计项 8）
-      fixed: 'right' as const,
+      width: 176,
       render: (_, record) => (
         <Space size={4}>
           {canManage ? (
@@ -404,36 +416,58 @@ export default function EnvironmentsPage() {
     <div>
       <PageHeader
         title="环境管理"
-        subtitle="集群接入、审批策略与连通性"
+        subtitle="集群接入、主机资源池、审批策略与连通性"
         extra={
-          <Space>
-            <Select
-              style={{ width: 120 }}
-              aria-label="按启用状态筛选"
-              value={activeFilter === undefined ? 'all' : activeFilter}
-              onChange={(v) => setActiveFilter(v === 'all' ? undefined : (v as boolean))}
-              options={[
-                { label: '全部环境', value: 'all' },
-                { label: '仅启用', value: true },
-                { label: '仅停用', value: false },
-              ]}
-            />
-            <Button icon={<ReloadOutlined />} aria-label="刷新环境列表" onClick={() => refetch()} />
-            {canManage ? (
-              <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-                新建环境
-              </PrimaryButton>
-            ) : (
-              <DisabledWithReason reason="需要 environments:manage 权限">
-                <PrimaryButton icon={<PlusOutlined />} disabled>
-                  新建环境
-                </PrimaryButton>
-              </DisabledWithReason>
+          <Space wrap>
+            {canManageHosts && (
+              <Segmented
+                size="small"
+                aria-label="环境管理视图切换"
+                value={activeSection}
+                onChange={(v) => setActiveSection(v as 'envs' | 'hosts')}
+                options={[
+                  { label: '发布环境', value: 'envs' },
+                  { label: '主机资源池', value: 'hosts' },
+                ]}
+              />
+            )}
+            {activeSection === 'envs' && (
+              <>
+                <Select
+                  style={{ width: 120 }}
+                  aria-label="按启用状态筛选"
+                  value={activeFilter === undefined ? 'all' : activeFilter}
+                  onChange={(v) => setActiveFilter(v === 'all' ? undefined : (v as boolean))}
+                  options={[
+                    { label: '全部环境', value: 'all' },
+                    { label: '仅启用', value: true },
+                    { label: '仅停用', value: false },
+                  ]}
+                />
+                <Button icon={<ReloadOutlined />} aria-label="刷新环境列表" onClick={() => refetch()} />
+                {canManage ? (
+                  <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+                    新建环境
+                  </PrimaryButton>
+                ) : (
+                  <DisabledWithReason reason="需要 environments:manage 权限">
+                    <PrimaryButton icon={<PlusOutlined />} disabled>
+                      新建环境
+                    </PrimaryButton>
+                  </DisabledWithReason>
+                )}
+              </>
             )}
           </Space>
         }
       />
-      {isError && (
+      {activeSection === 'hosts' ? (
+        <GlassCard>
+          <DeployHostSettingsPage />
+        </GlassCard>
+      ) : (
+        <>
+          {isError && (
         <Alert
           type="error"
           showIcon
@@ -454,7 +488,7 @@ export default function EnvironmentsPage() {
           dataSource={data ?? []}
           loading={isFetching}
           pagination={false}
-          scroll={{ x: 960 }}
+          scroll={{ x: 760 }}
           rowClassName={(record) => (record.id === highlightId ? 'deployment-row-highlight' : '')}
           locale={{
             emptyText: isError ? (
@@ -486,6 +520,8 @@ export default function EnvironmentsPage() {
           await invalidateEnvironments(queryClient)
         }}
       />
+        </>
+      )}
     </div>
   )
 }

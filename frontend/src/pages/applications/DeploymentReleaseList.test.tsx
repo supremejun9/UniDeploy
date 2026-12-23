@@ -65,14 +65,12 @@ beforeEach(() => {
 })
 
 describe('应用详情部署历史 Tab', () => {
-  it('成功记录展示耗时，操作收进更多菜单（详情与回滚）', async () => {
-    const user = userEvent.setup()
+  it('成功记录展示耗时，直接露出详情与回滚按钮', () => {
     renderList([makeRecord({})])
     expect(screen.getByText('v1.2.3')).toBeInTheDocument()
     expect(screen.getByText('· 1m')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: '更多操作' }))
-    expect(await screen.findByRole('menuitem', { name: /查看部署详情/ })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: /回滚到此版本/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '详情' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /回\s*滚/ })).toBeEnabled()
   })
 
   it('失败记录直接显示详情入口，展开后展示原因并提供重试入口', async () => {
@@ -112,8 +110,7 @@ describe('应用详情部署历史 Tab', () => {
   it('回滚确认弹窗提交原因后调用 rollbackDeployment', async () => {
     const user = userEvent.setup()
     renderList([makeRecord({})])
-    await user.click(screen.getByRole('button', { name: '更多操作' }))
-    await user.click(await screen.findByRole('menuitem', { name: /回滚到此版本/ }))
+    await user.click(screen.getByRole('button', { name: /回\s*滚/ }))
     await user.type(await screen.findByLabelText('回滚原因'), '内存泄漏回退')
     await user.click(screen.getByRole('button', { name: '确认回滚' }))
     await vi.waitFor(() =>

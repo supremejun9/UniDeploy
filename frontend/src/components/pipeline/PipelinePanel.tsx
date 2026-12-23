@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -28,6 +28,7 @@ import dayjs from 'dayjs'
 import {
   getApplicationPipeline,
   extractTriggerFailure,
+  listPipelineNodes,
   listPipelineRuns,
   triggerPipelineBuild,
   upsertApplicationPipeline,
@@ -49,6 +50,7 @@ import { pairsToRecord, recordToPairs, type ParamPair } from './panelParamUtils'
 import PipelineConfigModal, { type PipelineFormValues } from './PipelineConfigModal'
 import TriggerBuildModal, { type TriggerFormValues } from './TriggerBuildModal'
 import BuildLogDrawer from './BuildLogDrawer'
+import { computeTopologicalLayers } from './editor/topologicalFlow'
 
 export { BuildLogDrawer }
 
@@ -185,6 +187,40 @@ export default function PipelinePanel({
     retry: false,
   })
   const pipeline = pipelineQuery.data
+  const dagNodesQuery = useQuery({
+    queryKey: ['pipeline-nodes-preview', pipeline?.id ?? ''],
+    queryFn: () => listPipelineNodes(pipeline!.id).catch(() => []),
+    enabled: !!pipeline?.id && pipeline.provider === 'dag',
+    staleTime: 30_000,
+    retry: false,
+  })
+  const dagPreviewSteps = useMemo(() => {
+    const raw = dagNodesQuery.data ?? []
+    if (raw.length === 0) return []
+    const items = raw.map((n) => ({ id: n.node_name, node: n }))
+    const edges = raw.flatMap((n) => (n.depends_on ?? []).map((src) => ({ source: src, target: n.node_name })))
+    return computeTopologicalLayers(items, edges).map((col) => col.map((c) => c.node))
+  }, [dagNodesQuery.data])
+  const nodeTypeLabel = (nodeType: string): string => {
+    switch (nodeType) {
+      case 'git_clone':
+        return '拉取代码'
+      case 'buildkit':
+        return '构建镜像'
+      case 'argocd_deploy':
+        return '发布到 K8s'
+      case 'ssh_deploy':
+        return '发布到主机'
+      case 'approval':
+        return '人工审批'
+      case 'notify':
+        return '发送通知'
+      case 'shell':
+        return '执行脚本'
+      default:
+        return nodeType
+    }
+  }
   const invalidateRuns = () => queryClient.invalidateQueries({
     predicate: ({ queryKey: [key] }) => key === 'pipeline-runs' || key === 'pipeline-runs-all',
   })
@@ -390,7 +426,7 @@ export default function PipelinePanel({
           {record.provider === 'native'
             ? 'Job 日志'
             : record.provider === 'dag'
-              ? 'DAG 运行'
+              ? `#${record.id.slice(0, 8)}`
               : v > 0
                 ? `#${v}`
                 : '未创建构建'}
@@ -592,6 +628,37 @@ export default function PipelinePanel({
       ) : pipeline ? (
         <>
           <RulesBar pipeline={pipeline} />
+          {pipeline.provider === 'dag' && dagPreviewSteps.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
+                padding: '10px 14px',
+                marginBottom: 12,
+                borderRadius: 10,
+                border: '1px solid var(--ud-border)',
+                background: 'var(--ud-bg-subtle, rgba(148,163,184,0.06))',
+              }}
+            >
+              <Space wrap size={[6, 6]} align="center">
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  执行步骤：
+                </Typography.Text>
+                {dagPreviewSteps.map((col, idx) => (
+                  <Space key={`step-${idx}-${col.map((n) => n.node_name).join('-')}`} size={6} align="center">
+                    <Tag color="blue" style={{ margin: 0 }}>
+                      {idx + 1}. {col.map((n) => nodeTypeLabel(n.node_type)).join(' + ')}
+                    </Tag>
+                    {idx < dagPreviewSteps.length - 1 && (
+                      <Typography.Text type="secondary">→</Typography.Text>
+                    )}
+                  </Space>
+                ))}
+              </Space>
+            </div>
+          )}
           {showHistory && environmentName && (
             <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 12 }}>
               当前为 {environmentName} 环境独立流水线，构建配置与发布目标均与 {environmentName} 环境绑定
@@ -604,7 +671,7 @@ export default function PipelinePanel({
               columns={columns}
               dataSource={runsQuery.data?.items ?? []}
               loading={runsQuery.isFetching && !runsQuery.data}
-              scroll={{ x: 'max-content' }}
+              scroll={{ x: 760 }}
               rowClassName={(r) => (r.id === highlightRunId ? 'pipeline-row-highlight' : '')}
               pagination={{
                 current: runPage,

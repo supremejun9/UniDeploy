@@ -172,16 +172,27 @@
 
 .ud-deploy-item:focus-within,
 .ud-deploy-item:hover,
+.ud-build-card:hover,
 .ud-build-card:focus-within {
   border-color: var(--ud-border-strong);
 }
 
+.ud-build-card-failed {
+  border-color: color-mix(in srgb, var(--ud-error) 30%, var(--ud-border));
+}
+
+.ud-build-card-failed:hover,
+.ud-build-card-failed:focus-within {
+  border-color: color-mix(in srgb, var(--ud-error) 45%, var(--ud-border-strong));
+}
+
 .ud-deploy-table {
-  /* 时间列必须固定宽：每行是独立 grid，max-content 会随时长文字长短带动 fr 列漂移 */
-  /* 首列需同时容纳「应用名 + 镜像版本 + #短 ID」，给 3.2fr 避免长名称/Tag 折成多行；环境/命名空间保留 150px 下限 */
-  --ud-deploy-cols: minmax(240px, 3.2fr) 96px minmax(150px, 1.3fr) 96px 144px 92px;
+  /* 时间列与操作列固定宽，其余列按比例收敛，保证「详情 + 回滚」单行完整展示不裁切 */
+  --ud-deploy-cols: minmax(180px, 2.5fr) 86px minmax(128px, 1.2fr) 84px 136px 124px;
   display: grid;
   gap: 6px;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 /* 表头：与数据行共用同一套列宽，跨行视觉对齐 */
@@ -218,7 +229,7 @@
 }
 
 .ud-deploy-id {
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.85;
 }
 
@@ -398,6 +409,44 @@
   font-size: 12px;
 }
 
+/* 构建记录卡片：桌面端三段横向均衡排布（左侧应用/来源 · 中间时间/操作人/耗时 · 右侧操作），消除右侧留白 */
+.ud-build-card-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  min-width: 0;
+}
+
+.ud-build-card-left {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.ud-build-card-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 12px;
+  color: var(--ud-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ud-build-card-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.ud-build-card .ud-build-actions {
+  justify-content: flex-end;
+}
+
 @container (max-width: 720px) {
   .ud-record-toolbar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -428,11 +477,22 @@
     padding-block-start: 6px;
     border-block-start: 1px solid var(--ud-border-soft);
   }
-}
 
-.ud-build-card .ud-build-actions {
-  padding-block-start: 6px;
-  border-block-start: 1px solid var(--ud-border-soft);
+  .ud-build-card-main {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .ud-build-card-right {
+    justify-content: flex-start;
+    padding-block-start: 6px;
+    border-block-start: 1px solid var(--ud-border-soft);
+  }
+
+  .ud-build-card .ud-build-actions {
+    justify-content: flex-start;
+  }
 }
 
 @media (max-width: 575.98px) {
@@ -527,8 +587,8 @@
   background: var(--ud-glass-bg);
   border: 1px solid var(--ud-border);
   border-radius: 6px;
-  font-family: var(--ud-mono, monospace);
-  font-size: 11px;
+  font-family: var(--ud-font-mono);
+  font-size: 12px;
   color: var(--ud-text-secondary);
 }
 
@@ -679,16 +739,39 @@
   background: var(--ud-sidebar-start);
 }
 
+/* 桌面/移动统一视口应用壳：锁死 100vh/100dvh，仅右侧内容区内部滚动，彻底杜绝下拉回弹露出底色白边或侧栏脱底 */
+.ud-app-shell {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.ud-app-shell-body {
+  background: transparent;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .ud-main-content {
   padding: 24px;
-  overflow: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
   min-width: 0;
-  /* 超宽屏内容约束居中（画布类路由经 ud-main-content-bleed 解除） */
+  width: 100%;
+}
+.ud-main-content > .ud-page-enter {
+  /* 超宽屏内容约束居中（画布类路由经 ud-main-content-bleed 解除），同时保持滚动条贴齐窗口右缘 */
   max-width: 1728px;
   margin-inline: auto;
   width: 100%;
 }
-.ud-main-content-bleed {
+.ud-main-content-bleed > .ud-page-enter {
   max-width: none;
 }
 @media (max-width: 767.98px) {
@@ -957,7 +1040,7 @@
 
 .login-pipeline-id {
   color: rgba(148, 163, 184, 0.9);
-  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-family: var(--ud-font-mono);
 }
 
 .login-pipeline-badge {
@@ -974,7 +1057,7 @@
   align-items: center;
   gap: 12px;
   font-size: 12px;
-  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-family: var(--ud-font-mono);
 }
 
 .login-pipeline-arrow { color: #475569; }
@@ -1012,7 +1095,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-family: var(--ud-font-mono);
   font-size: 12px;
   letter-spacing: 0.02em;
   color: #34d399;
@@ -1040,7 +1123,7 @@
 }
 
 .login-version {
-  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-family: var(--ud-font-mono);
   font-size: 12px;
   color: rgba(148, 163, 184, 0.6);
 }
@@ -1123,7 +1206,7 @@
   border: 1px solid #1e293b;
   border-radius: 10px;
   color: #e2e8f0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--ud-font-mono);
   font-size: 12.5px;
   line-height: 1.7;
   padding: 14px 16px;
@@ -1155,7 +1238,7 @@
 
 /* ---- 数字等宽 ---- */
 .ud-mono {
-  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-family: var(--ud-font-mono);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1191,13 +1274,13 @@
 .ud-page-header .ud-page-title {
   margin: 0;
   color: var(--ud-text-primary);
-  font-size: 18px;
-  line-height: 26px;
-  font-weight: 700;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 650;
 }
 
 .ud-page-eyebrow {
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: .16em;
   color: var(--ud-text-tertiary);
   font-weight: 600;
@@ -1205,9 +1288,9 @@
 }
 
 .ud-page-header-copy p {
-  margin: 2px 0 0;
+  margin: 3px 0 0;
   color: var(--ud-text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
 }
 
@@ -1336,7 +1419,7 @@
   gap: 6px;
   padding: 4px 10px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   /* Header 行高为 56px，胶囊继承会被撑高并溢出；显式收回行高 */
   line-height: 1;

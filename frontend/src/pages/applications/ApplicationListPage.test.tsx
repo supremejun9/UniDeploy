@@ -100,9 +100,9 @@ function installMatchMedia(width: number) {
 
 beforeAll(() => installMatchMedia(1440))
 
-// 同名应用可部署在多个环境/命名空间：列展示为多值 Tag，未部署占位
-describe('应用列表部署环境与命名空间列', () => {
-  it('多部署位置逐值展示，未部署应用显示占位', async () => {
+// 同名应用可部署在多个环境：方案 A 以等高紧凑环境胶囊展示，超过 3 个自动折叠为 +N
+describe('应用列表部署环境胶囊与多环境折叠', () => {
+  it('多环境胶囊单行展示并区分生产语义，点击直达对应环境，未部署应用显示占位', async () => {
     vi.mocked(listApplications).mockResolvedValue({
       items: [
         app({
@@ -110,30 +110,39 @@ describe('应用列表部署环境与命名空间列', () => {
           name: 'app-multi',
           deployment_locations: [
             { environment_id: 'env-1', environment_name: 'dev', namespace: 'app-multi', is_production: false },
-            { environment_id: 'env-2', environment_name: 'prod', namespace: 'app-multi', is_production: true },
+            { environment_id: 'env-2', environment_name: 'test', namespace: 'app-multi', is_production: false },
+            { environment_id: 'env-3', environment_name: 'uat', namespace: 'app-multi', is_production: false },
+            { environment_id: 'env-4', environment_name: 'prod', namespace: 'app-multi', is_production: true },
+          ],
+        }),
+        app({
+          id: 'a-prod',
+          name: 'app-prod',
+          deployment_locations: [
+            { environment_id: 'env-4', environment_name: 'prod', namespace: 'app-prod', is_production: true },
           ],
         }),
         app({ id: 'a-nd', name: 'app-none' }),
       ],
-      total: 2,
+      total: 3,
       page: 1,
       page_size: 10,
     })
     renderPage()
-    expect((await screen.findAllByText('app-multi')).length).toBeGreaterThanOrEqual(1)
-    expect((await screen.findAllByText('prod')).length).toBeGreaterThanOrEqual(1)
-    // 生产环境 Tag 用红色语义（is_production=true），非生产保持蓝色
-    const prodTag = (await screen.findAllByText('prod'))
-      .map((el) => el.closest('.ant-tag'))
-      .find((el): el is HTMLElement => !!el)
-    expect(prodTag?.className).toContain('ant-tag-red')
-    const devTag = (await screen.findAllByText('dev'))
-      .map((el) => el.closest('.ant-tag'))
-      .find((el): el is HTMLElement => !!el)
-    expect(devTag?.className).toContain('ant-tag-blue')
-    // 命名空间列与下拉选项共享 mock 数据：'app-multi' 同时出现在名称与命名空间 Tag
-    expect((await screen.findAllByText('app-multi')).length).toBeGreaterThanOrEqual(2)
-    expect((await screen.findAllByText('未部署')).length).toBeGreaterThanOrEqual(2)
+    const multiRow = (await screen.findByRole('link', { name: 'app-multi' })).closest('tr') as HTMLElement
+    // 超过 3 个环境：前 3 个直接展示，其余折叠为 +1
+    expect(within(multiRow).getByRole('link', { name: 'dev' })).toHaveAttribute('href', '/applications/a-multi?env=env-1')
+    expect(within(multiRow).getByRole('link', { name: 'test' })).toBeInTheDocument()
+    expect(within(multiRow).getByRole('link', { name: 'uat' })).toBeInTheDocument()
+    expect(within(multiRow).getByRole('button', { name: '查看全部 4 个环境' })).toHaveTextContent('+1')
+    // 生产环境胶囊保留红色生产标记（.is-prod）
+    const prodRow = screen.getByRole('link', { name: 'app-prod' }).closest('tr') as HTMLElement
+    const prodLink = within(prodRow).getByRole('link', { name: 'prod' })
+    expect(prodLink).toHaveClass('ud-env-pill', 'is-prod')
+    expect(prodLink).toHaveAttribute('href', '/applications/a-prod?env=env-4')
+    // 未部署应用显示占位
+    const noneRow = screen.getByText('app-none').closest('tr') as HTMLElement
+    expect(within(noneRow).getAllByText('未部署').length).toBeGreaterThanOrEqual(1)
   })
 
   it('环境筛选下拉选择后请求携带筛选参数，命名空间选项按环境级联', async () => {
@@ -458,11 +467,11 @@ describe('状态 Tab 与运行状态', () => {
     expect(screen.queryByText('1 / 1')).not.toBeInTheDocument()
     const headers = screen.getAllByRole('columnheader')
     expect(headers.some((h) => h.textContent?.includes('运行副本'))).toBe(false)
-    // 应用级告警保留：异常行背景 + 状态灯（健康绿点 / 异常红点呼吸）
+    // 应用级告警保留：异常行背景 + 图标语义色（健康绿 / 异常红）
     const badRow = screen.getByText('unideploy').closest('tr')
     expect(badRow).toHaveClass('ud-row-bad')
-    expect(badRow!.querySelector('.app-status-dot.is-unhealthy')).not.toBeNull()
-    expect(screen.getByText('office-bpm').closest('tr')!.querySelector('.app-status-dot.is-healthy')).not.toBeNull()
+    expect(badRow!.querySelector('.ud-applist-avatar.is-unhealthy')).not.toBeNull()
+    expect(screen.getByText('office-bpm').closest('tr')!.querySelector('.ud-applist-avatar.is-healthy')).not.toBeNull()
     // 请求默认携带运行状态装配参数
     expect(listApplications).toHaveBeenCalledWith(expect.objectContaining({ with_runtime: true }))
   })
@@ -502,53 +511,95 @@ describe('资源限制列已移除，残缺快照不崩溃', () => {
   })
 })
 
-describe('列表 Dockerfile 列', () => {
-  it('接管应用 repo 来源显示 Dockerfile 路径（不再恒显未配置）', async () => {
+describe('应用主列单行展示与冗余列收敛', () => {
+  it('应用名称位于首列并单行展示，移除重复的 Dockerfile 与源码仓库副标题，保留克制的命名空间文字展示', async () => {
     vi.mocked(listApplications).mockResolvedValue({
       items: [
         app({
-          takeover: {
-            status: 'registered',
-            environment_id: 'env-1',
-            namespace: 'ns',
-            argocd_application: 'app-a-dev',
-            project: 'dev',
-            repo_url: 'https://git.example.com/devops/gitops-configs.git',
-            revision: 'master',
-            chart_path: 'templates/java-springboot',
-            values_path: 'apps/dev/app-a/values.yaml',
-          },
+          id: 'a-repo',
+          name: 'order-service',
+          git_repo: 'https://git.example.com/commerce/order-service.git',
+          deployment_locations: [
+            { environment_id: 'env-1', environment_name: 'dev', namespace: 'commerce-dev', is_production: false },
+          ],
+        }),
+        app({
+          id: 'a-empty-repo',
+          name: 'no-repo-app',
+          git_repo: '',
         }),
       ],
-      total: 1,
+      total: 2,
       page: 1,
       page_size: 10,
     })
     renderPage()
-    expect(await screen.findByText('/Dockerfile')).toBeInTheDocument()
+    expect(await screen.findByText('order-service')).toBeInTheDocument()
+    const headers = screen.getAllByRole('columnheader')
+    expect(headers[0]).toHaveTextContent('应用')
+    expect(headers.some((h) => h.textContent?.includes('Dockerfile'))).toBe(false)
+    expect(screen.getByText('commerce-dev')).toBeInTheDocument()
+    expect(screen.queryByText('commerce/order-service')).not.toBeInTheDocument()
+    expect(screen.queryByText('未配置源码仓库')).not.toBeInTheDocument()
   })
 
-  it('template 来源显示平台模板', async () => {
+  it('展示当前版本与最近发布摘要，主机应用标记「主机」且隐藏命名空间', async () => {
     vi.mocked(listApplications).mockResolvedValue({
-      items: [app({ dockerfile_source: 'template', dockerfile_path: '' })],
-      total: 1,
+      items: [
+        app({
+          id: 'a-k8s',
+          name: 'order-api',
+          deployment_locations: [
+            { environment_id: 'env-1', environment_name: 'dev', namespace: 'commerce', is_production: false },
+          ],
+          latest_deployment: {
+            id: 'dep-1',
+            image_tag: 'v2.4.1',
+            environment_id: 'env-1',
+            environment_name: 'dev',
+            deployed_by: 'alice',
+            deployed_at: '2026-12-23T02:00:00Z',
+            source: 'deployment',
+          },
+        }),
+        app({
+          id: 'a-host',
+          name: 'demo-host-web',
+          deployment_locations: [
+            { environment_id: 'env-host', environment_name: 'docker-demo', namespace: 'demo-host-web', is_production: false, env_type: 'host' },
+          ],
+          latest_deployment: {
+            id: 'run-1',
+            image_tag: '1.27-alpine',
+            environment_id: 'env-host',
+            environment_name: 'docker-demo',
+            deployed_by: 'admin',
+            deployed_at: '2026-12-23T01:00:00Z',
+            source: 'pipeline',
+          },
+        }),
+        app({
+          id: 'a-never',
+          name: 'brand-new',
+        }),
+      ],
+      total: 3,
       page: 1,
-      page_size: 10,
+      page_size: 20,
     })
     renderPage()
-    expect(await screen.findByText('平台模板')).toBeInTheDocument()
-  })
+    const k8sRow = (await screen.findByRole('link', { name: 'order-api' })).closest('tr') as HTMLElement
+    expect(within(k8sRow).getByText('K8s')).toBeInTheDocument()
+    const verLink = within(k8sRow).getByRole('link', { name: /v2\.4\.1/ })
+    expect(verLink).toHaveAttribute('href', '/deployments/dep-1')
+    expect(within(k8sRow).getByText('dev · alice')).toBeInTheDocument()
 
-  it('无任何来源显示未配置', async () => {
-    vi.mocked(listApplications).mockResolvedValue({
-      items: [app({ dockerfile_source: undefined, dockerfile_path: '' })],
-      total: 1,
-      page: 1,
-      page_size: 10,
-    })
-    renderPage()
-    const rows = await screen.findAllByText('未配置')
-    expect(rows.length).toBeGreaterThan(0)
+    const hostRow = screen.getByRole('link', { name: 'demo-host-web' }).closest('tr') as HTMLElement
+    expect(within(hostRow).getByText('主机')).toBeInTheDocument()
+    expect(within(hostRow).getByRole('link', { name: /1\.27-alpine/ })).toHaveAttribute('href', '/pipeline-runs/run-1')
+
+    const newRow = screen.getByRole('link', { name: 'brand-new' }).closest('tr') as HTMLElement
+    expect(within(newRow).getByText('暂未发布')).toBeInTheDocument()
   })
 })
 

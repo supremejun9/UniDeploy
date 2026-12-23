@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { ConfigProvider, theme as antdTheme } from 'antd'
 import type { ThemeConfig } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { alpha, colors, fontSans, radius, slate } from './tokens'
+import { alpha, colors, fontMono, fontSans, radius, slate } from './tokens'
 import { resolveTheme, useThemeStore } from '../stores/themeStore'
 import type { Density } from '../stores/themeStore'
 
@@ -24,6 +24,7 @@ function buildTheme(isDark: boolean, density: Density = 'compact'): ThemeConfig 
       colorError: isDark ? '#fb7185' : colors.error,
       borderRadius: radius.control,
       fontFamily: fontSans,
+      fontFamilyCode: fontMono,
       // 字号/控件高度随密度档位：紧凑 13px/28px（默认），舒适 14px/32px
       fontSize: comfortable ? 14 : 13,
       controlHeight: comfortable ? 32 : 28,
@@ -58,7 +59,7 @@ function buildTheme(isDark: boolean, density: Density = 'compact'): ThemeConfig 
       // （activeBarPosition=right 但我们直接在 motion.css 里用 ::before 画 2px 左条，
       //   activeBarBorderWidth 改 2、itemSelectedBg 设 transparent 即可）
       Menu: {
-        fontSize: 14,
+        fontSize: comfortable ? 14 : 13.5,
         itemBorderRadius: 8,
         itemMarginInline: 8,
         itemSelectedBg: 'transparent',

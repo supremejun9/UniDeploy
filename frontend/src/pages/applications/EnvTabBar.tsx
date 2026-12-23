@@ -132,9 +132,13 @@ export default function EnvTabBar({
             </Dropdown>
           ))}
       </div>
-      <span className="ud-env-tabbar-hint">
-        环境独立：环境概览 / 部署历史 / 构建配置 / 部署配置 / {isActiveHostEnv ? 'Docker 容器' : 'Pods'} / 流水线按环境隔离；成员管理为应用级共享
-      </span>
+      <Tooltip
+        title={`环境概览、发布记录、构建配置、部署配置、${isActiveHostEnv ? 'Docker 容器' : 'Pods'} 与构建流程均按环境独立隔离；成员管理为应用级共享。`}
+      >
+        <span className="ud-env-tabbar-hint" style={{ cursor: 'help' }}>
+          各环境配置独立
+        </span>
+      </Tooltip>
     </div>
   )
 }

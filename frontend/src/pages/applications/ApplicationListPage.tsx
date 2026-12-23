@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { DeleteOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
-import { Alert, Button, Checkbox, Dropdown, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
+import { DeleteOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, RightOutlined, TagOutlined } from '@ant-design/icons'
+import { Alert, Button, Checkbox, Dropdown, Input, Modal, Popover, Select, Space, Table, Tooltip, message } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import {
   deleteApplication,
@@ -20,12 +20,123 @@ import PrimaryButton from '../../components/ui/PrimaryButton'
 import GlassCard from '../../components/ui/GlassCard'
 import PageHeader from '../../components/ui/PageHeader'
 import RelativeTime from '../../components/ui/RelativeTime'
-import { alpha, colors, fontMono, hexToRgba, ui } from '../../theme/tokens'
+import { ui } from '../../theme/tokens'
 import { pageParam } from '../../utils/params'
-import type { Application, DeploymentLocation } from '../../types/application'
+import type { Application } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
 
-const monoText: React.CSSProperties = { fontFamily: fontMono, fontSize: 12 }
+const MAX_VISIBLE_ENV_PILLS = 3
+
+interface EnvPillItem {
+  environment_id: string
+  environment_name: string
+  is_production: boolean
+  is_host: boolean
+  namespaces: string[]
+  state: 'ok' | 'err' | 'idle'
+  replicasText: string
+}
+
+function isHostOnlyApp(record: Application): boolean {
+  const locs = record.deployment_locations ?? []
+  return locs.length > 0 && locs.every((l) => l.env_type === 'host')
+}
+
+function buildEnvItems(record: Application): EnvPillItem[] {
+  const locs = record.deployment_locations ?? []
+  if (locs.length === 0) return []
+  const rtByEnv = new Map<string, NonNullable<Application['runtime_status']>['locations']>()
+  for (const rl of record.runtime_status?.locations ?? []) {
+    const arr = rtByEnv.get(rl.environment_name) ?? []
+    arr.push(rl)
+    rtByEnv.set(rl.environment_name, arr)
+  }
+
+  const map = new Map<string, {
+    environment_id: string
+    environment_name: string
+    is_production: boolean
+    is_host: boolean
+    namespaces: string[]
+  }>()
+  for (const l of locs) {
+    const key = l.environment_id || l.environment_name
+    const existing = map.get(key)
+    if (existing) {
+      if (l.namespace && !existing.namespaces.includes(l.namespace)) {
+        existing.namespaces.push(l.namespace)
+      }
+      if (l.is_production) existing.is_production = true
+      if (l.env_type === 'host') existing.is_host = true
+    } else {
+      map.set(key, {
+        environment_id: l.environment_id,
+        environment_name: l.environment_name,
+        is_production: !!l.is_production,
+        is_host: l.env_type === 'host',
+        namespaces: l.namespace ? [l.namespace] : [],
+      })
+    }
+  }
+
+  return [...map.values()].map((item) => {
+    const rts = rtByEnv.get(item.environment_name) ?? []
+    if (rts.length === 0) {
+      return { ...item, state: 'idle' as const, replicasText: '未部署' }
+    }
+    // 只有真实副本不足才标红；探测失败（如主机环境或集群暂不可达）按未知灰态处理，不误报红灯
+    const hasUnhealthy = rts.some((r) => !r.error && !r.not_found && r.desired_replicas > 0 && r.ready_replicas < r.desired_replicas)
+    const hasProbeError = rts.every((r) => !!r.error)
+    const allNotFound = rts.every((r) => r.not_found && !r.error)
+    const ready = rts.reduce((sum, r) => sum + (r.not_found || r.error ? 0 : r.ready_replicas), 0)
+    const desired = rts.reduce((sum, r) => sum + (r.not_found || r.error ? 0 : r.desired_replicas), 0)
+    if (hasUnhealthy) {
+      return { ...item, state: 'err' as const, replicasText: `${ready}/${desired}` }
+    }
+    if (hasProbeError) {
+      return { ...item, state: 'idle' as const, replicasText: '待检测' }
+    }
+    if (allNotFound) {
+      return { ...item, state: 'idle' as const, replicasText: '未部署' }
+    }
+    return { ...item, state: 'ok' as const, replicasText: `${ready}/${desired}` }
+  })
+}
+
+function EnvPopoverContent({
+  appId,
+  items,
+  title,
+}: {
+  appId: string
+  items: EnvPillItem[]
+  title: string
+}) {
+  return (
+    <div className="ud-env-pop">
+      <div className="ud-env-pop-head">
+        <span>{title}</span>
+        <span>命名空间 · 实例</span>
+      </div>
+      {items.map((item) => (
+        <Link
+          key={item.environment_id || item.environment_name}
+          to={`/applications/${appId}${item.environment_id ? `?env=${encodeURIComponent(item.environment_id)}` : ''}`}
+          className="ud-env-pop-row"
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 500 }}>
+            <span className={`ud-env-pill-dot is-${item.state}`} />
+            <span>{item.environment_name}</span>
+            {item.is_production ? <span className="ud-env-pop-prod">生产</span> : null}
+          </span>
+          <span className="ud-env-pop-meta">
+            {item.namespaces.length > 0 ? item.namespaces.join(', ') : '—'} · {item.replicasText}
+          </span>
+        </Link>
+      ))}
+    </div>
+  )
+}
 
 // 状态 Tab 快捷筛选：计数来自 with_runtime 装配的全量健康统计
 const STATUS_TABS = [
@@ -179,137 +290,239 @@ export default function ApplicationListPage() {
   const counts = data?.status_counts
   const filtered = !!(params.status || params.q || params.environment_id || params.namespace)
 
-  // 位置列通用渲染：多部署位置逐个 Tag 展示；未部署过显示灰色占位
-  const renderLocations = (
-    record: Application,
-    pick: (l: DeploymentLocation) => string,
-    tagColor: (v: string, record: Application) => string,
-  ) => {
-    const locs = record.deployment_locations ?? []
-    if (locs.length === 0) return <span style={{ color: ui.textTertiary }}>未部署</span>
-    const values = [...new Set(locs.map(pick).filter(Boolean))]
-    return (
-      <Space size={4} wrap>
-        {values.map((v) => (
-          <Tag key={v} color={tagColor(v, record)} style={{ marginInlineEnd: 0 }}>
-            {v}
-          </Tag>
-        ))}
-      </Space>
-    )
-  }
-
   const columns: ColumnsType<Application> = [
+    {
+      title: '应用',
+      dataIndex: 'name',
+      width: 240,
+      render: (_, record) => {
+        const repo = record.git_repo?.trim()
+        const st = record.runtime_status?.status ?? 'unknown'
+        const hostOnly = isHostOnlyApp(record)
+        const initial = (record.name.trim()[0] ?? 'A').toUpperCase()
+        const statusLabel = st === 'healthy' ? '健康' : st === 'unhealthy' ? '异常' : '未知'
+        const runtimeTip =
+          record.runtime_status?.locations?.map((l) => {
+            const state = l.error
+              ? `读取失败：${l.error}`
+              : l.not_found
+                ? '未部署'
+                : `${l.ready_replicas}/${l.desired_replicas}`
+            return `${l.environment_name} / ${l.namespace}：${state}`
+          }) ?? []
+        return (
+          <div className="ud-applist-cell">
+            <Tooltip title={runtimeTip.length > 0 ? runtimeTip.map((t) => <div key={t}>{t}</div>) : `运行状态：${statusLabel}`}>
+              <div
+                className={`ud-applist-avatar is-${st}${hostOnly && st === 'unknown' ? ' is-host' : ''}`}
+                role="img"
+                aria-label={`运行状态：${statusLabel}`}
+              >
+                <span>{initial}</span>
+              </div>
+            </Tooltip>
+            <Tooltip title={repo ? `${record.name} · ${repo}` : record.name}>
+              <Link to={`/applications/${record.id}`} className="ud-applist-name">
+                {record.name}
+              </Link>
+            </Tooltip>
+            {(record.deployment_locations?.length ?? 0) > 0 && (
+              <span className={`ud-applist-kind${hostOnly ? ' is-host' : ''}`}>
+                {hostOnly ? '主机' : 'K8s'}
+              </span>
+            )}
+          </div>
+        )
+      },
+    },
     {
       title: '部署环境',
       dataIndex: 'deployment_locations',
-      width: 110,
+      width: 220,
       responsive: ['md'],
-      // 生产环境以显式 is_production 标记渲染红色，非生产沿用蓝色
-      render: (_, record) =>
-        renderLocations(record, (l) => l.environment_name, (v) =>
-          (record.deployment_locations ?? []).some((l) => l.environment_name === v && l.is_production)
-            ? 'red'
-            : 'blue',
-        ),
+      render: (_, record) => {
+        const envItems = buildEnvItems(record)
+        if (envItems.length === 0) {
+          return <span className="ud-applist-muted">未部署</span>
+        }
+        const shown = envItems.slice(0, MAX_VISIBLE_ENV_PILLS)
+        const hiddenCount = envItems.length - shown.length
+        return (
+          <div className="ud-env-pills">
+            {shown.map((item) => (
+              <Popover
+                key={item.environment_id || item.environment_name}
+                placement="topLeft"
+                trigger="hover"
+                content={<EnvPopoverContent appId={record.id} items={[item]} title="点击直达该环境" />}
+              >
+                <Link
+                  to={`/applications/${record.id}${item.environment_id ? `?env=${encodeURIComponent(item.environment_id)}` : ''}`}
+                  className={`ud-env-pill${item.is_production ? ' is-prod' : ''}${item.is_host ? ' is-host' : ''}`}
+                  data-production={item.is_production ? 'true' : undefined}
+                >
+                  <span>{item.environment_name}</span>
+                </Link>
+              </Popover>
+            ))}
+            {hiddenCount > 0 && (
+              <Popover
+                placement="topLeft"
+                trigger="hover"
+                content={
+                  <EnvPopoverContent
+                    appId={record.id}
+                    items={envItems}
+                    title={`全部 ${envItems.length} 个环境`}
+                  />
+                }
+              >
+                <button
+                  type="button"
+                  className="ud-env-pill-more"
+                  aria-label={`查看全部 ${envItems.length} 个环境`}
+                >
+                  +{hiddenCount}
+                </button>
+              </Popover>
+            )}
+          </div>
+        )
+      },
     },
     {
       title: '命名空间',
-      dataIndex: 'deployment_locations',
+      key: 'namespaces',
       width: 130,
+      responsive: ['lg'],
+      render: (_, record) => {
+        if (isHostOnlyApp(record)) {
+          return <span className="ud-applist-muted">—</span>
+        }
+        const namespaces = [
+          ...new Set((record.deployment_locations ?? []).map((l) => l.namespace).filter(Boolean)),
+        ]
+        if (namespaces.length === 0) {
+          return <span className="ud-applist-muted">—</span>
+        }
+        const extra = namespaces.length - 1
+        return (
+          <Tooltip title={namespaces.join(' / ')}>
+            <span className="ud-applist-ns">
+              <span className="ud-applist-ns-text">{namespaces[0]}</span>
+              {extra > 0 ? <span className="ud-applist-ns-more">+{extra}</span> : null}
+            </span>
+          </Tooltip>
+        )
+      },
+    },
+    {
+      title: '当前版本',
+      key: 'latest_version',
+      width: 170,
       responsive: ['md'],
-      // default 命名空间弱化为灰色，业务命名空间用紫色代码徽标区分
-      render: (_, record) =>
-        renderLocations(record, (l) => l.namespace, (v) =>
-          v === 'default' ? 'default' : 'purple',
-        ),
+      render: (_, record) => {
+        const ld = record.latest_deployment
+        if (!ld?.image_tag) {
+          return <span className="ud-applist-muted">暂未发布</span>
+        }
+        const tipParts = [
+          `版本：${ld.image_tag}`,
+          ld.environment_name ? `目标环境：${ld.environment_name}` : '',
+          ld.deployed_by ? `发布人：${ld.deployed_by}` : '',
+        ].filter(Boolean)
+        const targetHref =
+          ld.source === 'pipeline'
+            ? `/pipeline-runs/${ld.id}`
+            : `/deployments/${ld.id}`
+        return (
+          <Tooltip title={tipParts.join(' · ')}>
+            <Link to={targetHref} className="ud-applist-ver">
+              <TagOutlined className="ud-applist-ver-icon" />
+              <span className="ud-applist-ver-text">{ld.image_tag}</span>
+            </Link>
+          </Tooltip>
+        )
+      },
     },
     {
-      title: '应用名称',
-      dataIndex: 'name',
-      width: 220,
-      render: (_, record) => (
-        <Space size={8}>
-          <RuntimeDot app={record} />
-          <Link to={`/applications/${record.id}`} style={{ fontWeight: 600 }}>
-            {record.name}
-          </Link>
-        </Space>
-      ),
-    },
-    {
-      title: 'Git 仓库',
-      dataIndex: 'git_repo',
-      ellipsis: true,
-      width: 240,
-      render: (repo: string) =>
-        repo ? (
-          <a
-            href={repo}
-            target="_blank"
-            rel="noreferrer"
-            title={repo}
-            style={{
-              ...monoText,
-              color: ui.textSecondary,
-              display: 'inline-block',
-              maxWidth: 220,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              verticalAlign: 'bottom',
-            }}
-          >
-            {repo.replace(/^https?:\/\//, '')}
-          </a>
-        ) : (
-          <span style={{ color: ui.textTertiary }}>未配置源码仓库</span>
-        ),
-    },
-    {
-      title: 'Dockerfile',
-      dataIndex: 'dockerfile_path',
+      title: '运行状态',
+      key: 'runtime_summary',
       width: 120,
       responsive: ['md'],
-      render: (v: string, record: Application) => {
-        // 接管放开后与普通应用同源：repo 显路径，template/inline 显来源
-        const text =
-          record.dockerfile_source === 'template'
-            ? '平台模板'
-            : record.dockerfile_source === 'inline'
-              ? '自定义'
-              : v
-        return text ? (
-          <span style={{ ...monoText, color: ui.textSecondary }}>{text}</span>
-        ) : (
-          <span style={{ color: ui.textTertiary }}>未配置</span>
+      render: (_, record) => {
+        const rs = record.runtime_status
+        const locs = record.deployment_locations ?? []
+        if (rs?.status === 'unhealthy') {
+          return (
+            <span className="ud-applist-status is-err">
+              <span className="ud-applist-status-dot" />
+              <span>异常 {rs.ready_replicas}/{rs.desired_replicas}</span>
+            </span>
+          )
+        }
+        if (rs?.status === 'healthy') {
+          return (
+            <span className="ud-applist-status is-ok">
+              <span className="ud-applist-status-dot" />
+              <span>{rs.desired_replicas > 0 ? `正常 ${rs.ready_replicas}/${rs.desired_replicas}` : '运行正常'}</span>
+            </span>
+          )
+        }
+        if (locs.length === 0 || (rs?.locations && rs.locations.every((l) => l.not_found && !l.error))) {
+          return (
+            <span className="ud-applist-status is-idle">
+              <span className="ud-applist-status-dot" />
+              <span>未部署</span>
+            </span>
+          )
+        }
+        return (
+          <span className="ud-applist-status is-idle">
+            <span className="ud-applist-status-dot" />
+            <span>待同步</span>
+          </span>
+        )
+      },
+    },
+    {
+      title: '最近发布',
+      key: 'latest_deployed_at',
+      width: 136,
+      responsive: ['xl'],
+      render: (_, record) => {
+        const ld = record.latest_deployment
+        if (!ld?.deployed_at) {
+          return <span className="ud-applist-muted">—</span>
+        }
+        const meta = [ld.environment_name, ld.deployed_by].filter(Boolean).join(' · ')
+        return (
+          <div className="ud-applist-release">
+            <span className="ud-applist-updated">
+              <RelativeTime value={ld.deployed_at} />
+            </span>
+            {meta ? <span className="ud-applist-release-meta">{meta}</span> : null}
+          </div>
         )
       },
     },
     {
       title: '创建人',
       dataIndex: 'created_by',
-      width: 100,
+      width: 96,
       responsive: ['xxl'],
-    },
-    {
-      title: '创建时间',
-      dataIndex: 'created_at',
-      width: 130,
-      responsive: ['xxl'],
-      render: (t) => <RelativeTime value={t} />,
+      render: (v: string) => <span style={{ color: ui.textSecondary }}>{v || '-'}</span>,
     },
     {
       title: '操作',
       key: 'action',
-      width: canDelete ? 108 : 76,
-      // 列宽合计超过 1440 视口，操作列固定右侧保证常驻可见；
-      // 无删除权限时仍保留详情入口，删除动作收进「更多」菜单按 canDelete 门控
+      width: canDelete ? 98 : 68,
+      align: 'right' as const,
       fixed: 'right' as const,
       render: (_: unknown, record: Application) => (
-        <Space size={4}>
+        <Space size={2}>
           <Link to={`/applications/${record.id}`}>
-            <Button size="small" icon={<RightOutlined />}>
+            <Button type="text" size="small" className="ud-applist-enter-btn" icon={<RightOutlined />} iconPosition="end">
               详情
             </Button>
           </Link>
@@ -332,7 +545,7 @@ export default function ApplicationListPage() {
                 },
               }}
             >
-              <Button size="small" icon={<MoreOutlined />} aria-label="更多操作" />
+              <Button type="text" size="small" className="ud-applist-more-btn" icon={<MoreOutlined />} aria-label="更多操作" />
             </Dropdown>
           )}
         </Space>
@@ -353,9 +566,53 @@ export default function ApplicationListPage() {
     <div>
       <PageHeader
         title="应用管理"
-        subtitle="应用清单、部署位置与生命周期管理"
+        subtitle="应用清单、部署环境与实时运行状态"
         extra={
-          <Space wrap>
+          canCreate ? (
+            <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+              新建应用
+            </PrimaryButton>
+          ) : undefined
+        }
+      />
+      {listError && (
+        <Alert
+          type="error"
+          showIcon
+          data-testid="applications-error"
+          style={{ marginBottom: 12 }}
+          message={`应用列表加载失败：${extractErrorMessage(listError)}`}
+          action={(
+            <Button size="small" loading={isFetching} onClick={() => void refetch()}>
+              重新加载
+            </Button>
+          )}
+        />
+      )}
+      <GlassCard styles={{ body: { padding: 0 } }} className="ud-applist-card">
+        <div className="ud-applist-toolbar">
+          <div className="ud-applist-seg" role="group" aria-label="按状态筛选">
+            {STATUS_TABS.map((tab) => {
+              const active = params.status === tab.key
+              const count = counts?.[tab.countKey]
+              const hasAlert = tab.danger && (count ?? 0) > 0
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  aria-pressed={active}
+                  className={`ud-applist-seg-btn${active ? ' is-active' : ''}${hasAlert ? ' is-alert' : ''}`}
+                  onClick={() =>
+                    setParams((p) => ({ ...p, status: tab.key as typeof p.status, page: 1 }))
+                  }
+                >
+                  {tab.label}
+                  {count !== undefined ? ` (${count})` : ''}
+                </button>
+              )
+            })}
+          </div>
+          <div className="ud-applist-filters">
             <Input.Search
               aria-label="搜索应用"
               placeholder="搜索应用名称 / 仓库..."
@@ -375,7 +632,7 @@ export default function ApplicationListPage() {
               allowClear
               showSearch
               optionFilterProp="label"
-              style={{ width: 150 }}
+              style={{ width: 148 }}
               value={params.environment_id || undefined}
               onChange={(v) =>
                 // 切环境后旧命名空间可能不属于新环境，命名空间选项已按环境级联，筛选值一并重置
@@ -388,76 +645,22 @@ export default function ApplicationListPage() {
               placeholder="全部命名空间"
               allowClear
               showSearch
-              style={{ width: 170 }}
+              style={{ width: 156 }}
               value={params.namespace || undefined}
               onChange={(v) => setParams((p) => ({ ...p, namespace: v, page: 1 }))}
               options={(locationOptions?.namespaces ?? []).map((n) => ({ label: n, value: n }))}
             />
             <Button icon={<ReloadOutlined />} aria-label="刷新应用列表" onClick={() => refetch()} />
-            {canCreate && (
-              <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-                新建应用
-              </PrimaryButton>
-            )}
-          </Space>
-        }
-      />
-      <Space wrap size={8} style={{ marginBottom: 16 }}>
-        {STATUS_TABS.map((tab) => {
-          const active = params.status === tab.key
-          const count = counts?.[tab.countKey]
-          const tone = tab.danger ? ui.errorText : ui.primaryText
-          return (
-            <Button
-              key={tab.key}
-              aria-pressed={active}
-              onClick={() =>
-                setParams((p) => ({ ...p, status: tab.key as typeof p.status, page: 1 }))
-              }
-              style={{
-                borderRadius: 8,
-                fontWeight: active ? 700 : 500,
-                borderColor: active ? tone : undefined,
-                background: active
-                  ? (tab.danger ? hexToRgba(colors.error, 0.08) : alpha.primarySoftBg)
-                  : undefined,
-                color: tab.danger ? ui.errorText : active ? tone : ui.textSecondary,
-              }}
-            >
-              {tab.danger && (
-                <span
-                  className="app-status-dot is-unhealthy"
-                  style={{ marginRight: 6, opacity: count === 0 ? 0.3 : undefined }}
-                />
-              )}
-              {tab.label}
-              {count !== undefined ? ` (${count})` : ''}
-            </Button>
-          )
-        })}
-      </Space>
-      {listError && (
-        <Alert
-          type="error"
-          showIcon
-          data-testid="applications-error"
-          style={{ marginBottom: 12 }}
-          message={`应用列表加载失败：${extractErrorMessage(listError)}`}
-          action={(
-            <Button size="small" loading={isFetching} onClick={() => void refetch()}>
-              重新加载
-            </Button>
-          )}
-        />
-      )}
-      <GlassCard>
+          </div>
+        </div>
         <Table<Application>
           rowKey="id"
+          tableLayout="fixed"
           columns={columns}
           dataSource={data?.items ?? []}
           loading={isFetching}
           pagination={pagination}
-          scroll={{ x: 'max-content' }}
+          scroll={{ x: 960 }}
           rowClassName={(record) =>
             record.runtime_status?.status === 'unhealthy' ? 'ud-row-bad' : ''
           }
@@ -670,33 +873,5 @@ export default function ApplicationListPage() {
         ) : <p>原清单不可核验，未删除应用。</p>)}
       </Modal>
     </div>
-  )
-}
-
-// RuntimeDot 运行状态灯：healthy 绿点 / unhealthy 红点呼吸 / unknown 灰点；
-// Tooltip 展开各部署位置明细（多环境应用的异常定位）
-function RuntimeDot({ app }: { app: Application }) {
-  const rs = app.runtime_status
-  const st = rs?.status ?? 'unknown'
-  const tip =
-    rs?.locations?.map((l) => {
-      const state = l.error
-        ? `读取失败：${l.error}`
-        : l.not_found
-          ? '未部署'
-          : `${l.ready_replicas}/${l.desired_replicas}`
-      return `${l.environment_name} / ${l.namespace}：${state}`
-    }) ?? []
-  // 状态不能只靠颜色表达：给读屏与键盘用户提供文本语义
-  const statusLabel = st === 'healthy' ? '健康' : st === 'unhealthy' ? '异常' : '未知'
-  return (
-    <Tooltip title={tip.length > 0 ? tip.map((t) => <div key={t}>{t}</div>) : '运行状态未知'}>
-      <span
-        className={`app-status-dot is-${st}`}
-        role="img"
-        tabIndex={0}
-        aria-label={`运行状态：${statusLabel}`}
-      />
-    </Tooltip>
   )
 }

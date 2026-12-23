@@ -6,6 +6,7 @@ import { Button, Checkbox, Divider, Form, Input, Typography, message } from 'ant
 import { login, oauth2LoginURL, fetchPublicConfig } from '../api/auth'
 import { extractErrorMessage } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
+import { fontMono } from '../theme/tokens'
 
 // 登录页特性 chips（品牌叙事区）
 const featureChips = ['灰度发布', '一键回滚', 'DORA 度量']
@@ -108,7 +109,7 @@ export default function LoginPage() {
               style={{
                 fontSize: 11,
                 color: 'rgba(255,255,255,0.55)',
-                fontFamily: "'JetBrains Mono', 'SF Mono', Consolas, monospace",
+                fontFamily: fontMono,
                 letterSpacing: 2,
                 textTransform: 'uppercase',
               }}

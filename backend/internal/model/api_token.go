@@ -15,11 +15,6 @@ const (
 // TokenPrefix API Token 明文前缀：认证中间件以此识别 API Token 与 JWT
 const TokenPrefix = "unid_"
 
-// ValidTokenScopes 合法 scope 集合
-func ValidTokenScopes() []string {
-	return []string{TokenScopeRead, TokenScopeDeploy}
-}
-
 // IsValidTokenScope 校验 scope 是否在支持范围内
 func IsValidTokenScope(scope string) bool {
 	switch scope {

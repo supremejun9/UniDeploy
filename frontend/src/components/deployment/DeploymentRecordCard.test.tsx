@@ -48,19 +48,21 @@ describe('DeploymentRecordCard 诊断入口（P4）', () => {
     expect(screen.queryByRole('button', { name: /诊断/ })).toBeNull()
   })
 
-  it('成功记录操作收进更多菜单，包含详情与回滚', async () => {
-    const user = (await import('@testing-library/user-event')).default.setup()
-    renderCard({ record: { ...record, status: 'success' } })
-    await user.click(screen.getByRole('button', { name: '更多操作' }))
-    expect(await screen.findByRole('menuitem', { name: /查看部署详情/ })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: /回滚到此版本/ })).toBeInTheDocument()
+  it('成功记录直接露出详情与回滚按钮，不再藏进更多菜单', () => {
+    const onRollback = vi.fn()
+    const successRecord = { ...record, status: 'success' as const }
+    renderCard({ record: successRecord, onRollback })
+    expect(screen.getByRole('button', { name: '详情' })).toBeInTheDocument()
+    const rb = screen.getByRole('button', { name: /回\s*滚/ })
+    expect(rb).toBeEnabled()
+    fireEvent.click(rb)
+    expect(onRollback).toHaveBeenCalledWith(successRecord)
+    expect(screen.queryByRole('button', { name: '更多操作' })).toBeNull()
   })
 
-  it('排队等非成功非失败记录不提供回滚入口', async () => {
-    const user = (await import('@testing-library/user-event')).default.setup()
+  it('排队等非成功非失败记录不提供回滚入口', () => {
     renderCard({ record: { ...record, status: 'running' } })
-    await user.click(screen.getByRole('button', { name: '更多操作' }))
-    expect(await screen.findByRole('menuitem', { name: /查看部署详情/ })).toBeInTheDocument()
-    expect(screen.queryByRole('menuitem', { name: /回滚到此版本/ })).toBeNull()
+    expect(screen.getByRole('button', { name: '详情' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /回\s*滚/ })).toBeNull()
   })
 })

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert } from 'antd'
+import { ExclamationCircleFilled, InfoCircleFilled } from '@ant-design/icons'
+import { Tooltip } from 'antd'
 import { buildNodeLogsWebSocketUrl, type NodeLogFrame } from '../../../api/pipelines'
 import { fetchWsTicket } from '../../../api/pods'
 import { extractErrorMessage } from '../../../api/client'
@@ -14,6 +15,8 @@ interface NodeLogDrawerProps {
   /** 上游/下游节点名，用于 Dock 底部链路提示 */
   upstream?: Array<{ node_name: string }>
   downstream?: Array<{ node_name: string }>
+  expanded?: boolean
+  onToggleExpand?: () => void
 }
 
 const RECONNECT_DELAY_MS = 3000
@@ -26,7 +29,14 @@ const TERMINAL_STATUSES = new Set(['success', 'failed', 'aborted', 'skipped'])
  * 活跃节点流式跟随容器）。ws_unsupported（argocd 等无 K8s Job 类型）与
  * missing_external_ref（Job 尚未拉起）显示明确提示，后者自动延迟重连。
  */
-export default function NodeLogDrawer({ node, onClose, upstream = [], downstream = [] }: NodeLogDrawerProps) {
+export default function NodeLogDrawer({
+  node,
+  onClose,
+  upstream = [],
+  downstream = [],
+  expanded,
+  onToggleExpand,
+}: NodeLogDrawerProps) {
   const { lines, appendLines, resetLines, flushLines } = useBatchedLogLines()
   const [notice, setNotice] = useState<string | null>(null)
   const [closed, setClosed] = useState(false)
@@ -130,9 +140,10 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
     : undefined
   const dockMeta = node ? (
     <>
-      {nodeMeta && <span>{nodeMeta.label}</span>}
-      {node.external_ref && (
-        <span className="ud-log-dock-ref" title={node.external_ref}>ref: {node.external_ref}</span>
+      {nodeMeta && (
+        <Tooltip title={node.external_ref ? `内部任务 ID：${node.external_ref}` : undefined}>
+          <span>{nodeMeta.label}</span>
+        </Tooltip>
       )}
       {ended && <span>已结束 · 快照</span>}
     </>
@@ -146,7 +157,14 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
       status={node?.status ?? 'pending'}
       statusText={statusStyle?.text}
       logs={lines}
-      banner={notice ? <Alert type="info" showIcon message={notice} data-testid="node-log-notice" /> : undefined}
+      banner={
+        notice ? (
+          <div className="ud-log-slim-notice is-info" role="status" data-testid="node-log-notice">
+            <InfoCircleFilled aria-hidden="true" />
+            <span>{notice}</span>
+          </div>
+        ) : undefined
+      }
       showLineNumbers
       emptyText={closed ? '该节点没有产生日志' : '等待日志输出…'}
       downloadName={`node-${node?.node_name ?? 'node'}.log`}
@@ -154,31 +172,34 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
       errorKeywords={ERROR_KEYWORDS}
       dockSubject={dockSubject}
       dockMeta={dockMeta}
+      dockExpanded={expanded}
+      onToggleDockExpand={onToggleExpand}
       footer={
         <div className="ud-log-dock-foot-row">
           <span>上游 {upstream.length ? upstream.map((n) => n.node_name).join(' / ') : '—'}</span>
           <span>下游 {downstream.length ? downstream.map((n) => n.node_name).join(' / ') : '—'}</span>
-          <span className="ud-log-dock-hint">横向滚动查看完整行 · 换行可切换</span>
+          <span className="ud-log-dock-hint">ESC 或点击遮罩关闭 · 支持搜索与仅看错误</span>
         </div>
       }
     >
       {node && node.status === 'failed' && node.failure_detail && (
-        <Alert
-          type="error"
-          showIcon
-          data-testid="node-failure-summary"
-          message={node.failure_detail.summary}
-          // 紧凑两行：摘要 + 单行「类别 · 证据 · 建议」，避免详情块挤压日志区
-          description={
-            <span style={{ fontSize: 12 }}>
-              {[
-                node.failure_detail.category ? `类别 ${node.failure_detail.category}` : null,
-                node.failure_detail.evidence ? `证据 ${node.failure_detail.evidence}` : null,
-                node.failure_detail.suggestion ? `建议 ${node.failure_detail.suggestion}` : null,
-              ].filter(Boolean).join(' · ') || undefined}
-            </span>
-          }
-        />
+        <Tooltip
+          title={[
+            node.failure_detail.summary,
+            node.failure_detail.evidence ? `证据：${node.failure_detail.evidence}` : null,
+            node.failure_detail.suggestion ? `建议：${node.failure_detail.suggestion}` : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        >
+          <div className="ud-log-slim-notice is-error" role="alert" data-testid="node-failure-summary">
+            <ExclamationCircleFilled aria-hidden="true" />
+            <strong className="ud-log-slim-summary">{node.failure_detail.summary}</strong>
+            {node.failure_detail.category && (
+              <span className="ud-log-slim-tag">{node.failure_detail.category}</span>
+            )}
+          </div>
+        </Tooltip>
       )}
     </BuildLogModal>
   )

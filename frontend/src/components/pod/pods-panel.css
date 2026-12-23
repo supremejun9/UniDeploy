@@ -20,7 +20,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--ud-font-mono);
   font-size: 13px;
 }
 
@@ -35,7 +35,7 @@
 }
 
 .pods-panel__ip {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--ud-font-mono);
   font-size: 13px;
 }
 

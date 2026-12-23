@@ -235,34 +235,6 @@ func (w *TemplateWriter) AppFileVersions(ctx context.Context, envName, appName, 
 	return versions, nil
 }
 
-// DeleteAppFiles never adopts a file version that appeared after the cleanup was prepared.
-func (w *TemplateWriter) DeleteAppFiles(ctx context.Context, envName, appName, valuesPath string, expected map[string]string) (bool, error) {
-	var deleted bool
-	err := w.lock(ctx, func() error {
-		opCtx, cancel := context.WithTimeout(ctx, gitops.DefaultLockBudget)
-		defer cancel()
-		versions, err := w.AppFileVersions(opCtx, envName, appName, valuesPath)
-		if err != nil {
-			return err
-		}
-		actions := make([]gitlab.CommitAction, 0, len(versions))
-		for _, path := range sortedStringKeys(versions) {
-			if expected[path] != versions[path] {
-				return fmt.Errorf("模板文件 %s 已变更，不能继续清理: %w", path, ErrFileConflict)
-			}
-			actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: path, LastCommitID: versions[path]})
-		}
-		if len(actions) == 0 {
-			return nil
-		}
-		message := fmt.Sprintf("chore(takeover): remove app template for %s in %s", appName, envName)
-		_, err = w.client.CommitFiles(opCtx, w.projectID, w.branch, message, actions)
-		deleted = err == nil
-		return err
-	})
-	return deleted, err
-}
-
 // isOptimisticLockConflict 识别 GitLab 提交冲突的 HTTP 400（last_commit_id 不匹配、
 // create 撞并发新建的同名文件等），由 gitlab.ErrBadRequest 哨兵结构化判定，不耦合错误文案；
 // 其余错误（401/403/404/409/5xx 等）不在此列

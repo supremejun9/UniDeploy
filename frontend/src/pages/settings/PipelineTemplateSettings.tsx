@@ -299,7 +299,7 @@ export default function PipelineTemplateSettingsPage() {
     {
       title: '模板名称',
       dataIndex: 'name',
-      width: 240,
+      width: 180,
       render: (name: string, record) => (
         <div>
           <Space size={6} wrap>
@@ -318,7 +318,7 @@ export default function PipelineTemplateSettingsPage() {
     {
       title: '场景 / 适用环境',
       key: 'scene',
-      width: 170,
+      width: 140,
       render: (_, r) => {
         const s = SCENE_LABEL[r.scene] ?? SCENE_LABEL.custom
         return (
@@ -339,7 +339,7 @@ export default function PipelineTemplateSettingsPage() {
     {
       title: '启用',
       dataIndex: 'is_active',
-      width: 80,
+      width: 68,
       render: (active: boolean, record) => (
         <Switch
           size="small"
@@ -359,8 +359,7 @@ export default function PipelineTemplateSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 270,
-      fixed: 'right',
+      width: 210,
       render: (_, record) => (
         <Space>
           <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewing(record)}>
@@ -458,7 +457,7 @@ export default function PipelineTemplateSettingsPage() {
           columns={columns}
           dataSource={listQuery.data}
           pagination={{ pageSize: 10, showSizeChanger: false }}
-          scroll={{ x: 980 }}
+          scroll={{ x: 740 }}
         />
       )}
 

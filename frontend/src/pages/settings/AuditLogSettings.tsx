@@ -118,14 +118,17 @@ export default function AuditLogSettingsPage() {
       dataIndex: 'actor_username',
       width: 120,
       ellipsis: true,
-      render: (name: string, row) => (
-        <Space size={4}>
-          <span>{name || 'anonymous'}</span>
-          {row.actor_role && (
-            <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>{row.actor_role}</Tag>
-          )}
-        </Space>
-      ),
+      render: (name: string, row) => {
+        const displayName = name || 'anonymous'
+        return (
+          <Space size={4}>
+            <span>{displayName}</span>
+            {row.actor_role && row.actor_role !== displayName && (
+              <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>{row.actor_role}</Tag>
+            )}
+          </Space>
+        )
+      },
     },
     {
       title: '动作',
@@ -151,8 +154,9 @@ export default function AuditLogSettingsPage() {
             <Tag color="blue" style={{ marginInlineEnd: 6 }}>
               {RESOURCE_LABELS[type] ?? type}
             </Tag>
+            {' '}
             {row.resource_id ? (
-              <span style={{ fontFamily: fontMono, fontSize: 11, color: 'var(--ud-text-tertiary)' }}>
+              <span style={{ fontFamily: fontMono, fontSize: 12, color: 'var(--ud-text-tertiary)' }}>
                 {row.resource_id.slice(0, 8)}
               </span>
             ) : null}

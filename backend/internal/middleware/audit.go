@@ -53,7 +53,6 @@ var auditRoutes = map[string]struct {
 	// 接入新环境：初始化该环境 values.yaml 并登记按环境 GitOps 绑定
 	"POST /api/v1/applications/:id/environments": {"application.bind_environment", "application"},
 	"POST /api/v1/users":                         {"user.invite", "user"},
-	"PUT /api/v1/users/:id/role":                 {"user.update_role", "user"},
 	"PUT /api/v1/users/:id/roles":                {"user.update_roles", "user"},
 	"DELETE /api/v1/users/:id":                   {"user.delete", "user"},
 	"POST /api/v1/roles":                         {"role.create", "role"},
@@ -64,8 +63,6 @@ var auditRoutes = map[string]struct {
 	"PUT /api/v1/settings/ldap":                  {"setting.update_ldap", "setting"},
 	"PUT /api/v1/settings/jenkins":               {"setting.update_jenkins", "setting"},
 	"POST /api/v1/settings/ldap/sync":            {"setting.ldap_sync", "setting"},
-	// /ldap/sync 顶层别名（router.go 顶层别名组）与 settings 路径同义，同样入审计
-	"POST /api/v1/ldap/sync": {"setting.ldap_sync", "setting"},
 	// GitLab 仓库接入配置（模板仓等，含出站凭据）
 	"POST /api/v1/settings/gitlab/repos":       {"gitlab_repo.create", "gitlab_repo"},
 	"PUT /api/v1/settings/gitlab/repos/:id":    {"gitlab_repo.update", "gitlab_repo"},
@@ -122,7 +119,6 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/takeover/execute":                   {"takeover.execute", "takeover_task"},
 	"POST /api/v1/dashboard/drift/backfill":           {"drift.backfill", "drift_item"},
 	"POST /api/v1/takeover/tasks/:id/retry":           {"takeover.task_retry", "takeover_task"},
-	"POST /api/v1/takeover/tasks/:id/rollback":        {"takeover.task_rollback", "takeover_task"},
 	"POST /api/v1/takeover/tasks/:id/register-failed": {"takeover.register_failed", "takeover_task"},
 	"POST /api/v1/takeover/items/:itemID/register":    {"takeover.register", "takeover_item"},
 	"POST /api/v1/takeover/items/:itemID/sync":        {"takeover.sync", "takeover_item"},
@@ -152,7 +148,6 @@ var auditIgnoredWriteRoutes = map[string]struct{}{
 	"POST /api/v1/webhooks/jenkins":               {},
 	"POST /api/v1/webhooks/git":                   {},
 	"POST /api/v1/open/pipelines/callback":        {},
-	"POST /api/v1/ldap/test":                      {},
 	"POST /api/v1/settings/ldap/test":             {},
 	"POST /api/v1/settings/jenkins/test":          {},
 	"POST /api/v1/settings/gitlab/repos/:id/test": {},

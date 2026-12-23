@@ -23,6 +23,7 @@ import {
 import { listDeployHostOptions } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import type { Application } from '../../types/application'
+import { fontMono } from '../../theme/tokens'
 import type { PipelineNodeDef } from '../../types/pipeline'
 
 interface HostDeployConfigPanelProps {
@@ -248,7 +249,7 @@ export default function HostDeployConfigPanel({
         showIcon
         style={{ marginBottom: 16 }}
         message={`Docker 主机部署配置（环境：${environmentName ?? '-'}）`}
-        description="在此直接维护该环境的容器发布参数（目标主机、端口映射、环境变量、卷挂载或 Compose 编排）；保存后自动同步至本环境 DAG 流水线的 ssh_deploy 节点，无需每次进入画布修改。"
+        description="在此直接维护该环境的容器发布参数（目标主机、端口映射、环境变量、卷挂载或 Compose 编排）；保存后自动同步至本环境流水线的 SSH 主机部署节点，无需每次进入画布修改。"
         action={
           onOpenPipeline ? (
             <Button size="small" onClick={onOpenPipeline}>
@@ -264,7 +265,7 @@ export default function HostDeployConfigPanel({
         onValuesChange={() => onDirtyChange?.(true)}
         onFinish={(values) => saveMutation.mutate(values)}
       >
-        <Divider plain orientation="left">
+        <Divider plain orientation="left" orientationMargin={0}>
           目标主机与执行通道
         </Divider>
         <Form.Item
@@ -303,7 +304,7 @@ export default function HostDeployConfigPanel({
           </Form.Item>
         </Space>
 
-        <Divider plain orientation="left">
+        <Divider plain orientation="left" orientationMargin={0}>
           容器运行参数
         </Divider>
         <Form.Item
@@ -389,7 +390,7 @@ export default function HostDeployConfigPanel({
               >
                 <Input.TextArea
                   rows={6}
-                  style={{ fontFamily: 'monospace' }}
+                  style={{ fontFamily: fontMono }}
                   placeholder={'services:\n  app:\n    image: ${IMAGE_REF}\n    restart: unless-stopped\n    ports:\n      - "8080:80"'}
                 />
               </Form.Item>

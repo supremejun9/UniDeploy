@@ -77,7 +77,7 @@ export default function HostDeployModal({
     retry: false,
   })
 
-  const nodes = nodesQuery.data ?? []
+  const nodes = useMemo(() => nodesQuery.data ?? [], [nodesQuery.data])
   const sshNode = useMemo(() => nodes.find((n) => n.node_type === 'ssh_deploy'), [nodes])
   const hasBuildNode = useMemo(
     () => nodes.some((n) => n.node_type === 'buildkit' || n.node_type === 'git_clone'),

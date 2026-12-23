@@ -4,12 +4,15 @@ import { Alert, Button, Collapse, Form, Input, Select, Tag, message } from 'antd
 import { testSSHConnection } from '../../../api/pipelines'
 import { listDeployHostOptions } from '../../../api/settings'
 import { extractErrorMessage } from '../../../api/client'
+import VariableInsertButton from './VariableInsertButton'
+import type { UpstreamVarItem } from './upstreamVariables'
 import { sshFieldErrors } from './nodeValidation'
 
 interface SshDeployPropertiesFormProps {
   nodeId: string
   config: Record<string, unknown>
   fixedEnvId?: string
+  availableVars?: UpstreamVarItem[]
   str: (key: string) => string
   setConfig: (key: string, value: unknown) => void
   onPatchConfig: (patch: Record<string, unknown>) => void
@@ -20,6 +23,7 @@ export default function SshDeployPropertiesForm({
   nodeId,
   config,
   fixedEnvId,
+  availableVars,
   str,
   setConfig,
   onPatchConfig,
@@ -258,7 +262,16 @@ export default function SshDeployPropertiesForm({
                 />
               </Form.Item>
               <Form.Item
-                label={deployMode === 'docker_compose' ? '镜像地址（注入 .env 的 IMAGE_REF）' : '镜像地址'}
+                label={
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <span>{deployMode === 'docker_compose' ? '镜像地址（注入 .env 的 IMAGE_REF）' : '镜像地址'}</span>
+                    <VariableInsertButton
+                      vars={availableVars}
+                      testId="insert-var-ssh-image"
+                      onInsert={(token) => setConfig('image', token)}
+                    />
+                  </span>
+                }
                 required={deployMode === 'docker_run'}
                 style={{ marginBottom: 10 }}
               >

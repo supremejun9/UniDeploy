@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { Badge, Typography } from 'antd'
 import PipelinePanel from '../../components/pipeline/PipelinePanel'
@@ -20,7 +21,6 @@ import HostDeployConfigPanel from './HostDeployConfigPanel'
 import HostDeploymentsPanel from './HostDeploymentsPanel'
 import HostDockerPanel from './HostDockerPanel'
 import HostEnvOverviewCard from './HostEnvOverviewCard'
-import RecentDeploymentsCard from './RecentDeploymentsCard'
 import type { PodsBadge } from './applicationDetailUtils'
 
 interface TabItem {
@@ -84,9 +84,9 @@ function AppScopeBadge() {
 
 function EnvBindingEmptyCard() {
   return (
-    <GlassCard title="GitOps 配置">
+    <GlassCard title="部署配置">
       <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-        本环境暂无 GitOps 绑定：绑定按环境独立，接管登记或首次发布毕业后在此出现。
+        本环境尚未初始化部署配置：接入环境或完成首次发布后将自动关联配置仓库。
       </Typography.Text>
     </GlassCard>
   )
@@ -117,83 +117,196 @@ export default function ApplicationDetailTabs({
   deploymentsStale,
   deploymentsError,
   onRetryDeployments,
-  onOpenDeployments,
   onDeployDraftDirtyChange,
   onBuildDraftDirtyChange,
   canManageIgnoreFields,
   onRefreshIgnoreFields,
   artifactsEnabled = false,
 }: ApplicationDetailTabsProps) {
-  const podsLabel = (
+  const isHostEnv = activeEnv?.env_type === 'host'
+  const instancesRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (tab === 'pods' || tab === 'docker') {
+      instancesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    }
+  }, [tab])
+
+  const topActiveKey =
+    tab === 'overview' || tab === 'pods' || tab === 'docker'
+      ? 'overview'
+      : tab === 'deployments'
+        ? 'deployments'
+        : tab === 'pipeline'
+          ? 'pipeline'
+          : 'settings'
+
+  const settingsSubKey =
+    tab === 'deployconf' || tab === 'members' || (artifactsEnabled && tab === 'artifacts')
+      ? tab
+      : 'buildconf'
+
+  const overviewLabel = (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-      Pods
-      {podsBadge && !podsBadge.healthy ? (
+      概览与实例
+      {!isHostEnv && podsBadge && !podsBadge.healthy ? (
         <Badge count={podsBadge.text} color={colors.error} style={{ boxShadow: 'none' }} />
       ) : null}
     </span>
   )
 
-  const isHostEnv = activeEnv?.env_type === 'host'
+  const settingsSubItems: TabItem[] = [
+    {
+      key: 'buildconf',
+      label: <span>构建配置</span>,
+      children: (
+        <GlassCard>
+          <BuildConfigPanel
+            key={`${app.id}-${activeEnvId}`}
+            app={app}
+            environmentId={activeEnvId}
+            environmentName={activeEnvName}
+            isHostEnv={isHostEnv}
+            onDirtyChange={onBuildDraftDirtyChange}
+          />
+        </GlassCard>
+      ),
+    },
+    {
+      key: 'deployconf',
+      label: <span>部署配置</span>,
+      children: (
+        <GlassCard>
+          {isHostEnv ? (
+            <HostDeployConfigPanel
+              key={`${app.id}-${activeEnvId}`}
+              app={app}
+              environmentId={activeEnvId}
+              environmentName={activeEnvName}
+              onDirtyChange={onDeployDraftDirtyChange}
+              onOpenPipeline={() => onSwitchTab('pipeline')}
+            />
+          ) : (
+            <DeploymentTemplatePanel
+              key={`${app.id}-${activeEnvId}`}
+              app={app}
+              environmentId={activeEnvId}
+              environmentName={activeEnvName}
+              onDirtyChange={onDeployDraftDirtyChange}
+            />
+          )}
+        </GlassCard>
+      ),
+    },
+    {
+      key: 'members',
+      label: (
+        <span>
+          成员管理 <AppScopeBadge />
+        </span>
+      ),
+      shared: true,
+      children: (
+        <GlassCard>
+          <MemberPanel applicationId={app.id} />
+        </GlassCard>
+      ),
+    },
+    ...(artifactsEnabled
+      ? [
+          {
+            key: 'artifacts',
+            label: (
+              <span>
+                制品 <AppScopeBadge />
+              </span>
+            ),
+            shared: true,
+            children: (
+              <GlassCard>
+                <ApplicationArtifacts applicationId={app.id} />
+              </GlassCard>
+            ),
+          },
+        ]
+      : []),
+  ]
 
-  const items: TabItem[] = [
+  const topItems: TabItem[] = [
     {
       key: 'overview',
-      label: <span>环境概览</span>,
-      children:
-        isHostEnv && activeEnv ? (
-          <HostEnvOverviewCard
-            app={app}
-            env={activeEnv}
-            onOpenPipeline={() => onSwitchTab('pipeline')}
-            onOpenBuildConfig={() => onSwitchTab('buildconf')}
-            onOpenDeployConfig={() => onSwitchTab('deployconf')}
-            onOpenDeployments={() => onSwitchTab('deployments')}
-            onOpenDocker={() => onSwitchTab('docker')}
-          />
-        ) : (
-          <div className="ud-overview-grid">
-            <div className="ud-overview-col">
-              <ExpectedVsActualCard
-                app={app}
-                rows={envRows}
-                latestDeployment={deploymentsStale ? null : envLatestDeployment}
-                pods={pods}
-                expectedConfig={expectedConfig}
-                expectedImageTag={expectedImageTag}
-                expectedValuesError={expectedValuesError}
-                expectedValuesUnbound={expectedValuesUnbound}
-                loading={runtimeLoading}
-                updatedAt={runtimeUpdatedAt}
-              />
-              <RecentDeploymentsCard
-                records={envDeployments}
-                stale={deploymentsStale}
-                onOpenAll={onOpenDeployments}
-              />
-            </div>
-            <div className="ud-overview-col">
-              {envBinding ? (
-                <GitOpsSourceCard
+      label: overviewLabel,
+      children: (
+        <div>
+          {isHostEnv && activeEnv ? (
+            <HostEnvOverviewCard
+              app={app}
+              env={activeEnv}
+              onOpenPipeline={() => onSwitchTab('pipeline')}
+              onOpenBuildConfig={() => onSwitchTab('buildconf')}
+              onOpenDeployConfig={() => onSwitchTab('deployconf')}
+              onOpenDeployments={() => onSwitchTab('deployments')}
+              onOpenDocker={() => onSwitchTab('docker')}
+            />
+          ) : (
+            <div className="ud-overview-grid">
+              <div className="ud-overview-col">
+                <ExpectedVsActualCard
                   app={app}
-                  argocdUrl={envArgocdUrl}
-                  environmentId={envBinding.environment_id}
-                  canManage={canManageIgnoreFields}
-                  onRefresh={onRefreshIgnoreFields}
+                  rows={envRows}
+                  latestDeployment={deploymentsStale ? null : envLatestDeployment}
+                  pods={pods}
+                  expectedConfig={expectedConfig}
+                  expectedImageTag={expectedImageTag}
+                  expectedValuesError={expectedValuesError}
+                  expectedValuesUnbound={expectedValuesUnbound}
+                  loading={runtimeLoading}
+                  updatedAt={runtimeUpdatedAt}
+                />
+              </div>
+              <div className="ud-overview-col">
+                {envBinding ? (
+                  <GitOpsSourceCard
+                    app={app}
+                    argocdUrl={envArgocdUrl}
+                    environmentId={envBinding.environment_id}
+                    canManage={canManageIgnoreFields}
+                    onRefresh={onRefreshIgnoreFields}
+                  />
+                ) : (
+                  <EnvBindingEmptyCard />
+                )}
+              </div>
+            </div>
+          )}
+          <div ref={instancesRef} id="app-instances-section" style={{ marginTop: 16 }}>
+            <GlassCard title={isHostEnv ? '运行实例（Docker 容器）' : '运行实例（Pods）'}>
+              {isHostEnv ? (
+                <HostDockerPanel
+                  key={`${app.id}-${activeEnvId ?? 'all'}`}
+                  applicationId={app.id}
+                  environmentId={activeEnvId}
+                  environmentName={activeEnvName}
                 />
               ) : (
-                <EnvBindingEmptyCard />
+                <PodsPanel
+                  key={`${app.id}-${activeEnvId ?? 'all'}`}
+                  applicationId={app.id}
+                  environmentId={activeEnvId}
+                />
               )}
-            </div>
+            </GlassCard>
           </div>
-        ),
+        </div>
+      ),
     },
     {
       key: 'deployments',
-      label: <span>部署历史</span>,
+      label: <span>发布记录</span>,
       children:
         isHostEnv ? (
-          tab === 'deployments' ? (
-            <GlassCard title="部署历史" className="ud-deploy-history-card">
+          topActiveKey === 'deployments' ? (
+            <GlassCard title="发布记录" className="ud-deploy-history-card">
               <HostDeploymentsPanel
                 key={`${app.id}-${activeEnvId ?? 'all'}`}
                 applicationId={app.id}
@@ -203,7 +316,7 @@ export default function ApplicationDetailTabs({
             </GlassCard>
           ) : null
         ) : (
-          <GlassCard title="部署历史" className="ud-deploy-history-card">
+          <GlassCard title="发布记录" className="ud-deploy-history-card">
             <DeploymentReleaseList
               records={envDeployments}
               total={deploymentsTotal}
@@ -217,84 +330,10 @@ export default function ApplicationDetailTabs({
         ),
     },
     {
-      key: 'buildconf',
-      label: <span>构建配置</span>,
-      children:
-        tab === 'buildconf' ? (
-          <GlassCard>
-            <BuildConfigPanel
-              key={`${app.id}-${activeEnvId}`}
-              app={app}
-              environmentId={activeEnvId}
-              environmentName={activeEnvName}
-              isHostEnv={isHostEnv}
-              onDirtyChange={onBuildDraftDirtyChange}
-            />
-          </GlassCard>
-        ) : null,
-    },
-    {
-      key: 'deployconf',
-      label: <span>部署配置</span>,
-      children:
-        tab === 'deployconf' ? (
-          <GlassCard>
-            {isHostEnv ? (
-              <HostDeployConfigPanel
-                key={`${app.id}-${activeEnvId}`}
-                app={app}
-                environmentId={activeEnvId}
-                environmentName={activeEnvName}
-                onDirtyChange={onDeployDraftDirtyChange}
-                onOpenPipeline={() => onSwitchTab('pipeline')}
-              />
-            ) : (
-              <DeploymentTemplatePanel
-                key={`${app.id}-${activeEnvId}`}
-                app={app}
-                environmentId={activeEnvId}
-                environmentName={activeEnvName}
-                onDirtyChange={onDeployDraftDirtyChange}
-              />
-            )}
-          </GlassCard>
-        ) : null,
-    },
-    isHostEnv
-      ? {
-          key: 'docker',
-          label: <span>Docker 容器</span>,
-          children:
-            tab === 'docker' ? (
-              <GlassCard>
-                <HostDockerPanel
-                  key={`${app.id}-${activeEnvId ?? 'all'}`}
-                  applicationId={app.id}
-                  environmentId={activeEnvId}
-                  environmentName={activeEnvName}
-                />
-              </GlassCard>
-            ) : null,
-        }
-      : {
-          key: 'pods',
-          label: podsLabel,
-          children:
-            tab === 'pods' ? (
-              <GlassCard>
-                <PodsPanel
-                  key={`${app.id}-${activeEnvId ?? 'all'}`}
-                  applicationId={app.id}
-                  environmentId={activeEnvId}
-                />
-              </GlassCard>
-            ) : null,
-        },
-    {
       key: 'pipeline',
-      label: <span>流水线</span>,
+      label: <span>构建流程</span>,
       children:
-        tab === 'pipeline' ? (
+        topActiveKey === 'pipeline' ? (
           <GlassCard>
             <PipelinePanel
               key={`${app.id}-${activeEnvId ?? 'default'}`}
@@ -306,58 +345,61 @@ export default function ApplicationDetailTabs({
           </GlassCard>
         ) : null,
     },
-    ...(artifactsEnabled
-      ? [
-          {
-            key: 'artifacts',
-            label: (
-              <span>
-                制品 <AppScopeBadge />
-              </span>
-            ),
-            shared: true,
-            children:
-              tab === 'artifacts' ? (
-                <GlassCard>
-                  <ApplicationArtifacts applicationId={app.id} />
-                </GlassCard>
-              ) : null,
-          },
-        ]
-      : []),
     {
-      key: 'members',
-      label: (
-        <span>
-          成员管理 <AppScopeBadge />
-        </span>
-      ),
-      shared: true,
+      key: 'settings',
+      label: <span>应用设置</span>,
       children:
-        tab === 'members' ? (
-          <GlassCard>
-            <MemberPanel applicationId={app.id} />
-          </GlassCard>
+        topActiveKey === 'settings' ? (
+          <div>
+            <div
+              role="tablist"
+              aria-label="应用设置子项"
+              className="ud-detail-tabbar"
+              style={{ marginBottom: 12 }}
+            >
+              <div role="presentation" className="ud-detail-tabgroup">
+                {settingsSubItems.map((sub) => {
+                  const active = settingsSubKey === sub.key
+                  return (
+                    <button
+                      key={sub.key}
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => onSwitchTab(sub.key)}
+                      className={
+                        sub.shared
+                          ? active
+                            ? 'ud-detail-tab is-shared is-active'
+                            : 'ud-detail-tab is-shared'
+                          : active
+                            ? 'ud-detail-tab is-active'
+                            : 'ud-detail-tab'
+                      }
+                    >
+                      {sub.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+            {settingsSubItems.find((s) => s.key === settingsSubKey)?.children}
+          </div>
         ) : null,
     },
   ]
-
-  const firstShared = items.findIndex((t) => t.shared)
-  const envItems = firstShared >= 0 ? items.slice(0, firstShared) : items
-  const sharedItems = firstShared >= 0 ? items.slice(firstShared) : []
 
   return (
     <>
       <div role="tablist" aria-label="详情区块" className="ud-detail-tabbar">
         <div role="presentation" className="ud-detail-tabgroup">
-          {envItems.map((t) => {
-            const active = tab === t.key
+          {topItems.map((t) => {
+            const active = topActiveKey === t.key
             return (
               <button
                 key={t.key}
                 role="tab"
                 aria-selected={active}
-                onClick={() => onSwitchTab(t.key)}
+                onClick={() => onSwitchTab(t.key === 'settings' ? 'buildconf' : t.key)}
                 className={active ? 'ud-detail-tab is-active' : 'ud-detail-tab'}
               >
                 {t.label}
@@ -365,31 +407,8 @@ export default function ApplicationDetailTabs({
             )
           })}
         </div>
-        {sharedItems.length > 0 && (
-          <div
-            role="presentation"
-            aria-label="应用级 · 各环境共享"
-            className="ud-detail-tabgroup is-shared"
-          >
-            {sharedItems.map((t) => {
-              const active = tab === t.key
-              return (
-                <button
-                  key={t.key}
-                  role="tab"
-                  aria-selected={active}
-                  title="应用级 · 各环境共享"
-                  onClick={() => onSwitchTab(t.key)}
-                  className={active ? 'ud-detail-tab is-shared is-active' : 'ud-detail-tab is-shared'}
-                >
-                  {t.label}
-                </button>
-              )
-            })}
-          </div>
-        )}
       </div>
-      {items.find((t) => t.key === tab)?.children}
+      {topItems.find((t) => t.key === topActiveKey)?.children}
     </>
   )
 }

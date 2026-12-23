@@ -92,28 +92,30 @@ beforeEach(() => {
 })
 
 describe('PipelineRunView 泳道只读画布（组件级）', () => {
-  it('按泳道渲染阶段列与运行节点，编辑器交互入口在只读视图隐藏', async () => {
+  it('按拓扑步骤横排渲染运行节点（含并行列与汇聚提示），编辑器交互入口在只读视图隐藏', async () => {
     vi.mocked(getPipelineRunNodes).mockResolvedValue([
-      view({ id: 'rn-build', node_name: 'build-1', status: 'success', config_snapshot: { stage_name: '构建' } }),
+      view({ id: 'rn-clone', node_name: 'clone-1', node_type: 'git_clone', status: 'success', config_snapshot: { stage_name: '旧阶段A' } }),
+      view({ id: 'rn-test', node_name: 'test-1', node_type: 'shell', status: 'success', config_snapshot: { stage_name: '旧阶段A' }, depends_on: ['clone-1'] }),
+      view({ id: 'rn-lint', node_name: 'lint-1', node_type: 'shell', status: 'running', config_snapshot: { stage_name: '旧阶段B' }, depends_on: ['clone-1'] }),
       view({
         id: 'rn-deploy',
         node_name: 'deploy-1',
         node_type: 'argocd_deploy',
-        status: 'running',
+        status: 'pending',
         config_snapshot: { stage_name: '部署' },
-        depends_on: ['build-1'],
+        depends_on: ['test-1', 'lint-1'],
       }),
     ])
     show()
-    // 阶段列头与业务节点都出现（jsdom 无尺寸测量，边不渲染，边形状见 RunNode.test）
-    expect(await screen.findByTestId('stage-title-构建')).toBeInTheDocument()
-    expect(screen.getByTestId('stage-title-部署')).toBeInTheDocument()
+    expect(await screen.findByTestId('topo-run-col-0')).toBeInTheDocument()
+    expect(screen.getByTestId('topo-run-col-1')).toHaveTextContent('并行 ×2')
+    expect(screen.getByTestId('topo-run-col-2')).toHaveTextContent('汇聚：test-1 + lint-1')
     const runNodes = await screen.findAllByTestId('dag-run-node')
-    expect(runNodes).toHaveLength(2)
-    expect(screen.getAllByTestId('run-node-status')).toHaveLength(2)
+    expect(runNodes).toHaveLength(4)
+    expect(screen.getAllByTestId('run-node-status')).toHaveLength(4)
     // 只读：编辑器交互入口不渲染
-    expect(screen.queryByTestId('stage-add-构建')).toBeNull()
-    expect(screen.queryByTestId('stage-delete-构建')).toBeNull()
+    expect(screen.queryByTestId('topo-insert-after-0')).toBeNull()
+    expect(screen.queryByTestId('topo-add-parallel-0')).toBeNull()
   })
 
   it('SSE 状态推进时画布、列表、时间线和选中详情同步，不会打开日志', async () => {
@@ -273,7 +275,7 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(await screen.findByRole('region', { name: /节点日志 · build-1/ })).toBeInTheDocument()
   })
 
-  it('首屏定位失败但不打开日志；手动定位可清除遮挡失败节点的搜索词', async () => {
+  it('首屏定位失败但不打开日志；手动定位可清除遮挡失败节点的搜索词，点击查看日志再展开抽屉', async () => {
     vi.mocked(getPipelineRunStatus).mockResolvedValue(runRow('failed'))
     vi.mocked(getPipelineRunNodes).mockResolvedValue([
       view({ id: 'good', node_name: 'checkout', status: 'success' }),
@@ -282,12 +284,10 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
       view({ id: 'skipped', node_name: 'deploy-next', status: 'skipped', depends_on: ['build-1'] }),
     ])
     show()
-    // 失败运行首屏自动打开失败节点日志 Dock；返回节点详情后继续校验诊断联动
-    const dock = await screen.findByTestId('node-log-dock')
-    expect(dock).toHaveAttribute('aria-label', expect.stringContaining('build-1'))
-    fireEvent.click(within(dock).getByRole('button', { name: '返回节点详情' }))
+    // 失败运行首屏自动定位失败节点且展示诊断摘要，但不自动弹日志遮挡画布
     expect(await screen.findByTestId('run-node-diagnosis')).toHaveTextContent('没有找到 Dockerfile')
     expect(screen.getByTestId('dag-outline-bad')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByTestId('node-log-dock')).not.toBeInTheDocument()
     const search = screen.getByRole('searchbox', { name: '搜索已有节点' })
     fireEvent.change(search, { target: { value: 'deploy-next' } })
     fireEvent.click(screen.getByTestId('dag-outline-skipped'))
@@ -296,7 +296,12 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(search).toHaveValue('')
     expect(screen.getByTestId('dag-outline-bad')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('run-node-diagnosis')).toHaveTextContent('没有找到 Dockerfile')
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    // 显式点击「查看失败日志」展开右侧宽日志抽屉，按 ESC 或点关闭按钮可收起
+    fireEvent.click(screen.getByTestId('run-open-node-log'))
+    const dock = await screen.findByTestId('node-log-dock')
+    expect(dock).toHaveAttribute('aria-label', expect.stringContaining('build-1'))
+    fireEvent.click(within(dock).getByRole('button', { name: '返回节点详情' }))
+    expect(screen.queryByTestId('node-log-dock')).not.toBeInTheDocument()
   })
 
   it('切换运行重置搜索和选择，不接收上一运行的状态事件', async () => {
@@ -391,7 +396,7 @@ describe('PipelineRunView 操作按钮权限对齐', () => {
     useAuthStore.getState().setAuth({ id: 'u1', username: 'viewer', email: '', role: 'developer' }, ['pipelines:view'])
     const onOpenEditor = vi.fn()
     show({ onOpenEditor })
-    await screen.findByTestId('stage-title-默认阶段')
+    await screen.findByTestId('topo-run-col-0')
     expect(screen.queryByTestId('run-cancel')).not.toBeInTheDocument()
     expect(screen.queryByTestId('open-editor')).not.toBeInTheDocument()
   })

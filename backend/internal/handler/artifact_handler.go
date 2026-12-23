@@ -7,7 +7,6 @@ import (
 	"hash"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -126,14 +125,9 @@ func (h *ArtifactHandler) DeleteRepository(c *gin.Context) {
 //	@Failure		404		{object}	response.ErrorEnvelope	"仓库不存在"
 //	@Router			/api/v1/artifact-repositories/{id}/artifacts [get]
 func (h *ArtifactHandler) ListArtifacts(c *gin.Context) {
-	var page, pageSize int
-	var err error
-	if page, err = strconv.Atoi(c.DefaultQuery("page", "1")); err != nil {
-		response.Fail(c, errx.Validation("page 必须为正整数"))
-		return
-	}
-	if pageSize, err = strconv.Atoi(c.DefaultQuery("page_size", "20")); err != nil {
-		response.Fail(c, errx.Validation("page_size 必须为正整数"))
+	page, pageSize, err := parsePaginationStrict(c, 20)
+	if err != nil {
+		response.Fail(c, err)
 		return
 	}
 	result, err := h.svc.ListArtifactsForActor(c.Request.Context(), c.Param("id"), c.Query("search"), c.Query("application_id"), page, pageSize, artifactActorFromContext(c))

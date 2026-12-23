@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,10 +22,7 @@ func TestNewDisabled(t *testing.T) {
 	if err := c.EnsureBucket(context.Background()); !errors.Is(err, ErrDisabled) {
 		t.Errorf("Disabled 实例应返回 ErrDisabled, got %v", err)
 	}
-	if _, err := c.PresignGetObject(context.Background(), "runs/x/y"); !errors.Is(err, ErrDisabled) {
-		t.Errorf("Disabled 实例应返回 ErrDisabled, got %v", err)
-	}
-	if err := c.UploadStream(context.Background(), "runs/x/y", strings.NewReader("")); !errors.Is(err, ErrDisabled) {
+	if _, err := c.PresignGetObjectTTL(context.Background(), "runs/x/y", 0); !errors.Is(err, ErrDisabled) {
 		t.Errorf("Disabled 实例应返回 ErrDisabled, got %v", err)
 	}
 }
@@ -79,7 +75,7 @@ func TestPresignShape(t *testing.T) {
 			t.Errorf("PUT URL 缺少 %s\n完整: %s", want, put)
 		}
 	}
-	get, err := c.PresignGetObject(ctx, "runs/550e8400-e29b-41d4-a716-446655440000/ws.tar.gz")
+	get, err := c.PresignGetObjectTTL(ctx, "runs/550e8400-e29b-41d4-a716-446655440000/ws.tar.gz", 0)
 	if err != nil {
 		t.Fatalf("presign GET 失败: %v", err)
 	}
@@ -164,8 +160,3 @@ func TestValidateKey(t *testing.T) {
 		}
 	}
 }
-
-// 编译期确认 UploadStream 签名与 io.Reader 兼容
-var _ interface {
-	UploadStream(ctx context.Context, key string, r io.Reader) error
-} = (*Client)(nil)

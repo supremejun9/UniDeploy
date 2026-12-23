@@ -155,6 +155,9 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if !env.IsActive {
 		return nil, errx.Validation("环境已停用: " + env.Name)
 	}
+	if env.IsHost() {
+		return nil, errx.Validation("Docker 主机环境不支持直接发起 ArgoCD 部署，请通过流水线执行 SSH 部署节点")
+	}
 	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
 	}

@@ -103,6 +103,10 @@ export const router = createBrowserRouter(
             children: [{ index: true, element: <LazyPage><TakeoverTaskPage /></LazyPage> }],
           },
           {
+            path: 'approvals',
+            element: <Navigate to="/deployments/pending-approvals" replace />,
+          },
+          {
             path: 'deployments/pending-approvals',
             element: <PermRoute perm={PERM.ApprovalsView} />,
             children: [{ index: true, element: <LazyPage><PendingApprovalsPage /></LazyPage> }],

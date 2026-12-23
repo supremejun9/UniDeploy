@@ -163,21 +163,21 @@ func TestUserManagement(t *testing.T) {
 	})
 
 	t.Run("修改角色", func(t *testing.T) {
-		env := requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/users/"+invitedID+"/role", adminTok, map[string]any{
-			"role": "ops",
+		env := requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/users/"+invitedID+"/roles", adminTok, map[string]any{
+			"roles": []string{"ops"},
 		}), http.StatusOK, 0)
-		var user struct {
-			Role string `json:"role"`
+		var roles []struct {
+			Name string `json:"name"`
 		}
-		if err := json.Unmarshal(env.Data, &user); err != nil {
-			t.Fatalf("解析用户失败: %v", err)
+		if err := json.Unmarshal(env.Data, &roles); err != nil {
+			t.Fatalf("解析角色失败: %v", err)
 		}
-		if user.Role != "ops" {
-			t.Fatalf("角色应为 ops，实际 %s", user.Role)
+		if len(roles) != 1 || roles[0].Name != "ops" {
+			t.Fatalf("角色应为 [ops]，实际 %+v", roles)
 		}
 		// 非法角色 400
-		requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/users/"+invitedID+"/role", adminTok, map[string]any{
-			"role": "root",
+		requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/users/"+invitedID+"/roles", adminTok, map[string]any{
+			"roles": []string{"root"},
 		}), http.StatusBadRequest, 40001)
 	})
 
@@ -204,8 +204,8 @@ func TestUserManagement(t *testing.T) {
 	t.Run("删除用户", func(t *testing.T) {
 		requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/users/"+invitedID, adminTok, nil), http.StatusOK, 0)
 		// 删除后再改角色 → 404
-		requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/users/"+invitedID+"/role", adminTok, map[string]any{
-			"role": "ops",
+		requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/users/"+invitedID+"/roles", adminTok, map[string]any{
+			"roles": []string{"ops"},
 		}), http.StatusNotFound, 40401)
 		// 已删除用户无法登录
 		env := doRequest(t, server, http.MethodPost, "/api/v1/login", "", map[string]any{

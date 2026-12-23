@@ -653,9 +653,9 @@
 .ud-dora-grade-high{background:color-mix(in srgb,var(--ud-primary) 10%,var(--ud-mix-base));color:var(--ud-primary-text)}
 .ud-dora-grade-medium{background:color-mix(in srgb,var(--ud-warning) 14%,var(--ud-mix-base));color:var(--ud-warning)}
 .ud-dora-grade-low{background:color-mix(in srgb,var(--ud-error) 14%,var(--ud-mix-base));color:var(--ud-error)}
-.ud-statline{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-block:0 18px;padding:9px 2px;border-block:1px solid var(--ud-glass-border)}
-.ud-statline div{display:flex;align-items:baseline;gap:5px;font-size:12px;color:var(--ud-text-tertiary)}
-.ud-statline div + div{border-inline-start:1px solid var(--ud-glass-border);padding-inline-start:18px}
+.ud-statline{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:center;gap:16px;margin-block:0 18px;padding:10px 14px;border:1px solid var(--ud-glass-border);border-radius:12px;background:var(--ud-glass-bg)}
+.ud-statline div{display:flex;align-items:baseline;gap:6px;font-size:12px;color:var(--ud-text-tertiary);min-width:0}
+.ud-statline div + div{border-inline-start:1px solid var(--ud-glass-border);padding-inline-start:16px}
 .ud-statline b{font-size:15.5px;color:var(--ud-text-primary);font-weight:600;font-variant-numeric:tabular-nums}
 .ud-statline b.is-ok{color:var(--ud-success)}
 .ud-statline em{font-style:normal;font-size:11.5px;color:var(--ud-text-tertiary)}
@@ -746,7 +746,7 @@
 .ud-sync-pill.is-sync{background:color-mix(in srgb,var(--ud-success) 12%,var(--ud-mix-base));color:var(--ud-success)}
 .ud-sync-pill.is-drift{background:color-mix(in srgb,var(--ud-warning) 16%,var(--ud-mix-base));color:var(--ud-warning)}
 .ud-sync-pill.is-unknown{background:var(--ud-bg-subtle);color:var(--ud-text-tertiary)}
-.ud-envmat-foot{margin-top:auto;padding-top:10px;font-size:11px;color:var(--ud-text-tertiary)}
+.ud-envmat-foot{margin-top:auto;padding-top:10px;font-size:11px;line-height:1.5;color:var(--ud-text-tertiary);white-space:normal;overflow-wrap:anywhere}
 .ud-faildist{display:flex;flex-direction:column;gap:12px;flex:1}
 .ud-faildist-total{font-size:12px;color:var(--ud-text-secondary)}
 .ud-faildist-total b{color:var(--ud-error);font-weight:700;font-variant-numeric:tabular-nums}

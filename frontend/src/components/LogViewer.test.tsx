@@ -68,7 +68,9 @@ describe('LogViewer', () => {
       vi.advanceTimersByTime(200)
     })
     expect(screen.getByText('1 行匹配')).toBeInTheDocument()
-    const row = screen.getByText('ERROR boom').closest('[data-log-row]')
+    const mark = screen.getByText('ERROR')
+    expect(mark.tagName).toBe('MARK')
+    const row = mark.closest('[data-log-row]')
     expect(row).not.toBeNull()
     expect(row).toHaveStyle({ background: 'rgba(229, 192, 123, 0.14)' })
     vi.useRealTimers()
@@ -251,9 +253,11 @@ describe('LogViewer 外部工具栏模式（PodLogsModal 沉浸式终端）', ()
     act(() => {
       vi.advanceTimersByTime(200)
     })
-    // 匹配计数经 onMatchCount 上报（外部工具栏展示），命中行黄色底纹
+    // 匹配计数经 onMatchCount 上报（外部工具栏展示），命中行黄色底纹且行内关键词以 <mark> 高亮
     expect(onMatchCount).toHaveBeenCalledWith(2, false)
-    const row = screen.getByText('ERROR mid error').closest('[data-log-row]')
+    const row = container.querySelector('[data-log-row="2"]')
+    expect(row).not.toBeNull()
+    expect(row).toHaveTextContent('ERROR mid error')
     expect(row).toHaveStyle({ background: 'rgba(229, 192, 123, 0.14)' })
     // 命令句柄：从视口行 0 跳到下一条匹配（行 2）
     const pre = container.querySelector('pre') as HTMLElement

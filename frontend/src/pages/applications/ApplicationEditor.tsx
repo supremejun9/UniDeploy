@@ -12,6 +12,7 @@ import {
   Row,
   Space,
   Spin,
+  Tag,
   Typography,
   message,
 } from 'antd'
@@ -65,6 +66,15 @@ function SectionTitle({ index, title }: { index: string; title: string }) {
     </div>
   )
 }
+
+// 常用容器资源规格档位：新手一键点选，免背 K8s 500m / 1Gi 语法
+const RESOURCE_PRESETS = [
+  { label: '小型（0.25核 / 256M）', cpu: '250m', mem: '256Mi' },
+  { label: '标准（0.5核 / 512M）', cpu: '500m', mem: '512Mi' },
+  { label: '中型（1核 / 1G）', cpu: '1000m', mem: '1Gi' },
+  { label: '大型（2核 / 2G）', cpu: '2000m', mem: '2Gi' },
+  { label: '不限制', cpu: '', mem: '' },
+] as const
 
 // GitOps 同步提示：柔和圆角 + 浅蓝底（mockup 蓝底信息卡），与 antd Alert 语义一致
 const alertRadius = { borderRadius: 12 } as const
@@ -334,16 +344,37 @@ export default function ApplicationEditor({
                   <Form.List name="containers">
                     {(fields) =>
                       fields.map((field) => (
-                        <div key={field.key}>
-                          <Typography.Text strong>
-                            容器：{snapshot.deployment_config?.containers[field.name].name}
-                          </Typography.Text>
+                        <div key={field.key} style={{ marginBottom: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                            <Typography.Text strong>
+                              容器：{snapshot.deployment_config?.containers[field.name].name}
+                            </Typography.Text>
+                            {!resourceFieldsDisabled && (
+                              <Space size={[4, 4]} wrap>
+                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                  常用规格：
+                                </Typography.Text>
+                                {RESOURCE_PRESETS.map((preset) => (
+                                  <Tag
+                                    key={preset.label}
+                                    style={{ cursor: 'pointer', marginInlineEnd: 0, fontSize: 11.5 }}
+                                    onClick={() => {
+                                      form.setFieldValue(['containers', field.name, 'cpu_limit'], preset.cpu)
+                                      form.setFieldValue(['containers', field.name, 'memory_limit'], preset.mem)
+                                    }}
+                                  >
+                                    {preset.label}
+                                  </Tag>
+                                ))}
+                              </Space>
+                            )}
+                          </div>
                           <Row gutter={16}>
                             <Col span={12}>
                               <Form.Item name={[field.name, 'cpu_limit']} label="CPU 限制">
                                 <Input
                                   disabled={resourceFieldsDisabled}
-                                  placeholder="500m；留空为未限制"
+                                  placeholder="例如 500m（0.5 核）；留空表示不限制"
                                 />
                               </Form.Item>
                             </Col>
@@ -351,7 +382,7 @@ export default function ApplicationEditor({
                               <Form.Item name={[field.name, 'memory_limit']} label="内存限制">
                                 <Input
                                   disabled={resourceFieldsDisabled}
-                                  placeholder="1Gi；留空为未限制"
+                                  placeholder="例如 1Gi（1 GB）；留空表示不限制"
                                 />
                               </Form.Item>
                             </Col>

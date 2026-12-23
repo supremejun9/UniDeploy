@@ -164,10 +164,10 @@ describe('DetailHeader 接管状态与毕业入口', () => {
     await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1', { unbindOnly: true }))
   })
 
-  it('S3：页头渲染「发起部署」主按钮，具备 deployments:create 权限时可用', () => {
+  it('S15：页头渲染统一「发布」主按钮，具备 deployments:create 权限时可用', () => {
     useAuthStore.getState().setPermissions(['applications:view', 'deployments:create'])
     renderHeader(app({}))
-    expect(screen.getByRole('button', { name: /发起部署/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /发\s?布/ })).toBeEnabled()
   })
 
   it('新接入环境无 deployment_locations 时从 environments 字典解析环境名而不显示原始 UUID', () => {

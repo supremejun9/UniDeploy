@@ -101,7 +101,7 @@ func TestApprovalExecuteCreatesApproval(t *testing.T) {
 	runID, nodeRunID := seedApprovalRun(t, db)
 	tc, logs, _ := approvalTaskContext(model.JSONMap{"approvers": " alice , bob ,", "timeout_hours": "2"}, runID, nodeRunID)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	err := newFastApprovalExecutor(db).Execute(ctx, tc)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -233,7 +233,7 @@ func TestApprovalExecuteRetryReopensApproval(t *testing.T) {
 		WriteLog:     func(line string) { *logs = append(*logs, line) },
 		ReportOutput: func(string, string) {},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	if err := newFastApprovalExecutor(db).Execute(ctx, tc); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("重置后的 pending 单应继续等待审批，got %v", err)

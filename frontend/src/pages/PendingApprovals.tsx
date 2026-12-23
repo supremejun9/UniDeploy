@@ -187,6 +187,19 @@ function ApprovalRow({
         </div>
         <div className="ud-approval-tags">
           <span className="ud-approval-tag">部署审批</span>
+          {record.promoted_from_id && (
+            <Tag color="blue" style={{ margin: 0 }}>
+              晋升自 #{record.promoted_from_id.slice(0, 8)}
+            </Tag>
+          )}
+          {record.image_digest && (
+            <Tag style={{ margin: 0 }} title={record.image_digest}>
+              Digest {record.image_digest.replace(/^sha256:/, '').slice(0, 12)}
+            </Tag>
+          )}
+          {record.git_commit_sha && (
+            <Tag style={{ margin: 0 }}>Commit {record.git_commit_sha.slice(0, 7)}</Tag>
+          )}
           {record.namespace && <span className="ud-approval-tag">目标 ns {record.namespace}</span>}
           <span className="ud-approval-tag">应用 {appName}</span>
           <span className="ud-approval-tag">{pending ? '建议 4h 内响应' : TAB_LABEL[tab]}</span>

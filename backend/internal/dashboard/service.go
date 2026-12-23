@@ -484,6 +484,7 @@ func (s *Service) EnvironmentsForUser(ctx context.Context, userID string, isAdmi
 					}
 				}
 				degradedNames = filtered
+				degradedCount = len(filtered)
 			}
 			health.DegradedApps = degradedCount
 			health.DegradedAppNames = degradedNames
@@ -491,6 +492,9 @@ func (s *Service) EnvironmentsForUser(ctx context.Context, userID string, isAdmi
 		}(i, envs[i])
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 

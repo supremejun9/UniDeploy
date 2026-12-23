@@ -67,7 +67,9 @@ describe('tokens', () => {
   })
 
   it('等宽字体栈', () => {
-    expect(fontMono).toContain('JetBrains Mono')
+    expect(fontMono).toContain('ui-monospace')
+    expect(fontMono).toContain('SF Mono')
+    expect(fontMono).toContain('monospace')
   })
 
   it('hexToRgba 派生透明色', () => {

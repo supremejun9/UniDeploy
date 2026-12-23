@@ -194,21 +194,43 @@ export function useDeploymentActions() {
       >
         {rollbackTarget && (
           <>
-            <Alert
-              type="info"
-              showIcon
-              style={{ marginBottom: 12 }}
-              message="若目标环境已开启「回滚审批」，提交后将进入待审批，审批人批准后才会执行回滚。"
-            />
-            <p>
-              将应用{' '}
-              <Typography.Text strong>
-                {rollbackTarget.application?.name ?? rollbackTarget.application_id}
-              </Typography.Text>{' '}
-              回滚到镜像版本 <Typography.Text code>{rollbackTarget.image_tag}</Typography.Text>
-              （部署于 {dayjs(rollbackTarget.created_at).format('YYYY-MM-DD HH:mm:ss')}）。
-            </p>
-            <p>ArgoCD 将回滚该环境的工作负载，此后版本记录会被标记为「已回滚」。</p>
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: '1px solid var(--ud-border)',
+                background: 'var(--ud-bg-faint)',
+                marginBottom: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                目标回滚版本（回滚后集群工作负载将切换至此版本）
+              </Typography.Text>
+              <div>
+                <Typography.Text strong>
+                  {rollbackTarget.application?.name ?? rollbackTarget.application_id}
+                </Typography.Text>
+                {rollbackTarget.environment?.name ? (
+                  <>
+                    {' @ '}
+                    <Typography.Text code>{rollbackTarget.environment.name}</Typography.Text>
+                  </>
+                ) : null}
+                {' · '}
+                <Typography.Text strong code>
+                  {rollbackTarget.image_tag}
+                </Typography.Text>
+              </div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                原发布人：{rollbackTarget.operator} · 发布时间：{dayjs(rollbackTarget.created_at).format('YYYY-MM-DD HH:mm:ss')}
+              </Typography.Text>
+            </div>
+            <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 12 }}>
+              若目标环境已开启「回滚审批」，提交后将先进入审批；审批通过后自动执行回滚。
+            </Typography.Text>
             <Form form={form} layout="vertical">
               {rollbackTarget.git_commit_sha && (
                 <Form.Item name="restore_values" valuePropName="checked" style={{ marginBottom: 12 }}>

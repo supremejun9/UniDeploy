@@ -116,7 +116,7 @@ export function useApplicationDetail(id?: string) {
   const valuesQuery = useQuery({
     queryKey: ['application-values', user?.id, id, activeEnvId ?? ''],
     queryFn: () => getApplicationValues(id!, activeEnvId!),
-    enabled: !!id && !!activeEnvId && !isHostEnv,
+    enabled: !!id && !!activeEnvId && environmentsQuery.isSuccess && !isHostEnv,
     refetchOnWindowFocus: false,
     retry: false,
   })

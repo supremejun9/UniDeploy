@@ -478,23 +478,38 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
                     {group.label}
                   </div>
                   {group.rows.map((run) => (
-                    <div key={run.id} role="listitem" className="ud-build-card">
-                      <div className="ud-deploy-title">
-                        <strong>{getAppName(run)}</strong>
-                        {getEnvNames(run).map((name) => (
-                          <Tag key={name} color="blue" style={{ marginInlineEnd: 0 }}>
-                            {name}
-                          </Tag>
-                        ))}
-                        {renderStatus(run.status)}
-                      </div>
-                      <BuildReference run={run} />
-                      <div className="ud-deploy-byline">
-                        {renderTime(run.created_at)}
-                        <span>{run.triggered_by}</span>
-                        {run.duration_seconds != null && (
-                          <span>耗时：{formatDuration(run.duration_seconds)}</span>
-                        )}
+                    <div
+                      key={run.id}
+                      role="listitem"
+                      className={`ud-build-card${run.status === 'failed' ? ' ud-build-card-failed' : ''}`}
+                    >
+                      <div className="ud-build-card-main">
+                        <div className="ud-build-card-left">
+                          <div className="ud-deploy-title">
+                            <strong>{getAppName(run)}</strong>
+                            {getEnvNames(run).map((name) => (
+                              <Tag key={name} color="blue" style={{ marginInlineEnd: 0 }}>
+                                {name}
+                              </Tag>
+                            ))}
+                            {renderStatus(run.status)}
+                          </div>
+                          <BuildReference run={run} />
+                        </div>
+                        <div className="ud-build-card-meta">
+                          {renderTime(run.created_at)}
+                          <span aria-hidden="true">·</span>
+                          <span>{run.triggered_by}</span>
+                          {run.duration_seconds != null && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>耗时 {formatDuration(run.duration_seconds)}</span>
+                            </>
+                          )}
+                        </div>
+                        <div className="ud-build-card-right">
+                          {renderActions(run)}
+                        </div>
                       </div>
                       {run.status === 'failed' && run.failure_detail?.summary && (
                         <div className="ud-deploy-reason">
@@ -508,7 +523,6 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
                           </button>
                         </div>
                       )}
-                      {renderActions(run)}
                     </div>
                   ))}
                 </Fragment>

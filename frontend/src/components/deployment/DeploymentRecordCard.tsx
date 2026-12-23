@@ -5,11 +5,10 @@ import {
   BugOutlined,
   CaretDownOutlined,
   CaretUpOutlined,
-  MoreOutlined,
   RedoOutlined,
   RollbackOutlined,
 } from '@ant-design/icons'
-import { Button, Dropdown, Tooltip, Typography } from 'antd'
+import { Button, Tooltip, Typography } from 'antd'
 import dayjs from 'dayjs'
 import DisabledWithReason from '../DisabledWithReason'
 import StatusTag from '../StatusTag'
@@ -87,23 +86,16 @@ export default function DeploymentRecordCard({
     navigate(`/deployments/${r.id}`)
   }
 
-  const menuItems = [
-    { key: 'detail', icon: <ArrowRightOutlined />, label: '查看部署详情' },
-    ...(r.status === 'success'
-      ? [
-          {
-            key: 'rollback',
-            icon: <RollbackOutlined />,
-            disabled: !canRollback,
-            label: (
-              <span title={canRollback ? undefined : '当前账号无回滚权限（deployments:rollback），请联系管理员'}>
-                回滚到此版本
-              </span>
-            ),
-          },
-        ]
-      : []),
-  ]
+  const rollbackBtn = (
+    <Button
+      size="small"
+      icon={<RollbackOutlined />}
+      disabled={!canRollback}
+      onClick={() => onRollback(r)}
+    >
+      回滚
+    </Button>
+  )
 
   return (
     <Fragment>
@@ -144,7 +136,7 @@ export default function DeploymentRecordCard({
           <time dateTime={r.created_at} className="ud-mono" title={created.format('YYYY-MM-DD HH:mm:ss')}>
             {timeText}
           </time>
-          {r.duration_seconds != null && <span>· {duration}</span>}
+          {r.duration_seconds != null && <span> · {duration}</span>}
         </div>
         <div role="cell" className="ud-deploy-actions">
           <Button type="link" size="small" onClick={openDetail}>
@@ -152,25 +144,21 @@ export default function DeploymentRecordCard({
           </Button>
           {failed ? (
             <Button
+              size="small"
               icon={detailOpen ? <CaretUpOutlined /> : <CaretDownOutlined />}
               aria-expanded={detailOpen}
               aria-label={detailOpen ? '收起失败详情' : '展开失败详情'}
               onClick={() => setDetailOpen((v) => !v)}
             />
-          ) : (
-            <Dropdown
-              trigger={['click']}
-              menu={{
-                items: menuItems,
-                onClick: ({ key }) => {
-                  if (key === 'detail') openDetail()
-                  if (key === 'rollback') onRollback(r)
-                },
-              }}
-            >
-              <Button icon={<MoreOutlined />} aria-label="更多操作" />
-            </Dropdown>
-          )}
+          ) : r.status === 'success' ? (
+            canRollback ? (
+              rollbackBtn
+            ) : (
+              <DisabledWithReason reason="当前账号无回滚权限（deployments:rollback），请联系管理员">
+                {rollbackBtn}
+              </DisabledWithReason>
+            )
+          ) : null}
         </div>
       </div>
       {failed && detailOpen && (

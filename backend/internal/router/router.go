@@ -198,7 +198,6 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		// ---- 用户管理（users:*）----
 		authed.GET("/users", perm.Require(model.PermUsersView), h.User.List)
 		authed.POST("/users", perm.Require(model.PermUsersManage), h.User.Invite)
-		authed.PUT("/users/:id/role", perm.Require(model.PermUsersManage), h.User.UpdateRole)
 		authed.PUT("/users/:id/roles", perm.Require(model.PermUsersManage), h.User.SetRoles)
 		authed.DELETE("/users/:id", perm.Require(model.PermUsersManage), h.User.Delete)
 		// SSO 身份绑定（B11）：存量账号不按同名自动合并，由管理员受审计绑定
@@ -302,9 +301,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			authed.GET("/settings/build-template-options", h.BuildTemplate.ListOptions)
 		}
 
-		// ---- 部署主机下拉（脱敏轻量选项不含 SSH 凭证，支持 ?env_id= 过滤，登录即可读取）----
+		// ---- 部署主机下拉（脱敏轻量选项不含 SSH 凭证，支持 ?env_id= 过滤，需 applications:view）----
 		if h.DeployHost != nil {
-			authed.GET("/settings/deploy-host-options", h.DeployHost.ListOptions)
+			authed.GET("/settings/deploy-host-options", perm.Require(model.PermApplicationsView), h.DeployHost.ListOptions)
 		}
 
 		// ---- 流水线模板下拉（仅启用模板，支持 ?env_type= 推荐排序，登录即可读取）----
@@ -322,17 +321,12 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			credentials.POST("/:id/test", h.Credential.Test)
 		}
 
-		// ---- 应用表单镜像仓库选项（登录即可访问：新建/编辑应用时选择凭证与项目）----
+		// ---- 应用表单镜像仓库选项（新建/编辑应用时选择凭证与项目，列举远端项目需 applications:view）----
 		registryForm := authed.Group("/registry")
 		{
 			registryForm.GET("/credential-options", h.Credential.ListOptions)
-			registryForm.GET("/credentials/:id/projects", h.Credential.ListProjects)
+			registryForm.GET("/credentials/:id/projects", perm.Require(model.PermApplicationsView), h.Credential.ListProjects)
 		}
-
-		// ---- LDAP 顶层别名（与 /settings/ldap/* 等价，符合接口文档路径）----
-		authed.POST("/ldap/test", perm.Require(model.PermSettingsManage), h.LDAP.Test)
-		authed.POST("/ldap/sync", perm.Require(model.PermSettingsManage), h.LDAP.Sync)
-		authed.GET("/ldap/users", perm.Require(model.PermSettingsView), h.LDAP.ListLDAPUsers)
 
 		// ---- 应用（applications:*）----
 		apps := authed.Group("/applications")
@@ -425,7 +419,6 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			takeover.GET("/tasks", perm.Require(model.PermDeploymentsView), h.Takeover.ListTasks)
 			takeover.GET("/tasks/:id", perm.Require(model.PermDeploymentsView), h.Takeover.GetTask)
 			takeover.POST("/tasks/:id/retry", perm.Require(model.PermDeploymentsCreate), h.Takeover.RetryTask)
-			takeover.POST("/tasks/:id/rollback", perm.Require(model.PermDeploymentsCreate), h.Takeover.RollbackTask)
 			takeover.POST("/tasks/:id/register-failed", perm.Require(model.PermApplicationsCreate), h.Takeover.RegisterTaskFailed)
 		}
 
@@ -433,7 +426,6 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		pipelines := authed.Group("/pipelines")
 		{
 			pipelines.POST("/:id/build", perm.Require(model.PermPipelinesTrigger), h.Pipeline.TriggerBuild)
-			pipelines.GET("/:id/runs", perm.Require(model.PermPipelinesView), h.Pipeline.ListRuns)
 			pipelines.GET("/:id/nodes", perm.Require(model.PermPipelinesView), h.Pipeline.ListNodes)
 			pipelines.GET("/:id/git-refs", perm.Require(model.PermPipelinesView), h.Pipeline.GetGitRefsForPipeline)
 			pipelines.PUT("/:id/nodes", perm.Require(model.PermPipelinesConfigure), h.Pipeline.SaveNodes)
@@ -442,7 +434,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 				pipelines.POST("/:id/save-as-template", perm.Require(model.PermSettingsManage), h.PipelineTemplate.SaveAsTemplate)
 			}
 			pipelines.POST("/notify/test", perm.Require(model.PermPipelinesConfigure), h.PipelineApproval.TestNotify)
-			pipelines.POST("/ssh/test", perm.Require(model.PermPipelinesConfigure), h.PipelineSSH.TestConnection)
+			if h.PipelineSSH != nil {
+				pipelines.POST("/ssh/test", perm.Require(model.PermPipelinesConfigure), h.PipelineSSH.TestConnection)
+			}
 		}
 
 		pipelineRuns := authed.Group("/pipeline-runs")
@@ -498,10 +492,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			dash.GET("/heatmap", perm.Require(model.PermDeploymentsView), h.Dashboard.Heatmap)
 		}
 
-		// ---- Pod 运维（全局维度：任意 namespace，需 pods:logs / pods:exec）----
+		// ---- Pod 运维（全局维度：网络探测兜底，需 pods:exec）----
 		pods := authed.Group("/pods")
 		{
-			pods.GET("/:namespace/:name/logs", perm.Require(model.PermPodsLogs), h.Pod.Logs)
 			pods.POST("/:namespace/:name/network-test", perm.Require(model.PermPodsExec), h.Pod.NetworkTest)
 		}
 
@@ -524,7 +517,6 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		wsAuthed.GET("/pipeline-runs/:id/logs/ws", perm.Require(model.PermPipelinesView), h.Pipeline.StreamRunLogsWS)
 		// DAG 节点日志实时流（按 run_node.external_ref 直连集群；无 Job 类型推 ws_unsupported）
 		wsAuthed.GET("/pipeline-run-nodes/:id/logs/ws", perm.Require(model.PermPipelinesView), h.Pipeline.StreamNodeLogsWS)
-		wsAuthed.GET("/pods/:namespace/:name/exec", perm.Require(model.PermPodsExec), h.Pod.Exec)
 		wsAuthed.GET("/applications/:id/pods/:namespace/:name/exec", perm.Require(model.PermApplicationsView), h.Pod.AppExec)
 		// SSE 事件推送（R31）：登录态 + 按用户可见应用过滤（不挂权限点）；
 		// 浏览器 EventSource 无法自定义请求头，鉴权与 WS 同款（Bearer 头或一次性 ticket）

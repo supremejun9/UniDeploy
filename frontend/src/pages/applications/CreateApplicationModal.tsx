@@ -75,6 +75,19 @@ const STEP0_FIELDS = ['name', 'environment_id', 'namespace', 'git_repo']
 
 const itemStyle = { marginBottom: 14 } as const
 
+/** 从 Git 仓库地址自动提取合规的应用名建议（小写字母/数字/中划线），减轻新人手填负担 */
+function suggestAppNameFromGitRepo(repo: string): string {
+  const trimmed = repo.trim().replace(/\/+$/, '').replace(/\.git$/i, '')
+  if (!trimmed) return ''
+  const lastSegment = trimmed.split(/[/:]/).pop() ?? ''
+  const normalized = lastSegment
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 63)
+  return /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(normalized) ? normalized : ''
+}
+
 export default function CreateApplicationModal({ open, onClose, onSuccess }: Props) {
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
@@ -199,6 +212,40 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       setCreated(null)
     }
   }, [open, form])
+
+  // S16：选中配置了默认值的环境时，自动回填默认命名空间与默认镜像凭证/项目
+  useEffect(() => {
+    if (!open || !selectedEnvironment) return
+    if (
+      !isHostEnv &&
+      selectedEnvironment.default_namespace &&
+      !form.getFieldValue('namespace') &&
+      namespacesQuery.data?.includes(selectedEnvironment.default_namespace)
+    ) {
+      form.setFieldValue('namespace', selectedEnvironment.default_namespace)
+    }
+  }, [open, selectedEnvironment, isHostEnv, namespacesQuery.data, form])
+
+  useEffect(() => {
+    if (!open || !selectedEnvironment?.default_registry_credential_id) return
+    if (form.isFieldTouched('registry_credential_id')) return
+    const defaultCred = (credentialsQuery.data ?? []).find(
+      (c) => c.id === selectedEnvironment.default_registry_credential_id,
+    )
+    if (!defaultCred) return
+    form.setFieldsValue({
+      registry_type: defaultCred.type,
+      registry_credential_id: defaultCred.id,
+      ...(selectedEnvironment.default_registry_project
+        ? { registry_project: selectedEnvironment.default_registry_project }
+        : {}),
+    })
+  }, [open, selectedEnvironment, credentialsQuery.data, form])
+
+  const appliedEnvDefaults = Boolean(
+    selectedEnvironment?.default_registry_credential_id &&
+      credentialId === selectedEnvironment.default_registry_credential_id,
+  )
 
   const createMutation = useMutation({
     mutationFn: createApplication,
@@ -465,8 +512,17 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                     label="源码 Git 地址"
                     style={{ ...itemStyle, gridColumn: '1 / -1' }}
                     rules={[{ required: true, message: 'Git 仓库地址不能为空' }]}
+                    extra="粘贴仓库地址后，若未填应用名称将自动提取仓库名作为建议"
                   >
-                    <Input placeholder="https://git.example.com/team/user-service.git" />
+                    <Input
+                      placeholder="https://git.example.com/team/user-service.git"
+                      onChange={(e) => {
+                        if (!form.getFieldValue('name') && !form.isFieldTouched('name')) {
+                          const suggested = suggestAppNameFromGitRepo(e.target.value)
+                          if (suggested) form.setFieldValue('name', suggested)
+                        }
+                      }}
+                    />
                   </Form.Item>
                 </div>
 
@@ -517,6 +573,14 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
 
               {/* 步骤 2：镜像与构建 */}
               <div className={`ud-wz-panel${step === 1 ? ' is-active' : ''}`}>
+                {appliedEnvDefaults && (
+                  <Alert
+                    type="success"
+                    showIcon
+                    style={{ marginBottom: 14 }}
+                    message={`已自动带入环境「${environmentName}」的默认镜像仓库配置，如无需调整可直接点击下一步`}
+                  />
+                )}
                 <div className="ud-wz-grid">
                   <Form.Item
                     name="registry_type"
@@ -692,7 +756,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                   </li>
                   <li>Harbor / SWR 的镜像地址由「凭证地址 + 项目」自动派生，不需要手填</li>
                   <li>Dockerfile 来源三选一，切换后只展示对应字段，避免无效输入</li>
-                  <li>字段校验就地提示，不因单个错误整页重排</li>
+                  <li>各字段实时校验提示，填写出错时可直接就地修改</li>
                 </ul>
                 <h4 style={{ marginTop: 14 }}>创建后会发生什么</h4>
                 <ul>

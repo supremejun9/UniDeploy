@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ReloadOutlined, WarningOutlined } from '@ant-design/icons'
-import { Alert, Button, Card, Select, Space, Spin, Table, Tabs, Tag, Typography } from 'antd'
+import { BulbOutlined, ReloadOutlined, WarningOutlined } from '@ant-design/icons'
+import { Alert, Button, Card, Checkbox, Select, Space, Spin, Table, Tabs, Tag, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import {
@@ -10,12 +10,17 @@ import {
   getDeploymentResources,
   type PodEvent,
 } from '../../api/deployments'
+import { diagnoseDeploymentFailure } from '../../utils/failureDiagnosis'
 import LogViewer from '../LogViewer'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
 import { ui } from '../../theme/tokens'
 
 interface FailedDeploymentPanelProps {
   deploymentId: string
+  errorMessage?: string
+  applicationId?: string
+  environmentId?: string
+  onNavigate?: (path: string) => void
 }
 
 interface PodRow {
@@ -36,8 +41,16 @@ interface PodRow {
  * - 日志入口（选中 Pod 拉取尾部日志）
  * 复用既有资源树 / 事件 / Pod 日志 API。
  */
-export default function FailedDeploymentPanel({ deploymentId }: FailedDeploymentPanelProps) {
+export default function FailedDeploymentPanel({
+  deploymentId,
+  errorMessage,
+  applicationId,
+  environmentId,
+  onNavigate,
+}: FailedDeploymentPanelProps) {
   const [selectedPod, setSelectedPod] = useState<string | null>(null)
+  const [previousLogs, setPreviousLogs] = useState(false)
+  const [activeTab, setActiveTab] = useState<string>('events')
 
   const resourcesQuery = useQuery({
     queryKey: ['deployment-resources', deploymentId],
@@ -131,9 +144,50 @@ export default function FailedDeploymentPanel({ deploymentId }: FailedDeployment
     },
   ]
 
+  const diagnosis = useMemo(
+    () => diagnoseDeploymentFailure({ errorMessage, events, pods }),
+    [errorMessage, events, pods],
+  )
+
+  const diagnosisTargetPath = useMemo(() => {
+    if (!diagnosis) return null
+    const envQuery = environmentId ? `&env=${encodeURIComponent(environmentId)}` : ''
+    if (diagnosis.actionKind === 'app_build_config' && applicationId) {
+      return `/applications/${applicationId}?tab=buildconf${envQuery}`
+    }
+    if (diagnosis.actionKind === 'app_deploy_config' && applicationId) {
+      return `/applications/${applicationId}?tab=deployconf${envQuery}`
+    }
+    if (diagnosis.actionKind === 'settings_hosts') {
+      return '/settings?tab=deploy-hosts'
+    }
+    return null
+  }, [diagnosis, applicationId, environmentId])
+
+  const handleDiagnosisAction = () => {
+    if (!diagnosis) return
+    if (diagnosis.actionKind === 'pod_logs') {
+      const targetPodObj = pods.find((p) => !p.ready || p.restarts > 0) ?? pods[0]
+      if (targetPodObj) {
+        setSelectedPod(targetPodObj.name)
+        setPreviousLogs(targetPodObj.restarts > 0)
+      }
+      setActiveTab('logs')
+      return
+    }
+    if (diagnosisTargetPath && onNavigate) {
+      onNavigate(diagnosisTargetPath)
+    }
+  }
+
+  const canRunDiagnosisAction =
+    diagnosis &&
+    diagnosis.actionLabel &&
+    (diagnosis.actionKind === 'pod_logs' || (diagnosisTargetPath && onNavigate))
+
   const logQuery = useQuery({
-    queryKey: ['deployment-failed-pod-log', deploymentId, selectedPod],
-    queryFn: () => getDeploymentPodLog(deploymentId, selectedPod!),
+    queryKey: ['deployment-failed-pod-log', deploymentId, selectedPod, previousLogs],
+    queryFn: () => getDeploymentPodLog(deploymentId, selectedPod!, undefined, 1000, previousLogs),
     enabled: !!selectedPod,
   })
   const logLines = useMemo(
@@ -153,14 +207,39 @@ export default function FailedDeploymentPanel({ deploymentId }: FailedDeployment
       }
       style={{ marginTop: 16 }}
     >
-      <Alert
-        type="error"
-        showIcon
-        style={{ marginBottom: 12 }}
-        message="部署失败，可在此排查 Pod 状态、最近事件（Warning 优先）与容器日志"
-      />
+      {diagnosis ? (
+        <Alert
+          type="error"
+          showIcon
+          icon={<BulbOutlined />}
+          style={{ marginBottom: 12 }}
+          message={`可能原因：${diagnosis.title}`}
+          description={
+            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+              <div>{diagnosis.summary}</div>
+              <Typography.Text type="secondary">建议：{diagnosis.suggestion}</Typography.Text>
+            </Space>
+          }
+          action={
+            canRunDiagnosisAction ? (
+              <Button size="small" type="primary" danger onClick={handleDiagnosisAction}>
+                {diagnosis.actionLabel}
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="部署失败，可在此排查 Pod 状态、最近事件（Warning 优先）与容器日志"
+        />
+      )}
       <Tabs
         size="small"
+        activeKey={activeTab}
+        onChange={setActiveTab}
         items={[
           {
             key: 'events',
@@ -212,6 +291,13 @@ export default function FailedDeploymentPanel({ deploymentId }: FailedDeployment
                     options={pods.map((p) => ({ label: p.name, value: p.name }))}
                     notFoundContent="暂无 Pod"
                   />
+                  <Checkbox
+                    checked={previousLogs}
+                    onChange={(e) => setPreviousLogs(e.target.checked)}
+                    data-testid="failed-pod-previous-logs"
+                  >
+                    上次崩溃日志（--previous）
+                  </Checkbox>
                   {selectedPod && (
                     <Button
                       size="small"

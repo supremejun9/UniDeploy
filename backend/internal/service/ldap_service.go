@@ -35,8 +35,6 @@ func NewLDAPService(settings *repository.SystemSettingRepository, users *reposit
 	return &LDAPService{settings: settings, users: users}
 }
 
-func ldapClientFor(cfg *ldap.Config) *ldap.Client { return ldap.NewClient(*cfg) }
-
 // loadConfig 内部读取：Bind 密码解密为明文（连接/同步/认证使用）
 func (s *LDAPService) loadConfig(ctx context.Context) (*ldap.Config, error) {
 	cfg := &ldap.Config{Enabled: false}

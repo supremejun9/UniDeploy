@@ -21,3 +21,7 @@ CREATE INDEX IF NOT EXISTS idx_pipeline_templates_deleted_at ON pipeline_templat
 
 ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS source_template_id UUID;
 ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS source_template_version INT;
+
+-- 对称回滚:
+-- ALTER TABLE pipelines DROP COLUMN IF EXISTS source_template_version, DROP COLUMN IF EXISTS source_template_id;
+-- DROP TABLE IF EXISTS pipeline_templates;

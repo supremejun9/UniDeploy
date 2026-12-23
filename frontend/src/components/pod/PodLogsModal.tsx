@@ -1,12 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { CopyOutlined, DownloadOutlined, ReloadOutlined, SearchOutlined, WarningOutlined } from '@ant-design/icons'
-import { Button, Input, Modal, Select, Switch, Typography } from 'antd'
+import {
+  CopyOutlined,
+  DownloadOutlined,
+  DownOutlined,
+  MenuOutlined,
+  NumberOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  UpOutlined,
+  WarningOutlined,
+} from '@ant-design/icons'
+import { Button, Input, Modal, Segmented, Select, Space, Switch, Tooltip, Typography } from 'antd'
 import { getPodEvents, getPodLogs } from '../../api/pods'
 import { subscribeEvents } from '../../api/sse'
 import { extractErrorMessage } from '../../api/client'
-import LogViewer from '../LogViewer'
-import type { LogViewerHandle } from '../LogViewer'
+import LogViewer, { type LogLevelFilter, type LogViewerHandle } from '../LogViewer'
 import StatusPill from '../ui/StatusPill'
 import { colors, fontMono, hexToRgba, ui } from '../../theme/tokens'
 import type { PodSummary } from '../../types/pod'
@@ -51,14 +60,30 @@ export function shouldShowDiagnostics(pod: PodSummary | null, diagnosticEvent: P
  * 每 60 秒轮询最近 30 秒日志窗口，SSE 触发立即刷新；Pod 异常（镜像拉取失败，或存在
  * 未过期的诊断事件且容器未全部就绪）时终端上方展示红底 Kubelet 诊断框。
  */
+const POD_LOG_ERROR_KEYWORDS = ['error', 'fatal', 'panic', 'exception', 'traceback', 'failed', 'oomkilled']
+
+const LOG_RANGE_OPTIONS = [
+  { value: 'tail:200', label: '最近 200 行' },
+  { value: 'tail:500', label: '最近 500 行' },
+  { value: 'tail:1000', label: '最近 1000 行' },
+  { value: 'tail:2000', label: '最近 2000 行' },
+  { value: 'since:30', label: '最近 30 秒' },
+  { value: 'since:300', label: '最近 5 分钟' },
+]
+
 export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsModalProps) {
   const [container, setContainer] = useState<string>('')
   const [lines, setLines] = useState<string[]>([])
   const [error, setError] = useState<string>('')
   const [follow, setFollow] = useState(true)
+  const [wrap, setWrap] = useState(false)
+  const [showLineNumbers, setShowLineNumbers] = useState(true)
+  const [logRange, setLogRange] = useState<string>('tail:500')
+  const [levelFilter, setLevelFilter] = useState<LogLevelFilter>('all')
   const [searchKw, setSearchKw] = useState('')
   const [fetchedAt, setFetchedAt] = useState<string>('')
   const [reloadKey, setReloadKey] = useState(0)
+  const [errorCount, setErrorCount] = useState(0)
   const [matchInfo, setMatchInfo] = useState<{ count: number; capped: boolean }>({
     count: 0,
     capped: false,
@@ -78,6 +103,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
       setLines([])
       setError('')
       setSearchKw('')
+      setLevelFilter('all')
       setFollow(true)
     }
   }, [pod])
@@ -88,10 +114,13 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
 
     const fetchLogs = async () => {
       try {
+        const [kind, rawNum] = logRange.split(':')
+        const num = Number(rawNum) || 500
+        const rangeParams = kind === 'since' ? { since: num, tail: 1000 } : { tail: num }
         const result = await getPodLogs(applicationId, pod.namespace, pod.name, {
           container: activeContainer || undefined,
           environment: pod.environment,
-          since: 30,
+          ...rangeParams,
         })
         if (stopped) return
         setError('')
@@ -116,7 +145,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
       window.clearInterval(timer)
       unsubscribe()
     }
-  }, [pod, activeContainer, applicationId, reloadKey])
+  }, [pod, activeContainer, applicationId, reloadKey, logRange])
 
   // Kubelet 诊断事件：与日志同频轮询，拉取失败态时驱动红底诊断框
   const { data: events } = useQuery({
@@ -191,34 +220,84 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
             {containerOptions.length > 1 && (
               <Select
                 size="small"
-                style={{ width: 180 }}
+                style={{ width: 160 }}
                 value={activeContainer}
                 onChange={setContainer}
                 options={containerOptions}
                 placeholder="选择容器"
               />
             )}
+            <Select
+              size="small"
+              style={{ width: 126 }}
+              value={logRange}
+              onChange={setLogRange}
+              options={LOG_RANGE_OPTIONS}
+              aria-label="日志范围"
+            />
+            <Segmented
+              size="small"
+              value={levelFilter}
+              onChange={(v) => setLevelFilter(v as LogLevelFilter)}
+              options={[
+                { label: '全部', value: 'all' },
+                { label: '仅错误', value: 'error' },
+                { label: '告警+错误', value: 'warn_error' },
+              ]}
+            />
             <Input
               size="small"
               allowClear
               prefix={<SearchOutlined style={{ color: ui.textTertiary }} />}
-              placeholder="搜索日志，Enter 跳转下一条"
-              style={{ width: 220 }}
+              placeholder="搜索日志，Enter 跳转"
+              style={{ width: 200 }}
               value={searchKw}
               onChange={(e) => setSearchKw(e.target.value)}
               onPressEnter={() => viewerRef.current?.jumpToNextMatch()}
             />
             {searchKw.trim() !== '' && (
-              <span
-                style={{
-                  fontSize: 12,
-                  color: ui.textTertiary,
-                  fontFamily: fontMono,
-                  whiteSpace: 'nowrap',
-                }}
+              <Space size={4}>
+                <span
+                  style={{
+                    fontSize: 12,
+                    color: ui.textTertiary,
+                    fontFamily: fontMono,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {matchInfo.count} 行匹配{matchInfo.capped ? '（前 50000 行）' : ''}
+                </span>
+                {matchInfo.count > 0 && (
+                  <Space.Compact size="small">
+                    <Tooltip title="上一处匹配">
+                      <Button
+                        size="small"
+                        aria-label="上一处匹配"
+                        icon={<UpOutlined />}
+                        onClick={() => viewerRef.current?.jumpToPrevMatch()}
+                      />
+                    </Tooltip>
+                    <Tooltip title="下一处匹配">
+                      <Button
+                        size="small"
+                        aria-label="下一处匹配"
+                        icon={<DownOutlined />}
+                        onClick={() => viewerRef.current?.jumpToNextMatch()}
+                      />
+                    </Tooltip>
+                  </Space.Compact>
+                )}
+              </Space>
+            )}
+            {errorCount > 0 && levelFilter === 'all' && (
+              <Button
+                size="small"
+                danger
+                onClick={() => viewerRef.current?.jumpToNextError()}
+                title="跳到下一条错误日志"
               >
-                {matchInfo.count} 行匹配{matchInfo.capped ? '（前 50000 行）' : ''}
-              </span>
+                错误 {errorCount}
+              </Button>
             )}
             <Typography.Text
               type="secondary"
@@ -227,8 +306,27 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
               <Switch size="small" checked={follow} onChange={setFollow} />
               自动滚动
             </Typography.Text>
+            <Tooltip title="切换自动换行">
+              <Button
+                size="small"
+                type={wrap ? 'primary' : 'default'}
+                icon={<MenuOutlined />}
+                onClick={() => setWrap((v) => !v)}
+              >
+                换行
+              </Button>
+            </Tooltip>
+            <Tooltip title="切换行号">
+              <Button
+                size="small"
+                type={showLineNumbers ? 'primary' : 'default'}
+                icon={<NumberOutlined />}
+                aria-label="切换行号"
+                onClick={() => setShowLineNumbers((v) => !v)}
+              />
+            </Tooltip>
             <Button size="small" icon={<ReloadOutlined />} onClick={() => setReloadKey((k) => k + 1)}>
-              重新加载
+              刷新
             </Button>
             <div style={{ flex: 1 }} />
             <Button
@@ -271,7 +369,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
                   '容器镜像拉取失败，Kubelet 将按退避策略自动重试；请核对镜像 Tag 是否存在、仓库凭证（imagePullSecret）是否有效。'}
               </div>
               {diagnosticEvent && (
-                <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                   最近发生 {new Date(diagnosticEvent.last_seen).toLocaleString()} · 已出现{' '}
                   {diagnosticEvent.count} 次
                 </Typography.Text>
@@ -293,7 +391,14 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
               height="100%"
               toolbar={false}
               keyword={searchKw}
+              levelFilter={levelFilter}
+              wrap={wrap}
+              showLineNumbers={showLineNumbers}
+              showTimestamp
+              errorKeywords={POD_LOG_ERROR_KEYWORDS}
+              downloadName={`pod-${pod.name}.log`}
               onMatchCount={handleMatchCount}
+              onErrorCount={setErrorCount}
               emptyText={error ? '日志加载失败' : '暂无日志输出…'}
               follow={follow}
             />
@@ -312,7 +417,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
             }}
           >
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              每 60 秒刷新最近 30 秒日志，部署事件触发即时刷新
+              自动按 60 秒兜底刷新，部署事件触发即时更新；支持按行号 / 级别快速定位报错
             </Typography.Text>
             <Typography.Text
               type="secondary"

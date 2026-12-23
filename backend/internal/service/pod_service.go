@@ -167,14 +167,21 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 		}
 	}
 	out := make([]PodSummary, 0, 8)
-	// 各环境并行查询：单环境一次 K8s 往返，串行时延迟随环境数线性叠加；
+	// 各环境并行查询（受 podsLocationConcurrency 限流，ctx 取消及时退出）：
 	// 结果按环境顺序回填，输出顺序与串行版一致
 	results := make([][]PodSummary, len(envs))
+	sem := make(chan struct{}, podsLocationConcurrency)
 	var wg sync.WaitGroup
 	for i := range envs {
 		wg.Add(1)
 		go func(i int, env *model.Environment) {
 			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
 			results[i] = s.podsForEnv(ctx, app, env, status)
 		}(i, &envs[i])
 	}
@@ -198,6 +205,31 @@ func (s *PodService) podsForLocations(ctx context.Context, app *model.Applicatio
 		env       *model.Environment
 		namespace string
 	}
+	// 批量预加载涉及的环境，消除按位置循环 FindByID 的 N+1 查询
+	envIDSet := make(map[string]struct{}, len(app.DeploymentLocations))
+	envIDs := make([]string, 0, len(app.DeploymentLocations))
+	for _, loc := range app.DeploymentLocations {
+		if loc.EnvironmentID == skipEnvID {
+			continue
+		}
+		if environment != "" && environment != "all" && environment != loc.EnvironmentName {
+			continue
+		}
+		if _, seen := envIDSet[loc.EnvironmentID]; !seen {
+			envIDSet[loc.EnvironmentID] = struct{}{}
+			envIDs = append(envIDs, loc.EnvironmentID)
+		}
+	}
+	envByID := make(map[string]*model.Environment, len(envIDs))
+	if len(envIDs) > 0 {
+		loaded, err := s.envs.FindByIDs(ctx, envIDs)
+		if err == nil {
+			for i := range loaded {
+				envCopy := loaded[i]
+				envByID[envCopy.ID] = &envCopy
+			}
+		}
+	}
 	targets := make([]target, 0, len(app.DeploymentLocations))
 	for _, loc := range app.DeploymentLocations {
 		if loc.EnvironmentID == skipEnvID {
@@ -206,8 +238,8 @@ func (s *PodService) podsForLocations(ctx context.Context, app *model.Applicatio
 		if environment != "" && environment != "all" && environment != loc.EnvironmentName {
 			continue
 		}
-		env, err := s.envs.FindByID(ctx, loc.EnvironmentID)
-		if err != nil {
+		env, ok := envByID[loc.EnvironmentID]
+		if !ok {
 			continue
 		}
 		targets = append(targets, target{env: env, namespace: loc.Namespace})
@@ -221,8 +253,13 @@ func (s *PodService) podsForLocations(ctx context.Context, app *model.Applicatio
 		wg.Add(1)
 		go func(i int, tg target) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				failures[i] = ctx.Err()
+				return
+			}
 			pods, err := k8s.ListDeploymentPods(ctx, []byte(tg.env.K8sKubeconfig), tg.namespace, app.Name)
 			if err != nil {
 				failures[i] = fmt.Errorf("%s/%s: %w", tg.env.Name, tg.namespace, err)
@@ -345,15 +382,6 @@ type PodLogResult struct {
 	Log         string    `json:"log"`
 }
 
-// GetPodLog 读取 Pod 日志（since 秒级窗口或 tailLines 行）
-func (s *PodService) GetPodLog(ctx context.Context, namespace string, pod string, container string, environment string, tailLines int64, sinceSeconds int64) (*PodLogResult, error) {
-	env, err := s.resolveForPod(ctx, namespace, pod, environment)
-	if err != nil {
-		return nil, err
-	}
-	return s.podLogInEnv(ctx, env, namespace, pod, container, tailLines, sinceSeconds)
-}
-
 // AppPodLog 应用维度读取 Pod 日志：校验应用运行位置和 Pod 归属，
 // namespace 须与应用部署位置一致（普通应用为部署名称空间，接管应用为绑定 namespace），
 // 供 developer 等无 pods:logs 权限的用户查看自己应用的 Pod 日志
@@ -404,14 +432,6 @@ func (s *PodService) AppPodEvents(ctx context.Context, appID string, namespace s
 		return nil, err
 	}
 	return k8s.ListPodEvents(ctx, []byte(env.K8sKubeconfig), namespace, pod)
-}
-
-// takeoverBindingForEnv 返回应用落在该环境的 registered 接管绑定（未接管/绑定不在该环境返回 nil）
-func takeoverBindingForEnv(app *model.Application, env *model.Environment) *model.TakeoverBinding {
-	if app == nil || app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered || env == nil || app.Takeover.EnvironmentID != env.ID {
-		return nil
-	}
-	return app.Takeover
 }
 
 // appScopedEnv 校验 Pod 的 namespace 归属并解析环境：
@@ -518,15 +538,6 @@ type ExecTarget struct {
 	Container  string
 	Shell      string
 	EnvName    string
-}
-
-// ResolveExecTarget 校验 Pod 可达并返回 exec 所需参数
-func (s *PodService) ResolveExecTarget(ctx context.Context, namespace string, pod string, container string, environment string) (*ExecTarget, error) {
-	env, err := s.resolveForPod(ctx, namespace, pod, environment)
-	if err != nil {
-		return nil, err
-	}
-	return s.execTarget(env, namespace, pod, container)
 }
 
 // ResolveAppExecTarget 应用维度解析 exec 目标：namespace 须与应用部署位置一致

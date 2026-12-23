@@ -29,6 +29,7 @@ func CoveredColumns() map[string][]string {
 		"registry_credentials": {"secret"},
 		"build_credentials":    {"secret"},
 		"deploy_hosts":         {"password", "private_key"},
+		"gitlab_repos":         {"token"},
 		"system_settings":      {"value(JSONB 树内 enc:v1 字段)"},
 		"pipeline_nodes":       {"config(password/private_key/webhook_url)"},
 		"pipeline_run_nodes":   {"config_snapshot(password/private_key/webhook_url)"},
@@ -141,6 +142,22 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 		}
 	}
 
+	var gitlabRepos []struct {
+		ID    string
+		Token string
+	}
+	if err := db.Table("gitlab_repos").Select("id", "token").Scan(&gitlabRepos).Error; err != nil {
+		return 0, fmt.Errorf("读取 gitlab_repos 失败: %w", err)
+	}
+	processed += len(gitlabRepos)
+	for _, r := range gitlabRepos {
+		plain, err := decryptField(r.Token)
+		if err != nil {
+			return 0, fmt.Errorf("gitlab_repo %s 字段 token 解密失败: %w", r.ID, err)
+		}
+		rows = append(rows, pendingRow{table: "gitlab_repos", id: r.ID, column: "token", plain: plain, idColumn: "id"})
+	}
+
 	var settings []struct {
 		Key   string
 		Value model.JSONValue `gorm:"column:value"`
@@ -153,6 +170,10 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 		plainTree, encPaths, err := decryptJSON(map[string]any(s.Value), s.Key, "")
 		if err != nil {
 			return 0, err
+		}
+		// 该设置行不含任何密文字段时跳过写回，避免无谓改写或误加密纯明文平台配置
+		if len(encPaths) == 0 {
+			continue
 		}
 		rows = append(rows, pendingRow{table: "system_settings", id: s.Key, column: "value", isJSON: true, json: plainTree, encPaths: encPaths, idColumn: "key"})
 	}
@@ -355,7 +376,7 @@ func walkJSON(v any, key, path string, convert func(string) (string, error), enc
 			encPaths[path] = true
 			return plain, nil
 		}
-		if len(encPaths) > 0 && !encPaths[path] {
+		if !encPaths[path] {
 			return t, nil
 		}
 		converted, err := convert(t)

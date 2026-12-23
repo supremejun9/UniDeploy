@@ -562,4 +562,17 @@ describe('DashboardPage 趋势图（echarts）', () => {
     unmount()
     expect(chartMock.dispose).toHaveBeenCalled()
   })
+
+  it('S15：普通研发角色默认进入「我的工作台」视图，并支持一键切回运营大盘', async () => {
+    window.localStorage.removeItem('unideploy-dashboard-view')
+    useAuthStore.getState().setAuth({ id: 'dev-1', username: 'alice', email: 'a@b.c', role: 'developer' })
+    useAuthStore.getState().setPermissions(['applications:view', 'deployments:create'])
+    renderPage()
+    expect(await screen.findByText('常用应用快捷发布')).toBeInTheDocument()
+    expect(screen.getByText('进行中与待处理')).toBeInTheDocument()
+    // 点击顶部切换器可查看运营大盘
+    fireEvent.click(screen.getByText('运营大盘'))
+    expect(await screen.findByText('交付健康度')).toBeInTheDocument()
+    window.localStorage.removeItem('unideploy-dashboard-view')
+  })
 })

@@ -231,12 +231,6 @@ func (c *Client) CreateApplication(ctx context.Context, spec ApplicationSpec) er
 	return c.do(ctx, http.MethodPost, "/api/v1/applications?upsert=true", manifest, nil)
 }
 
-// PostApplication 创建 Application（不带 upsert：已存在返回 ErrApplicationExists，
-// 供接管等"冲突即失败"场景）
-func (c *Client) PostApplication(ctx context.Context, manifest map[string]any) error {
-	return c.do(ctx, http.MethodPost, "/api/v1/applications", manifest, nil)
-}
-
 func (c *Client) PostApplicationOnce(ctx context.Context, manifest map[string]any) error {
 	body, err := json.Marshal(manifest)
 	if err != nil {
@@ -257,11 +251,6 @@ func (c *Client) GetApplication(ctx context.Context, name string) (map[string]an
 // PutApplication 整体更新 Application
 func (c *Client) PutApplication(ctx context.Context, name string, manifest map[string]any) error {
 	return c.do(ctx, http.MethodPut, appPath(name), manifest, nil)
-}
-
-// DeleteApplication 删除 Application（级联删除行为由 ArgoCD 侧 finalizer 配置决定）
-func (c *Client) DeleteApplication(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, appPath(name), nil, nil)
 }
 
 // DeleteApplicationInProject 按项目范围删除 Application（防止跨项目同名误删）
@@ -1040,11 +1029,6 @@ func orUnknown(s string) string {
 	return s
 }
 
-// RefreshApplication resolves the committed branch before requesting synchronization.
-func (c *Client) RefreshApplication(ctx context.Context, name string) error {
-	return c.RefreshApplicationInProject(ctx, name, "")
-}
-
 // RefreshApplicationInProject 触发 ArgoCD 对指定项目下应用的 Git 硬刷新，
 // 避免纯 GitOps 提交 values.yaml 后干等 3 分钟默认轮询周期。
 func (c *Client) RefreshApplicationInProject(ctx context.Context, name, project string) error {
@@ -1055,9 +1039,4 @@ func (c *Client) RefreshApplicationInProject(ctx context.Context, name, project 
 		path += "?refresh=hard"
 	}
 	return c.withoutRedirects().do(ctx, http.MethodGet, path, nil, nil)
-}
-
-// DeleteApplicationPreservingResources removes management without deleting cluster workloads.
-func (c *Client) DeleteApplicationPreservingResources(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, appPath(name)+"?cascade=false", nil, nil)
 }

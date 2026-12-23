@@ -1,6 +1,6 @@
 import { memo, useContext, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, ArrowRightOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Dropdown, Input } from 'antd'
 import { NODE_TYPE_META } from '../dagMeta'
 import { SSHDeployFeatureContext, useOptionalStagedFlow } from './useStagedFlow'
@@ -56,6 +56,11 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
     >
       <div className="ud-dag-lane-head nodrag nowheel">
         <div className="ud-dag-lane-title">
+          {typeof data.stageIndex === 'number' && (
+            <span className="ud-dag-lane-step" aria-hidden="true">
+              {String(data.stageIndex + 1).padStart(2, '0')}
+            </span>
+          )}
           {editing ? (
             <Input
               data-testid={`stage-rename-input-${data.name}`}
@@ -65,7 +70,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
               onChange={(e) => setDraft(e.target.value)}
               onBlur={commitEdit}
               onPressEnter={(e) => (e.target as HTMLInputElement).blur()}
-              style={{ width: 152, height: 22 }}
+              style={{ width: 140, height: 22 }}
             />
           ) : (
             <span
@@ -79,6 +84,30 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
           )}
           {interactive && (
             <>
+              {typeof data.stageIndex === 'number' && data.stageIndex > 0 && (
+                <button
+                  type="button"
+                  className="ud-dag-stage-move"
+                  title="左移阶段"
+                  aria-label={`左移阶段 ${data.name}`}
+                  onClick={() => ctx?.moveStage(id, data.stageIndex! - 1)}
+                >
+                  <ArrowLeftOutlined aria-hidden="true" />
+                </button>
+              )}
+              {typeof data.stageIndex === 'number' &&
+                typeof data.stageTotal === 'number' &&
+                data.stageIndex < data.stageTotal - 1 && (
+                  <button
+                    type="button"
+                    className="ud-dag-stage-move"
+                    title="右移阶段"
+                    aria-label={`右移阶段 ${data.name}`}
+                    onClick={() => ctx?.moveStage(id, data.stageIndex! + 1)}
+                  >
+                    <ArrowRightOutlined aria-hidden="true" />
+                  </button>
+                )}
               <button
                 type="button"
                 className="ud-dag-stage-del"

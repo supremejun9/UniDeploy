@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useBlocker, useNavigate, useSearchParams } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
-import { Input, Modal, Select } from 'antd'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { CheckCircleFilled, CompassOutlined } from '@ant-design/icons'
+import { Button, Input, Modal, Select, Space, Tag, Typography } from 'antd'
+import { listEnvironments } from '../../api/environments'
+import { listCredentialOptions } from '../../api/settings'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import GlassCard from '../../components/ui/GlassCard'
@@ -37,9 +40,8 @@ export default function SettingsPage() {
     const el = rootRef.current
     if (!el) return
     const observer = new ResizeObserver(([entry]) => {
-      // 左侧导航 210px + 面板与卡片留白 ~84px，右侧审计/用户表需 >= 744px 无横向滚动；
-      // 仅当设置卡宽 >= 1040px（1440px 桌面满屏）保留左侧竖栏，更窄视口切顶部下拉把全宽留给表格
-      setNavNarrow((entry?.contentRect.width ?? Number.POSITIVE_INFINITY) < 1040)
+      // 左侧导航 196px + 面板留白，内容区宽 >= 820px（1280px/1440px 桌面端）始终保留左侧分组导航，窄屏切顶部下拉
+      setNavNarrow((entry?.contentRect.width ?? Number.POSITIVE_INFINITY) < 820)
     })
     observer.observe(el)
     return () => observer.disconnect()
@@ -178,6 +180,46 @@ export default function SettingsPage() {
     if (tabParam === 'takeover') navigate('/takeover', { replace: true })
   }, [tabParam, navigate])
 
+  const [guideDismissed, setGuideDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem('unideploy-settings-guide-dismissed') === '1'
+    } catch {
+      return false
+    }
+  })
+
+  const guideCredsQuery = useQuery({
+    queryKey: ['settings-guide-creds'],
+    queryFn: () => listCredentialOptions().catch(() => []),
+    enabled: canManage && !guideDismissed,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const guideEnvsQuery = useQuery({
+    queryKey: ['settings-guide-envs'],
+    queryFn: () => listEnvironments().catch(() => []),
+    enabled: canManage && !guideDismissed,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const hasCreds = (guideCredsQuery.data?.length ?? 0) > 0
+  const hasEnvs = (guideEnvsQuery.data?.length ?? 0) > 0
+  const showSetupGuide =
+    canManage &&
+    !guideDismissed &&
+    guideCredsQuery.isSuccess &&
+    guideEnvsQuery.isSuccess &&
+    (!hasCreds || !hasEnvs)
+
+  const dismissGuide = () => {
+    setGuideDismissed(true)
+    try {
+      window.localStorage.setItem('unideploy-settings-guide-dismissed', '1')
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   const setTab = (key: string) => {
     setSearchParams(
       (prev) => {
@@ -192,6 +234,47 @@ export default function SettingsPage() {
   return (
     <div ref={rootRef}>
       <PageHeader title="系统设置" subtitle="通知、认证、流水线与访问控制" />
+      {showSetupGuide && (
+        <GlassCard
+          style={{ marginBottom: 16 }}
+          title={
+            <Space size={8}>
+              <CompassOutlined style={{ color: '#1677ff' }} />
+              <span>管理员 3 步快速初始化清单</span>
+              <Typography.Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>
+                先完成前两项必填配置即可开始发版，其余高级项可按需再配
+              </Typography.Text>
+            </Space>
+          }
+          extra={
+            <Button size="small" type="text" onClick={dismissGuide}>
+              不再提示
+            </Button>
+          }
+        >
+          <Space wrap size={[12, 12]}>
+            <Button
+              type={hasCreds ? 'default' : 'primary'}
+              ghost={!hasCreds}
+              icon={hasCreds ? <CheckCircleFilled style={{ color: '#52c41a' }} /> : undefined}
+              onClick={() => setTab('credentials')}
+            >
+              1. 配置镜像凭证 {hasCreds ? '（已完成）' : '（必填）'}
+            </Button>
+            <Button
+              type={hasEnvs ? 'default' : 'primary'}
+              ghost={!hasEnvs}
+              icon={hasEnvs ? <CheckCircleFilled style={{ color: '#52c41a' }} /> : undefined}
+              onClick={() => navigate('/environments')}
+            >
+              2. 接入发布环境 {hasEnvs ? '（已完成）' : '（必填）'}
+            </Button>
+            <Button onClick={() => setTab('notifications')}>
+              3. 配置群通知渠道 <Tag style={{ marginInlineStart: 6, marginInlineEnd: 0 }}>可选</Tag>
+            </Button>
+          </Space>
+        </GlassCard>
+      )}
       <GlassCard>
         {isMobile ? (
           // 窄屏分区改用下拉导航：11 个分区在顶部 Tab 会收进无文字的「…」，

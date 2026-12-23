@@ -3,9 +3,9 @@ import type { Node } from '@xyflow/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftOutlined, BranchesOutlined, CheckCircleOutlined, ClockCircleOutlined, EditOutlined,
-  ExclamationCircleOutlined, FileTextOutlined, HomeOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
+  ExclamationCircleOutlined, FileTextOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Popconfirm, Result, Spin, message } from 'antd'
+import { Button, Popconfirm, Result, Spin, message } from 'antd'
 import dayjs from 'dayjs'
 import {
   cancelPipelineRun,
@@ -22,6 +22,7 @@ import type { RunNodeData } from './RunNode'
 import RunLaneCanvas, { type RunLane } from './RunLaneCanvas'
 import RunTimeline from './RunTimeline'
 import NodeLogDrawer from './NodeLogDrawer'
+import { computeTopologicalLayers } from '../editor/topologicalFlow'
 import RunInspector from './RunInspector'
 import DagOutline from '../DagOutline'
 import ErrorBoundary from '../../ErrorBoundary'
@@ -299,8 +300,9 @@ export function ElapsedTicker({ startedAt, finishedAt }: { startedAt?: string; f
   return <>{secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`}</>
 }
 
-function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp, onOpenRecords, onGoHome }: PipelineRunViewProps) {
+function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp, onOpenRecords }: PipelineRunViewProps) {
   const [logNodeId, setLogNodeId] = useState<string | null>(null)
+  const [logExpanded, setLogExpanded] = useState(false)
   const [selection, setSelection] = useState<string | null>()
   const [keyword, setKeyword] = useState('')
   const [failedOnly, setFailedOnly] = useState(false)
@@ -366,25 +368,48 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
   const selectedId = selection === undefined ? defaultSelectedId : selection
   const selectedNode = selectedId ? models.sourceById.get(selectedId) : undefined
   const logNode = logNodeId ? models.sourceById.get(logNodeId) ?? null : null
-  const lanes = useMemo<RunLane[]>(
-    () => models.timeline
-      .map((stage) => ({
-        name: stage.name,
-        nodes: stage.nodeRunIds
-          .map((id) => models.sourceById.get(id))
-          .filter((v): v is PipelineRunNodeView => !!v),
-      }))
-      .filter((lane) => lane.nodes.length > 0),
-    [models],
+  const lanes = useMemo<RunLane[]>(() => {
+    if (views.length === 0) return []
+    const layerCols = computeTopologicalLayers(
+      views,
+      models.edges.map((e) => ({ source: e.source, target: e.target })),
+    )
+    return layerCols.map((col, idx) => ({
+      name: `步骤 ${idx + 1}`,
+      nodes: col,
+    }))
+  }, [views, models.edges])
+  const timelineStages = useMemo(
+    () => lanes.map((lane) => ({ name: lane.name, nodeRunIds: lane.nodes.map((n) => n.id) })),
+    [lanes],
   )
-  const outlineGroups = useMemo(() => models.timeline.map((stage) => ({
-    id: stage.name,
-    name: stage.name,
-    items: stage.nodeRunIds.map((id) => {
-      const node = models.sourceById.get(id)!
-      return { id, name: node.node_name, type: node.node_type, config: node.config_snapshot, status: node.status }
-    }),
-  })), [models])
+  const outlineGroups = useMemo(
+    () =>
+      lanes.map((lane, idx) => ({
+        id: `step-${idx + 1}`,
+        name: `步骤 ${idx + 1}${lane.nodes.length > 1 ? ` · 并行 ×${lane.nodes.length}` : ''}`,
+        items: lane.nodes.map((node) => ({
+          id: node.id,
+          name: node.node_name,
+          type: node.node_type,
+          config: node.config_snapshot,
+          status: node.status,
+        })),
+      })),
+    [lanes],
+  )
+  const upstreamNamesById = useMemo(() => {
+    const map = new Map<string, string[]>()
+    for (const edge of models.edges) {
+      const src = models.sourceById.get(edge.source)
+      if (!src) continue
+      const list = map.get(edge.target) ?? []
+      if (!list.includes(src.node_name)) list.push(src.node_name)
+      map.set(edge.target, list)
+    }
+    return map
+  }, [models])
+  const firstFailedNode = firstFailedId ? models.sourceById.get(firstFailedId) : undefined
   const related = useMemo(() => {
     const upstream: PipelineRunNodeView[] = []
     const downstream: PipelineRunNodeView[] = []
@@ -427,18 +452,28 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
     if (isMobile) requestAnimationFrame(() => inspectorRef.current?.scrollIntoView?.({ block: 'start' }))
   }, [selectNode, isMobile])
 
-  // 日志 Dock 打开时跟随选中节点：大纲/画布/时间线切换选中即切换 Dock 内容
+  const selectedStepIndex = useMemo(() => {
+    if (!selectedId) return null
+    const idx = lanes.findIndex((lane) => lane.nodes.some((n) => n.id === selectedId))
+    return idx >= 0 ? idx + 1 : null
+  }, [lanes, selectedId])
+
+  // 日志抽屉打开时跟随选中节点，并支持 ESC 键快捷关闭
   useEffect(() => {
     if (logNodeId !== null && selectedId) setLogNodeId(selectedId)
   }, [logNodeId, selectedId])
 
-  // 失败运行首屏直接打开失败节点日志 Dock（与预览一致：失败优先看日志）；仅自动打开一次
-  const logAutoOpenedRef = useRef(false)
   useEffect(() => {
-    if (logAutoOpenedRef.current || run?.status !== 'failed' || !firstFailedId) return
-    logAutoOpenedRef.current = true
-    setLogNodeId(firstFailedId)
-  }, [run?.status, firstFailedId])
+    if (!logNodeId) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLogNodeId(null)
+        setLogExpanded(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [logNodeId])
 
   // 部署节点快照里的环境名：查看编排回跳时锁定编辑器 deploy 目标（与来源应用成对）
   const deployEnvName = useMemo(() => {
@@ -550,9 +585,6 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
           </div>
         </div>
         <div className="ud-dag-actions">
-          <Button type="text" size="small" data-testid="run-home" icon={<HomeOutlined />} onClick={() => onGoHome?.()}>
-            返回首页
-          </Button>
           {views.length > 0 && (
             <div className="ud-dag-progress" data-testid="run-progress">
               <span>{counts.success}/{views.length} 成功{progressStates.slice(1).map(([status, label]) => counts[status] > 0 && ` · ${counts[status]} ${label}`)}</span>
@@ -560,11 +592,6 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
                 {progressStates.map(([status]) => counts[status] > 0 && <i key={status} data-status={status} style={{ flex: counts[status] }} />)}
               </div>
             </div>
-          )}
-          {firstFailedId && (
-            <Button data-testid="run-locate-failure" onClick={() => { setFailedOnly(true); locateFailure() }}>
-              仅看失败
-            </Button>
           )}
           {canCancel && (
             <Popconfirm
@@ -586,7 +613,7 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
             </Button>
           )}
           {onOpenBuildLogs && (
-            <Button icon={<FileTextOutlined />} data-testid="open-build-detail"
+            <Button type="text" icon={<FileTextOutlined />} data-testid="open-build-detail"
               onClick={() => onOpenBuildLogs(runId)}>
               聚合日志
             </Button>
@@ -605,108 +632,172 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
       </header>
 
       {sseStatus === 'reconnecting' && (
-          <Alert
-            type="warning"
-            showIcon
-            data-testid="sse-reconnecting"
-            message="实时连接已断开，正在重连…"
-            description="状态更新可能延迟，已自动按退避间隔换票重建连接"
-            style={{ marginBottom: 12 }}
-          />
-        )}
-        {runError && !viewsError && (
-          <Alert
-            type="warning"
-            showIcon
-            data-testid="run-load-error"
-            message="运行状态加载失败"
-            description="可能是网络波动或后端服务未响应，节点状态暂以最近一次数据展示"
-            action={
-              <Button size="small" data-testid="run-reload" onClick={reload}>
-                重试
-              </Button>
-            }
-          />
-        )}
-        {canRetry && (
-          <Alert
-            type="warning" showIcon data-testid="retry-alert" className="ud-dag-retry"
-            message={<><strong>断点续跑</strong> · 复用已成功节点的产出，重跑失败或中止节点及其下游</>}
-          />
-        )}
-        {viewsQuery.isLoading || (viewsError && !viewsQuery.data) || views.length === 0 ? (
-          <div className="ud-dag-load" data-testid="dag-run-canvas" aria-busy={viewsQuery.isLoading}>
-            {viewsQuery.isLoading ? <Spin /> : viewsError ? (
-              <Result status="warning" title="加载失败" subTitle="可能是网络波动或后端服务未响应，请稍后重试"
-                extra={<Button type="primary" data-testid="run-reload" loading={viewsQuery.isFetching} onClick={reload}>重试</Button>} />
-            ) : '该运行没有 DAG 节点（可能为非编排引擎构建）'}
+        <div className="ud-dag-slim-bar is-warning" role="status" data-testid="sse-reconnecting">
+          <span className="ud-dag-slim-title">⚠ 实时连接已断开，正在重连…</span>
+          <span className="ud-dag-slim-desc">状态更新可能延迟，已自动按退避间隔换票重建连接</span>
+        </div>
+      )}
+      {runError && !viewsError && (
+        <div className="ud-dag-slim-bar is-warning" role="alert" data-testid="run-load-error">
+          <span className="ud-dag-slim-title">⚠ 运行状态加载失败</span>
+          <div className="ud-dag-slim-items">
+            <span className="ud-dag-slim-desc">节点状态暂以最近一次数据展示</span>
+            <button type="button" className="ud-dag-slim-locate" data-testid="run-reload" onClick={reload}>
+              重试
+            </button>
           </div>
-        ) : (
-          <>
-            {viewsError && <Alert type="warning" showIcon message="节点状态刷新失败，当前展示最近一次数据"
-              action={<Button size="small" data-testid="run-reload" onClick={reload}>重试</Button>} />}
-            {isMobile && (
-              <div className="ud-dag-switch ud-dag-surface" aria-label="窄屏运行视图" role="group">
-                <button type="button" aria-pressed={surface === 'nodes'} onClick={() => setSurface('nodes')}><OrderedListOutlined aria-hidden="true" /> 任务列表</button>
-                <button type="button" aria-pressed={surface === 'graph'} onClick={() => setSurface('graph')}><NodeIndexOutlined aria-hidden="true" /> 依赖画布</button>
-              </div>
+        </div>
+      )}
+      {(canRetry || firstFailedId) && (
+        <div
+          className="ud-dag-slim-bar is-subtle"
+          role="status"
+          data-testid={canRetry ? 'retry-alert' : 'failure-hint-bar'}
+        >
+          <span className="ud-dag-slim-title">
+            {canRetry ? '断点续跑' : `失败节点：${firstFailedNode?.node_name ?? ''}`}
+          </span>
+          <div className="ud-dag-slim-items">
+            <span className="ud-dag-slim-desc">
+              {canRetry
+                ? '重新运行将复用已成功节点产出，仅重跑失败或中止节点及其下游'
+                : '可点击定位到失败节点或打开完整日志排查'}
+            </span>
+            {firstFailedId && (
+              <button
+                type="button"
+                className="ud-dag-slim-locate"
+                data-testid="run-locate-failure"
+                onClick={() => {
+                  setFailedOnly(true)
+                  locateFailure()
+                }}
+              >
+                定位失败
+              </button>
             )}
-            <div className="ud-dag-workbench" data-log-open={logNode ? 'true' : undefined}>
-              <aside className="ud-dag-rail" aria-label="任务大纲" hidden={isMobile && graphVisible}>
-                <div className="ud-dag-panel-head">
-                  <h2>任务大纲</h2>
-                  <span className="ud-dag-panel-hint">{views.length} 个任务</span>
-                </div>
-                <div className="ud-dag-rail-filters">
-                  <div className="ud-dag-switch" role="group" aria-label="任务筛选">
-                    <button type="button" aria-pressed={!failedOnly} onClick={() => setFailedOnly(false)}>全部 {views.length}</button>
-                    <button type="button" aria-pressed={failedOnly} onClick={() => setFailedOnly(true)}>失败 {counts.failed}</button>
-                  </div>
-                </div>
-                <DagOutline groups={outlineGroups} selectedId={selectedId} keyword={keyword} onSearch={setKeyword}
-                  failedOnly={failedOnly} onSelect={selectAndReveal} variant="run" />
-              </aside>
-              <section className="ud-dag-center" aria-label="运行依赖画布" hidden={!graphVisible}>
-                <ErrorBoundary key={boundaryEpoch} onReset={() => setBoundaryEpoch((epoch) => epoch + 1)} resetLabel="重试画布">
-                  <div className="ud-dag-panel-head">
-                    <div className="ud-dag-canvas-title">
-                      <b>依赖画布</b>
-                      <span className="ud-dag-pill">{counts.failed ? '失败链路' : '全部依赖'}</span>
-                    </div>
-                    <div className="ud-dag-canvas-title">
-                      <span data-testid="run-node-counts">
-                        {views.length} 个节点 · 成功 {counts.success} · 失败 {counts.failed} · 跳过 {counts.skipped}
-                      </span>
-                    </div>
-                  </div>
-                  <RunLaneCanvas
-                    lanes={lanes}
-                    selectedId={selectedId ?? null}
-                    onSelect={(id) => {
-                      selectOnCanvas(id)
-                      if (isMobile) revealInspector()
-                    }}
-                  />
-                  {graphVisible && <RunTimeline views={views} stages={models.timeline} selectedId={selectedId} onSelectNodeRunId={selectNode} />}
-                </ErrorBoundary>
-              </section>
-              <div className="ud-dag-inspector" ref={inspectorRef}>
-                {logNode ? (
-                  <NodeLogDrawer
-                    node={logNode}
-                    onClose={() => setLogNodeId(null)}
-                    upstream={related.upstream}
-                    downstream={related.downstream}
-                  />
-                ) : (
-                  <RunInspector node={selectedNode} upstream={related.upstream} downstream={related.downstream}
-                    triggeredBy={run?.triggered_by}
-                    onSelect={selectAndReveal} onOpenLog={openLogDrawer} onApprovalChanged={refreshAfterApproval} />
-                )}
+            {firstFailedNode && (
+              <button
+                type="button"
+                className="ud-dag-slim-locate"
+                onClick={() => openLogDrawer(firstFailedNode.id)}
+              >
+                查看日志
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {viewsQuery.isLoading || (viewsError && !viewsQuery.data) || views.length === 0 ? (
+        <div className="ud-dag-load" data-testid="dag-run-canvas" aria-busy={viewsQuery.isLoading}>
+          {viewsQuery.isLoading ? <Spin /> : viewsError ? (
+            <Result status="warning" title="加载失败" subTitle="可能是网络波动或后端服务未响应，请稍后重试"
+              extra={<Button type="primary" data-testid="run-reload" loading={viewsQuery.isFetching} onClick={reload}>重试</Button>} />
+          ) : '该运行没有 DAG 节点（可能为非编排引擎构建）'}
+        </div>
+      ) : (
+        <>
+          {viewsError && (
+            <div className="ud-dag-slim-bar is-warning" role="alert">
+              <span className="ud-dag-slim-title">⚠ 节点状态刷新失败</span>
+              <div className="ud-dag-slim-items">
+                <span className="ud-dag-slim-desc">当前展示最近一次数据</span>
+                <button type="button" className="ud-dag-slim-locate" data-testid="run-reload" onClick={reload}>
+                  重试
+                </button>
               </div>
             </div>
-          </>
-        )}
+          )}
+          {isMobile && (
+            <div className="ud-dag-switch ud-dag-surface" aria-label="窄屏运行视图" role="group">
+              <button type="button" aria-pressed={surface === 'nodes'} onClick={() => setSurface('nodes')}><OrderedListOutlined aria-hidden="true" /> 任务列表</button>
+              <button type="button" aria-pressed={surface === 'graph'} onClick={() => setSurface('graph')}><NodeIndexOutlined aria-hidden="true" /> 依赖画布</button>
+            </div>
+          )}
+          <div className="ud-dag-workbench">
+            <aside className="ud-dag-rail" aria-label="任务大纲" hidden={isMobile && graphVisible}>
+              <div className="ud-dag-panel-head">
+                <h2>执行大纲</h2>
+                <span className="ud-dag-panel-hint">{lanes.length} 步 · {views.length} 任务</span>
+              </div>
+              <div className="ud-dag-rail-filters">
+                <div className="ud-dag-switch" role="group" aria-label="任务筛选">
+                  <button type="button" aria-pressed={!failedOnly} onClick={() => setFailedOnly(false)}>全部 {views.length}</button>
+                  <button type="button" aria-pressed={failedOnly} onClick={() => setFailedOnly(true)}>失败 {counts.failed}</button>
+                </div>
+              </div>
+              <DagOutline groups={outlineGroups} selectedId={selectedId} keyword={keyword} onSearch={setKeyword}
+                failedOnly={failedOnly} onSelect={selectAndReveal} variant="run" />
+            </aside>
+            <section className="ud-dag-center" aria-label="运行依赖画布" hidden={!graphVisible}>
+              <ErrorBoundary key={boundaryEpoch} onReset={() => setBoundaryEpoch((epoch) => epoch + 1)} resetLabel="重试画布">
+                <div className="ud-dag-panel-head">
+                  <div className="ud-dag-canvas-title">
+                    <b>运行拓扑</b>
+                    <span className="ud-dag-pill">自动横排 · 左 → 右</span>
+                  </div>
+                  <div className="ud-run-legend" aria-hidden="true">
+                    <span><i data-status="success" />成功</span>
+                    <span><i data-status="running" />运行中</span>
+                    <span><i data-status="failed" />失败</span>
+                    <span><i data-status="pending" />等待/跳过</span>
+                  </div>
+                </div>
+                <RunLaneCanvas
+                  lanes={lanes}
+                  selectedId={selectedId ?? null}
+                  upstreamNamesById={upstreamNamesById}
+                  onSelect={(id) => {
+                    selectOnCanvas(id)
+                    if (isMobile) revealInspector()
+                  }}
+                  onOpenLog={(id) => {
+                    openLogDrawer(id)
+                  }}
+                />
+                {graphVisible && <RunTimeline views={views} stages={timelineStages} selectedId={selectedId} onSelectNodeRunId={selectNode} />}
+              </ErrorBoundary>
+            </section>
+            <div className="ud-dag-inspector" ref={inspectorRef}>
+              <RunInspector
+                node={selectedNode}
+                stepNumber={selectedStepIndex}
+                upstream={related.upstream}
+                downstream={related.downstream}
+                triggeredBy={run?.triggered_by}
+                onSelect={selectAndReveal}
+                onOpenLog={openLogDrawer}
+                onApprovalChanged={refreshAfterApproval}
+              />
+            </div>
+          </div>
+          {logNode && (
+            <div
+              className="ud-log-drawer-backdrop"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  setLogNodeId(null)
+                  setLogExpanded(false)
+                }
+              }}
+            >
+              <div className="ud-log-drawer-sheet" data-expanded={logExpanded ? 'true' : undefined}>
+                <NodeLogDrawer
+                  node={logNode}
+                  onClose={() => {
+                    setLogNodeId(null)
+                    setLogExpanded(false)
+                  }}
+                  expanded={logExpanded}
+                  onToggleExpand={() => setLogExpanded((v) => !v)}
+                  upstream={related.upstream}
+                  downstream={related.downstream}
+                />
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </div>
   )
 }

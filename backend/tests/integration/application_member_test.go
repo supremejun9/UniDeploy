@@ -449,13 +449,13 @@ func TestApplicationMemberPipeline(t *testing.T) {
 	}
 
 	// 非成员：404
-	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipelines/"+pipeline.ID+"/runs", developerTok, nil), http.StatusNotFound, 40401)
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs?pipeline_id="+pipeline.ID, developerTok, nil), http.StatusNotFound, 40401)
 	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipelines/"+pipeline.ID+"/build", developerTok, map[string]any{}), http.StatusNotFound, 40401)
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs/"+run.ID+"/status", developerTok, nil), http.StatusNotFound, 40401)
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs/"+run.ID+"/logs", developerTok, nil), http.StatusNotFound, 40401)
 
 	// 成员：构建历史/状态/日志放行
-	runsEnv := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipelines/"+pipeline.ID+"/runs", dev2Tok, nil), http.StatusOK, 0)
+	runsEnv := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs?pipeline_id="+pipeline.ID, dev2Tok, nil), http.StatusOK, 0)
 	var runs repository.PipelineRunListResult
 	if err := json.Unmarshal(runsEnv.Data, &runs); err != nil {
 		t.Fatalf("解析构建列表失败: %v", err)
@@ -471,7 +471,7 @@ func TestApplicationMemberPipeline(t *testing.T) {
 	}
 
 	// admin 全通
-	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipelines/"+pipeline.ID+"/runs", adminTok, nil), http.StatusOK, 0)
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs?pipeline_id="+pipeline.ID, adminTok, nil), http.StatusOK, 0)
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs/"+run.ID+"/status", adminTok, nil), http.StatusOK, 0)
 	if w := doRequest(t, server, http.MethodPost, "/api/v1/pipelines/"+pipeline.ID+"/build", adminTok, map[string]any{}); w.Code == http.StatusNotFound || w.Code == http.StatusForbidden {
 		t.Fatalf("admin 触发构建不应被归属拦截，实际 %d", w.Code)

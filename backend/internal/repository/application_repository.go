@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
@@ -41,11 +42,24 @@ type ApplicationStatusCounts struct {
 }
 
 type ApplicationRepository struct {
-	db *gorm.DB
+	db         *gorm.DB
+	tableCache sync.Map
 }
 
 func NewApplicationRepository(db *gorm.DB) *ApplicationRepository {
 	return &ApplicationRepository{db: db}
+}
+
+// DB 返回底层数据库连接，供同包外组合查询复用。
+func (r *ApplicationRepository) DB() *gorm.DB { return r.db }
+
+func (r *ApplicationRepository) hasTable(db *gorm.DB, modelPtr any, name string) bool {
+	if v, ok := r.tableCache.Load(name); ok {
+		return v.(bool)
+	}
+	exists := db.Migrator().HasTable(modelPtr)
+	r.tableCache.Store(name, exists)
+	return exists
 }
 
 func (r *ApplicationRepository) MarkGraduationAttempt(ctx context.Context, id string) error {
@@ -155,9 +169,9 @@ func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, i
 		ApplicationID string
 		model.DeploymentLocation
 	}
-	// 历史展示保留已软删环境的名称，只有下拉选项排除它们。
+	// 历史展示保留已软删环境的名称，只有下拉选项排除它们；仅 host 型环境显式返回 env_type='host'，保持默认 gitops 兼容
 	if err := r.db.WithContext(ctx).Model(&model.Application{}).
-		Select("applications.id AS application_id, loc.environment_id, COALESCE(e.name, '') AS environment_name, COALESCE(e.is_production, false) AS is_production, loc.namespace").
+		Select("applications.id AS application_id, loc.environment_id, COALESCE(e.name, '') AS environment_name, COALESCE(e.is_production, false) AS is_production, CASE WHEN e.env_type = 'host' THEN 'host' ELSE '' END AS env_type, loc.namespace").
 		Joins(applicationLocationsJoin).
 		Joins("LEFT JOIN environments e ON e.id::text = loc.environment_id").
 		Where("applications.id IN ? AND loc.environment_id <> ''", ids).
@@ -168,6 +182,149 @@ func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, i
 	for _, row := range rows {
 		app := byID[row.ApplicationID]
 		app.DeploymentLocations = append(app.DeploymentLocations, row.DeploymentLocation)
+	}
+	return nil
+}
+
+// extractTagFromImageRef 从完整镜像引用（如 harbor.local/team/app:v1.2.0 或 nginx:1.27-alpine）提取展示用版本标签
+func extractTagFromImageRef(ref string) string {
+	s := strings.TrimSpace(ref)
+	if s == "" {
+		return ""
+	}
+	// 剥离 @sha256:... 摘要后再找最后一个冒号（仅当冒号位于最后一个 '/' 之后才是 tag，避免误切 registry 端口）
+	if at := strings.Index(s, "@"); at > 0 {
+		s = s[:at]
+	}
+	if colon := strings.LastIndex(s, ":"); colon > strings.LastIndex(s, "/") && colon+1 < len(s) {
+		return s[colon+1:]
+	}
+	return s
+}
+
+// AttachLatestDeployments 批量为当前页应用装配最近一次成功发布摘要（单次 DISTINCT ON，零 N+1）：
+// 同时兼顾 K8s ArgoCD 部署记录（deployment_records）与 Docker 主机 SSH 流水线部署（pipeline_run_nodes），
+// 两者并存时取发布时间更新的一条。
+func (r *ApplicationRepository) AttachLatestDeployments(ctx context.Context, items []model.Application) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(items))
+	byID := make(map[string]*model.Application, len(items))
+	for i := range items {
+		app := &items[i]
+		ids = append(ids, app.ID)
+		byID[app.ID] = app
+		app.LatestDeployment = nil
+	}
+
+	db := r.db.WithContext(ctx)
+	if r.hasTable(db, &model.DeploymentRecord{}, "deployment_records") {
+		var rows []struct {
+			ApplicationID   string    `gorm:"column:application_id"`
+			ID              string    `gorm:"column:id"`
+			ImageTag        string    `gorm:"column:image_tag"`
+			EnvironmentID   string    `gorm:"column:environment_id"`
+			EnvironmentName string    `gorm:"column:environment_name"`
+			DeployedBy      string    `gorm:"column:deployed_by"`
+			DeployedAt      time.Time `gorm:"column:deployed_at"`
+		}
+		err := db.Raw(`
+			SELECT DISTINCT ON (d.application_id)
+				d.application_id::text AS application_id,
+				d.id::text AS id,
+				d.image_tag,
+				d.environment_id::text AS environment_id,
+				COALESCE(e.name, '') AS environment_name,
+				COALESCE(d.deployed_by, '') AS deployed_by,
+				COALESCE(d.completed_at, d.created_at) AS deployed_at
+			FROM deployment_records d
+			LEFT JOIN environments e ON e.id = d.environment_id
+			WHERE d.application_id IN ? AND d.status = 'success' AND d.image_tag <> ''
+			ORDER BY d.application_id, COALESCE(d.completed_at, d.created_at) DESC, d.id DESC
+		`, ids).Scan(&rows).Error
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if app, ok := byID[row.ApplicationID]; ok {
+				app.LatestDeployment = &model.ApplicationLatestDeployment{
+					ID:              row.ID,
+					ImageTag:        row.ImageTag,
+					EnvironmentID:   row.EnvironmentID,
+					EnvironmentName: row.EnvironmentName,
+					DeployedBy:      row.DeployedBy,
+					DeployedAt:      row.DeployedAt,
+					Source:          "deployment",
+				}
+			}
+		}
+	}
+
+	// Docker 主机应用通过 DAG ssh_deploy 节点完成发布（不写 deployment_records），
+	// 补充查最近一次成功的 ssh_deploy 节点产出，保证非 K8s 应用同样展示当前版本与发布时间。
+	if r.hasTable(db, &model.Pipeline{}, "pipelines") &&
+		r.hasTable(db, &model.PipelineRun{}, "pipeline_runs") &&
+		r.hasTable(db, &model.PipelineRunNode{}, "pipeline_run_nodes") {
+		var sshRows []struct {
+			ApplicationID   string    `gorm:"column:application_id"`
+			RunID           string    `gorm:"column:run_id"`
+			DeployImage     string    `gorm:"column:deploy_image"`
+			ConfigImage     string    `gorm:"column:config_image"`
+			ParamTag        string    `gorm:"column:param_tag"`
+			EnvironmentID   string    `gorm:"column:environment_id"`
+			EnvironmentName string    `gorm:"column:environment_name"`
+			TriggeredBy     string    `gorm:"column:triggered_by"`
+			DeployedAt      time.Time `gorm:"column:deployed_at"`
+		}
+		err := db.Raw(`
+			SELECT DISTINCT ON (p.application_id)
+				p.application_id::text AS application_id,
+				pr.id::text AS run_id,
+				COALESCE(rn.outputs->>'DEPLOY_IMAGE', '') AS deploy_image,
+				COALESCE(rn.config_snapshot->>'image', '') AS config_image,
+				COALESCE(pr.parameters->>'TAG', '') AS param_tag,
+				COALESCE(p.environment_id::text, '') AS environment_id,
+				COALESCE(e.name, '') AS environment_name,
+				COALESCE(pr.triggered_by, '') AS triggered_by,
+				COALESCE(rn.finished_at, pr.finished_at, pr.created_at) AS deployed_at
+			FROM pipeline_run_nodes rn
+			JOIN pipeline_runs pr ON pr.id = rn.run_id
+			JOIN pipelines p ON p.id = pr.pipeline_id AND p.deleted_at IS NULL
+			LEFT JOIN environments e ON e.id = p.environment_id
+			WHERE p.application_id IN ? AND rn.node_type = 'ssh_deploy' AND rn.status = 'success'
+			ORDER BY p.application_id, COALESCE(rn.finished_at, pr.finished_at, pr.created_at) DESC, rn.id DESC
+		`, ids).Scan(&sshRows).Error
+		if err != nil {
+			return err
+		}
+		for _, row := range sshRows {
+			app, ok := byID[row.ApplicationID]
+			if !ok {
+				continue
+			}
+			tag := extractTagFromImageRef(row.DeployImage)
+			if tag == "" && !strings.Contains(row.ConfigImage, "${") {
+				tag = extractTagFromImageRef(row.ConfigImage)
+			}
+			if tag == "" {
+				tag = strings.TrimSpace(row.ParamTag)
+			}
+			if tag == "" {
+				continue
+			}
+			if app.LatestDeployment == nil || row.DeployedAt.After(app.LatestDeployment.DeployedAt) {
+				app.LatestDeployment = &model.ApplicationLatestDeployment{
+					ID:              row.RunID,
+					ImageTag:        tag,
+					EnvironmentID:   row.EnvironmentID,
+					EnvironmentName: row.EnvironmentName,
+					DeployedBy:      row.TriggeredBy,
+					DeployedAt:      row.DeployedAt,
+					Source:          "pipeline",
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -301,7 +458,7 @@ func (r *ApplicationRepository) CountAssociatedByEnvironmentIDs(ctx context.Cont
 		 WHERE d.environment_id IN ?`,
 	}
 	args := []any{environmentIDs, environmentIDs, environmentIDs}
-	if db.Migrator().HasTable(&model.ApplicationGitOpsBinding{}) {
+	if r.hasTable(db, &model.ApplicationGitOpsBinding{}, "application_gitops_bindings") {
 		unions = append(unions,
 			`SELECT b.environment_id::text AS environment_id, b.application_id
 			 FROM application_gitops_bindings b
@@ -309,7 +466,7 @@ func (r *ApplicationRepository) CountAssociatedByEnvironmentIDs(ctx context.Cont
 			 WHERE b.deleted_at IS NULL AND b.environment_id IN ?`)
 		args = append(args, environmentIDs)
 	}
-	if db.Migrator().HasTable(&model.ApplicationBuildConfig{}) {
+	if r.hasTable(db, &model.ApplicationBuildConfig{}, "application_build_configs") {
 		unions = append(unions,
 			`SELECT bc.environment_id::text AS environment_id, bc.application_id
 			 FROM application_build_configs bc
@@ -317,7 +474,7 @@ func (r *ApplicationRepository) CountAssociatedByEnvironmentIDs(ctx context.Cont
 			 WHERE bc.deleted_at IS NULL AND bc.environment_id IN ?`)
 		args = append(args, environmentIDs)
 	}
-	if db.Migrator().HasTable(&model.Pipeline{}) {
+	if r.hasTable(db, &model.Pipeline{}, "pipelines") {
 		unions = append(unions,
 			`SELECT p.environment_id::text AS environment_id, p.application_id
 			 FROM pipelines p

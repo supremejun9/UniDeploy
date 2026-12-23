@@ -111,32 +111,27 @@ describe('部署历史回滚按钮权限显隐', () => {
       await user.click(await screen.findByRole('button', { name: /展开失败详情/ }, { timeout: 5000 }))
       await user.click(await screen.findByRole('button', { name: /查看失败详情/ }, { timeout: 5000 }))
     } else {
-      // 常态记录操作收进「更多操作」下拉
-      await user.click(await screen.findByRole('button', { name: '更多操作' }, { timeout: 5000 }))
-      await user.click(await screen.findByRole('menuitem', { name: /查看部署详情/ }))
+      // 直接点击「详情」按钮进入部署详情
+      await user.click(await screen.findByRole('button', { name: '详情' }, { timeout: 5000 }))
     }
     expect(await screen.findByText('/deployments/d1')).toBeInTheDocument()
   })
-  it('无 deployments:rollback 权限时菜单项禁用', async () => {
+  it('无 deployments:rollback 权限时回滚按钮禁用', async () => {
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['deployments:view'])
     useCardsView()
     renderPage()
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '更多操作' }, { timeout: 5000 }))
-    const item = await screen.findByRole('menuitem', { name: /回滚到此版本/ })
-    expect(item).toHaveAttribute('aria-disabled', 'true')
+    const btn = await screen.findByRole('button', { name: /回\s*滚/ }, { timeout: 5000 })
+    expect(btn).toBeDisabled()
   })
 
-  it('有 deployments:rollback 权限时菜单项可用', async () => {
+  it('有 deployments:rollback 权限时回滚按钮可用', async () => {
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['deployments:view', 'deployments:rollback'])
     useCardsView()
     renderPage()
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '更多操作' }, { timeout: 5000 }))
-    const item = await screen.findByRole('menuitem', { name: /回滚到此版本/ })
-    expect(item).not.toHaveAttribute('aria-disabled', 'true')
+    const btn = await screen.findByRole('button', { name: /回\s*滚/ }, { timeout: 5000 })
+    expect(btn).toBeEnabled()
   })
 
   it('反向时间范围提示校验错误且不发送列表请求', async () => {
@@ -225,7 +220,8 @@ describe('部署记录视图切换', () => {
     expect(await screen.findByRole('columnheader', { name: '应用 / 版本' }, { timeout: 5000 })).toBeInTheDocument()
     expect(localStorage.getItem('unideploy-records-view')).toBeNull()
     await user.click(screen.getByText('卡片'))
-    expect(await screen.findByRole('button', { name: '更多操作' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /回\s*滚/ }, { timeout: 5000 })).toBeInTheDocument()
+    expect(document.querySelector('.ud-deploy-trow')).not.toBeNull()
     expect(localStorage.getItem('unideploy-records-view')).toBe('cards')
   })
 })

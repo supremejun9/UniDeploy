@@ -87,8 +87,9 @@ export const radius = {
 export const durations = { fast: 150, base: 250, slow: 400 } as const
 export const easing = 'cubic-bezier(0.22, 1, 0.36, 1)'
 
-export const fontSans = "-apple-system, 'PingFang SC', 'Inter', sans-serif"
-export const fontMono = "'JetBrains Mono', 'SF Mono', Consolas, monospace"
+export const fontSans =
+  "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei', sans-serif"
+export const fontMono = "ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, monospace"
 
 /** #RRGGBB → rgba(r, g, b, alpha)，供图表渐变等非 CSS 场景派生透明色 */
 export function hexToRgba(hex: string, alpha: number): string {
@@ -217,6 +218,8 @@ export const chartTheme = {
 export const cssVars = {
   base: {
     'color-scheme': 'light',
+    '--ud-font-sans': fontSans,
+    '--ud-font-mono': fontMono,
     '--ud-primary': colors.primary,
     '--ud-primary-text': colors.primary,
     '--ud-primary-secondary': colors.primarySecondary,

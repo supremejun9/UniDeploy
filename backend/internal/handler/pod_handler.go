@@ -153,34 +153,6 @@ func (h *PodHandler) ListForApplication(c *gin.Context) {
 	response.OK(c, pods)
 }
 
-// Logs
-//
-//	@Summary		Pod 日志
-//	@Description	读取 Pod 容器日志：since 参数返回最近 N 秒日志，tail 参数返回最近 N 行
-//	@Tags			Pod 管理
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			namespace	path	string	true	"命名空间"
-//	@Param			name		path	string	true	"Pod 名称"
-//	@Param			container	query	string	false	"容器名（多容器时必填，默认第一个容器）"
-//	@Param			environment	query	string	false	"环境名（决定 kubeconfig，缺省取第一个启用环境）"
-//	@Param			since		query	int		false	"最近 N 秒的日志窗口"
-//	@Param			tail		query	int		false	"最近 N 行（默认 500，最大 5000）"
-//	@Success		200			{object}	response.Envelope{data=service.PodLogResult}	"成功"
-//	@Failure		404			{object}	response.ErrorEnvelope	"Pod 不存在"
-//	@Router			/api/v1/pods/{namespace}/{name}/logs [get]
-func (h *PodHandler) Logs(c *gin.Context) {
-	since, _ := parseInt64Query(c, "since", 0)
-	tail, _ := parseInt64Query(c, "tail", 500)
-	result, err := h.svc.GetPodLog(c.Request.Context(), c.Param("namespace"), c.Param("name"),
-		c.Query("container"), c.Query("environment"), tail, since)
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, result)
-}
-
 // AppLogs
 //
 //	@Summary		应用 Pod 日志（应用维度）
@@ -372,28 +344,6 @@ func (h *PodHandler) AppNetworkTest(c *gin.Context) {
 		return
 	}
 	response.OK(c, result)
-}
-
-// Exec
-//
-//	@Summary		Pod WebSocket 终端
-//	@Description	升级为 WebSocket 后透传 kubectl exec 交互式终端；二进制帧为终端输入输出，文本帧为 {"type":"resize","cols":N,"rows":N}
-//	@Tags			Pod 管理
-//	@Param			namespace	path	string	true	"命名空间"
-//	@Param			name		path	string	true	"Pod 名称"
-//	@Param			container	query	string	false	"容器名"
-//	@Param			environment	query	string	false	"环境名"
-//	@Param			ticket		query	string	true	"一次性连接票据（先调 GET /api/v1/ws-ticket 获取，60 秒有效）"
-//	@Success		101			{string}	string	"切换为 WebSocket"
-//	@Router			/api/v1/pods/{namespace}/{name}/exec [get]
-func (h *PodHandler) Exec(c *gin.Context) {
-	target, err := h.svc.ResolveExecTarget(c.Request.Context(), c.Param("namespace"), c.Param("name"),
-		c.Query("container"), c.Query("environment"))
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	h.runExec(c, target)
 }
 
 // AppExec

@@ -33,3 +33,7 @@ ALTER TABLE environments ALTER COLUMN k8s_cluster_url SET DEFAULT '';
 ALTER TABLE environments ALTER COLUMN k8s_kubeconfig SET DEFAULT '';
 ALTER TABLE environments ALTER COLUMN argocd_url SET DEFAULT '';
 ALTER TABLE environments ALTER COLUMN argocd_token SET DEFAULT '';
+
+-- 对称回滚:
+-- ALTER TABLE environments DROP COLUMN IF EXISTS build_env_id, DROP COLUMN IF EXISTS host_tags, DROP COLUMN IF EXISTS env_type;
+-- DROP TABLE IF EXISTS deploy_hosts;

@@ -153,8 +153,7 @@ func (h *ApplicationHandler) requireManageable(c *gin.Context, applicationID str
 //	@Failure		401	{object}	response.ErrorEnvelope										"未认证"
 //	@Router			/api/v1/applications [get]
 func (h *ApplicationHandler) List(c *gin.Context) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
+	page, pageSize := parsePagination(c, 10)
 	user := middleware.GetUser(c)
 	isAdmin := user.IsAdmin()
 	filter := repository.ApplicationListFilter{

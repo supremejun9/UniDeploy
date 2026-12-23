@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AuditOutlined, FileTextOutlined, ProfileOutlined } from '@ant-design/icons'
 import {
@@ -87,6 +87,7 @@ interface Props {
  * 控制台内嵌与 /deployments/:id 独立页共用，避免两套口径。
  */
 export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) {
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
@@ -423,7 +424,13 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
               </Space>
             )}
             {record.status === 'failed' ? (
-              <FailedDeploymentPanel deploymentId={record.id} />
+              <FailedDeploymentPanel
+                deploymentId={record.id}
+                errorMessage={record.error_message}
+                applicationId={record.application_id}
+                environmentId={record.environment_id}
+                onNavigate={(path) => navigate(path)}
+              />
             ) : (
               !unconfirmedWrite && (
                 <Table<ResourceNode>

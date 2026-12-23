@@ -14,6 +14,12 @@ import {
 } from './stageModel'
 import { firstEdgeDirectionViolation } from './stageModel'
 import type { StageModel, StagedNode } from './stageModel'
+import {
+  addParallelInLayer as addParallelInLayerModel,
+  insertSerialAfterLayer as insertSerialAfterLayerModel,
+  removeNodeBridgingDeps,
+  type TopologicalNodeSpec,
+} from './topologicalFlow'
 import type { DagFlowEdge, EditorFlowNode } from './types'
 import type { PipelineNodeType } from '../../../types/pipeline'
 
@@ -44,6 +50,9 @@ export interface StagedFlowApi {
   ) => string | null
   addSerialDownstream: (sourceId: string) => string | null
   addParallelSibling: (sourceId: string) => string | null
+  insertSerialAfterLayer: (colIdx: number, spec: TopologicalNodeSpec) => string | null
+  addParallelInLayer: (colIdx: number, spec: TopologicalNodeSpec) => string | null
+  removeNodeBridging: (nodeId: string) => void
   assignToStage: (nodeId: string, stageId: string) => boolean
   renameNode: (oldId: string, newId: string) => boolean
   updateNode: (nodeId: string, patch: { config?: Record<string, unknown>; timeoutSeconds?: number | null }) => void
@@ -130,7 +139,7 @@ export function useStagedFlow() {
   // —— 基础派生：模型/选中变化时全量重建（低频）；拖动中走 applyDrag 仅换被拖节点引用
   const computeBaseNodes = useCallback((): EditorFlowNode[] => {
     const layout = stageLayout(stages, nodes)
-    const stageNodes: EditorFlowNode[] = stages.map((stage) => {
+    const stageNodes: EditorFlowNode[] = stages.map((stage, stageIndex) => {
       const childCount = nodes.filter((n) => n.stageId === stage.id).length
       const height = stageHeight(childCount)
       const geo = layout.get(stage.id)
@@ -141,7 +150,7 @@ export function useStagedFlow() {
         selectable: false,
         deletable: false,
         position: dragPositions.current.get(stage.id) ?? { x: geo?.x ?? 0, y: 0 },
-        data: { name: stage.name, childCount, height },
+        data: { name: stage.name, childCount, height, stageIndex, stageTotal: stages.length },
         style: { width: geo?.width ?? 0, height },
       }
     })
@@ -490,6 +499,39 @@ export function useStagedFlow() {
     select(null)
   }
 
+  const insertSerialAfterLayer = (colIdx: number, spec: TopologicalNodeSpec): string | null => {
+    let createdId: string | null = null
+    apply((m) => {
+      const res = insertSerialAfterLayerModel(m, colIdx, spec)
+      createdId = res.createdId
+      return res.model
+    })
+    if (createdId) {
+      setSelectedId(createdId)
+      setSelectedEdgeId(null)
+    }
+    return createdId
+  }
+
+  const addParallelInLayer = (colIdx: number, spec: TopologicalNodeSpec): string | null => {
+    let createdId: string | null = null
+    apply((m) => {
+      const res = addParallelInLayerModel(m, colIdx, spec)
+      createdId = res.createdId
+      return res.model
+    })
+    if (createdId) {
+      setSelectedId(createdId)
+      setSelectedEdgeId(null)
+    }
+    return createdId
+  }
+
+  const removeNodeBridging = (nodeId: string): void => {
+    apply((m) => removeNodeBridgingDeps(m, nodeId))
+    if (selectedId === nodeId) setSelectedId(null)
+  }
+
   apiRef.current = {
     model,
     flowNodes,
@@ -510,6 +552,9 @@ export function useStagedFlow() {
     addNodeToStage,
     addSerialDownstream,
     addParallelSibling,
+    insertSerialAfterLayer,
+    addParallelInLayer,
+    removeNodeBridging,
     assignToStage,
     renameNode,
     updateNode,
@@ -562,6 +607,9 @@ export function useStagedFlow() {
       addNodeToStage: (...args) => apiRef.current!.addNodeToStage(...args),
       addSerialDownstream: (...args) => apiRef.current!.addSerialDownstream(...args),
       addParallelSibling: (...args) => apiRef.current!.addParallelSibling(...args),
+      insertSerialAfterLayer: (...args) => apiRef.current!.insertSerialAfterLayer(...args),
+      addParallelInLayer: (...args) => apiRef.current!.addParallelInLayer(...args),
+      removeNodeBridging: (...args) => apiRef.current!.removeNodeBridging(...args),
       assignToStage: (...args) => apiRef.current!.assignToStage(...args),
       normalizeDeployTargets: (...args) => apiRef.current!.normalizeDeployTargets(...args),
       renameNode: (...args) => apiRef.current!.renameNode(...args),
@@ -584,6 +632,9 @@ export const StagedFlowContext = createContext<StagedFlowApi | null>(null)
 
 /** S8：控制 DAG 编排器是否允许新增实验性 ssh_deploy 节点（历史节点只读/可编辑不受影响） */
 export const SSHDeployFeatureContext = createContext<boolean>(false)
+
+/** 节点配置校验问题映射（node_name → 问题列表），供 CanvasNode 在画布卡片上直接高亮告警 */
+export const NodeIssuesContext = createContext<Map<string, string[]>>(new Map())
 
 /** 画布子组件（StageNode/CanvasNode）取泳道操作；无 Provider 时返回 null（复用场景安全降级） */
 export function useOptionalStagedFlow(): StagedFlowApi | null {

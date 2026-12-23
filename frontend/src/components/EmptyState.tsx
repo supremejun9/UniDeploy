@@ -101,7 +101,7 @@ export default function EmptyState({ description, action, kind = 'default', chil
         {children}
       </div>
       {action && (
-        <Button type="primary" size="small" style={{ marginTop: 12 }} onClick={action.onClick}>
+        <Button type="primary" style={{ marginTop: 14, paddingInline: 18 }} onClick={action.onClick}>
           {action.label}
         </Button>
       )}

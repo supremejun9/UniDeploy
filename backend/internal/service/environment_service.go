@@ -81,25 +81,33 @@ type CreateEnvironmentInput struct {
 	RollbackRequireApproval bool
 	// 生产环境标记：未显式传入时按非生产处理（不再按名称含 prod 推断，
 	// 存量行已由迁移 0015 回填；旧脚本依赖推断的行为变更记 Warn 提示）
-	IsProduction *bool
+	IsProduction                *bool
+	DefaultRegistryCredentialID string
+	DefaultRegistryProject      string
+	DefaultNamespace            string
+	DefaultPipelineTemplateID   string
 }
 
 type UpdateEnvironmentInput struct {
-	Name                    *string
-	EnvType                 *string
-	HostTags                *[]string
-	BuildEnvID              *string
-	K8sClusterURL           *string
-	KubeconfigB64           *string
-	ArgoCDURL               *string
-	ArgoCDToken             *string
-	RegistryURL             *string
-	IsActive                *bool
-	RequireApproval         *bool
-	DefaultApprovers        *[]string
-	ApprovalStepsConfig     *model.ApprovalStepConfigList
-	RollbackRequireApproval *bool
-	IsProduction            *bool
+	Name                        *string
+	EnvType                     *string
+	HostTags                    *[]string
+	BuildEnvID                  *string
+	K8sClusterURL               *string
+	KubeconfigB64               *string
+	ArgoCDURL                   *string
+	ArgoCDToken                 *string
+	RegistryURL                 *string
+	IsActive                    *bool
+	RequireApproval             *bool
+	DefaultApprovers            *[]string
+	ApprovalStepsConfig         *model.ApprovalStepConfigList
+	RollbackRequireApproval     *bool
+	IsProduction                *bool
+	DefaultRegistryCredentialID *string
+	DefaultRegistryProject      *string
+	DefaultNamespace            *string
+	DefaultPipelineTemplateID   *string
 }
 
 type ConnectionComponentResult struct {
@@ -174,21 +182,25 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 			zap.String("environment", name))
 	}
 	env := &model.Environment{
-		Name:                    name,
-		EnvType:                 envType,
-		HostTags:                cleanHostTags(in.HostTags),
-		BuildEnvID:              buildEnvID,
-		K8sClusterURL:           strings.TrimSpace(in.K8sClusterURL),
-		K8sKubeconfig:           kubeconfig,
-		ArgoCDURL:               strings.TrimSpace(in.ArgoCDURL),
-		ArgoCDToken:             strings.TrimSpace(in.ArgoCDToken),
-		RegistryURL:             strings.TrimSpace(in.RegistryURL),
-		IsActive:                in.IsActive,
-		RequireApproval:         in.RequireApproval,
-		DefaultApprovers:        cleanApprovers(in.DefaultApprovers),
-		ApprovalStepsConfig:     in.ApprovalStepsConfig,
-		RollbackRequireApproval: in.RollbackRequireApproval,
-		IsProduction:            isProduction,
+		Name:                        name,
+		EnvType:                     envType,
+		HostTags:                    cleanHostTags(in.HostTags),
+		BuildEnvID:                  buildEnvID,
+		K8sClusterURL:               strings.TrimSpace(in.K8sClusterURL),
+		K8sKubeconfig:               kubeconfig,
+		ArgoCDURL:                   strings.TrimSpace(in.ArgoCDURL),
+		ArgoCDToken:                 strings.TrimSpace(in.ArgoCDToken),
+		RegistryURL:                 strings.TrimSpace(in.RegistryURL),
+		IsActive:                    in.IsActive,
+		RequireApproval:             in.RequireApproval,
+		DefaultApprovers:            cleanApprovers(in.DefaultApprovers),
+		ApprovalStepsConfig:         in.ApprovalStepsConfig,
+		RollbackRequireApproval:     in.RollbackRequireApproval,
+		IsProduction:                isProduction,
+		DefaultRegistryCredentialID: strings.TrimSpace(in.DefaultRegistryCredentialID),
+		DefaultRegistryProject:      strings.TrimSpace(in.DefaultRegistryProject),
+		DefaultNamespace:            strings.TrimSpace(in.DefaultNamespace),
+		DefaultPipelineTemplateID:   strings.TrimSpace(in.DefaultPipelineTemplateID),
 	}
 	if envType == model.EnvTypeHost {
 		env.K8sClusterURL = ""
@@ -360,6 +372,18 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 	if in.IsProduction != nil {
 		env.IsProduction = *in.IsProduction
 	}
+	if in.DefaultRegistryCredentialID != nil {
+		env.DefaultRegistryCredentialID = strings.TrimSpace(*in.DefaultRegistryCredentialID)
+	}
+	if in.DefaultRegistryProject != nil {
+		env.DefaultRegistryProject = strings.TrimSpace(*in.DefaultRegistryProject)
+	}
+	if in.DefaultNamespace != nil {
+		env.DefaultNamespace = strings.TrimSpace(*in.DefaultNamespace)
+	}
+	if in.DefaultPipelineTemplateID != nil {
+		env.DefaultPipelineTemplateID = strings.TrimSpace(*in.DefaultPipelineTemplateID)
+	}
 	if err := s.validateApprovers(ctx, env); err != nil {
 		return nil, err
 	}
@@ -524,22 +548,18 @@ func (s *EnvironmentService) probeHostEnvironment(ctx context.Context, env *mode
 			case <-ctx.Done():
 				return
 			}
-			_, probeErr := sshclient.Probe(ctx, sshclient.Config{
-				Host:       h.Host,
-				Port:       h.Port,
-				Username:   h.Username,
-				AuthType:   h.AuthType,
-				Password:   h.Password,
-				PrivateKey: h.PrivateKey,
-				KnownHosts: h.KnownHosts,
-			})
+			_, probeErr := sshclient.Probe(ctx, deployHostSSHConfig(&h, env.IsProduction, 0))
 			now := time.Now()
 			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			if probeErr == nil {
 				okCount.Add(1)
-				_ = s.deployHosts.UpdateConnectionStatus(writeCtx, h.ID, "healthy", &now)
+				if uerr := s.deployHosts.UpdateConnectionStatus(writeCtx, h.ID, "healthy", &now); uerr != nil {
+					logger.L.Warn("回写部署主机连通性状态失败", zap.String("host_id", h.ID), zap.Error(uerr))
+				}
 			} else {
-				_ = s.deployHosts.UpdateConnectionStatus(writeCtx, h.ID, "unhealthy", &now)
+				if uerr := s.deployHosts.UpdateConnectionStatus(writeCtx, h.ID, "unhealthy", &now); uerr != nil {
+					logger.L.Warn("回写部署主机连通性状态失败", zap.String("host_id", h.ID), zap.Error(uerr))
+				}
 			}
 			cancel()
 		}()

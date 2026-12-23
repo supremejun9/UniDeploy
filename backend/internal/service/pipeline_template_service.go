@@ -561,7 +561,7 @@ func (s *PipelineTemplateService) ApplyTemplate(ctx context.Context, pipelineID,
 	// Host 环境下若恰好只有 1 台匹配主机，自动帮用户预填 host_ids，做到开箱即用
 	var defaultHostIDs []string
 	if env != nil && env.IsHost() && s.deployHosts != nil {
-		if allHosts, herr := s.deployHosts.List(ctx); herr == nil {
+		if allHosts, herr := s.deployHosts.ListSummary(ctx); herr == nil {
 			matched := make([]string, 0)
 			for _, h := range allHosts {
 				if h.MatchesEnvTags(env.HostTags) {
@@ -711,9 +711,19 @@ func sanitizeNodeConfigForTemplate(nodeType string, raw model.JSONMap, appName, 
 			cfg[k] = ""
 			continue
 		}
-		// 另存为模板时不绑定特定环境的主机 UUID，避免跨环境引用失效
+		// 另存为全员可读共享模板时，剥离特定环境/凭据绑定与主机指纹，避免敏感信息横向泄露
+		if k == "build_credential_ids" || k == "known_hosts" {
+			continue
+		}
 		if nodeType == model.NodeTypeSSHDeploy && (k == "host_ids" || k == "host") {
 			continue
+		}
+		// env_vars 常含数据库/API 密钥：保留 KEY= 结构作为模板占位，清空全部 VALUE
+		if k == "env_vars" {
+			if s, ok := v.(string); ok {
+				cfg[k] = sanitizeEnvVarsForTemplate(s)
+				continue
+			}
 		}
 		if s, ok := v.(string); ok {
 			if appName != "" && (k == "app_name" || k == "container_name") && strings.TrimSpace(s) == appName {
@@ -728,6 +738,25 @@ func sanitizeNodeConfigForTemplate(nodeType string, raw model.JSONMap, appName, 
 		cfg[k] = v
 	}
 	return cfg
+}
+
+// sanitizeEnvVarsForTemplate 将多行 KEY=VALUE 脱敏为 KEY= 占位，保留变量键名结构同时不泄露密钥值
+func sanitizeEnvVarsForTemplate(raw string) string {
+	lines := strings.Split(raw, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if key, _, found := strings.Cut(trimmed, "="); found {
+			key = strings.TrimSpace(key)
+			if key != "" {
+				out = append(out, key+"=")
+			}
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func asString(v any) string {

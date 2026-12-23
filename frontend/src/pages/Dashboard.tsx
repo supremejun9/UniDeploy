@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ReloadOutlined } from '@ant-design/icons'
-import { Button, message } from 'antd'
+import { Button, Segmented, message } from 'antd'
 import {
   commitDriftBackfill,
   getDashboardActivity,
@@ -21,7 +21,7 @@ import { listDeployments } from '../api/deployments'
 import { listPipelineApprovals } from '../api/pipelines'
 import { extractErrorMessage } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
-import { PERM, hasPerm } from '../auth/permissions'
+import { PERM, hasPerm, isOpsOrAdminUser } from '../auth/permissions'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import Reveal from '../components/ui/Reveal'
@@ -31,6 +31,7 @@ import type {
   DriftItem,
 } from '../types/dashboard'
 import { DriftAttributionModal, DriftBackfillDrawer, DriftDrawer } from './dashboard/DriftDrawers'
+import DeveloperWorkspace from './dashboard/DeveloperWorkspace'
 import { DoraInfo, HealthExtra, HealthPanel, PanelTitle, StatLine, TrendCard, TrendLegend } from './dashboard/HealthTrend'
 import { DoraCard, HeatExtra, HeatPanel, RecentTable } from './dashboard/HeatDoraRecent'
 import { OnboardingGuide } from './dashboard/OnboardingGuide'
@@ -39,6 +40,18 @@ import { buildQueue } from './dashboard/utils'
 
 const POLL_FALLBACK_MS = 60000
 const TREND_DAYS = 14
+const DASHBOARD_VIEW_KEY = 'unideploy-dashboard-view'
+type DashboardViewMode = 'workspace' | 'ops'
+
+function resolveInitialDashboardView(isOpsOrAdmin: boolean): DashboardViewMode {
+  try {
+    const saved = window.localStorage.getItem(DASHBOARD_VIEW_KEY)
+    if (saved === 'workspace' || saved === 'ops') return saved
+  } catch {
+    // ignore storage errors
+  }
+  return isOpsOrAdmin ? 'ops' : 'workspace'
+}
 
 // ============================================================
 // 主组件 —— 合并方案信息架构：
@@ -49,43 +62,76 @@ export default function DashboardPage() {
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
-  // 自动刷新常开（60s 兜底轮询）；页头动作区按原型仅保留 刷新 + 新建部署
+  const isOpsOrAdmin = isOpsOrAdminUser(user)
+  const [viewMode, setViewMode] = useState<DashboardViewMode>(() =>
+    resolveInitialDashboardView(isOpsOrAdmin),
+  )
+  const isOpsView = viewMode === 'ops'
+  const handleViewChange = (next: DashboardViewMode) => {
+    setViewMode(next)
+    try {
+      window.localStorage.setItem(DASHBOARD_VIEW_KEY, next)
+    } catch {
+      // ignore storage errors
+    }
+  }
+  // 自动刷新常开（60s 兜底轮询）；页头动作区保留视角切换 + 刷新 + 新建部署
   const poll: { refetchInterval: number | false } = { refetchInterval: POLL_FALLBACK_MS }
 
-  const overviewQuery = useQuery({ queryKey: ['dashboard-overview'], queryFn: getDashboardOverview, ...poll })
+  const overviewQuery = useQuery({
+    queryKey: ['dashboard-overview'],
+    queryFn: getDashboardOverview,
+    enabled: isOpsView,
+    ...poll,
+  })
   const trendsQuery = useQuery({
     queryKey: ['dashboard-trends-14d'],
     queryFn: () => getDashboardTrends(TREND_DAYS),
+    enabled: isOpsView,
     ...poll,
   })
-  const healthQuery = useQuery({ queryKey: ['dashboard-health'], queryFn: getDashboardHealth, ...poll })
+  const healthQuery = useQuery({
+    queryKey: ['dashboard-health'],
+    queryFn: getDashboardHealth,
+    enabled: isOpsView,
+    ...poll,
+  })
   const environmentsQuery = useQuery({
     queryKey: ['dashboard-environments'],
     queryFn: getDashboardEnvironments,
+    enabled: isOpsView,
     ...poll,
   })
   const activityQuery = useQuery({ queryKey: ['dashboard-activity'], queryFn: getDashboardActivity, ...poll })
-  const doraQuery = useQuery({ queryKey: ['dashboard-dora'], queryFn: () => getDashboardDora(30), ...poll })
+  const doraQuery = useQuery({
+    queryKey: ['dashboard-dora'],
+    queryFn: () => getDashboardDora(30),
+    enabled: isOpsView,
+    ...poll,
+  })
   const failureQuery = useQuery({
     queryKey: ['dashboard-failure-reasons'],
     queryFn: getDashboardFailureReasons,
+    enabled: isOpsView,
     ...poll,
   })
   const heatmapQuery = useQuery({
     queryKey: ['dashboard-heatmap-14d'],
     queryFn: () => getDashboardHeatmap(TREND_DAYS),
+    enabled: isOpsView,
     ...poll,
   })
   const driftEnabled = hasPerm(user, permissions, PERM.EnvironmentsView)
   const driftQuery = useQuery({
     queryKey: ['dashboard-drift'],
     queryFn: getDashboardDrift,
-    enabled: driftEnabled,
+    enabled: isOpsView && driftEnabled,
     ...poll,
   })
   const runningCountQuery = useQuery({
     queryKey: ['deployments', { scope: 'hero-running-count' }],
     queryFn: async () => (await listDeployments({ status: 'running', page: 1, page_size: 1 })).total,
+    enabled: isOpsView,
     ...poll,
   })
   const canViewApprovals = hasPerm(user, permissions, PERM.ApprovalsView)
@@ -246,14 +292,27 @@ export default function DashboardPage() {
   const showOnboard = overviewLoaded && !environmentsQuery.isLoading && !hasApp
   const fullyFresh = showOnboard && !hasEnv
 
+  const pendingApprovalsTotal =
+    (pendingListQuery.data?.total ?? 0) + (pendingPipelineApprovalsQuery.data?.total ?? 0)
+
   return (
     <div className="ud-dashboard">
       <PageHeader
-        eyebrow="DELIVERY OVERVIEW"
-        title="运营仪表盘"
-        subtitle="交付健康、待办与今日节奏"
+        eyebrow={isOpsView ? 'DELIVERY OVERVIEW' : 'MY WORKSPACE'}
+        title={isOpsView ? '运营仪表盘' : '我的工作台'}
+        subtitle={isOpsView ? '交付健康、待办与今日节奏' : '常用应用快捷发布、进行中任务与最近动态'}
         extra={
           <div className="ud-dashboard-refresh">
+            <Segmented
+              size="small"
+              aria-label="视图切换"
+              value={viewMode}
+              onChange={(val) => handleViewChange(val as DashboardViewMode)}
+              options={[
+                { label: '我的工作台', value: 'workspace' },
+                { label: '运营大盘', value: 'ops' },
+              ]}
+            />
             <Button
               aria-label="刷新仪表盘"
               icon={<ReloadOutlined />}
@@ -272,7 +331,16 @@ export default function DashboardPage() {
         }
       />
 
-      {hasQueryError && (
+      {!isOpsView ? (
+        <DeveloperWorkspace
+          activityItems={activityQuery.data}
+          activityLoading={activityQuery.isLoading}
+          pendingApprovalsCount={pendingApprovalsTotal}
+          canViewApprovals={canViewApprovals}
+        />
+      ) : (
+        <>
+          {hasQueryError && (
         <div className="ud-dash-error" role="alert">
           <span className="ud-dash-error-text">部分数据加载失败，请检查后端连接后重试。</span>
           <Button size="small" loading={manualRefreshing} onClick={refreshAll}>
@@ -409,6 +477,8 @@ export default function DashboardPage() {
         loading={attributionLoading}
         onClose={closeAttributionModal}
       />
+        </>
+      )}
     </div>
   )
 }

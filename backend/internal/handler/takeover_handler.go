@@ -270,20 +270,6 @@ func (h *TakeoverHandler) RetryTask(c *gin.Context) {
 	})
 }
 
-// RollbackTask
-//
-//	@Summary		批量外部回滚已暂停
-//	@Description	此旧入口不再删除 ArgoCD Application 或 Git 文件；已有清理应在原任务明细中核验。
-//	@Tags			存量接管
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			id	path		string	true	"任务 ID"
-//	@Failure		409	{object}	response.ErrorEnvelope
-//	@Router			/api/v1/takeover/tasks/{id}/rollback [post]
-func (h *TakeoverHandler) RollbackTask(c *gin.Context) {
-	response.Fail(c, h.svc.RollbackTask(c.Request.Context(), c.Param("id")))
-}
-
 // ConfirmCleanup
 //
 //	@Summary		核验历史接管清理

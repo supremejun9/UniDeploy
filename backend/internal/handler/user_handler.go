@@ -157,44 +157,6 @@ func (h *UserHandler) Invite(c *gin.Context) {
 	response.Created(c, InviteUserResponse{User: *user, InitialPassword: initialPassword})
 }
 
-type UpdateRoleRequest struct {
-	Role string `json:"role" binding:"required" example:"ops"`
-}
-
-// UpdateRole
-//
-//	@Summary		修改用户角色
-//	@Description	更新用户角色（admin/ops/developer）；不允许修改自己的角色
-//	@Tags			用户
-//	@Accept			json
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			id		path		string											true	"用户 ID（UUID）"
-//	@Param			request	body		UpdateRoleRequest								true	"新角色"
-//	@Success		200		{object}	response.Envelope{data=model.User}				"成功"
-//	@Failure		400		{object}	response.ErrorEnvelope	"参数校验失败"
-//	@Failure		403		{object}	response.ErrorEnvelope	"仅管理员可操作"
-//	@Failure		404		{object}	response.ErrorEnvelope	"用户不存在"
-//	@Router			/api/v1/users/{id}/role [put]
-func (h *UserHandler) UpdateRole(c *gin.Context) {
-	var req UpdateRoleRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
-		return
-	}
-	if err := h.ensureRoleGrantAllowed(c, req.Role); err != nil {
-		response.Fail(c, err)
-		return
-	}
-	user := middleware.GetUser(c)
-	updated, err := h.svc.UpdateRole(c.Request.Context(), c.Param("id"), req.Role, user.Username)
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, updated)
-}
-
 // Delete
 //
 //	@Summary		删除用户

@@ -172,30 +172,7 @@ func (s *HostDockerService) resolveTargetsAndFilter(
 }
 
 func extractStringListFromConfig(cfg model.JSONMap, key string) []string {
-	raw, ok := cfg[key]
-	if !ok || raw == nil {
-		return nil
-	}
-	switch v := raw.(type) {
-	case []string:
-		return v
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-				out = append(out, strings.TrimSpace(s))
-			}
-		}
-		return out
-	case string:
-		return splitIDs(v)
-	default:
-		return nil
-	}
-}
-
-func dockerQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return extractConfigStringList(cfg, key)
 }
 
 // ListContainers 并发 SSH 查询目标主机上与该应用相关的 Docker 容器实时状态
@@ -224,8 +201,8 @@ func (s *HostDockerService) ListContainers(ctx context.Context, appID, envID str
 	)
 	const statsSentinel = "---UNIDEPLOY_DOCKER_STATS---"
 	cmd := fmt.Sprintf(
-		"docker ps -a --filter %s --format '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Ports}}\t{{.CreatedAt}}' && echo %s && (docker stats --no-stream --format '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}' 2>/dev/null || true)",
-		dockerQuote("name="+filterPrefix),
+		`docker ps -a --filter %s --format '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Ports}}\t{{.CreatedAt}}\t{{.Label "unideploy.app_id"}}' && echo %s && (docker stats --no-stream --format '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}' 2>/dev/null || true)`,
+		sshclient.ShellQuote("name="+filterPrefix),
 		statsSentinel,
 	)
 
@@ -244,17 +221,7 @@ func (s *HostDockerService) ListContainers(ctx context.Context, appID, envID str
 			defer cancel()
 
 			var lines []string
-			err := s.runSSH(qctx, sshclient.Config{
-				Host:              h.Host,
-				Port:              h.Port,
-				Username:          h.Username,
-				AuthType:          h.AuthType,
-				Password:          h.Password,
-				PrivateKey:        h.PrivateKey,
-				KnownHosts:        h.KnownHosts,
-				ConnectTimeout:    8 * time.Second,
-				RequireKnownHosts: env.IsProduction,
-			}, cmd, func(line string) {
+			err := s.runSSH(qctx, deployHostSSHConfig(&h, env.IsProduction, 8*time.Second), cmd, func(line string) {
 				if strings.TrimSpace(line) != "" {
 					lines = append(lines, line)
 				}
@@ -305,12 +272,22 @@ func (s *HostDockerService) ListContainers(ctx context.Context, appID, envID str
 				if len(parts) < 5 {
 					continue
 				}
+				name := get(1)
+				labelAppID := cleanDockerTemplateValue(get(7))
+				// 共享宿主机隔离：docker ps --filter name= 是子串匹配，需按归属标签或严格前缀过滤兄弟应用容器
+				if labelAppID != "" {
+					if labelAppID != app.ID {
+						continue
+					}
+				} else if !matchesLegacyContainerPrefix(name, filterPrefix) {
+					continue
+				}
 				hostContainers = append(hostContainers, HostDockerContainer{
 					HostID:      h.ID,
 					HostName:    h.Name,
 					HostAddr:    addr,
 					ContainerID: get(0),
-					Name:        get(1),
+					Name:        name,
 					Image:       get(2),
 					State:       strings.ToLower(get(3)),
 					Status:      get(4),
@@ -351,6 +328,64 @@ func matchesLegacyContainerPrefix(container, prefix string) bool {
 	return false
 }
 
+// cleanDockerTemplateValue 清洗 Go template 在缺失键/空 map 时输出的占位符（如 "<no value>" / "<nil>"）
+func cleanDockerTemplateValue(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" || v == "<no value>" || v == "<nil>" {
+		return ""
+	}
+	return v
+}
+
+func isValidOwnerLabelID(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// parseDockerOwnerLabels 从 docker inspect 输出中提取 unideploy.app_id / unideploy.env_id 标签：
+// - 优先解析带 __UD_OWNER__= 哨兵前缀的行，避免 SSH 登录欢迎语（MOTD）或非标准包装器输出被误判为跨应用 ID；
+// - 兼容直接返回 "<appID>\t<envID>" 的测试桩格式（要求 ID 为合法标识符字符）；
+// - 非标准回显（如 mock-docker 回显命令）按无标签处理，交由下方 matchesLegacyContainerPrefix 严格按容器名前缀鉴权。
+func parseDockerOwnerLabels(lines []string) (labelAppID, labelEnvID string, notFound bool) {
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if line == "__NOT_FOUND__" {
+			return "", "", true
+		}
+		if strings.HasPrefix(line, "__UD_OWNER__=") {
+			payload := strings.TrimPrefix(line, "__UD_OWNER__=")
+			parts := strings.SplitN(payload, "\t", 2)
+			labelAppID = cleanDockerTemplateValue(parts[0])
+			if len(parts) > 1 {
+				labelEnvID = cleanDockerTemplateValue(parts[1])
+			}
+			return labelAppID, labelEnvID, false
+		}
+	}
+	// 兼容直接返回 "<appID>\t<envID>" 的单行输出（如单测桩）
+	joined := strings.TrimSpace(strings.Join(lines, "\n"))
+	if strings.Contains(joined, "\t") && !strings.Contains(joined, "\n") {
+		parts := strings.SplitN(joined, "\t", 2)
+		appCandidate := cleanDockerTemplateValue(parts[0])
+		envCandidate := cleanDockerTemplateValue(parts[1])
+		if isValidOwnerLabelID(appCandidate) && (envCandidate == "" || isValidOwnerLabelID(envCandidate)) {
+			return appCandidate, envCandidate, false
+		}
+	}
+	return "", "", false
+}
+
 // verifyContainerOwnership 校验目标容器确实归属当前 (app, env)，防止共享宿主机上的跨应用越权查看日志或重启：
 // 1) 若容器带有 unideploy.app_id 标签，必须精确匹配当前 app.ID（带 env_id 时同时匹配 env.ID）；
 // 2) 若为升级前存量无标签容器，回退校验容器名是否命中该应用前缀（matchesLegacyContainerPrefix）。
@@ -366,35 +401,19 @@ func (s *HostDockerService) verifyContainerOwnership(
 	defer cancel()
 
 	cmd := fmt.Sprintf(
-		`docker inspect --format '{{index .Config.Labels "unideploy.app_id"}}	{{index .Config.Labels "unideploy.env_id"}}' %s 2>/dev/null || echo '__NOT_FOUND__'`,
-		dockerQuote(container),
+		`docker inspect --format '__UD_OWNER__={{index .Config.Labels "unideploy.app_id"}}	{{index .Config.Labels "unideploy.env_id"}}' %s 2>/dev/null || echo '__NOT_FOUND__'`,
+		sshclient.ShellQuote(container),
 	)
 	var outLines []string
-	err := s.runSSH(qctx, sshclient.Config{
-		Host:              host.Host,
-		Port:              host.Port,
-		Username:          host.Username,
-		AuthType:          host.AuthType,
-		Password:          host.Password,
-		PrivateKey:        host.PrivateKey,
-		KnownHosts:        host.KnownHosts,
-		ConnectTimeout:    8 * time.Second,
-		RequireKnownHosts: env.IsProduction,
-	}, cmd, func(line string) {
+	err := s.runSSH(qctx, deployHostSSHConfig(host, env.IsProduction, 8*time.Second), cmd, func(line string) {
 		outLines = append(outLines, line)
 	})
 	if err != nil {
 		return errx.ServiceUnavailable("校验目标容器归属失败: " + err.Error())
 	}
-	raw := strings.TrimSpace(strings.Join(outLines, "\n"))
-	if raw == "__NOT_FOUND__" {
+	labelAppID, labelEnvID, notFound := parseDockerOwnerLabels(outLines)
+	if notFound {
 		return errx.NotFound("目标主机上未找到容器: " + container)
-	}
-	parts := strings.SplitN(raw, "\t", 2)
-	labelAppID := strings.TrimSpace(parts[0])
-	labelEnvID := ""
-	if len(parts) > 1 {
-		labelEnvID = strings.TrimSpace(parts[1])
 	}
 	if labelAppID != "" {
 		if labelAppID != app.ID {
@@ -454,6 +473,20 @@ func (s *HostDockerService) resolveAuthorizedHost(ctx context.Context, appID, en
 	return app, env, host, nil
 }
 
+// IsProductionEnv 查询指定环境是否为生产环境（供 Handler 对齐 K8s Pod 生产权限门禁）
+func (s *HostDockerService) IsProductionEnv(ctx context.Context, envID string) (bool, error) {
+	if strings.TrimSpace(envID) == "" {
+		return false, nil
+	}
+	env, err := s.envs.FindByID(ctx, envID)
+	if err != nil {
+		return false, err
+	}
+	return env.IsProduction, nil
+}
+
+const maxHostContainerLogBytes = 4 << 20 // 4 MiB 上限，防止超大单行日志导致服务端 OOM
+
 // GetContainerLogs 通过 SSH 获取目标主机上指定容器最近 N 行日志
 func (s *HostDockerService) GetContainerLogs(ctx context.Context, appID, envID, hostID, container string, tail int) (string, bool, error) {
 	_, env, host, err := s.resolveAuthorizedHost(ctx, appID, envID, hostID, container, "主机容器日志")
@@ -469,19 +502,18 @@ func (s *HostDockerService) GetContainerLogs(ctx context.Context, appID, envID, 
 	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	cmd := fmt.Sprintf("docker logs --tail %s --timestamps %s 2>&1", strconv.Itoa(tail), dockerQuote(strings.TrimSpace(container)))
+	cmd := fmt.Sprintf("docker logs --tail %s --timestamps %s 2>&1", strconv.Itoa(tail), sshclient.ShellQuote(strings.TrimSpace(container)))
 	var b strings.Builder
-	err = s.runSSH(qctx, sshclient.Config{
-		Host:              host.Host,
-		Port:              host.Port,
-		Username:          host.Username,
-		AuthType:          host.AuthType,
-		Password:          host.Password,
-		PrivateKey:        host.PrivateKey,
-		KnownHosts:        host.KnownHosts,
-		ConnectTimeout:    8 * time.Second,
-		RequireKnownHosts: env.IsProduction,
-	}, cmd, func(line string) {
+	truncated := false
+	err = s.runSSH(qctx, deployHostSSHConfig(host, env.IsProduction, 8*time.Second), cmd, func(line string) {
+		if truncated {
+			return
+		}
+		if b.Len()+len(line)+1 > maxHostContainerLogBytes {
+			truncated = true
+			b.WriteString("\n...[日志超过 4MB 上限已截断，请调小 tail 行数]...\n")
+			return
+		}
 		b.WriteString(line)
 		b.WriteByte('\n')
 	})
@@ -500,18 +532,8 @@ func (s *HostDockerService) RestartContainer(ctx context.Context, appID, envID, 
 	qctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	cmd := fmt.Sprintf("docker restart %s", dockerQuote(strings.TrimSpace(container)))
-	err = s.runSSH(qctx, sshclient.Config{
-		Host:              host.Host,
-		Port:              host.Port,
-		Username:          host.Username,
-		AuthType:          host.AuthType,
-		Password:          host.Password,
-		PrivateKey:        host.PrivateKey,
-		KnownHosts:        host.KnownHosts,
-		ConnectTimeout:    8 * time.Second,
-		RequireKnownHosts: env.IsProduction,
-	}, cmd, nil)
+	cmd := fmt.Sprintf("docker restart %s", sshclient.ShellQuote(strings.TrimSpace(container)))
+	err = s.runSSH(qctx, deployHostSSHConfig(host, env.IsProduction, 8*time.Second), cmd, nil)
 	if err != nil {
 		return errx.ServiceUnavailable("重启容器失败: " + err.Error())
 	}

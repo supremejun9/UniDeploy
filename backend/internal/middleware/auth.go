@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/model"
@@ -132,17 +134,20 @@ func Auth(m *jwtx.Manager, validator UserValidator, tokens TokenAuthenticator, s
 			}
 			c.Set(CtxUserRoles, roles)
 			c.Set(CtxTokenScopes, principal.Scopes)
-			// 使用记录（last_used_at + 首次使用审计）异步写入，不阻塞请求
-			ip := c.ClientIP()
-			requestID := c.GetString("request_id")
-			go func(p TokenPrincipal) {
-				defer func() {
-					if r := recover(); r != nil {
-						logger.L.Error("token 使用记录 panic", zap.Any("panic", r))
-					}
-				}()
-				tokens.RecordUse(context.Background(), p, ip, requestID)
-			}(principal)
+			// 使用记录（last_used_at + 首次使用审计）异步写入，不阻塞请求；
+			// 非首次使用按 TokenID 60s 节流，避免高频自动化调用为每个请求启 goroutine 写 DB
+			if shouldRecordTokenUse(principal) {
+				ip := c.ClientIP()
+				requestID := c.GetString("request_id")
+				go func(p TokenPrincipal) {
+					defer func() {
+						if r := recover(); r != nil {
+							logger.L.Error("token 使用记录 panic", zap.Any("panic", r))
+						}
+					}()
+					tokens.RecordUse(context.Background(), p, ip, requestID)
+				}(principal)
+			}
 			c.Next()
 			return
 		}
@@ -159,6 +164,24 @@ func Auth(m *jwtx.Manager, validator UserValidator, tokens TokenAuthenticator, s
 		setAuthContext(c, claims)
 		c.Next()
 	}
+}
+
+const tokenTouchInterval = 60 * time.Second
+
+var tokenLastTouch sync.Map // map[string]int64 (unix nanos)
+
+func shouldRecordTokenUse(p TokenPrincipal) bool {
+	if p.FirstUse || p.TokenID == "" {
+		return true
+	}
+	now := time.Now().UnixNano()
+	if prev, ok := tokenLastTouch.Load(p.TokenID); ok {
+		if now-prev.(int64) < int64(tokenTouchInterval) {
+			return false
+		}
+	}
+	tokenLastTouch.Store(p.TokenID, now)
+	return true
 }
 
 // firstSessionStore 取可选会话存储（多参数为装配兼容；仅第一个生效）

@@ -21,6 +21,20 @@ export interface DeploymentLocation {
   namespace: string
   /** 生产标记来自环境显式字段 is_production，列表页据此渲染红色标签 */
   is_production?: boolean
+  /** 环境部署形态（gitops / host）：列表页据此区分 K8s 与 Docker 主机应用 */
+  env_type?: string
+}
+
+/** 应用最近一次成功发布摘要（列表页「当前版本 / 最近发布」列使用） */
+export interface ApplicationLatestDeployment {
+  id: string
+  image_tag: string
+  environment_id?: string
+  environment_name?: string
+  deployed_by?: string
+  deployed_at: string
+  /** deployment（ArgoCD 部署记录）或 pipeline（主机 SSH 流水线） */
+  source?: 'deployment' | 'pipeline'
 }
 
 /** 应用在单个环境的 GitOps 绑定（详情接口按环境返回，权威来源绑定表） */
@@ -59,6 +73,8 @@ export interface Application {
   deployment_locations?: DeploymentLocation[]
   // 列表接口 with_runtime=true 装配的聚合运行状态；详情接口可能不带
   runtime_status?: ApplicationRuntimeStatus
+  // 列表接口装配的最近一次成功发布摘要（覆盖 ArgoCD 部署与主机 SSH 流水线）
+  latest_deployment?: ApplicationLatestDeployment
   id: string
   name: string
   git_repo: string

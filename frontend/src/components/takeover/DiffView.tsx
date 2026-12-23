@@ -2,6 +2,7 @@ import type { CSSProperties } from 'react'
 import { Table, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import type { TakeoverDiffDetail } from '../../types/takeover'
+import { fontMono } from '../../theme/tokens'
 
 interface DiffViewProps {
   /** unified diff 文本 */
@@ -79,8 +80,7 @@ export default function DiffView({ diff, details }: DiffViewProps) {
             border: '1px solid var(--ud-glass-border)',
             fontSize: 12,
             lineHeight: 1.6,
-            fontFamily:
-              "'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace",
+            fontFamily: fontMono,
           }}
         >
           {parseDiff(diff).map((line) => (

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -144,27 +143,10 @@ func (c *Client) EnsureBucket(ctx context.Context) error {
 	return nil
 }
 
-// UploadStream 流式上传工作区对象（size 未知传 -1，走 SDK 分片上传）
-func (c *Client) UploadStream(ctx context.Context, key string, r io.Reader) error {
-	if c.disabled {
-		return ErrDisabled
-	}
-	_, err := c.mc.PutObject(ctx, c.bucket, key, r, -1, minio.PutObjectOptions{})
-	if err != nil {
-		return fmt.Errorf("上传对象失败: %w", err)
-	}
-	return nil
-}
-
 // PresignPutObject 生成上传用短时效签名 URL（交给 git_clone Job 的 curl -T），
 // 平台长期 AK/SK 不进集群
 func (c *Client) PresignPutObject(ctx context.Context, key string) (string, error) {
 	return c.presign(ctx, http.MethodPut, key, 0)
-}
-
-// PresignGetObject 生成下载用短时效签名 URL（下游构建节点拉取工作区用）
-func (c *Client) PresignGetObject(ctx context.Context, key string) (string, error) {
-	return c.presign(ctx, http.MethodGet, key, 0)
 }
 
 // PresignGetObjectTTL 同 PresignGetObject，但允许调用方指定 TTL
@@ -194,25 +176,6 @@ func (c *Client) presign(ctx context.Context, method, key string, ttl time.Durat
 		return "", fmt.Errorf("生成预签名 URL 失败: %w", err)
 	}
 	return u.String(), nil
-}
-
-// DeleteObject 删除单个对象（幂等：NotFound 视为成功，run 终态回收可重入）
-func (c *Client) DeleteObject(ctx context.Context, key string) error {
-	if c.disabled {
-		return ErrDisabled
-	}
-	if err := validateKey(key); err != nil {
-		return err
-	}
-	if err := c.mc.RemoveObject(ctx, c.bucket, key, minio.RemoveObjectOptions{}); err != nil {
-		// 对象不存在按成功处理（终态回收路径可重入）
-		var resp minio.ErrorResponse
-		if errors.As(err, &resp) && resp.Code == "NoSuchKey" {
-			return nil
-		}
-		return fmt.Errorf("删除对象失败: %w", err)
-	}
-	return nil
 }
 
 // validateKey 对象键白名单：仅允许工作区中转的规范路径形态

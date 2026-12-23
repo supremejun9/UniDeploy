@@ -205,9 +205,12 @@ export default function BuildDetailPage() {
             )}
             <LogViewer
               lines={lines}
-              height={520}
+              height={540}
               copyText={copyText}
               showLineNumbers
+              showTimestamp
+              highlightKeywords={['SUCCESS', '构建完成']}
+              errorKeywords={['error', 'failed', '失败', '异常', 'exception', 'traceback', 'fatal']}
               downloadName={`build-${id}.log`}
               emptyText={active ? '构建进行中，日志即将输出…' : '本次构建没有日志输出'}
             />

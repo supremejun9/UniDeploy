@@ -17,9 +17,25 @@ func NewDeployHostRepository(db *gorm.DB) *DeployHostRepository {
 	return &DeployHostRepository{db: db}
 }
 
+// deployHostSummaryColumns 不含密码/私钥列的投影，供下拉选项与标签匹配跳过 AfterFind AES 解密开销。
+var deployHostSummaryColumns = []string{
+	"id", "name", "host", "port", "username", "auth_type", "known_hosts",
+	"tags", "remarks", "last_connection_status", "last_connection_at",
+	"created_by", "created_at", "updated_at",
+}
+
 func (r *DeployHostRepository) List(ctx context.Context) ([]model.DeployHost, error) {
 	var hosts []model.DeployHost
 	if err := r.db.WithContext(ctx).Order("created_at DESC").Find(&hosts).Error; err != nil {
+		return nil, err
+	}
+	return hosts, nil
+}
+
+// ListSummary 返回不含 SSH 凭证的轻量主机列表（避免非连接路径批量执行 AES-GCM 解密）。
+func (r *DeployHostRepository) ListSummary(ctx context.Context) ([]model.DeployHost, error) {
+	var hosts []model.DeployHost
+	if err := r.db.WithContext(ctx).Select(deployHostSummaryColumns).Order("created_at DESC").Find(&hosts).Error; err != nil {
 		return nil, err
 	}
 	return hosts, nil
@@ -42,6 +58,18 @@ func (r *DeployHostRepository) FindByIDs(ctx context.Context, ids []string) ([]m
 	}
 	var hosts []model.DeployHost
 	if err := r.db.WithContext(ctx).Where("id IN ?", ids).Find(&hosts).Error; err != nil {
+		return nil, err
+	}
+	return hosts, nil
+}
+
+// FindByIDsSummary 按 ID 批量查询不含 SSH 凭证的轻量主机实体（供节点保存校验等无需连 SSH 的路径）。
+func (r *DeployHostRepository) FindByIDsSummary(ctx context.Context, ids []string) ([]model.DeployHost, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var hosts []model.DeployHost
+	if err := r.db.WithContext(ctx).Select(deployHostSummaryColumns).Where("id IN ?", ids).Find(&hosts).Error; err != nil {
 		return nil, err
 	}
 	return hosts, nil

@@ -403,6 +403,7 @@ var sharedTransport = &http.Transport{
 	DialContext:           guardedDialContext,
 	ForceAttemptHTTP2:     true,
 	MaxIdleConns:          100,
+	MaxIdleConnsPerHost:   20,
 	IdleConnTimeout:       90 * time.Second,
 	TLSHandshakeTimeout:   10 * time.Second,
 	ExpectContinueTimeout: time.Second,
@@ -427,15 +428,38 @@ func NewClient(timeout time.Duration) *http.Client {
 }
 
 // IsMetadataIP 云元数据/链路本地地址黑名单：链路本地单播/组播（169.254.0.0/16、
-// fe80::/10）与未指定地址。任何出站客户端（含允许内网的受信基础设施客户端）都不得访问
+// fe80::/10）、0.0.0.0/8、未指定地址及 IPv6 过渡封装网段（::/96、64:ff9b::/96、2002::/16）。
+// 任何出站客户端（含允许内网的受信基础设施客户端）都不得访问。
 func IsMetadataIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
 	if v4 := ip.To4(); v4 != nil {
-		ip = v4
+		return v4[0] == 0 || v4.IsLinkLocalUnicast() || v4.IsLinkLocalMulticast() || v4.IsUnspecified()
 	}
-	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if ip16 := ip.To16(); ip16 != nil {
+		// ::/96（IPv4 兼容）、64:ff9b::/96（NAT64）、2002::/16（6to4）均可能内嵌 169.254.169.254
+		isZero96 := true
+		for i := 0; i < 12; i++ {
+			if ip16[i] != 0 {
+				isZero96 = false
+				break
+			}
+		}
+		if isZero96 {
+			return true
+		}
+		if ip16[0] == 0x00 && ip16[1] == 0x64 && ip16[2] == 0xff && ip16[3] == 0x9b {
+			return true
+		}
+		if ip16[0] == 0x20 && ip16[1] == 0x02 {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateInfraURL 受信基础设施出站目标校验（ArgoCD/Jenkins/GitLab 重定向目标用）：
@@ -518,6 +542,7 @@ var infraTransport = &http.Transport{
 	DialContext:         infraGuardedDialContext,
 	ForceAttemptHTTP2:   true,
 	MaxIdleConns:        100,
+	MaxIdleConnsPerHost: 20,
 	IdleConnTimeout:     90 * time.Second,
 	TLSHandshakeTimeout: 10 * time.Second,
 }

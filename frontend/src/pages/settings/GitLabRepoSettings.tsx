@@ -139,7 +139,7 @@ export default function GitLabRepoSettingsPage() {
   }
 
   const columns: ColumnsType<GitLabRepo> = [
-    { title: '名称', dataIndex: 'name', width: 180 },
+    { title: '名称', dataIndex: 'name', width: 140, ellipsis: true },
     {
       title: '地址',
       dataIndex: 'url',
@@ -183,8 +183,7 @@ export default function GitLabRepoSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 220,
-      fixed: 'right',
+      width: 186,
       render: (_, record) => (
         <Space>
           <Button
@@ -269,7 +268,7 @@ export default function GitLabRepoSettingsPage() {
       <Table<GitLabRepo>
         rowKey="id"
         size="middle"
-        scroll={{ x: 'max-content' }}
+        scroll={{ x: 720 }}
         columns={columns}
         dataSource={listQuery.data ?? []}
         loading={listQuery.isLoading}

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
-import { CheckOutlined, CloseOutlined } from '@ant-design/icons'
+import { CheckOutlined, CloseOutlined, CopyOutlined } from '@ant-design/icons'
 import { Button, Input, Space, Statistic, Tag, Tooltip, Typography, message } from 'antd'
 import { approveNodeApproval, getNodeApproval, rejectNodeApproval } from '../../../api/pipelines'
 import { extractErrorMessage } from '../../../api/client'
@@ -129,6 +129,27 @@ export default function ApprovalPanel({ runId, nodeRunId, awaiting, triggeredBy,
         <Typography.Text type="secondary" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
           审批人：{approval.approvers.join(', ')}
         </Typography.Text>
+        {pending && (
+          <Button
+            type="link"
+            size="small"
+            icon={<CopyOutlined />}
+            data-testid="approval-copy-link"
+            style={{ padding: 0, height: 'auto', fontSize: 12 }}
+            onClick={async () => {
+              const url = window.location.href
+              const text = `【待审批】请协助审批流水线发布（审批人：${approval.approvers.join(' / ')}）：${url}`
+              try {
+                await navigator.clipboard.writeText(text)
+                message.success('已复制催办文案与审批链接，可直接发给审批人')
+              } catch {
+                message.info(url)
+              }
+            }}
+          >
+            复制催办链接
+          </Button>
+        )}
       </div>
       {approval.comment && (
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>

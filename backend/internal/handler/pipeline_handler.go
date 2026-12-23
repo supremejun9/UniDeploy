@@ -335,16 +335,11 @@ func (h *PipelineHandler) GetGitRefsForPipeline(c *gin.Context) {
 //	@Param			page		query		int														false	"页码"	default(1)
 //	@Param			page_size	query		int														false	"每页数量（1-100）"	default(10)
 //	@Success		200			{object}	response.Envelope{data=repository.PipelineRunListResult}	"成功"
-//	@Router			/api/v1/pipelines/{id}/runs [get]
 //	@Router			/api/v1/pipeline-runs [get]
 func (h *PipelineHandler) ListRuns(c *gin.Context) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
-	pipelineID := c.Param("id")
-	if pipelineID == "" {
-		pipelineID = c.Query("pipeline_id")
-	}
-	// 单流水线构建历史（/pipelines/:id/runs）：按 pipeline→应用归属校验；
+	page, pageSize := parsePagination(c, 10)
+	pipelineID := c.Query("pipeline_id")
+	// 单流水线构建历史（?pipeline_id=）：按 pipeline→应用归属校验；
 	// 聚合路由（/pipeline-runs 无 pipeline_id）按用户可见应用集合过滤（R01
 	// 资源级隔离，与 SSE 可见性同口径 VisibleApplicationIDs），防止持
 	// pipelines:view 的用户翻页枚举全部应用的 run 元数据

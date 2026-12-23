@@ -140,8 +140,7 @@ func (h *DeploymentHandler) Sync(c *gin.Context) {
 //	@Failure		401				{object}	response.ErrorEnvelope	"未认证"
 //	@Router			/api/v1/deployments [get]
 func (h *DeploymentHandler) List(c *gin.Context) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
+	page, pageSize := parsePagination(c, 10)
 	approvalStatus := c.Query("approval_status")
 	if approvalStatus != "" {
 		switch approvalStatus {

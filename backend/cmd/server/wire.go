@@ -159,10 +159,9 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 		eventbus.NewDeploymentPollSubscriber(deploySvc),
 	)
 
-	gitOpsLocker, lockBudget := initGitOpsLocker(cfg, redisClient)
+	gitOpsLocker := initGitOpsLocker(cfg, redisClient)
 	appSvc.SetGitOpsLocker(gitOpsLocker)
 	appSvc.SetMemberGate(memberSvc)
-	appSvc.SetGitOpsWriterPolicy(gitops.WriterPolicy{MaxAttempts: cfg.GitOps.RetryMax, LockBudget: lockBudget})
 
 	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
 	appSvc.SetGitLabRepositories(gitlabRepoRepo)
@@ -288,7 +287,8 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	if redisClient != nil {
 		authHandler.SetLoginLimiter(service.NewRedisLoginLimiter(redisClient, 5, 15*time.Minute, 15*time.Minute))
 	}
-	podHandler := handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled)
+	permGuard := middleware.NewPermissionGuard(permSvc)
+	podHandler := handler.NewPodHandler(podSvc, permGuard, memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled)
 	podHandler.SetAuditRepo(auditRepo)
 
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo, appRepo, gitopsBindingRepo)
@@ -296,9 +296,6 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	baseImageRepo := repository.NewBaseImageRepository(db)
 	baseImageSvc := service.NewBaseImageService(baseImageRepo)
 	buildTemplateSvc := service.NewBuildTemplateService(buildTemplateRepo)
-	if err := buildTemplateSvc.SeedBuiltin(context.Background()); err != nil {
-		logger.L.Warn("初始化内置构建模板失败", zap.Error(err))
-	}
 	deployHostSvc := service.NewDeployHostService(deployHostRepo, envRepo)
 	hostDockerSvc := service.NewHostDockerService(appRepo, envRepo, deployHostRepo, pipelineRepo)
 	hostDockerSvc.SetProdOperationsEnabled(cfg.Pod.ProdOperationsEnabled)
@@ -361,7 +358,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 		BuildTemplate:    handler.NewBuildTemplateHandler(buildTemplateSvc),
 		DeployHost:       handler.NewDeployHostHandler(deployHostSvc),
 		PipelineTemplate: handler.NewPipelineTemplateHandler(pipelineTemplateSvc, memberSvc),
-		HostDocker:       handler.NewHostDockerHandler(hostDockerSvc, memberSvc),
+		HostDocker:       handler.NewHostDockerHandler(hostDockerSvc, memberSvc, permGuard),
 		AuditRecorder:    auditOutboxRepo,
 		Permission:       permSvc,
 		WSTickets:        wsTickets,
@@ -468,26 +465,17 @@ func initRedisClient(cfg *config.Config, rootCtx context.Context) *redis.Client 
 	return redisClient
 }
 
-func initGitOpsLocker(cfg *config.Config, redisClient *redis.Client) (gitops.Locker, time.Duration) {
+func initGitOpsLocker(cfg *config.Config, redisClient *redis.Client) gitops.Locker {
 	lockTTL := cfg.GitOps.LockTTL
 	if lockTTL <= 0 {
 		logger.L.Warn("GITOPS_LOCK_TIMEOUT 配置非法（<=0），回退默认 30s")
 		lockTTL = gitops.DefaultTTL
 	}
-	budget := lockTTL - gitops.LockBudgetMargin
-	if budget <= 0 {
-		logger.L.Warn("GITOPS_LOCK_TIMEOUT 过小，锁内操作预算钳制为 TTL 的一半",
-			zap.Duration("ttl", lockTTL))
-		budget = lockTTL / 2
-	}
 	locker := gitops.NewLocker(redisClient, lockTTL, gitops.DefaultWaitTimeout)
 	if redisClient == nil {
 		logger.L.Warn("REDIS_ADDR 未配置，GitOps 并发锁降级为进程内 Mutex（仅单副本部署安全；多副本部署必须启用 Redis）")
 	}
-	if cfg.GitOps.RetryMax <= 0 {
-		logger.L.Warn("GITOPS_RETRY_MAX 配置非法（<=0），回退默认 5 次冲突重试")
-	}
-	return locker, budget
+	return locker
 }
 
 func initWorkspaceStore(cfg *config.Config) *storage.Client {

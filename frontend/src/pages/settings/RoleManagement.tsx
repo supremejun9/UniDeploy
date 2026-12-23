@@ -265,7 +265,7 @@ export default function RoleManagementPage() {
     >
       <Table<Role>
         rowKey="id"
-        scroll={{ x: 'max-content' }}
+        scroll={{ x: 640 }}
         columns={columns}
         dataSource={roles}
         loading={isFetching && !data}

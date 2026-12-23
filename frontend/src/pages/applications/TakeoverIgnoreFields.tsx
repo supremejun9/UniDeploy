@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Alert, Form, Modal, Select, Tag, Typography, message } from 'antd'
 import { updateTakeoverIgnoreFields } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
+import { fontMono } from '../../theme/tokens'
 
 const MAX_FIELDS = 32
 
@@ -95,7 +96,7 @@ export function IgnoreFieldTags({ fields }: { fields?: string[] }) {
   return (
     <span>
       {fields.slice(0, 3).map((f) => (
-        <Tag key={f} style={{ fontFamily: 'monospace', fontSize: 12 }}>
+        <Tag key={f} style={{ fontFamily: fontMono, fontSize: 12 }}>
           {f}
         </Tag>
       ))}
