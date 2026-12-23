@@ -153,12 +153,15 @@ const LogRow = memo(function LogRow({
             left: 0,
             zIndex: 1,
             flexShrink: 0,
-            width: 44,
-            textAlign: 'right',
+            minWidth: 46,
+            paddingRight: 10,
             marginRight: 12,
-            color: 'rgba(201,209,217,0.35)',
+            borderRight: '1px solid rgba(201,209,217,0.14)',
+            textAlign: 'right',
+            color: 'rgba(201,209,217,0.42)',
             background: terminal.background,
             userSelect: 'none',
+            fontVariantNumeric: 'tabular-nums',
           }}
         >
           {lineNo}
@@ -626,7 +629,7 @@ const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer
             )}
             {errorMatch.count > 0 && effectiveLevelFilter === 'all' && (
               <Button size="small" danger onClick={jumpToNextError} title="跳到下一条错误行">
-                错误 {errorMatch.count}
+                定位错误
               </Button>
             )}
           </Space>
@@ -649,11 +652,6 @@ const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer
               allowClear
               aria-label="搜索日志"
               placeholder="搜索日志…"
-              prefix={
-                <Typography.Text style={{ fontSize: 12, color: 'rgba(201,209,217,0.45)' }}>
-                  ⌕
-                </Typography.Text>
-              }
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
               onSearch={jumpToNextMatch}

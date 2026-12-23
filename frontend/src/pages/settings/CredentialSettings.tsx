@@ -143,30 +143,39 @@ export default function CredentialSettingsPage() {
   }
 
   const columns: ColumnsType<RegistryCredential> = [
-    { title: '名称', dataIndex: 'name', width: 150, ellipsis: true },
+    { title: '名称', dataIndex: 'name', width: 128, ellipsis: true },
     {
       title: '类型',
       dataIndex: 'type',
-      width: 112,
+      width: 100,
       render: (t: CredentialType) => <Tag color="geekblue">{typeLabels[t] ?? t}</Tag>,
     },
     {
       title: '用户名 / AK',
       dataIndex: 'username',
-      width: 140,
+      width: 116,
       ellipsis: true,
       render: (v: string) => <Typography.Text code>{v}</Typography.Text>,
     },
     {
       title: '地址 / 区域',
       key: 'target',
-      ellipsis: true,
-      render: (_, r) =>
-        r.type === 'huaweicloud_swr'
-          ? r.region || '-'
-          : r.type === 'harbor'
-            ? r.registry_url || '-'
-            : '-',
+      ellipsis: { showTitle: false },
+      render: (_, r) => {
+        const val =
+          r.type === 'huaweicloud_swr'
+            ? r.region || '-'
+            : r.type === 'harbor'
+              ? r.registry_url || '-'
+              : '-'
+        return (
+          <Tooltip title={val !== '-' ? val : undefined}>
+            <Typography.Text ellipsis style={{ maxWidth: '100%', fontFamily: 'var(--ud-font-mono)', fontSize: 12 }}>
+              {val}
+            </Typography.Text>
+          </Tooltip>
+        )
+      },
     },
     {
       title: '验证状态',

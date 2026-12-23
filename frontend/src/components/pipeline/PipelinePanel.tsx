@@ -406,17 +406,22 @@ export default function PipelinePanel({
     {
       title: '触发时间',
       dataIndex: 'created_at',
-      width: 165,
-      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+      width: 148,
+      render: (v: string) => (
+        <span className="ud-mono" title={dayjs(v).format('YYYY-MM-DD HH:mm:ss')}>
+          {dayjs(v).format('MM-DD HH:mm:ss')}
+        </span>
+      ),
     },
     {
       title: '构建号',
       dataIndex: 'jenkins_build_id',
-      width: 100,
+      width: 96,
       align: 'center',
       render: (v: number, record) => (
         <Button
           type="link"
+          size="small"
           onClick={() =>
             record.provider === 'dag'
               ? navigate(`/pipelines/dag-runs/${record.id}`)
@@ -436,7 +441,7 @@ export default function PipelinePanel({
     {
       title: '来源',
       dataIndex: 'provider',
-      width: 80,
+      width: 84,
       align: 'center',
       render: (p: PipelineRun['provider']) =>
         p === 'native' ? (
@@ -447,49 +452,59 @@ export default function PipelinePanel({
           <Tag color="blue">Jenkins</Tag>
         ),
     },
-    {
-      title: '部署环境',
-      dataIndex: 'environment_ids',
-      width: 110,
-      render: (ids?: string[]) => {
-        if (!ids?.length) return <Typography.Text type="secondary">未部署</Typography.Text>
-        return <Typography.Text style={{ fontSize: 12 }}>{ids.map((id) => envNameById.get(id) ?? id).join('、')}</Typography.Text>
-      },
-    },
-    { title: '触发人', dataIndex: 'triggered_by', width: 110 },
+    ...(!environmentId
+      ? [
+          {
+            title: '部署环境',
+            dataIndex: 'environment_ids',
+            width: 96,
+            render: (ids?: string[]) => {
+              if (!ids?.length) return <Typography.Text type="secondary">未部署</Typography.Text>
+              return (
+                <Typography.Text style={{ fontSize: 12 }}>
+                  {ids.map((id) => envNameById.get(id) ?? id).join('、')}
+                </Typography.Text>
+              )
+            },
+          },
+        ]
+      : []),
+    { title: '触发人', dataIndex: 'triggered_by', width: 92, ellipsis: true },
     {
       title: '参数',
       dataIndex: 'parameters',
-      ellipsis: true,
+      width: 180,
+      ellipsis: { showTitle: false },
       render: (params: Record<string, string>) => {
         const entries = Object.entries(params ?? {})
         if (entries.length === 0) return '-'
         const text = entries.map(([k, v]) => `${k}=${v}`).join(' ')
         return (
-          <Typography.Text code style={{ fontSize: 12 }}>
-            {text}
-          </Typography.Text>
+          <Tooltip title={text}>
+            <Typography.Text code ellipsis style={{ fontSize: 12, maxWidth: '100%' }}>
+              {text}
+            </Typography.Text>
+          </Tooltip>
         )
       },
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 100,
+      width: 92,
       render: (s: PipelineRunStatus) => <StatusTag status={s} text={BUILD_STATUS_TEXT[s]} />,
     },
     {
       title: '耗时',
       dataIndex: 'duration_seconds',
-      width: 90,
+      width: 72,
       render: (v: number | null) => formatDuration(v),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 330,
+      width: 300,
       align: 'right',
-      // 9 列总宽超过 1440 视口：固定右侧保证 阶段/日志、DAG、部署 常驻可见
       fixed: 'right' as const,
       render: (_, record) => (
         <Space

@@ -152,7 +152,7 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
     {
       title: '健康',
       dataIndex: 'health',
-      width: 92,
+      width: 120,
       render: (h: string) => <StatusPill tone={argoTone('health', h)}>{h}</StatusPill>,
     },
     {

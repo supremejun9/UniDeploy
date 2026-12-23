@@ -187,8 +187,8 @@
 }
 
 .ud-deploy-table {
-  /* 时间列与操作列自适应收敛，保证「详情 + 回滚」单行完整展示不裁切 */
-  --ud-deploy-cols: minmax(160px, 2.2fr) 82px minmax(112px, 1.1fr) 76px 128px max-content;
+  /* 固定列宽：确保表头 .ud-deploy-thead 与数据行 .ud-deploy-trow 跨行严格对齐，且「详情 + 晋升 + 回滚」单行完整展示 */
+  --ud-deploy-cols: minmax(180px, 2.2fr) 86px minmax(112px, 1.1fr) 80px 132px 186px;
   display: grid;
   gap: 6px;
   max-width: 100%;

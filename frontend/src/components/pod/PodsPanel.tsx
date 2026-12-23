@@ -135,20 +135,19 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '命名空间',
       dataIndex: 'namespace',
-      width: 100,
+      width: 92,
       ellipsis: true,
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 102,
+      width: 100,
       render: (s: string) => <StatusTag {...k8sStatusToTag(s)} />,
     },
     {
       title: 'Pod IP',
       dataIndex: 'ip',
-      width: 132,
-      ellipsis: true,
+      width: 152,
       render: (ip?: string) =>
         ip ? (
           <Typography.Text copyable={{ text: ip, tooltips: ['复制 IP', '已复制'] }} className="pods-panel__ip">
@@ -161,7 +160,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '镜像版本',
       key: 'image-version',
-      width: 210,
+      width: 196,
       render: (_, record) => {
         const containers = record.containers ?? []
         if (containers.length === 0) return '-'
@@ -189,7 +188,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '重启次数',
       dataIndex: 'restarts',
-      width: 82,
+      width: 72,
       align: 'right',
       render: (n: number) =>
         n > 0 ? <Typography.Text type="warning">{n}</Typography.Text> : n,
@@ -204,7 +203,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '操作',
       key: 'actions',
-      width: 224,
+      width: 218,
       align: 'right',
       render: (_, record) => {
         const isProd = prodEnvs.has(record.environment)

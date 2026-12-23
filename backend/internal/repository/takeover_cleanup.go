@@ -63,7 +63,7 @@ func ensureNoActiveAppDeployments(tx *gorm.DB, appID string) error {
 		return err
 	}
 	if n != 0 {
-		return errx.Conflict("应用还有未完成的部署，不能清理")
+		return errx.Conflict("应用当前有未完成的部署，请等待部署完成后再操作")
 	}
 	return nil
 }

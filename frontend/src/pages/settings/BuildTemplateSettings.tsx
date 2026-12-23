@@ -137,12 +137,12 @@ export default function BuildTemplateSettingsPage() {
     {
       title: '名称',
       dataIndex: 'name',
-      width: 230,
+      width: 268,
       render: (v: string, record) => (
         <div style={{ minWidth: 0 }}>
           <Space size={6} wrap={false} style={{ maxWidth: '100%' }}>
             <Tooltip title={v}>
-              <Typography.Text strong ellipsis style={{ maxWidth: record.is_builtin ? 156 : 206 }}>
+              <Typography.Text strong ellipsis style={{ maxWidth: record.is_builtin ? 198 : 244 }}>
                 {v}
               </Typography.Text>
             </Tooltip>

@@ -376,7 +376,7 @@ export default function DeploymentConsolePage() {
               options={appOptions}
             />
           </Col>
-          <Col xs={24} md={8}>
+          <Col xs={24} md={6}>
             <div style={formLabelStyle}>目标环境 <span style={requiredStyle}>*</span></div>
             <Tooltip title={!selectedApp ? '请先选择应用' : undefined}>
               <Select
@@ -399,7 +399,7 @@ export default function DeploymentConsolePage() {
               />
             </Tooltip>
           </Col>
-          <Col xs={24} md={8}>
+          <Col xs={24} md={10}>
             <div style={formLabelStyle}>
               镜像版本 <span style={requiredStyle}>*</span>
               <Tooltip title="来自目标环境镜像仓库，按推送时间倒序">
@@ -564,7 +564,14 @@ export default function DeploymentConsolePage() {
               <div className="ud-deploy-recent" key={r.id}>
                 <StatusTag status={r.status} />
                 <div className="grow">
-                  <div className="nm mono">{r.image_tag} → {r.environment?.name ?? envName}</div>
+                  <Tooltip title={`${r.image_tag} → ${r.environment?.name ?? envName}`}>
+                    <div className="nm mono" style={{ whiteSpace: 'normal', wordBreak: 'break-all' }}>
+                      {r.image_tag}{' '}
+                      <span style={{ color: ui.textTertiary, fontWeight: 400 }}>
+                        → {r.environment?.name ?? envName}
+                      </span>
+                    </div>
+                  </Tooltip>
                   <div className="meta">
                     {dayjs(r.created_at).format('MM-DD HH:mm')} · {r.operator || '—'}
                   </div>

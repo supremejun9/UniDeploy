@@ -53,7 +53,7 @@ func NewApprovalExecutor(
 func (e *ApprovalExecutor) Type() string { return model.NodeTypeApproval }
 
 func (e *ApprovalExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) error {
-	approvers := parseApprovers(configStr(tc.Node.Config, "approvers"))
+	approvers := parseApproversConfig(tc.Node.Config["approvers"])
 	if len(approvers) == 0 {
 		return fmt.Errorf("节点 config 缺少必填字段 %q", "approvers")
 	}
@@ -195,6 +195,25 @@ func (e *ApprovalExecutor) reportApproved(tc *pipeline.TaskContext, approval *mo
 }
 
 // parseApprovers 逗号分隔审批人列表：trim + 去空
+func parseApproversConfig(raw any) []string {
+	switch v := raw.(type) {
+	case string:
+		return parseApprovers(v)
+	case []string:
+		return parseApprovers(strings.Join(v, ","))
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				parts = append(parts, s)
+			}
+		}
+		return parseApprovers(strings.Join(parts, ","))
+	default:
+		return nil
+	}
+}
+
 func parseApprovers(raw string) []string {
 	parts := strings.Split(raw, ",")
 	out := make([]string, 0, len(parts))

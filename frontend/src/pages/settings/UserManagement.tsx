@@ -120,11 +120,12 @@ export default function UserManagementPage() {
     {
       title: '用户名',
       dataIndex: 'username',
-      width: 150,
+      width: 196,
+      ellipsis: true,
       render: (name: string, record) => (
-        <Space>
-          <Typography.Text strong>{name}</Typography.Text>
-          {record.username === currentUser?.username && <Tag>当前登录</Tag>}
+        <Space size={6} wrap={false}>
+          <Typography.Text strong style={{ whiteSpace: 'nowrap' }}>{name}</Typography.Text>
+          {record.username === currentUser?.username && <Tag style={{ marginInlineEnd: 0 }}>当前登录</Tag>}
         </Space>
       ),
     },

@@ -508,7 +508,9 @@ export function CreateEnvironmentModal({
       okText="创建"
       cancelText="取消"
       destroyOnHidden
+      centered
       width={640}
+      styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto', paddingRight: 8 } }}
     >
       <Form
         form={form}
@@ -735,7 +737,9 @@ export function EditEnvironmentModal({
       okText="保存"
       cancelText="取消"
       destroyOnHidden
+      centered
       width={640}
+      styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto', paddingRight: 8 } }}
     >
       <Form
         form={form}

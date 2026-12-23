@@ -92,11 +92,10 @@ export default function BaseImageSettingsPage() {
   })
 
   const columns: ColumnsType<BaseImage> = [
-    { title: '名称', dataIndex: 'name', width: 150, ellipsis: true },
+    { title: '名称', dataIndex: 'name', width: 210, ellipsis: true },
     {
       title: '镜像地址',
       dataIndex: 'image_ref',
-      width: 280,
       ellipsis: { showTitle: false },
       render: (v: string) => (
         <Tooltip title={v}>
@@ -109,6 +108,7 @@ export default function BaseImageSettingsPage() {
     {
       title: '备注',
       dataIndex: 'remarks',
+      width: 140,
       ellipsis: true,
       render: (v: string | undefined) => v || '-',
     },

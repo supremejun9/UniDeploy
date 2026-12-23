@@ -139,24 +139,27 @@ export default function GitLabRepoSettingsPage() {
   }
 
   const columns: ColumnsType<GitLabRepo> = [
-    { title: '名称', dataIndex: 'name', width: 140, ellipsis: true },
+    { title: '名称', dataIndex: 'name', width: 124, ellipsis: true },
     {
       title: '地址',
       dataIndex: 'url',
+      ellipsis: { showTitle: false },
       render: (v: string) => (
-        <Typography.Text code ellipsis style={{ maxWidth: 300 }}>
-          {v}
-        </Typography.Text>
+        <Tooltip title={v}>
+          <Typography.Text code ellipsis style={{ maxWidth: '100%' }}>
+            {v}
+          </Typography.Text>
+        </Tooltip>
       ),
     },
     { title: '分支', dataIndex: 'default_branch', width: 110, responsive: ['xxl'] },
     {
       title: '用途',
       dataIndex: 'purpose',
-      width: 120,
+      width: 138,
       // 1440 桌面宽度（xl）即展示：用途是区分 template/clone 两类凭证的关键信息
       responsive: ['xl'],
-      render: (p: string) => <Tag color="purple">{purposeLabels[p] ?? p}</Tag>,
+      render: (p: string) => <Tag color="purple" style={{ marginInlineEnd: 0 }}>{purposeLabels[p] ?? p}</Tag>,
     },
     {
       title: '连通状态',

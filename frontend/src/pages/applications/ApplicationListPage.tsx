@@ -294,7 +294,7 @@ export default function ApplicationListPage() {
     {
       title: '应用',
       dataIndex: 'name',
-      width: 240,
+      width: 264,
       render: (_, record) => {
         const repo = record.git_repo?.trim()
         const st = record.runtime_status?.status ?? 'unknown'
@@ -338,7 +338,7 @@ export default function ApplicationListPage() {
     {
       title: '部署环境',
       dataIndex: 'deployment_locations',
-      width: 220,
+      width: 170,
       responsive: ['md'],
       render: (_, record) => {
         const envItems = buildEnvItems(record)
@@ -393,7 +393,7 @@ export default function ApplicationListPage() {
     {
       title: '命名空间',
       key: 'namespaces',
-      width: 130,
+      width: 112,
       responsive: ['lg'],
       render: (_, record) => {
         if (isHostOnlyApp(record)) {
@@ -419,7 +419,7 @@ export default function ApplicationListPage() {
     {
       title: '当前版本',
       key: 'latest_version',
-      width: 170,
+      width: 210,
       responsive: ['md'],
       render: (_, record) => {
         const ld = record.latest_deployment
@@ -448,7 +448,7 @@ export default function ApplicationListPage() {
     {
       title: '运行状态',
       key: 'runtime_summary',
-      width: 120,
+      width: 108,
       responsive: ['md'],
       render: (_, record) => {
         const rs = record.runtime_status
@@ -488,7 +488,7 @@ export default function ApplicationListPage() {
     {
       title: '最近发布',
       key: 'latest_deployed_at',
-      width: 136,
+      width: 124,
       responsive: ['xl'],
       render: (_, record) => {
         const ld = record.latest_deployment

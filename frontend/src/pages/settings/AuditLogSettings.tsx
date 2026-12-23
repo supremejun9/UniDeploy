@@ -236,9 +236,9 @@ export default function AuditLogSettingsPage() {
         />
         <Input
           allowClear
-          placeholder="动作（如 takeover.execute）"
+          placeholder="搜索动作（如 deployment.create）"
           aria-label="按动作筛选"
-          style={{ width: 200 }}
+          style={{ width: 240 }}
           value={action}
           onChange={(e) => {
             setAction(e.target.value)

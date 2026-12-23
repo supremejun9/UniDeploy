@@ -497,9 +497,24 @@ export default function PipelineTemplateSettingsPage() {
                   title: '预设配置',
                   dataIndex: 'config',
                   render: (cfg: Record<string, unknown>) => (
-                    <Typography.Text code style={{ fontSize: 12 }}>
-                      {JSON.stringify(cfg ?? {})}
-                    </Typography.Text>
+                    <pre
+                      style={{
+                        margin: 0,
+                        fontSize: 12,
+                        lineHeight: 1.45,
+                        fontFamily: 'var(--ud-font-mono)',
+                        whiteSpace: 'pre-wrap',
+                        wordBreak: 'normal',
+                        overflowWrap: 'break-word',
+                        maxHeight: 160,
+                        overflowY: 'auto',
+                        background: 'var(--ud-bg-faint)',
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                      }}
+                    >
+                      {JSON.stringify(cfg ?? {}, null, 2)}
+                    </pre>
                   ),
                 },
               ]}

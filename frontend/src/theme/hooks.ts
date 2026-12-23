@@ -87,7 +87,7 @@ export function useReveal<T extends HTMLElement>(options?: {
           io.disconnect()
         }
       },
-      { threshold: options?.threshold ?? 0.15 },
+      { threshold: options?.threshold ?? 0.01, rootMargin: '140px 0px' },
     )
     io.observe(el)
     return () => io.disconnect()

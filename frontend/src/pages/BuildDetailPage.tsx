@@ -1,6 +1,6 @@
 import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Space, message } from 'antd'
+import { Alert, Button, Space, Typography, message } from 'antd'
 import { ArrowLeftOutlined, CloseCircleFilled, PartitionOutlined, ReloadOutlined, RocketOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import {
@@ -170,20 +170,22 @@ export default function BuildDetailPage() {
 
       <div className="ud-build-detail">
         <div>
-          <GlassCard title="阶段与节点">
-            {run ? (
-              <PipelineStages
-                runId={run.id}
-                active={!!active}
-                hasBuild={run.jenkins_build_id > 0}
-                provider={run.provider}
-              />
-            ) : (
-              <span style={{ color: ui.textTertiary }}>
-                {runQuery.isError ? '构建记录加载失败' : '加载中…'}
-              </span>
-            )}
-          </GlassCard>
+          {run?.provider !== 'dag' && (
+            <GlassCard title="阶段与节点">
+              {run ? (
+                <PipelineStages
+                  runId={run.id}
+                  active={!!active}
+                  hasBuild={run.jenkins_build_id > 0}
+                  provider={run.provider}
+                />
+              ) : (
+                <span style={{ color: ui.textTertiary }}>
+                  {runQuery.isError ? '构建记录加载失败' : '加载中…'}
+                </span>
+              )}
+            </GlassCard>
+          )}
           <GlassCard
             title={
               <span>
@@ -258,8 +260,14 @@ export default function BuildDetailPage() {
               <dt>耗时</dt>
               <dd>{run?.duration_seconds != null ? formatDuration(run.duration_seconds) : '—'}</dd>
               <dt>追踪编号</dt>
-              <dd className="mono" style={{ fontFamily: fontMono }}>
-                {id}
+              <dd className="mono" style={{ fontFamily: fontMono, wordBreak: 'normal' }}>
+                <Typography.Text
+                  copyable={{ text: id ?? '', tooltips: ['复制追踪编号', '已复制'] }}
+                  ellipsis={{ tooltip: id }}
+                  style={{ fontFamily: fontMono, fontSize: 12, maxWidth: '100%' }}
+                >
+                  {id}
+                </Typography.Text>
               </dd>
             </dl>
           </GlassCard>

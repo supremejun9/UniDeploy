@@ -247,21 +247,18 @@ export function TrendCard({
     const bldSeries = grain === 'weekly' ? aggregateWeekly(builds) : builds
     // x 轴取部署/构建日期的并集：失败可能发生在只有构建、没有部署的日期，
     // 只按部署日期建轴会丢失败红点
-    const dateSet = new Set<string>([...depSeries.map((p) => p.date), ...bldSeries.map((p) => p.date)])
+    const dateSet = new Set<string>([
+      ...depSeries.map((p) => p.date),
+      ...bldSeries.map((p) => p.date),
+      ...[...failuresByDate.entries()].filter(([, cnt]) => cnt > 0).map(([d]) => d),
+    ])
     const dates = [...dateSet].sort((a, b) => (a < b ? -1 : 1))
     const depByDate = new Map(depSeries.map((p) => [p.date, p.count]))
     const bldByDate = new Map(bldSeries.map((p) => [p.date, p.count]))
     const labels = dates.map((d) => dayjs(d).format('MM-DD'))
     const depCounts = dates.map((d) => depByDate.get(d) ?? 0)
     const bldCounts = dates.map((d) => bldByDate.get(d) ?? 0)
-    const maxBar = Math.max(1, ...depCounts, ...bldCounts)
-    const failPoints = dates
-      .map((d, i) => {
-        const f = failuresByDate.get(d) ?? 0
-        const top = Math.max(depCounts[i], bldCounts[i])
-        return f > 0 ? [i, top + maxBar * 0.12 + 0.3] as [number, number] : null
-      })
-      .filter((v): v is [number, number] => v != null)
+    const failCounts = dates.map((d) => failuresByDate.get(d) ?? 0)
 
     chartIns.current.setOption({
       animation: false,
@@ -272,12 +269,12 @@ export function TrendCard({
         data: labels,
         axisLine: { lineStyle: { color: palette.splitLine } },
         axisTick: { show: false },
-        axisLabel: { color: palette.axisLabel, fontSize: 10.5 },
+        axisLabel: { color: palette.axisLabel, fontSize: 11 },
       },
       yAxis: {
         type: 'value',
         minInterval: 1,
-        axisLabel: { color: palette.axisLabel, fontSize: 10.5 },
+        axisLabel: { color: palette.axisLabel, fontSize: 11 },
         splitLine: { lineStyle: { color: palette.splitLine } },
       },
       series: [
@@ -285,23 +282,22 @@ export function TrendCard({
           name: '构建',
           type: 'bar',
           data: bldCounts,
-          barWidth: grain === 'weekly' ? 18 : 13,
+          barWidth: grain === 'weekly' ? 16 : 11,
           itemStyle: { color: palette.series[0], borderRadius: [3, 3, 0, 0] },
         },
         {
           name: '部署',
           type: 'bar',
           data: depCounts,
-          barWidth: grain === 'weekly' ? 18 : 13,
+          barWidth: grain === 'weekly' ? 16 : 11,
           itemStyle: { color: palette.series[1], borderRadius: [3, 3, 0, 0] },
         },
         {
           name: '失败',
-          type: 'scatter',
-          data: failPoints,
-          symbolSize: 7,
-          itemStyle: { color: palette.series[3] },
-          tooltip: { show: true },
+          type: 'bar',
+          data: failCounts,
+          barWidth: grain === 'weekly' ? 16 : 11,
+          itemStyle: { color: palette.series[3], borderRadius: [3, 3, 0, 0] },
         },
       ],
     })

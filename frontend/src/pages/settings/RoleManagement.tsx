@@ -85,13 +85,13 @@ function PermissionMatrix({
             style={{
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'space-between',
+              gap: 16,
               padding: '10px 16px',
               background: idx % 2 === 1 ? 'var(--ud-bg-faint)' : 'var(--ud-glass-bg)',
               borderTop: idx === 0 ? 'none' : '1px solid var(--ud-bg-subtle)',
             }}
           >
-            <span style={{ width: 140, flexShrink: 0 }}>
+            <span style={{ width: 112, flexShrink: 0 }}>
               <Checkbox
                 checked={allChecked}
                 indeterminate={checkedCount > 0 && !allChecked}
@@ -104,10 +104,10 @@ function PermissionMatrix({
             </span>
             <div
               style={{
-                display: 'flex',
-                gap: 20,
-                flexWrap: 'wrap',
-                justifyContent: 'flex-end',
+                flex: 1,
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: '8px 16px',
               }}
             >
               {group.items.map((item) => (
@@ -115,9 +115,13 @@ function PermissionMatrix({
                   key={item.key}
                   checked={perms.includes(item.key)}
                   onChange={(e) => toggle(item.key, e.target.checked)}
+                  style={{ marginInlineStart: 0 }}
                 >
-                  {item.label}
-                  <Typography.Text type="secondary" style={{ fontSize: 11, marginLeft: 4 }}>
+                  <span>{item.label}</span>
+                  <Typography.Text
+                    type="secondary"
+                    style={{ fontSize: 12, marginLeft: 6, fontFamily: 'var(--ud-font-mono)' }}
+                  >
                     {item.key}
                   </Typography.Text>
                 </Checkbox>
@@ -277,13 +281,15 @@ export default function RoleManagementPage() {
 
       <Modal
         title={
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 36 }}>
             <span>{editing ? `编辑角色：${editing.name}` : '新建角色'}</span>
             <Typography.Text style={{ fontSize: 12, color: ui.primaryText, fontWeight: 500 }}>
               已选 {selectedPerms?.length ?? 0} / {ALL_PERMISSIONS.length} 项权限
             </Typography.Text>
           </div>
         }
+        centered
+        styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto', paddingRight: 4 } }}
         open={editorOpen}
         onCancel={() => setEditorOpen(false)}
         onOk={async () => {

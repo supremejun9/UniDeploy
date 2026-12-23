@@ -123,17 +123,21 @@ export function EnvMatrix({
               {e.total_pods} <small>Pods</small>
             </span>
             <span className="ud-envmat-rate">
-              <span className="ud-envmat-track">
-                <i
-                  className="ud-envmat-bar"
-                  style={{
-                    width: `${e.deployment_success_rate == null ? 0 : Math.min(100, e.deployment_success_rate)}%`,
-                  }}
-                />
-              </span>
-              <em>
-                {e.deployment_success_rate != null ? `${Math.round(e.deployment_success_rate)}%` : '—'}
-              </em>
+              {e.deployment_success_rate != null ? (
+                <>
+                  <span className="ud-envmat-track">
+                    <i
+                      className="ud-envmat-bar"
+                      style={{
+                        width: `${Math.min(100, e.deployment_success_rate)}%`,
+                      }}
+                    />
+                  </span>
+                  <em>{Math.round(e.deployment_success_rate)}%</em>
+                </>
+              ) : (
+                <em>—</em>
+              )}
             </span>
             {syncVisible && (
               sync !== 'sync' && onOpenDrift ? (

@@ -367,8 +367,12 @@ export default function MainLayout() {
   const features = usePlatformFeatures(!!user)
   const menuItems = buildMenuItems(menuCtx, pendingApprovalCount.data, features.artifacts_enabled)
   const menuKeys = (menuItems ?? []).map((it) => String(it?.key ?? ''))
-  // 子页（如应用详情）按最长前缀归入列表页菜单选中态
+  // 子页（如应用详情）按最长前缀归入列表页菜单选中态；
+  // 部署详情（/deployments/:id）归属「发布记录」，避免误高亮「部署控制台」
   const resolveMenuKey = (pathname: string): string => {
+    if (/^\/deployments\/(?!pending-approvals(?:\/|$)|history(?:\/|$))[^/]+$/.test(pathname)) {
+      if (menuKeys.includes('/records')) return '/records'
+    }
     const hit = [...menuKeys]
       .sort((a, b) => b.length - a.length)
       .find((k) => k && (pathname === k || pathname.startsWith(`${k}/`)))

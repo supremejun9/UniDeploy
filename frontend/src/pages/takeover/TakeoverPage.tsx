@@ -236,11 +236,11 @@ function Workbench({ userID }: { userID: string }) {
           </Tooltip>
         ),
     },
-    { title: '命名空间', dataIndex: 'namespace', width: '12%' },
+    { title: '命名空间', dataIndex: 'namespace', width: '11%' },
     {
       title: '镜像版本',
       dataIndex: 'image',
-      width: '22%',
+      width: '28%',
       ellipsis: true,
       render: (v: string) => (
         <Typography.Text
@@ -272,7 +272,7 @@ function Workbench({ userID }: { userID: string }) {
     {
       title: '状态',
       dataIndex: 'status',
-      width: '14%',
+      width: '12%',
       render: (_: string, record) => {
         if (record.platform_managed) {
           if (record.platform_cross_env_locked)
@@ -321,7 +321,7 @@ function Workbench({ userID }: { userID: string }) {
     },
     {
       title: '护栏',
-      width: '14%',
+      width: '11%',
       render: (_: unknown, record) => {
         const tags: ReactNode[] = []
         if (record.has_hpa)

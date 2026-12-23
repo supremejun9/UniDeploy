@@ -87,6 +87,14 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: 'artifacts:delete', label: '删除' },
     ],
   },
+  {
+    module: 'pods',
+    label: 'Pod 运维',
+    items: [
+      { key: 'pods:logs', label: '查看日志' },
+      { key: 'pods:exec', label: '终端与探测' },
+    ],
+  },
 ]
 
 export const ALL_PERMISSIONS: PermissionKey[] = PERMISSION_GROUPS.flatMap((g) =>
