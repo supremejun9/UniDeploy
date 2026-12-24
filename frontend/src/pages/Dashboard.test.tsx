@@ -550,10 +550,9 @@ describe('DashboardPage 趋势图（echarts）', () => {
     }
     expect(option.xAxis.data).toEqual(['09-05', '09-06'])
     // 原型拍板：构建=蓝在左（series[0]）、部署=绿在右（series[1]）
-    expect(option.series[0]).toMatchObject({ name: '构建', data: [3, 7] })
-    expect(option.series[1]).toMatchObject({ name: '部署', data: [2, 5] })
-    expect(option.series[2]).toMatchObject({ name: '失败' })
-    expect(option.series[2].data).toEqual([[1, expect.any(Number)]])
+    expect(option.series[0]).toMatchObject({ name: '构建', type: 'bar', data: [3, 7] })
+    expect(option.series[1]).toMatchObject({ name: '部署', type: 'bar', data: [2, 5] })
+    expect(option.series[2]).toMatchObject({ name: '失败', type: 'line', data: [0, 1] })
   })
 
   it('组件卸载时 dispose 图表实例', async () => {
