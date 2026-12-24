@@ -19,8 +19,8 @@ export interface PodsBadge {
 
 export function getValidDetailTabs(artifactsEnabled: boolean): string[] {
   return artifactsEnabled
-    ? ['overview', 'deployments', 'pipeline', 'buildconf', 'deployconf', 'pods', 'artifacts', 'members']
-    : ['overview', 'deployments', 'pipeline', 'buildconf', 'deployconf', 'pods', 'members']
+    ? ['overview', 'deployments', 'pipeline', 'settings', 'buildconf', 'deployconf', 'pods', 'docker', 'artifacts', 'members']
+    : ['overview', 'deployments', 'pipeline', 'settings', 'buildconf', 'deployconf', 'pods', 'docker', 'members']
 }
 
 /**

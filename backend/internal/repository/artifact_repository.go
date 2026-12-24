@@ -201,15 +201,6 @@ func (r *ArtifactRepository) FindArtifactsByName(ctx context.Context, repository
 	return artifacts, err
 }
 
-// DeleteArtifactsByName 软删同仓库下同名同版本的全部制品记录（覆盖上传时清理旧记录；
-// 旧物理文件由调用方按记录的 StorageKey 显式清理——每次上传的 StorageKey 独立，
-// 不再依赖「新文件覆盖同名路径」的隐式替换）
-func (r *ArtifactRepository) DeleteArtifactsByName(ctx context.Context, repositoryID string, fileName string, version string) (int64, error) {
-	res := r.db.WithContext(ctx).Delete(&model.Artifact{},
-		"repository_id = ? AND file_name = ? AND version = ?", repositoryID, fileName, version)
-	return res.RowsAffected, res.Error
-}
-
 // FindArtifactsByNameTx 事务内版本：覆盖上传在仓库行锁内重查同名制品，
 // 锁定的是其他并发覆盖提交后的最新已提交状态
 func (r *ArtifactRepository) FindArtifactsByNameTx(tx *gorm.DB, repositoryID string, fileName string, version string) ([]model.Artifact, error) {

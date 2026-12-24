@@ -35,8 +35,7 @@ function LegacyRecordsRedirect({ tab }: { tab: RecordsTab }) {
   const params = new URLSearchParams(search)
   const deploymentId = tab === 'deploys' ? params.get('id') : null
   if (deploymentId) {
-    const query = new URLSearchParams({ deployment: deploymentId })
-    return <Navigate to={`/deployments?${query}#deployment-details`} replace />
+    return <Navigate to={`/deployments/${encodeURIComponent(deploymentId)}`} replace />
   }
   params.set('tab', tab)
   return <Navigate to={`/records?${params}`} replace />
@@ -101,6 +100,10 @@ export const router = createBrowserRouter(
             path: 'takeover/tasks/:id',
             element: <PermRoute perm={PERM.DeploymentsView} />,
             children: [{ index: true, element: <LazyPage><TakeoverTaskPage /></LazyPage> }],
+          },
+          {
+            path: 'approvals',
+            element: <Navigate to="/deployments/pending-approvals" replace />,
           },
           {
             path: 'deployments/pending-approvals',

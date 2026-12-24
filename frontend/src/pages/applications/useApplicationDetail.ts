@@ -76,14 +76,36 @@ export function useApplicationDetail(id?: string) {
     [app, runtimeQuery.data, environmentsQuery.data, extraEnvIds, requestedEnv],
   )
 
-  const availableEnvsToAdd = useMemo(
-    () => (environmentsQuery.data ?? []).filter((e) => !envTabs.some((t) => t.id === e.id)),
-    [environmentsQuery.data, envTabs],
-  )
-
   const defaultEnvId = useMemo(() => resolveDefaultEnvId(app, envTabs), [app, envTabs])
   const activeEnvId = envTabs.some((e) => e.id === requestedEnv) ? requestedEnv : defaultEnvId
   const activeEnvName = envTabs.find((e) => e.id === activeEnvId)?.name
+  const activeEnv = (environmentsQuery.data ?? []).find((e) => e.id === activeEnvId)
+  const isHostEnv = activeEnv?.env_type === 'host'
+  const effectiveTab =
+    isHostEnv && tab === 'pods' ? 'docker' : !isHostEnv && tab === 'docker' ? 'pods' : tab
+
+  // 按环境类型严格隔离可接入环境：Docker 主机应用仅展示其他 Docker 主机环境，K8s 应用仅展示其他 K8s 环境
+  const appEnvKind = useMemo<'host' | 'gitops' | null>(() => {
+    const envs = environmentsQuery.data ?? []
+    if (activeEnv) return activeEnv.env_type === 'host' ? 'host' : 'gitops'
+    for (const t of envTabs) {
+      const found = envs.find((e) => e.id === t.id)
+      if (found) return found.env_type === 'host' ? 'host' : 'gitops'
+    }
+    return null
+  }, [activeEnv, envTabs, environmentsQuery.data])
+
+  const availableEnvsToAdd = useMemo(
+    () =>
+      (environmentsQuery.data ?? []).filter((e) => {
+        if (envTabs.some((t) => t.id === e.id)) return false
+        if (appEnvKind) {
+          return (e.env_type ?? 'gitops') === appEnvKind
+        }
+        return true
+      }),
+    [environmentsQuery.data, envTabs, appEnvKind],
+  )
 
   const envRows = useMemo(
     () => (runtimeQuery.data ?? []).filter((r) => r.environment_id === activeEnvId),
@@ -94,7 +116,7 @@ export function useApplicationDetail(id?: string) {
   const valuesQuery = useQuery({
     queryKey: ['application-values', user?.id, id, activeEnvId ?? ''],
     queryFn: () => getApplicationValues(id!, activeEnvId!),
-    enabled: !!id && !!activeEnvId,
+    enabled: !!id && !!activeEnvId && environmentsQuery.isSuccess && !isHostEnv,
     refetchOnWindowFocus: false,
     retry: false,
   })
@@ -124,7 +146,7 @@ export function useApplicationDetail(id?: string) {
   const podsQuery = useQuery({
     queryKey: ['application-detail-pods', id],
     queryFn: () => listApplicationPods(id!),
-    enabled: !!id,
+    enabled: !!id && !isHostEnv,
     refetchInterval: 60000,
   })
 
@@ -174,13 +196,16 @@ export function useApplicationDetail(id?: string) {
     })
   }
 
-  const onOpenLogs = () => confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'pods')))
+  const onOpenLogs = () =>
+    confirmDiscardDrafts(() => updateParams((p) => p.set('tab', isHostEnv ? 'docker' : 'pods')))
   const onOpenArtifacts = () =>
     confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'artifacts')))
   const onOpenDeployments = () =>
     confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'deployments')))
   const onOpenDeploymentConfig = () =>
     confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'deployconf')))
+  const onOpenPipeline = () =>
+    confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'pipeline')))
 
   const onSwitchEnv = (envId: string) => {
     if (envId === activeEnvId) return
@@ -283,7 +308,7 @@ export function useApplicationDetail(id?: string) {
   return {
     features,
     canEdit,
-    tab,
+    tab: effectiveTab,
     app,
     appQuery,
     runtimeQuery,
@@ -316,6 +341,7 @@ export function useApplicationDetail(id?: string) {
     onOpenArtifacts,
     onOpenDeployments,
     onOpenDeploymentConfig,
+    onOpenPipeline,
     onSwitchEnv,
     onSwitchTab,
     onSync,

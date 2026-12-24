@@ -34,7 +34,7 @@ func reencryptKeyGuard(t *testing.T, key string) {
 func reencryptResetTables(t *testing.T) {
 	t.Helper()
 	// 级联只沿"引用方"传播（应用/流水线/部署等），不会触碰 users 等基础数据
-	if err := testDB.Exec("TRUNCATE environments, registry_credentials, system_settings, pipeline_nodes, pipeline_run_nodes CASCADE").Error; err != nil {
+	if err := testDB.Exec("TRUNCATE environments, registry_credentials, system_settings, pipeline_nodes, pipeline_run_nodes, build_credentials, deploy_hosts, gitlab_repos CASCADE").Error; err != nil {
 		t.Fatalf("清理加密字段表失败: %v", err)
 	}
 }

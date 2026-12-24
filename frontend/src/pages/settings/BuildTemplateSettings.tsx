@@ -1,10 +1,16 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusOutlined, ReloadOutlined, FileTextOutlined, EyeOutlined, HistoryOutlined } from '@ant-design/icons'
+import {
+  DeleteOutlined,
+  EyeOutlined,
+  FileTextOutlined,
+  HistoryOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+} from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Card,
   Checkbox,
   Form,
   Input,
@@ -14,6 +20,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -29,7 +36,9 @@ import {
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
+import QueryState from '../../components/ui/QueryState'
 import type { BuildTemplate, BuildTemplateParam, BuildTemplateVersion } from '../../types/setting'
+import SettingsSection from './SettingsSection'
 
 interface TemplateFormValues {
   name: string
@@ -48,7 +57,10 @@ export default function BuildTemplateSettingsPage() {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<BuildTemplate | null>(null)
   const [previewing, setPreviewing] = useState<BuildTemplate | null>(null)
-  const [previewResult, setPreviewResult] = useState<{ content: string; build_args: Record<string, string> }>()
+  const [previewResult, setPreviewResult] = useState<{
+    content: string
+    build_args: Record<string, string>
+  }>()
   const [historyTemplate, setHistoryTemplate] = useState<BuildTemplate | null>(null)
   const [form] = Form.useForm<TemplateFormValues>()
   const [previewForm] = Form.useForm<PreviewFormValues>()
@@ -136,38 +148,70 @@ export default function BuildTemplateSettingsPage() {
     {
       title: '名称',
       dataIndex: 'name',
-      width: 220,
+      width: 236,
       render: (v: string, record) => (
-        <Space>
-          <span>{v}</span>
-          {record.is_builtin ? <Tag color="blue">内置</Tag> : null}
-        </Space>
+        <div style={{ minWidth: 0 }}>
+          <Space size={6} wrap={false} style={{ maxWidth: '100%' }}>
+            <Tooltip title={v}>
+              <Typography.Text strong ellipsis style={{ maxWidth: record.is_builtin ? 176 : 220 }}>
+                {v}
+              </Typography.Text>
+            </Tooltip>
+            {record.is_builtin ? (
+              <Tag color="blue" style={{ margin: 0, flexShrink: 0 }}>
+                内置
+              </Tag>
+            ) : null}
+          </Space>
+          {record.category && record.category !== record.name ? (
+            <div style={{ fontSize: 12, color: 'var(--ud-text-secondary)', marginTop: 2 }}>
+              {record.category}
+            </div>
+          ) : null}
+        </div>
       ),
     },
-    { title: '形态', dataIndex: 'category', width: 150, responsive: ['xxl'], render: (v: string) => v || '-' },
-    { title: '版本', dataIndex: 'version', width: 70, responsive: ['xxl'], render: (v: number) => `v${v}` },
+    {
+      title: '版本',
+      dataIndex: 'version',
+      width: 64,
+      render: (v: number) => `v${v}`,
+    },
     {
       title: '参数',
       key: 'params',
-      width: 90,
-      responsive: ['xxl'],
+      width: 72,
       render: (_, record) => `${record.params_schema?.length ?? 0} 个`,
     },
-    { title: '备注', dataIndex: 'remarks', ellipsis: true, render: (v: string | undefined) => v || '-' },
+    {
+      title: '备注',
+      dataIndex: 'remarks',
+      ellipsis: { showTitle: false },
+      render: (v: string | undefined) =>
+        v ? (
+          <Tooltip title={v}>
+            <Typography.Text ellipsis style={{ display: 'block' }}>
+              {v}
+            </Typography.Text>
+          </Tooltip>
+        ) : (
+          <Typography.Text type="secondary">-</Typography.Text>
+        ),
+    },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
-      width: 165,
+      width: 148,
       responsive: ['xxl'],
-      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 250,
+      width: 152,
       fixed: 'right',
       render: (_, record) => (
-        <Space>
+        <Space size={4}>
           <Button
             size="small"
             onClick={() => {
@@ -177,41 +221,65 @@ export default function BuildTemplateSettingsPage() {
           >
             编辑
           </Button>
-          <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewing(record)}>
-            预览
-          </Button>
-          <Button size="small" icon={<HistoryOutlined />} onClick={() => setHistoryTemplate(record)}>
-            版本
-          </Button>
-          <Popconfirm
-            title="确认删除该模板？"
-            description="被应用绑定的模板无法删除"
-            onConfirm={() => deleteMutation.mutate(record.id)}
-            okText="删除"
-            cancelText="取消"
-            disabled={record.is_builtin}
-          >
-            <Button size="small" danger disabled={record.is_builtin} loading={deleteMutation.isPending}>
-              删除
-            </Button>
-          </Popconfirm>
-          {record.is_builtin && <Typography.Text type="secondary">内置模板不可删除</Typography.Text>}
+          <Tooltip title="预览">
+            <Button
+              size="small"
+              icon={<EyeOutlined />}
+              aria-label="预览"
+              onClick={() => setPreviewing(record)}
+            />
+          </Tooltip>
+          <Tooltip title="版本历史">
+            <Button
+              size="small"
+              icon={<HistoryOutlined />}
+              aria-label="版本"
+              onClick={() => setHistoryTemplate(record)}
+            />
+          </Tooltip>
+          {record.is_builtin ? (
+            <Tooltip title="内置模板不可删除">
+              <span style={{ display: 'inline-block' }}>
+                <Button size="small" danger icon={<DeleteOutlined />} aria-label="删除" disabled />
+              </span>
+            </Tooltip>
+          ) : (
+            <Popconfirm
+              title="确认删除该模板？"
+              description="被应用绑定的模板无法删除"
+              onConfirm={() => deleteMutation.mutate(record.id)}
+              okText="删除"
+              cancelText="取消"
+            >
+              <Tooltip title="删除">
+                <Button
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  aria-label="删除"
+                  loading={deleteMutation.isPending}
+                />
+              </Tooltip>
+            </Popconfirm>
+          )}
         </Space>
       ),
     },
   ]
 
   return (
-    <Card
-      title={
-        <Space>
-          <FileTextOutlined />
-          <span>构建模板</span>
-        </Space>
-      }
+    <SettingsSection
+      icon={<FileTextOutlined />}
+      title="构建模板"
+      description="托管 Dockerfile 模板，通过 build-arg 注入参数；修改自动升版本，存量应用固定所选版本不受影响。"
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} aria-label="刷新构建模板" onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
+          <Button
+            icon={<ReloadOutlined />}
+            aria-label="刷新构建模板"
+            onClick={() => void listQuery.refetch()}
+            loading={listQuery.isFetching}
+          />
           <Button
             type="primary"
             icon={<PlusOutlined />}
@@ -225,22 +293,24 @@ export default function BuildTemplateSettingsPage() {
         </Space>
       }
     >
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="平台托管 Dockerfile 模板：应用选择「平台模板」后按参数构建，无需项目仓库内维护 Dockerfile。参数经 build-arg 注入模板 ARG 声明；内容或参数变更自动升版本并保留历史快照，应用固定所选版本，模板升级不自动波及存量应用"
-      />
-      <Table<BuildTemplate>
-        rowKey="id"
-        size="middle"
-        scroll={{ x: 'max-content' }}
-        columns={columns}
-        dataSource={listQuery.data ?? []}
-        loading={listQuery.isLoading}
-        pagination={false}
-        locale={{ emptyText: <EmptyState description="还没有构建模板" /> }}
-      />
+      <QueryState
+        isError={listQuery.isError && !listQuery.data}
+        error={listQuery.error}
+        errorTitle="构建模板加载失败"
+        onRetry={() => void listQuery.refetch()}
+        retrying={listQuery.isFetching}
+      >
+        <Table<BuildTemplate>
+          rowKey="id"
+          size="middle"
+          scroll={{ x: 'max-content' }}
+          columns={columns}
+          dataSource={listQuery.data ?? []}
+          loading={listQuery.isLoading}
+          pagination={false}
+          locale={{ emptyText: <EmptyState description="还没有构建模板" /> }}
+        />
+      </QueryState>
 
       <Modal
         title={editing ? `编辑模板（当前 v${editing.version}）` : '新增构建模板'}
@@ -319,7 +389,11 @@ export default function BuildTemplateSettingsPage() {
                     <Form.Item name={[field.name, 'default']} style={{ marginBottom: 0 }}>
                       <Input placeholder="默认值" style={{ width: 120 }} />
                     </Form.Item>
-                    <Form.Item name={[field.name, 'required']} valuePropName="checked" style={{ marginBottom: 0 }}>
+                    <Form.Item
+                      name={[field.name, 'required']}
+                      valuePropName="checked"
+                      style={{ marginBottom: 0 }}
+                    >
                       <Checkbox>必填</Checkbox>
                     </Form.Item>
                     <Button size="small" danger onClick={() => remove(field.name)}>
@@ -371,7 +445,12 @@ export default function BuildTemplateSettingsPage() {
                 width: 80,
                 render: (_, record) => `${record.params_schema?.length ?? 0} 个`,
               },
-              { title: '备注', dataIndex: 'remarks', ellipsis: true, render: (v: string | undefined) => v || '-' },
+              {
+                title: '备注',
+                dataIndex: 'remarks',
+                ellipsis: true,
+                render: (v: string | undefined) => v || '-',
+              },
               {
                 title: '创建时间',
                 dataIndex: 'created_at',
@@ -389,7 +468,14 @@ export default function BuildTemplateSettingsPage() {
                       ))}
                     </div>
                   ) : null}
-                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 12 }}>
+                  <pre
+                    style={{
+                      margin: 0,
+                      whiteSpace: 'pre-wrap',
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    }}
+                  >
                     {record.content}
                   </pre>
                 </div>
@@ -433,18 +519,33 @@ export default function BuildTemplateSettingsPage() {
         {previewResult ? (
           <>
             <Typography.Text strong>将注入的 build-arg</Typography.Text>
-            <pre style={{ background: 'var(--ud-bg-subtle)', padding: 12, borderRadius: 8, fontSize: 12 }}>
+            <pre
+              style={{
+                background: 'var(--ud-bg-subtle)',
+                padding: 12,
+                borderRadius: 8,
+                fontSize: 12,
+              }}
+            >
               {Object.entries(previewResult.build_args)
                 .map(([k, v]) => `${k}=${v}`)
                 .join('\n') || '（无参数）'}
             </pre>
             <Typography.Text strong>模板正文</Typography.Text>
-            <pre style={{ background: 'var(--ud-bg-subtle)', padding: 12, borderRadius: 8, fontSize: 12, whiteSpace: 'pre-wrap' }}>
+            <pre
+              style={{
+                background: 'var(--ud-bg-subtle)',
+                padding: 12,
+                borderRadius: 8,
+                fontSize: 12,
+                whiteSpace: 'pre-wrap',
+              }}
+            >
               {previewResult.content}
             </pre>
           </>
         ) : null}
       </Modal>
-    </Card>
+    </SettingsSection>
   )
 }

@@ -1,10 +1,9 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { DeleteOutlined, ReloadOutlined, UserAddOutlined } from '@ant-design/icons'
+import { DeleteOutlined, ReloadOutlined, TeamOutlined, UserAddOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Card,
   Form,
   Input,
   Modal,
@@ -25,6 +24,7 @@ import { useAuthStore } from '../../stores/authStore'
 import EmptyState from '../../components/EmptyState'
 import type { User, UserRole } from '../../types/user'
 import type { Role } from '../../types/role'
+import SettingsSection from './SettingsSection'
 
 const roleMeta: Record<UserRole, { color: string; text: string }> = {
   admin: { color: 'red', text: '管理员' },
@@ -55,6 +55,9 @@ export default function UserManagementPage() {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((s) => s.user)
   const [roleFilter, setRoleFilter] = useState<string | undefined>(undefined)
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(15)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteForm] = Form.useForm<InviteFormValues>()
   const openInvite = () => {
@@ -83,6 +86,7 @@ export default function UserManagementPage() {
   }
 
   const inviteMutation = useMutation({
+    mutationKey: ['settings-save'],
     mutationFn: (values: InviteFormValues) => inviteUser(values),
     onSuccess: async (result) => {
       message.success('用户创建成功')
@@ -94,6 +98,7 @@ export default function UserManagementPage() {
   })
 
   const roleMutation = useMutation({
+    mutationKey: ['settings-save'],
     mutationFn: ({ id, roles }: { id: string; roles: string[] }) => setUserRoles(id, roles),
     onSuccess: async () => {
       setRoleDraft(null)
@@ -117,11 +122,12 @@ export default function UserManagementPage() {
     {
       title: '用户名',
       dataIndex: 'username',
-      width: 150,
+      width: 196,
+      ellipsis: true,
       render: (name: string, record) => (
-        <Space>
-          <Typography.Text strong>{name}</Typography.Text>
-          {record.username === currentUser?.username && <Tag>当前登录</Tag>}
+        <Space size={6} wrap={false}>
+          <Typography.Text strong style={{ whiteSpace: 'nowrap' }}>{name}</Typography.Text>
+          {record.username === currentUser?.username && <Tag style={{ marginInlineEnd: 0 }}>当前登录</Tag>}
         </Space>
       ),
     },
@@ -204,22 +210,60 @@ export default function UserManagementPage() {
   ]
 
   const users = useMemo(() => data ?? [], [data])
+  const filteredUsers = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return users
+    return users.filter(
+      (u) =>
+        u.username.toLowerCase().includes(q) ||
+        (u.email ?? '').toLowerCase().includes(q),
+    )
+  }, [users, search])
+  const hasFilter = Boolean(search.trim() || roleFilter)
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize))
+  const currentPage = Math.min(page, totalPages)
 
   return (
-    <Card
+    <SettingsSection
+      icon={<TeamOutlined />}
       title="用户管理"
+      description="管理系统成员账号、多角色授权与邀请入驻。"
       extra={
-        <Space>
+        <Space wrap data-settings-filter="true">
+          <Input.Search
+            style={{ width: 210 }}
+            allowClear
+            aria-label="搜索用户"
+            placeholder="搜索用户名或邮箱"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setPage(1)
+            }}
+            onSearch={(v) => {
+              setSearch(v)
+              setPage(1)
+            }}
+          />
           <Select
-            style={{ width: 140 }}
+            style={{ width: 136 }}
             allowClear
             aria-label="按角色筛选"
             placeholder="按角色筛选"
+            data-settings-filter="true"
             value={roleFilter}
-            onChange={(v) => setRoleFilter(v)}
+            onChange={(v) => {
+              setRoleFilter(v)
+              setPage(1)
+            }}
             options={roleOptions.map((r) => ({ label: r.label.split('（')[0], value: r.value }))}
           />
-          <Button icon={<ReloadOutlined />} aria-label="刷新用户列表" onClick={() => refetch()} loading={isFetching} />
+          <Button
+            icon={<ReloadOutlined />}
+            aria-label="刷新用户列表"
+            onClick={() => void refetch()}
+            loading={isFetching}
+          />
           <Button type="primary" icon={<UserAddOutlined />} onClick={openInvite}>
             邀请用户
           </Button>
@@ -230,7 +274,6 @@ export default function UserManagementPage() {
         <Alert
           type="error"
           showIcon
-          style={{ marginBottom: 12 }}
           message="用户列表加载失败"
           description={extractErrorMessage(error)}
           action={
@@ -242,14 +285,36 @@ export default function UserManagementPage() {
       )}
       <Table<User>
         rowKey="id"
-        scroll={{ x: 744 }}
+        scroll={{ x: 'max-content' }}
         columns={columns}
-        dataSource={users}
+        dataSource={filteredUsers}
         loading={isFetching && !data}
-        pagination={{ pageSize: 15, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 位用户` }}
+        pagination={{
+          current: currentPage,
+          pageSize,
+          showSizeChanger: true,
+          pageSizeOptions: [15, 30, 50, 100],
+          showTotal: (t) => `共 ${t} 位用户`,
+          onChange: (nextPage, nextSize) => {
+            setPage(nextSize !== pageSize ? 1 : nextPage)
+            setPageSize(nextSize)
+          },
+        }}
         locale={{
           emptyText: isError ? (
             <EmptyState description="用户列表加载失败，请稍后重试" />
+          ) : hasFilter ? (
+            <EmptyState
+              description="未找到匹配的用户"
+              action={{
+                label: '重置筛选',
+                onClick: () => {
+                  setSearch('')
+                  setRoleFilter(undefined)
+                  setPage(1)
+                },
+              }}
+            />
           ) : (
             <EmptyState
               description="还没有用户，邀请第一位成员加入"
@@ -327,6 +392,7 @@ export default function UserManagementPage() {
       <Modal
         title="邀请成功"
         open={!!initialPassword}
+        maskClosable={false}
         onCancel={() => setInitialPassword(null)}
         footer={
           <Button type="primary" onClick={() => setInitialPassword(null)}>
@@ -352,6 +418,6 @@ export default function UserManagementPage() {
           </>
         )}
       </Modal>
-    </Card>
+    </SettingsSection>
   )
 }

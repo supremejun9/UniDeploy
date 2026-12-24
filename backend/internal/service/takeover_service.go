@@ -40,11 +40,28 @@ type TakeoverService struct {
 
 	// gitOpsLocker GitOps 并发锁（可选装配，SetGitOpsLocker）：接管三件套写入
 	// 与部署 patch 同仓库互斥；未装配时仅靠 last_commit_id 乐观锁兜底
-	gitOpsLocker gitops.Locker
+	gitOpsLocker    gitops.Locker
+	onDriftChanged  func(envID string)
+	onStatusChanged func(appID, envID string)
 }
 
 // SetGitOpsLocker 装配 GitOps 并发锁（main 装配点，多副本必须 Redis 锁）
 func (s *TakeoverService) SetGitOpsLocker(l gitops.Locker) { s.gitOpsLocker = l }
+
+// SetOnDriftChanged 装配漂移缓存失效回调（接管登记或手动同步完成时立即刷新仪表盘漂移统计）
+func (s *TakeoverService) SetOnDriftChanged(f func(envID string)) { s.onDriftChanged = f }
+
+// SetOnStatusChanged 装配应用×环境状态缓存失效回调
+func (s *TakeoverService) SetOnStatusChanged(f func(appID, envID string)) { s.onStatusChanged = f }
+
+func (s *TakeoverService) notifyTakeoverChanged(appID, envID string) {
+	if s.onStatusChanged != nil && appID != "" && envID != "" {
+		s.onStatusChanged(appID, envID)
+	}
+	if s.onDriftChanged != nil && envID != "" {
+		s.onDriftChanged(envID)
+	}
+}
 
 func NewTakeoverService(envRepo *repository.EnvironmentRepository, gitlabRepoRepo *repository.GitLabRepoRepository, takeoverRepo *repository.TakeoverRepository) *TakeoverService {
 	return &TakeoverService{
@@ -197,8 +214,22 @@ func relaxAlreadyManagedForOwnArtifacts(items []takeover.ScannedDeployment, apps
 }
 
 // chartCacheTTL 模板 chart 本地缓存有效期：模板仓内容修订无版本事件，
-// 过期重建远端源以重新拉取 chart（配置变更/进程重启同样重建）
+// 过期重建远端源以重新拉取 chart（配置变更/进程重启/手动同步模板同样重建）
 const chartCacheTTL = 5 * time.Minute
+
+// InvalidateChartCache 主动失效本地模板 Chart 缓存（系统设置一键同步内置模板到 GitLab 后调用）；
+// 若仍有并发渲染持有旧源租约，Close() 会延迟到租约归零后再删除临时目录。
+func (s *TakeoverService) InvalidateChartCache() {
+	s.chartMu.Lock()
+	old := s.chartSource
+	s.chartSource = nil
+	s.chartRepoKey = ""
+	s.chartSourceAt = time.Time{}
+	s.chartMu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+}
 
 // chartSourceFor 返回模板 chart 源及租约释放函数：purpose=template 的 GitLab 仓库（配置变更或缓存过期时重建）。
 // 调用方须 defer release()；缓存淘汰时若仍有活跃渲染，临时目录会延迟到租约归零后再删除。

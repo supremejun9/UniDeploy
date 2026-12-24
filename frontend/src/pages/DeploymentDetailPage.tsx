@@ -1,7 +1,7 @@
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Button, Space } from 'antd'
-import { ArrowLeftOutlined, ReloadOutlined, UndoOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, ReloadOutlined, RiseOutlined, UndoOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { getDeploymentStatus } from '../api/deployments'
 import { useDeploymentActions } from '../components/deployment/useDeploymentActions'
@@ -18,7 +18,7 @@ export default function DeploymentDetailPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canCreate = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const canRollback = hasPerm(user, permissions, PERM.DeploymentsRollback)
-  const { handleRetry, openRollback, retryingId, modals } = useDeploymentActions()
+  const { handleRetry, openRollback, openPromote, retryingId, modals } = useDeploymentActions()
   // 与详情面板共用 queryKey，数据只请求一次
   const { data, isError } = useQuery({
     queryKey: ['deployment-status', id],
@@ -58,6 +58,11 @@ export default function DeploymentDetailPage() {
                 onClick={() => handleRetry(record)}
               >
                 重试部署
+              </Button>
+            )}
+            {record?.status === 'success' && canCreate && !appDeleted && (
+              <Button type="primary" icon={<RiseOutlined />} onClick={() => openPromote(record)}>
+                晋升到其他环境
               </Button>
             )}
             {record?.status === 'success' && canRollback && !appDeleted && (

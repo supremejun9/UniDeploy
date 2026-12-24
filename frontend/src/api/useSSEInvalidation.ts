@@ -35,6 +35,8 @@ const invalidateDashboardDebounced = debounceInvalidate(
     'dashboard-heatmap-14d',
     'dashboard-drift',
     'applications',
+    'workspace-my-apps',
+    'workspace-running-deploys',
   ],
   10_000,
 )

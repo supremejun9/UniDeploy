@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DeleteOutlined, ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import {
   Button,
-  Card,
   Checkbox,
   Col,
   Form,
@@ -22,9 +21,11 @@ import dayjs from 'dayjs'
 import { createRole, deleteRole, listRoles, updateRole } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
+import QueryState from '../../components/ui/QueryState'
 import { ALL_PERMISSIONS, PERMISSION_GROUPS } from '../../types/role'
 import type { Role } from '../../types/role'
 import { ui } from '../../theme/tokens'
+import SettingsSection from './SettingsSection'
 
 interface RoleFormValues {
   name: string
@@ -85,13 +86,13 @@ function PermissionMatrix({
             style={{
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'space-between',
+              gap: 16,
               padding: '10px 16px',
               background: idx % 2 === 1 ? 'var(--ud-bg-faint)' : 'var(--ud-glass-bg)',
               borderTop: idx === 0 ? 'none' : '1px solid var(--ud-bg-subtle)',
             }}
           >
-            <span style={{ width: 140, flexShrink: 0 }}>
+            <span style={{ width: 112, flexShrink: 0 }}>
               <Checkbox
                 checked={allChecked}
                 indeterminate={checkedCount > 0 && !allChecked}
@@ -104,10 +105,10 @@ function PermissionMatrix({
             </span>
             <div
               style={{
-                display: 'flex',
-                gap: 20,
-                flexWrap: 'wrap',
-                justifyContent: 'flex-end',
+                flex: 1,
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: '8px 16px',
               }}
             >
               {group.items.map((item) => (
@@ -115,9 +116,13 @@ function PermissionMatrix({
                   key={item.key}
                   checked={perms.includes(item.key)}
                   onChange={(e) => toggle(item.key, e.target.checked)}
+                  style={{ marginInlineStart: 0 }}
                 >
-                  {item.label}
-                  <Typography.Text type="secondary" style={{ fontSize: 11, marginLeft: 4 }}>
+                  <span>{item.label}</span>
+                  <Typography.Text
+                    type="secondary"
+                    style={{ fontSize: 12, marginLeft: 6, fontFamily: 'var(--ud-font-mono)' }}
+                  >
                     {item.key}
                   </Typography.Text>
                 </Checkbox>
@@ -137,7 +142,7 @@ export default function RoleManagementPage() {
   const [form] = Form.useForm<RoleFormValues>()
   const selectedPerms = Form.useWatch('permissions', form)
 
-  const { data, isFetching, refetch } = useQuery({
+  const { data, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['roles'],
     queryFn: listRoles,
   })
@@ -218,13 +223,15 @@ export default function RoleManagementPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 160,
+      width: 136,
       fixed: 'right',
       render: (_, record) =>
         record.is_system ? (
-          <Typography.Text type="secondary">内置角色不可修改</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            内置只读
+          </Typography.Text>
         ) : (
-          <Space>
+          <Space size={6}>
             <Button size="small" onClick={() => openEdit(record)}>
               编辑
             </Button>
@@ -247,43 +254,55 @@ export default function RoleManagementPage() {
   const roles = useMemo(() => data ?? [], [data])
 
   return (
-    <Card
-      title={
-        <Space>
-          <SafetyCertificateOutlined />
-          <span>角色管理</span>
-        </Space>
-      }
+    <SettingsSection
+      icon={<SafetyCertificateOutlined />}
+      title="角色管理"
+      description="基于 RBAC 权限矩阵精细化管控模块读写与生产审批授权。"
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} aria-label="刷新角色列表" onClick={() => refetch()} loading={isFetching} />
+          <Button
+            icon={<ReloadOutlined />}
+            aria-label="刷新角色列表"
+            onClick={() => void refetch()}
+            loading={isFetching}
+          />
           <Button type="primary" onClick={openCreate}>
             新建角色
           </Button>
         </Space>
       }
     >
-      <Table<Role>
-        rowKey="id"
-        scroll={{ x: 'max-content' }}
-        columns={columns}
-        dataSource={roles}
-        loading={isFetching && !data}
-        pagination={false}
-        locale={{
-          emptyText: <EmptyState description="还没有自定义角色，系统角色已覆盖常用场景" />,
-        }}
-      />
+      <QueryState
+        isError={isError && !data}
+        error={error}
+        errorTitle="角色列表加载失败"
+        onRetry={() => void refetch()}
+        retrying={isFetching}
+      >
+        <Table<Role>
+          rowKey="id"
+          scroll={{ x: 'max-content' }}
+          columns={columns}
+          dataSource={roles}
+          loading={isFetching && !data}
+          pagination={false}
+          locale={{
+            emptyText: <EmptyState description="还没有自定义角色，系统角色已覆盖常用场景" />,
+          }}
+        />
+      </QueryState>
 
       <Modal
         title={
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 36 }}>
             <span>{editing ? `编辑角色：${editing.name}` : '新建角色'}</span>
             <Typography.Text style={{ fontSize: 12, color: ui.primaryText, fontWeight: 500 }}>
               已选 {selectedPerms?.length ?? 0} / {ALL_PERMISSIONS.length} 项权限
             </Typography.Text>
           </div>
         }
+        centered
+        styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto', paddingRight: 4 } }}
         open={editorOpen}
         onCancel={() => setEditorOpen(false)}
         onOk={async () => {
@@ -323,6 +342,6 @@ export default function RoleManagementPage() {
           </Form.Item>
         </Form>
       </Modal>
-    </Card>
+    </SettingsSection>
   )
 }

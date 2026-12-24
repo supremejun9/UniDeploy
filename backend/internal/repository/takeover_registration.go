@@ -415,14 +415,3 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 	})
 	return graduated && err == nil, err
 }
-
-// MarkItemsRolledBack 单应用退出接管时把该应用的成功登记项置 rolled_back，
-// 保留批次审计留痕；整批回滚凭状态跳过已处理项
-func (r *TakeoverRepository) MarkItemsRolledBack(ctx context.Context, appID string) error {
-	if appID == "" {
-		return nil
-	}
-	return r.db.WithContext(ctx).Model(&model.TakeoverItem{}).
-		Where("application_id = ? AND status = ?", appID, model.TakeoverStatusSuccess).
-		Updates(map[string]any{"status": model.TakeoverStatusRolledBack, "finished_at": time.Now()}).Error
-}

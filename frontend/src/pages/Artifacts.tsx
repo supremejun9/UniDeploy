@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   DeleteOutlined,
   DownloadOutlined,
+  ExportOutlined,
   InboxOutlined,
   PlusOutlined,
   ReloadOutlined,
   SettingOutlined,
 } from '@ant-design/icons'
 import {
-  Alert,
   Button,
   Drawer,
   Form,
@@ -19,6 +20,7 @@ import {
   Select,
   Space,
   Table,
+  Tooltip,
   Typography,
   Upload,
   message,
@@ -42,9 +44,11 @@ import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
 import EmptyState from '../components/EmptyState'
 import GlassCard from '../components/ui/GlassCard'
-import PrimaryButton from '../components/ui/PrimaryButton'
 import PageHeader from '../components/ui/PageHeader'
+import PrimaryButton from '../components/ui/PrimaryButton'
+import QueryState from '../components/ui/QueryState'
 import { useIsMobile } from '../theme/hooks'
+import { ui } from '../theme/tokens'
 import type { Artifact, ArtifactRepository } from '../types/artifact'
 
 function formatSize(bytes: number): string {
@@ -73,18 +77,57 @@ interface UploadFormValues {
 
 export default function ArtifactsPage() {
   const mobile = useIsMobile()
+  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
+
   const [repoModalOpen, setRepoModalOpen] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [uploadRepo, setUploadRepo] = useState<ArtifactRepository | null>(null)
-  const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null)
-  const [search, setSearch] = useState('')
-  const [searchInput, setSearchInput] = useState('')
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(10)
+
+  const repoParam = searchParams.get('repo') ?? ''
+  const search = searchParams.get('q') ?? ''
+  const page = Math.max(1, Number.parseInt(searchParams.get('page') ?? '1', 10) || 1)
+  const rawPageSize = Number.parseInt(searchParams.get('page_size') ?? '20', 10)
+  const pageSize = [10, 20, 50, 100].includes(rawPageSize) ? rawPageSize : 20
+
+  const [searchInput, setSearchInput] = useState(search)
+  useEffect(() => {
+    setSearchInput(search)
+  }, [search])
+
   const [repoForm] = Form.useForm<RepoFormValues>()
   const [uploadForm] = Form.useForm<UploadFormValues>()
+
+  const updateUrlParams = (
+    patch: Partial<{ repo: string | null; q: string; page: number; pageSize: number }>,
+  ) => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        if ('repo' in patch) {
+          if (patch.repo) next.set('repo', patch.repo)
+          else next.delete('repo')
+        }
+        if ('q' in patch) {
+          const trimmed = (patch.q ?? '').trim()
+          if (trimmed) next.set('q', trimmed)
+          else next.delete('q')
+        }
+        if ('page' in patch) {
+          if (patch.page && patch.page > 1) next.set('page', String(patch.page))
+          else next.delete('page')
+        }
+        if ('pageSize' in patch) {
+          if (patch.pageSize && patch.pageSize !== 20) next.set('page_size', String(patch.pageSize))
+          else next.delete('page_size')
+        }
+        return next
+      },
+      { replace: true },
+    )
+  }
 
   // 写操作按钮级权限：无权限时删除/上传/新建按钮禁用并悬浮提示
   const user = useAuthStore((s) => s.user)
@@ -103,26 +146,22 @@ export default function ArtifactsPage() {
     queryFn: listApplicationOptions,
     enabled: !!uploadRepo,
   })
+
+  const repos = useMemo(() => reposQuery.data ?? [], [reposQuery.data])
+  const selectedRepo = useMemo(() => {
+    if (!repos.length) return null
+    return (
+      repos.find((repo) => repo.id === repoParam || repo.name === repoParam) ?? repos[0] ?? null
+    )
+  }, [repos, repoParam])
+  const selectedRepoId = selectedRepo?.id ?? null
+
   const artifactsQuery = useQuery({
     queryKey: ['repository-artifacts', selectedRepoId, page, pageSize, search],
     queryFn: () => listArtifacts(selectedRepoId!, { page, page_size: pageSize, search }),
     enabled: !!selectedRepoId,
     placeholderData: (prev) => prev,
   })
-
-  const repos = useMemo(() => reposQuery.data ?? [], [reposQuery.data])
-  const selectedRepo = repos.find((repo) => repo.id === selectedRepoId) ?? null
-
-  // 仓库列表就绪后默认选中第一个；当前仓库被删除时回退到第一个
-  useEffect(() => {
-    if (!repos.length) {
-      setSelectedRepoId(null)
-      return
-    }
-    if (!selectedRepoId || !repos.some((repo) => repo.id === selectedRepoId)) {
-      setSelectedRepoId(repos[0].id)
-    }
-  }, [repos, selectedRepoId])
 
   const invalidate = async () => {
     await queryClient.invalidateQueries({ queryKey: ['artifact-repositories'] })
@@ -139,7 +178,7 @@ export default function ArtifactsPage() {
     onSuccess: async (repo) => {
       message.success('制品仓库已创建')
       setRepoModalOpen(false)
-      setSelectedRepoId(repo.id)
+      updateUrlParams({ repo: repo.id, q: '', page: 1 })
       await invalidate()
     },
     onError: (error) => message.error(extractErrorMessage(error)),
@@ -207,7 +246,21 @@ export default function ArtifactsPage() {
       key: 'file',
       render: (name: string, artifact) => (
         <div className="ud-artifact-identity">
-          <Typography.Text strong>{name}</Typography.Text>
+          <div>
+            <Typography.Text strong>{name}</Typography.Text>
+            {artifact.sha256 ? (
+              <div className="ud-artifact-sha">
+                <Tooltip title={`SHA-256: ${artifact.sha256}`}>
+                  <Typography.Text
+                    copyable={{ text: artifact.sha256 }}
+                    style={{ fontSize: 12, color: 'var(--ud-text-tertiary)' }}
+                  >
+                    sha256:{artifact.sha256.slice(0, 10)}
+                  </Typography.Text>
+                </Tooltip>
+              </div>
+            ) : null}
+          </div>
           {mobile && artifact.version && (
             <span className="ud-code-chip" title={artifact.version}>
               {artifact.version}
@@ -219,11 +272,11 @@ export default function ArtifactsPage() {
     {
       title: '版本',
       dataIndex: 'version',
-      width: 140,
+      width: 144,
       ellipsis: true,
       render: (v: string) =>
         v ? (
-          <Typography.Text code className="ud-mono" title={v}>
+          <Typography.Text code copyable={{ text: v }} className="ud-mono" title={v}>
             {v}
           </Typography.Text>
         ) : (
@@ -233,26 +286,42 @@ export default function ArtifactsPage() {
     {
       title: '大小',
       dataIndex: 'size',
-      width: 110,
+      width: 112,
+      sorter: (a, b) => a.size - b.size,
       render: (v: number) => <span className="ud-mono">{formatSize(v)}</span>,
     },
     {
       title: '关联应用',
       dataIndex: 'application',
-      width: 160,
-      render: (_, r) => r.application?.name ?? '-',
+      key: 'application',
+      width: 168,
+      render: (_, r) => {
+        const targetAppId = r.application?.id ?? r.application_id
+        const appName = r.application?.name
+        if (!targetAppId || !appName) return '-'
+        return (
+          <Typography.Link
+            onClick={() => navigate(`/applications/${targetAppId}`)}
+            style={{ fontSize: 13 }}
+          >
+            {appName} <ExportOutlined aria-hidden="true" style={{ fontSize: 11 }} />
+          </Typography.Link>
+        )
+      },
     },
     { title: '上传人', dataIndex: 'uploaded_by', width: 120 },
     {
       title: '上传时间',
       dataIndex: 'created_at',
       width: 165,
+      sorter: (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at),
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: mobile ? 112 : 164,
+      width: mobile ? 112 : 148,
+      fixed: 'right',
       render: (_, record) => (
         <div className="ud-artifact-actions">
           <Button
@@ -338,7 +407,13 @@ export default function ArtifactsPage() {
             </Popconfirm>
           ) : (
             <DisabledWithReason reason={deleteReason}>
-              <Button danger size="small" icon={<DeleteOutlined />} aria-label="删除仓库" disabled />
+              <Button
+                danger
+                size="small"
+                icon={<DeleteOutlined />}
+                aria-label="删除仓库"
+                disabled
+              />
             </DisabledWithReason>
           )}
         </div>
@@ -346,7 +421,13 @@ export default function ArtifactsPage() {
     },
   ]
 
-  const artifacts = artifactsQuery.data?.items ?? []
+  const artifacts = useMemo(() => artifactsQuery.data?.items ?? [], [artifactsQuery.data?.items])
+  const totalArtifacts = artifactsQuery.data?.total ?? artifacts.length
+  const pageBytes = useMemo(() => artifacts.reduce((sum, item) => sum + (item.size || 0), 0), [artifacts])
+  const linkedAppCount = useMemo(
+    () => artifacts.filter((item) => !!(item.application?.id ?? item.application_id)).length,
+    [artifacts],
+  )
   const lastSync = artifactsQuery.dataUpdatedAt
     ? dayjs(artifactsQuery.dataUpdatedAt).format('HH:mm:ss')
     : '—'
@@ -355,27 +436,28 @@ export default function ArtifactsPage() {
     <div className="ud-artifacts">
       <PageHeader
         title="制品管理"
-        subtitle="镜像与构建产物 · 按仓库查看"
+        subtitle="构建产物与通用部署包托管（PVC 持久化存储） · 按仓库归档与版本追溯"
         extra={
           <Space wrap>
             <Button icon={<SettingOutlined />} onClick={() => setManageOpen(true)}>
               管理仓库
             </Button>
-            {canUpload ? (
-              <PrimaryButton
-                icon={<PlusOutlined />}
-                disabled={!selectedRepo}
-                title={selectedRepo ? undefined : '请先创建制品仓库'}
-                onClick={() => selectedRepo && openUpload(selectedRepo)}
-              >
-                上传制品
-              </PrimaryButton>
-            ) : (
+            {!canUpload ? (
               <DisabledWithReason reason={uploadReason}>
                 <PrimaryButton icon={<PlusOutlined />} disabled>
                   上传制品
                 </PrimaryButton>
               </DisabledWithReason>
+            ) : !selectedRepo ? (
+              <DisabledWithReason reason="请先创建一个制品仓库后再上传">
+                <PrimaryButton icon={<PlusOutlined />} disabled>
+                  上传制品
+                </PrimaryButton>
+              </DisabledWithReason>
+            ) : (
+              <PrimaryButton icon={<PlusOutlined />} onClick={() => openUpload(selectedRepo)}>
+                上传制品
+              </PrimaryButton>
             )}
           </Space>
         }
@@ -383,99 +465,145 @@ export default function ArtifactsPage() {
 
       {reposQuery.isError && !reposQuery.data ? (
         <GlassCard>
-          <Alert
-            type="error"
-            showIcon
-            message="制品仓库加载失败"
-            description={extractErrorMessage(reposQuery.error)}
-            action={
-              <Button size="small" onClick={() => void reposQuery.refetch()}>
-                重试
-              </Button>
-            }
+          <QueryState
+            isError
+            error={reposQuery.error}
+            errorTitle="制品仓库加载失败"
+            onRetry={() => void reposQuery.refetch()}
+            retrying={reposQuery.isFetching}
           />
         </GlassCard>
       ) : !reposQuery.isLoading && repos.length === 0 ? (
         <GlassCard>
           <EmptyState
-            description="还没有制品仓库，先创建一个仓库再上传制品"
+            description="还没有制品仓库，先创建一个仓库再上传制品包"
             kind="artifact"
             action={canUpload ? { label: '新建第一个仓库', onClick: openCreateRepo } : undefined}
           />
           <div className="ud-artifact-hint">
-            上传镜像后选择关联应用，制品会出现在应用详情的「制品」页，并在部署时可以按 Tag 选择。
+            上传制品包时选择关联应用，制品会同步出现在应用详情的「制品」页，供主机部署或离线分发按版本号拉取。
           </div>
         </GlassCard>
       ) : (
         <>
-          <GlassCard className="ud-artifact-toolbar" style={{ marginBottom: 12 }}>
-            <div className="ud-artifact-toolbar-row">
-              <Select
-                aria-label="选择制品仓库"
-                className="ud-artifact-repo-select"
-                value={selectedRepoId ?? undefined}
-                loading={reposQuery.isFetching}
-                onChange={(id) => {
-                  setSelectedRepoId(id)
-                  setPage(1)
-                  setSearch('')
-                  setSearchInput('')
-                }}
-                options={repos.map((repo) => ({
-                  value: repo.id,
-                  label: repo.storage_path && repo.storage_path !== repo.name ? `${repo.name} · ${repo.storage_path}` : repo.name,
-                }))}
-              />
-              <Input.Search
-                aria-label="搜索制品"
-                allowClear
-                placeholder="搜索制品名称或 Tag"
-                className="ud-artifact-search"
-                value={searchInput}
-                onChange={(event) => setSearchInput(event.target.value)}
-                onSearch={(value) => {
-                  setPage(1)
-                  setSearch(value.trim())
-                }}
-              />
-              <div className="ud-artifact-toolbar-sp" />
-              <span className="ud-artifact-sync">最近同步 {lastSync}</span>
-              <Button
-                size="small"
-                icon={<ReloadOutlined />}
-                loading={artifactsQuery.isFetching}
-                onClick={() => void artifactsQuery.refetch()}
-              >
-                刷新
-              </Button>
+          {repos.length > 0 && (
+            <div className="ud-statline" style={{ marginBottom: 14 }}>
+              <div className="ud-statline-cell">
+                <span className="ud-statline-label">制品仓库数</span>
+                <span className="ud-statline-val">{repos.length}</span>
+              </div>
+              <div className="ud-statline-cell">
+                <span className="ud-statline-label">当前仓库制品数</span>
+                <span className="ud-statline-val" style={{ color: ui.primaryText }}>
+                  {totalArtifacts}
+                </span>
+              </div>
+              <div className="ud-statline-cell">
+                <span className="ud-statline-label">本页体积合计</span>
+                <span className="ud-statline-val">{formatSize(pageBytes)}</span>
+              </div>
+              <div className="ud-statline-cell">
+                <span className="ud-statline-label">本页已关联应用</span>
+                <span className="ud-statline-val" style={{ color: ui.successText }}>
+                  {linkedAppCount} / {artifacts.length}
+                </span>
+              </div>
             </div>
-            {selectedRepo?.description && (
-              <div className="ud-artifact-repo-desc">{selectedRepo.description}</div>
-            )}
-          </GlassCard>
+          )}
 
           <GlassCard>
-            {artifactsQuery.isError && !artifactsQuery.data ? (
-              <Alert
-                type="error"
-                showIcon
-                message="制品加载失败"
-                description={extractErrorMessage(artifactsQuery.error)}
-                action={
-                  <Button size="small" onClick={() => void artifactsQuery.refetch()}>
-                    重试
+            <div className="ud-artifact-workbench-head">
+              <div className="ud-artifact-toolbar-row">
+                <Select
+                  aria-label="选择制品仓库"
+                  className="ud-artifact-repo-select"
+                  value={selectedRepoId ?? undefined}
+                  loading={reposQuery.isFetching}
+                  onChange={(id) => {
+                    setSearchInput('')
+                    updateUrlParams({ repo: id, q: '', page: 1 })
+                  }}
+                  options={repos.map((repo) => ({
+                    value: repo.id,
+                    label:
+                      repo.storage_path && repo.storage_path !== repo.name
+                        ? `${repo.name} · ${repo.storage_path}`
+                        : repo.name,
+                  }))}
+                />
+                <Input.Search
+                  aria-label="搜索制品"
+                  allowClear
+                  placeholder="搜索文件名或版本号"
+                  className="ud-artifact-search"
+                  value={searchInput}
+                  onChange={(event) => {
+                    const nextVal = event.target.value
+                    setSearchInput(nextVal)
+                    if (!nextVal) {
+                      updateUrlParams({ q: '', page: 1 })
+                    }
+                  }}
+                  onSearch={(value) => {
+                    updateUrlParams({ q: value, page: 1 })
+                  }}
+                />
+                {search ? (
+                  <Button
+                    onClick={() => {
+                      setSearchInput('')
+                      updateUrlParams({ q: '', page: 1 })
+                    }}
+                  >
+                    重置筛选
                   </Button>
-                }
-              />
-            ) : (
+                ) : null}
+                <div className="ud-artifact-toolbar-sp" />
+                <span className="ud-artifact-sync">最近同步 {lastSync}</span>
+                <Button
+                  icon={<ReloadOutlined />}
+                  loading={artifactsQuery.isFetching}
+                  onClick={() => void artifactsQuery.refetch()}
+                >
+                  刷新
+                </Button>
+              </div>
+              {selectedRepo && (selectedRepo.description || selectedRepo.storage_path) ? (
+                <div className="ud-artifact-repo-meta">
+                  <span>{selectedRepo.description || `当前仓库：${selectedRepo.name}`}</span>
+                  {selectedRepo.storage_path ? (
+                    <Typography.Text
+                      code
+                      copyable={{ text: selectedRepo.storage_path }}
+                      style={{ fontSize: 12 }}
+                    >
+                      {selectedRepo.storage_path}
+                    </Typography.Text>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            <QueryState
+              isError={artifactsQuery.isError && !artifactsQuery.data}
+              error={artifactsQuery.error}
+              errorTitle="制品列表加载失败"
+              onRetry={() => void artifactsQuery.refetch()}
+              retrying={artifactsQuery.isFetching}
+            >
               <Table<Artifact>
                 rowKey="id"
-                size="small"
-                tableLayout="fixed"
-                columns={mobile ? artifactColumns.filter(({ key }) => key === 'file' || key === 'actions') : artifactColumns}
+                size="middle"
+                columns={
+                  mobile
+                    ? artifactColumns.filter(
+                        ({ key }) => key === 'file' || key === 'application' || key === 'actions',
+                      )
+                    : artifactColumns
+                }
                 dataSource={artifacts}
                 loading={artifactsQuery.isFetching && !artifactsQuery.data}
-                scroll={!mobile && artifacts.length ? { x: 980 } : undefined}
+                scroll={{ x: 'max-content' }}
                 locale={{
                   emptyText: (
                     <EmptyState
@@ -495,8 +623,12 @@ export default function ArtifactsPage() {
                     >
                       {!search && (
                         <div className="ud-artifact-empty-extra">
-                          上传镜像后选择关联应用，制品会出现在应用详情的「制品」页，并在部署时可以按 Tag 选择。
-                          <button type="button" className="ud-artifact-link" onClick={() => setHelpOpen(true)}>
+                          上传制品包时选择关联应用，制品会出现在应用详情的「制品」页，并在部署时支持按版本号选择。
+                          <button
+                            type="button"
+                            className="ud-artifact-link"
+                            onClick={() => setHelpOpen(true)}
+                          >
                             查看上传说明
                           </button>
                         </div>
@@ -508,19 +640,22 @@ export default function ArtifactsPage() {
                   current: page,
                   pageSize,
                   total: artifactsQuery.data?.total ?? 0,
-                  size: 'small',
                   hideOnSinglePage: true,
                   showSizeChanger: true,
+                  pageSizeOptions: [10, 20, 50, 100],
+                  showTotal: (t) => `共 ${t} 件制品`,
                   onChange: (p, ps) => {
-                    setPage(p)
-                    setPageSize(ps)
+                    updateUrlParams({
+                      page: ps !== pageSize ? 1 : p,
+                      pageSize: ps,
+                    })
                   },
                 }}
               />
-            )}
+            </QueryState>
           </GlassCard>
           <div className="ud-artifact-hint">
-            也可以由流水线构建自动推送，构建成功后会出现在这里；部署时可按版本选择。
+            支持人工上传或由流水线构建节点自动归档推送，关联应用后可在应用详情页统一查阅与下载。
           </div>
         </>
       )}
@@ -529,7 +664,7 @@ export default function ArtifactsPage() {
         title="管理制品仓库"
         open={manageOpen}
         onClose={() => setManageOpen(false)}
-        width={640}
+        width="min(640px, 94vw)"
         destroyOnHidden
         extra={
           canUpload ? (
@@ -552,10 +687,12 @@ export default function ArtifactsPage() {
           dataSource={repos}
           loading={reposQuery.isFetching && !reposQuery.data}
           pagination={false}
-          scroll={repos.length ? { x: 560 } : undefined}
+          scroll={repos.length ? { x: 'max-content' } : undefined}
           locale={{ emptyText: '还没有制品仓库' }}
         />
-        <div className="ud-artifact-hint">删除仓库会同时删除仓库内的全部制品文件，且不可恢复。</div>
+        <div className="ud-artifact-hint">
+          删除仓库会同时删除仓库内的全部制品文件，且不可恢复。
+        </div>
       </Drawer>
 
       <Modal
@@ -645,9 +782,9 @@ export default function ArtifactsPage() {
         footer={<Button onClick={() => setHelpOpen(false)}>知道了</Button>}
       >
         <ol className="ud-artifact-help">
-          <li>在顶部选择仓库后点「上传制品」，选择文件并填写版本号。</li>
-          <li>选择「关联应用」后，制品会出现在应用详情的「制品」页。</li>
-          <li>部署时可以按版本选择该制品；流水线构建成功后也会自动推送。</li>
+          <li>在仓库下拉框选择目标仓库后点「上传制品」，选择文件并填写版本号。</li>
+          <li>选择「关联应用」后，制品会同步出现在对应应用详情的「制品」页。</li>
+          <li>部署时可以按版本号选择该制品包；流水线构建节点完成后也可自动归档推送。</li>
         </ol>
       </Modal>
     </div>

@@ -44,8 +44,9 @@ type CreateApplicationRequest struct {
 	DockerfileSource     string            `json:"dockerfile_source" example:"repo"`
 	BuildTemplateID      string            `json:"build_template_id" example:"t1b2c3d4-..."`
 	BuildTemplateVersion int               `json:"build_template_version" example:"1"`
-	BuildTemplateParams  map[string]string `json:"build_template_params"`
-	DockerfileInline     string            `json:"dockerfile_inline"`
+	BuildTemplateParams  map[string]string       `json:"build_template_params"`
+	DockerfileInline     string                  `json:"dockerfile_inline"`
+	HostDeployConfig     *service.HostDeployInit `json:"host_deploy_config,omitempty"`
 }
 
 type UpdateApplicationRequest struct {
@@ -152,8 +153,7 @@ func (h *ApplicationHandler) requireManageable(c *gin.Context, applicationID str
 //	@Failure		401	{object}	response.ErrorEnvelope										"未认证"
 //	@Router			/api/v1/applications [get]
 func (h *ApplicationHandler) List(c *gin.Context) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
+	page, pageSize := parsePagination(c, 10)
 	user := middleware.GetUser(c)
 	isAdmin := user.IsAdmin()
 	filter := repository.ApplicationListFilter{
@@ -260,6 +260,7 @@ func (h *ApplicationHandler) Create(c *gin.Context) {
 		BuildTemplateVersion: req.BuildTemplateVersion,
 		BuildTemplateParams:  req.BuildTemplateParams,
 		DockerfileInline:     req.DockerfileInline,
+		HostDeployConfig:     req.HostDeployConfig,
 	}, user.Username, user.ID)
 	if err != nil {
 		response.Fail(c, err)

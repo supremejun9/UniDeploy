@@ -1,0 +1,567 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
+	"gorm.io/gorm"
+
+	"github.com/unideploy/unideploy/internal/artifact"
+	"github.com/unideploy/unideploy/internal/config"
+	"github.com/unideploy/unideploy/internal/dashboard"
+	"github.com/unideploy/unideploy/internal/eventbus"
+	"github.com/unideploy/unideploy/internal/gitops"
+	"github.com/unideploy/unideploy/internal/handler"
+	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/metrics"
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/native"
+	"github.com/unideploy/unideploy/internal/netguard"
+	"github.com/unideploy/unideploy/internal/notification"
+	"github.com/unideploy/unideploy/internal/pipeline"
+	"github.com/unideploy/unideploy/internal/pipeline/executors"
+	"github.com/unideploy/unideploy/internal/pipeline/sshtest"
+	"github.com/unideploy/unideploy/internal/registry"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/router"
+	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/internal/storage"
+	"github.com/unideploy/unideploy/pkg/database"
+	"github.com/unideploy/unideploy/pkg/jwtx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/safego"
+)
+
+// wiredApp 后端全部装配产物，交由 main 控制生命周期（选主 / HTTP 服务 / 优雅退出）
+type wiredApp struct {
+	engine      http.Handler
+	leaderDeps  leaderTaskDeps
+	deploySvc   *service.DeploymentService
+	sseHub      *eventbus.SSEHub
+	redisClient *redis.Client
+}
+
+// wireApplication 完成仓储、客户端、领域服务、DAG 引擎、运行时参数回填与 HTTP 路由装配。
+func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Context) *wiredApp {
+	userRepo := repository.NewUserRepository(db)
+	appRepo := repository.NewApplicationRepository(db)
+	envRepo := repository.NewEnvironmentRepository(db)
+	deployRepo := repository.NewDeploymentRepository(db)
+	pipelineRepo := repository.NewPipelineRepository(db)
+	eventRepo := repository.NewPlatformEventRepository(db)
+	approvalRepo := repository.NewApprovalRepository(db)
+	approvalRepo.SetEventSink(eventRepo)
+	settingRepo := repository.NewSystemSettingRepository(db)
+	roleRepo := repository.NewRoleRepository(db)
+	artifactRepo := repository.NewArtifactRepository(db)
+	credentialRepo := repository.NewRegistryCredentialRepository(db)
+	buildConfigRepo := repository.NewApplicationBuildConfigRepository(db)
+	gitopsBindingRepo := repository.NewApplicationGitOpsBindingRepository(db)
+	outboxRepo := repository.NewOutboxRepository(db)
+	auditRepo := repository.NewAuditRepository(db)
+	auditOutboxRepo := repository.NewAuditOutboxRepository(db)
+	memberRepo := repository.NewApplicationMemberRepository(db)
+
+	jenkinsClient := jenkins.NewClient(cfg.Jenkins.URL, cfg.Jenkins.Username, cfg.Jenkins.APIToken)
+	jwtMgr := jwtx.NewManager(cfg.JWT.Secret, cfg.JWT.Issuer, cfg.JWT.TTL)
+	dynamicNotifier := notification.NewDynamicNotifier(notification.NewNotifier(notification.Config{
+		Provider:           cfg.Notify.Provider,
+		DingTalkWebhookURL: cfg.Notify.DingTalkWebhookURL,
+		DingTalkSecret:     cfg.Notify.DingTalkSecret,
+		FeishuWebhookURL:   cfg.Notify.FeishuWebhookURL,
+		FeishuSecret:       cfg.Notify.FeishuSecret,
+	}))
+	registryManager := registry.NewManager(
+		cfg.Registry.HarborUsername,
+		cfg.Registry.HarborPassword,
+		cfg.Registry.DockerHubUsername,
+		cfg.Registry.DockerHubToken,
+	)
+	registry.SetAllowPrivateEndpoints(cfg.Registry.AllowPrivateEndpoints)
+	if err := netguard.SetAllowlist(cfg.Security.OutboundWebhookAllowlist); err != nil {
+		logger.L.Fatal("出站 Webhook allowlist 配置非法", zap.Error(err))
+	}
+
+	authSvc := service.NewAuthService(cfg, userRepo, jwtMgr)
+	authSvc.SetRoleRepository(roleRepo)
+	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(db), userRepo)
+	tokenSvc.SetAudit(auditOutboxRepo)
+	tokenSvc.SetRoleRepository(roleRepo)
+	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
+	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
+	appSvc.SetBuildConfigRepo(buildConfigRepo)
+	appSvc.SetGitOpsBindingRepo(gitopsBindingRepo)
+	appSvc.SetAudits(auditRepo)
+	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo, userRepo)
+	appSvc.SetOnEnvCountsChanged(envSvc.InvalidateCountsCache)
+	userSvc := service.NewUserService(userRepo, roleRepo)
+	permSvc := service.NewPermissionService(roleRepo)
+	roleSvc := service.NewRoleService(roleRepo)
+	settingSvc := service.NewSettingService(settingRepo, dynamicNotifier, jenkinsClient)
+	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
+
+	if dbJenkins, err := settingSvc.GetRuntimeJenkinsSettings(context.Background()); err == nil && dbJenkins.URL != "" {
+		jenkinsClient.Update(dbJenkins.URL, dbJenkins.Username, dbJenkins.APIToken)
+		if cfg.Jenkins.URL == "" {
+			cfg.Jenkins.URL = dbJenkins.URL
+			cfg.Jenkins.Username = dbJenkins.Username
+			cfg.Jenkins.APIToken = dbJenkins.APIToken
+		}
+		logger.L.Info("Jenkins 配置已从系统设置回填",
+			zap.String("url", dbJenkins.URL), zap.String("username", dbJenkins.Username))
+	}
+
+	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
+	takeoverRepo := repository.NewTakeoverRepository(db)
+	takeoverRepo.SetGitOpsBindingRepository(gitopsBindingRepo)
+	deploySvc.SetPermissionService(permSvc)
+	deploySvc.SetProdOpsEnabled(cfg.Pod.ProdOperationsEnabled)
+	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
+
+	jenkinsProvider := service.NewJenkinsProvider(jenkinsClient)
+	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, jenkinsProvider)
+	jenkinsProvider.SetBuildResolver(pipelineSvc.BackfillBuildID)
+	pipelineSvc.SetEvents(eventRepo)
+	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)
+	podSvc.SetApplicationService(appSvc)
+	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
+	credentialSvc.SetBuildConfigRepo(buildConfigRepo)
+	dashboardSvc := dashboard.NewService(db, envRepo)
+	appSvc.SetOnDriftChanged(dashboardSvc.InvalidateDriftCache)
+	deploySvc.SetOnDriftChanged(dashboardSvc.InvalidateDriftCache)
+	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
+
+	artifactStorage, artifactUsage := initArtifactStorage(cfg)
+	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
+	artifactSvc.SetMemberGate(memberSvc)
+	authSvc.SetLDAP(ldapSvc)
+
+	redisClient := initRedisClient(cfg, rootCtx)
+
+	retentionSvc := service.NewRetentionService(auditRepo, outboxRepo, artifactRepo, eventRepo, pipelineRepo, deployRepo, artifactStorage)
+	retentionSvc.SetAuditOutbox(auditOutboxRepo)
+	outboxDispatcher := service.NewOutboxDispatcher(outboxRepo, deployRepo, dynamicNotifier)
+	auditDispatcher := service.NewAuditOutboxDispatcher(auditOutboxRepo)
+	driftAttributionWatcher := service.NewDriftAttributionWatcher(dashboardSvc.GetDriftSummary, appSvc, outboxRepo)
+
+	sseHub := eventbus.NewSSEHub()
+	eventDispatcher := eventbus.NewDispatcher(
+		eventRepo,
+		eventbus.NewNotificationBridge(outboxRepo),
+		eventbus.NewWebhookSubscriber(settingRepo),
+		sseHub,
+		eventbus.NewDeploymentPollSubscriber(deploySvc),
+	)
+
+	gitOpsLocker := initGitOpsLocker(cfg, redisClient)
+	appSvc.SetGitOpsLocker(gitOpsLocker)
+	appSvc.SetMemberGate(memberSvc)
+
+	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
+	appSvc.SetGitLabRepositories(gitlabRepoRepo)
+	pipelineSvc.SetGitLabRepos(gitlabRepoRepo)
+	pipelineSvc.SetEnvironments(envRepo)
+
+	nativeBuilderClient := native.NewClient(cfg.Build.Namespace)
+	nativeClusterResolver := native.NewResolver(nativeBuilderClient, envRepo)
+	buildCredentialRepo := repository.NewBuildCredentialRepository(db)
+	buildTemplateRepo := repository.NewBuildTemplateRepository(db)
+	nativeProvider := service.NewNativeProvider(
+		nativeBuilderClient,
+		appRepo,
+		credentialRepo,
+		gitlabRepoRepo,
+		service.NativeProviderConfig{
+			BuildkitImage:  cfg.Build.BuildkitImage,
+			GitCloneImage:  cfg.Build.GitCloneImage,
+			BuildkitdToml:  cfg.Build.BuildkitdToml,
+			TimeoutMinutes: cfg.Build.TimeoutMinutes,
+		},
+	)
+	nativeProvider.SetBuildCredentials(buildCredentialRepo)
+	nativeProvider.SetBuildTemplates(buildTemplateRepo)
+	nativeProvider.SetBuildConfigRepo(buildConfigRepo)
+	nativeProvider.SetClusterResolver(nativeClusterResolver)
+	pipelineSvc.SetBuildCredentials(buildCredentialRepo)
+	pipelineSvc.RegisterProvider(nativeProvider)
+
+	storeClient := initWorkspaceStore(cfg)
+
+	deployHostRepo := repository.NewDeployHostRepository(db)
+	envSvc.SetDeployHosts(deployHostRepo)
+	pipelineSvc.SetDeployHosts(deployHostRepo)
+	appSvc.SetPipelines(pipelineRepo)
+
+	dagEngine := pipeline.NewEngine(pipelineRepo, eventbus.NewPipelineEventSink(
+		sseHub,
+		func(ctx context.Context, runID string) string {
+			run, err := pipelineRepo.FindRunByID(ctx, runID)
+			if err != nil || run.Pipeline == nil {
+				return ""
+			}
+			return run.Pipeline.ApplicationID
+		},
+	), pipeline.LeaseConfig{Owner: uuid.NewString()})
+	dagEngine.RegisterExecutor(executors.NewShellExecutor(nativeBuilderClient, cfg.Build.AlpineImage))
+	dagEngine.RegisterExecutor(executors.NewBuildKitExecutor(nativeProvider, pipelineRepo, storeClient))
+	dagEngine.RegisterExecutor(executors.NewArgoCDDeployExecutor(deploySvc, appRepo, envRepo))
+	sshDeployExec := executors.NewSSHDeployExecutor(nativeBuilderClient, cfg.Build.AlpineImage)
+	sshDeployExec.SetDeployHosts(deployHostRepo)
+	sshDeployExec.SetEnvironments(envRepo)
+	sshDeployExec.SetRegistryLookup(func(ctx context.Context, appID, envID string) (*executors.RegistryAuthInfo, error) {
+		regURL, user, pass, lerr := appSvc.LookupRegistryAuth(ctx, appID, envID)
+		if lerr != nil || regURL == "" || user == "" || pass == "" {
+			return nil, lerr
+		}
+		return &executors.RegistryAuthInfo{
+			RegistryHost: regURL,
+			Username:     user,
+			Password:     pass,
+		}, nil
+	})
+	dagEngine.RegisterExecutor(sshDeployExec)
+	dagEngine.RegisterExecutor(executors.NewGitCloneExecutor(nativeClusterResolver, pipelineRepo, nativeProvider, storeClient))
+	if storeClient.Enabled() {
+		dagEngine.SetWorkspaceReleaser(workspaceReleaser{store: storeClient})
+		retentionSvc.SetWorkspaceStore(storeClient)
+	}
+
+	pipelineApprovalRepo := repository.NewPipelineApprovalRepository(db)
+	pipelineApprovalRepo.SetEventSink(eventRepo)
+	pipelineApprovalSvc := service.NewPipelineApprovalService(pipelineApprovalRepo, pipelineRepo)
+	dagEngine.RegisterExecutor(executors.NewNotifyExecutor())
+	dagEngine.RegisterExecutor(executors.NewApprovalExecutor(pipelineApprovalRepo, outboxRepo, pipelineRepo, appRepo))
+	pipelineSvc.SetDAGEngine(dagEngine)
+	pipelineSvc.SetSSHDeployEnabled(cfg.Features.SSHDeployEnabled)
+
+	pipelineHandler := handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token)
+	pipelineHandler.SetGuard(middleware.NewPermissionGuard(permSvc))
+	pipelineHandler.SetNativeClient(nativeBuilderClient)
+	pipelineHandler.SetNativeResolver(nativeClusterResolver)
+	pipelineHandler.SetWSUpgrader(handler.NewLogWSUpgrader(cfg.Server.CORSOrigins))
+	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc)
+	var pipelineSSHHandler *handler.PipelineSSHHandler
+	if cfg.Features.SSHDeployEnabled {
+		pipelineSSHHandler = handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient, cfg.Build.AlpineImage))
+	}
+
+	deploySvc.SetApplicationService(appSvc)
+	appSvc.SetPullSecretRefresher(deploySvc.RefreshRegistryPullSecrets)
+	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, takeoverRepo)
+	takeoverSvc.SetApplicationRepository(appRepo)
+	takeoverSvc.SetGitOpsBindingRepository(gitopsBindingRepo)
+	takeoverSvc.SetGitOpsLocker(gitOpsLocker)
+	takeoverSvc.SetOnDriftChanged(dashboardSvc.InvalidateDriftCache)
+	takeoverSvc.SetOnStatusChanged(deploySvc.InvalidateAppEnvStatus)
+
+	var staleDays atomic.Int32
+	staleDays.Store(int32(cfg.Deployment.StaleActiveDays))
+	settingSvc.SetPlatformRuntime(service.PlatformDefaultsFromConfig(cfg), func(ps model.PlatformSettings) {
+		deploySvc.UpdateMaxInflight(ps.MaxInflight)
+		approvalExpire := time.Duration(ps.ApprovalExpireHours) * time.Hour
+		deploySvc.UpdateApprovalExpire(approvalExpire)
+		approvalSvc.UpdateApprovalExpire(approvalExpire)
+		nativeProvider.UpdateTimeoutMinutes(ps.BuildTimeoutMinutes)
+		pipelineSvc.SetBuildTimeoutMinutes(ps.BuildTimeoutMinutes)
+		staleDays.Store(int32(ps.StaleActiveDays))
+	})
+
+	bootstrapRuntimeSettingsAndSeeds(cfg, db, authSvc, settingSvc)
+
+	authHandler := handler.NewAuthHandler(cfg, authSvc)
+	authHandler.SetPermissionService(permSvc)
+	wsTickets := middleware.TicketStore(middleware.NewMemoryTicketStore())
+	if redisClient != nil {
+		wsTickets = middleware.NewRedisTicketStore(redisClient, 60*time.Second)
+	}
+	authHandler.SetWSTickets(wsTickets)
+	sessionStore := middleware.SessionStore(middleware.NewMemorySessionStore())
+	if redisClient != nil {
+		sessionStore = middleware.NewRedisSessionStore(redisClient)
+	}
+	authSvc.SetSessions(sessionStore)
+	if redisClient != nil {
+		authHandler.SetLoginLimiter(service.NewRedisLoginLimiter(redisClient, 5, 15*time.Minute, 15*time.Minute))
+	}
+	permGuard := middleware.NewPermissionGuard(permSvc)
+	podHandler := handler.NewPodHandler(podSvc, permGuard, memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled)
+	podHandler.SetAuditRepo(auditRepo)
+
+	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo, appRepo, gitopsBindingRepo)
+	gitlabRepoSvc.SetGitOpsLocker(gitOpsLocker)
+	gitlabRepoSvc.SetOnTemplatesSynced(takeoverSvc.InvalidateChartCache)
+	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
+	baseImageRepo := repository.NewBaseImageRepository(db)
+	baseImageSvc := service.NewBaseImageService(baseImageRepo)
+	buildTemplateSvc := service.NewBuildTemplateService(buildTemplateRepo)
+	deployHostSvc := service.NewDeployHostService(deployHostRepo, envRepo)
+	hostDockerSvc := service.NewHostDockerService(appRepo, envRepo, deployHostRepo, pipelineRepo)
+	hostDockerSvc.SetProdOperationsEnabled(cfg.Pod.ProdOperationsEnabled)
+	pipelineTemplateRepo := repository.NewPipelineTemplateRepository(db)
+	pipelineTemplateSvc := service.NewPipelineTemplateService(
+		pipelineTemplateRepo,
+		pipelineRepo,
+		pipelineSvc,
+		appRepo,
+		envRepo,
+		deployHostRepo,
+	)
+	if err := pipelineTemplateSvc.SeedBuiltin(context.Background()); err != nil {
+		logger.L.Warn("初始化内置 DAG 流水线模板失败", zap.Error(err))
+	}
+	appSvc.SetBuildTemplateRepository(buildTemplateRepo)
+	appSvc.SetTakeoverRepository(takeoverRepo)
+	appSvc.SetPlatformEvents(eventRepo)
+	deploySvc.SetTakeoverGraduator(appSvc)
+
+	sqlDB, sqlDBErr := db.DB()
+	if sqlDBErr != nil {
+		logger.L.Fatal("获取数据库连接池失败", zap.Error(sqlDBErr))
+	}
+
+	sseHandler := handler.NewSSEHandler(sseHub, memberSvc, handler.NewPlatformEventReplayer(eventRepo))
+	sseHandler.SetDrainContext(sseCtx)
+
+	tokenValidator := service.NewTokenValidator(userRepo)
+	tokenValidator.SetRoleRepository(roleRepo)
+
+	userHandler := handler.NewUserHandler(userSvc, roleSvc)
+	userHandler.SetPermissionService(permSvc)
+
+	engine := router.New(cfg, router.Handlers{
+		Auth:             authHandler,
+		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
+		User:             userHandler,
+		Environment:      handler.NewEnvironmentHandler(envSvc),
+		Deployment:       handler.NewDeploymentHandler(deploySvc, memberSvc),
+		Webhook:          handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
+		Pipeline:         pipelineHandler,
+		PipelineApproval: pipelineApprovalHandler,
+		PipelineSSH:      pipelineSSHHandler,
+		Dashboard:        dashboard.NewHandler(dashboardSvc),
+		Approval:         handler.NewApprovalHandler(approvalSvc, memberSvc),
+		Setting:          handler.NewSettingHandler(settingSvc, ldapSvc),
+		Role:             handler.NewRoleHandler(roleSvc, permSvc),
+		LDAP:             handler.NewLDAPHandler(ldapSvc),
+		Artifact:         handler.NewArtifactHandler(artifactSvc),
+		Credential:       handler.NewCredentialHandler(credentialSvc),
+		Pod:              podHandler,
+		Audit:            handler.NewAuditHandler(auditRepo),
+		Token:            handler.NewTokenHandler(tokenSvc),
+		SSE:              sseHandler,
+		Takeover:         handler.NewTakeoverHandler(takeoverSvc),
+		GitLabRepo:       handler.NewGitLabRepoHandler(gitlabRepoSvc),
+		BuildCredential:  handler.NewBuildCredentialHandler(buildCredentialSvc),
+		BaseImage:        handler.NewBaseImageHandler(baseImageSvc),
+		BuildTemplate:    handler.NewBuildTemplateHandler(buildTemplateSvc),
+		DeployHost:       handler.NewDeployHostHandler(deployHostSvc),
+		PipelineTemplate: handler.NewPipelineTemplateHandler(pipelineTemplateSvc, memberSvc),
+		HostDocker:       handler.NewHostDockerHandler(hostDockerSvc, memberSvc, permGuard),
+		AuditRecorder:    auditOutboxRepo,
+		Permission:       permSvc,
+		WSTickets:        wsTickets,
+		Sessions:         sessionStore,
+		TokenUser:        tokenValidator,
+		TokenAuth:        tokenSvc,
+		DBPing:           router.DrainAwarePing(sqlDB.PingContext, &shuttingDown),
+	}, jwtMgr)
+
+	return &wiredApp{
+		engine: engine,
+		leaderDeps: leaderTaskDeps{
+			cfg:              cfg,
+			deploySvc:        deploySvc,
+			pipelineSvc:      pipelineSvc,
+			approvalSvc:      approvalSvc,
+			outboxDispatcher: outboxDispatcher,
+			auditDispatcher:  auditDispatcher,
+			driftWatcher:     driftAttributionWatcher,
+			eventDispatcher:  eventDispatcher,
+			envSvc:           envSvc,
+			retentionSvc:     retentionSvc,
+			ldapSvc:          ldapSvc,
+			appSvc:           appSvc,
+			takeoverSvc:      takeoverSvc,
+			artifactUsage:    artifactUsage,
+			staleDays:        &staleDays,
+		},
+		deploySvc:   deploySvc,
+		sseHub:      sseHub,
+		redisClient: redisClient,
+	}
+}
+
+func initArtifactStorage(cfg *config.Config) (artifact.Storage, artifact.UsageReporter) {
+	var artifactS3Opts artifact.S3Options
+	if strings.EqualFold(strings.TrimSpace(cfg.Artifact.StorageBackend), "s3") {
+		artifactS3Opts = artifact.S3Options{
+			Endpoint:  cfg.S3.Endpoint,
+			AccessKey: cfg.S3.AccessKey,
+			SecretKey: cfg.S3.SecretKey,
+			Bucket:    cfg.S3.BucketArtifacts,
+			Secure:    cfg.S3.Secure,
+		}
+	}
+	artifactStorage, artifactStorageErr := artifact.NewStorage(cfg.Artifact.StorageBackend, os.Getenv("ARTIFACT_STORAGE_DIR"), artifactS3Opts)
+	if artifactStorageErr != nil {
+		logger.L.Warn("制品存储初始化失败，制品功能将不可用", zap.Error(artifactStorageErr))
+	}
+	if s3Store, ok := artifactStorage.(*artifact.S3Storage); ok {
+		if err := s3Store.EnsureBucket(context.Background()); err != nil {
+			logger.L.Warn("制品桶不可用（制品上传/下载将失败）", zap.String("bucket", s3Store.Bucket()), zap.Error(err))
+		}
+	}
+	var artifactUsage artifact.UsageReporter
+	if artifactStorage != nil {
+		if reporter, ok := artifactStorage.(artifact.UsageReporter); ok {
+			artifactUsage = reporter
+		}
+	}
+	return artifactStorage, artifactUsage
+}
+
+func initRedisClient(cfg *config.Config, rootCtx context.Context) *redis.Client {
+	var redisClient *redis.Client
+	if cfg.Redis.Addr != "" {
+		candidate := redis.NewClient(&redis.Options{
+			Addr:         cfg.Redis.Addr,
+			Password:     cfg.Redis.Password,
+			DB:           cfg.Redis.DB,
+			DialTimeout:  2 * time.Second,
+			ReadTimeout:  2 * time.Second,
+			WriteTimeout: 2 * time.Second,
+			MaxRetries:   2,
+		})
+		pingCtx, pingCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		pingErr := candidate.Ping(pingCtx).Err()
+		pingCancel()
+		if pingErr != nil {
+			if cfg.IsLeaderElectionEnabled() {
+				logger.L.Fatal("多副本部署下 Redis 连接失败，拒绝启动（GitOps 锁/票据/限流需 Redis 共享）",
+					zap.String("addr", cfg.Redis.Addr), zap.Error(pingErr))
+			}
+			logger.L.Warn("Redis 连接失败，WS 票据与登录限流使用进程内存实现（各副本独立，多副本语义未启用）",
+				zap.String("addr", cfg.Redis.Addr), zap.Error(pingErr))
+			_ = candidate.Close()
+		} else {
+			redisClient = candidate
+		}
+	} else {
+		logger.L.Warn("REDIS_ADDR 未配置，WS 票据与登录限流使用进程内存实现（单副本模式）")
+	}
+
+	switch {
+	case redisClient != nil:
+		metrics.StartRedisProbe(rootCtx, metrics.PingFunc(func(pingCtx context.Context) error {
+			return redisClient.Ping(pingCtx).Err()
+		}), 10*time.Second)
+	case cfg.Redis.Addr != "":
+		metrics.SetRedisUp(false)
+	default:
+		metrics.SetRedisUp(true)
+	}
+	return redisClient
+}
+
+func initGitOpsLocker(cfg *config.Config, redisClient *redis.Client) gitops.Locker {
+	lockTTL := cfg.GitOps.LockTTL
+	if lockTTL <= 0 {
+		logger.L.Warn("GITOPS_LOCK_TIMEOUT 配置非法（<=0），回退默认 30s")
+		lockTTL = gitops.DefaultTTL
+	}
+	locker := gitops.NewLocker(redisClient, lockTTL, gitops.DefaultWaitTimeout)
+	if redisClient == nil {
+		logger.L.Warn("REDIS_ADDR 未配置，GitOps 并发锁降级为进程内 Mutex（仅单副本部署安全；多副本部署必须启用 Redis）")
+	}
+	return locker
+}
+
+func initWorkspaceStore(cfg *config.Config) *storage.Client {
+	storeClient, err := storage.New(storage.Config{
+		Endpoint:        cfg.S3.Endpoint,
+		PresignEndpoint: cfg.S3.PresignEndpoint,
+		AccessKey:       cfg.S3.AccessKey,
+		SecretKey:       cfg.S3.SecretKey,
+		Bucket:          cfg.S3.BucketWorkspace,
+		Secure:          cfg.S3.Secure,
+	})
+	if err != nil {
+		logger.L.Warn("对象存储初始化失败，git_clone 节点不可用", zap.Error(err))
+		storeClient = &storage.Client{}
+	}
+	if storeClient.Enabled() {
+		if err := storeClient.EnsureBucket(context.Background()); err != nil {
+			logger.L.Warn("工作区桶不可用（git_clone 执行时将失败）", zap.String("bucket", storeClient.Bucket()), zap.Error(err))
+		}
+	}
+	return storeClient
+}
+
+func bootstrapRuntimeSettingsAndSeeds(cfg *config.Config, db *gorm.DB, authSvc *service.AuthService, settingSvc *service.SettingService) {
+	ctx := context.Background()
+	if err := settingSvc.LoadNotificationSettingsOnStartup(ctx); err != nil {
+		logger.L.Warn("加载通知配置失败，使用环境变量配置", zap.Error(err))
+	}
+	if err := settingSvc.LoadJenkinsSettingsOnStartup(ctx); err != nil {
+		logger.L.Warn("加载 Jenkins 配置失败，使用环境变量配置", zap.Error(err))
+	}
+	if err := settingSvc.LoadPlatformSettingsOnStartup(ctx); err != nil {
+		logger.L.Warn("加载平台运行参数失败，使用环境变量配置", zap.Error(err))
+	}
+	safego.Go("settings.platformRefresh", func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			settingSvc.RefreshPlatformSettings(ctx)
+		}
+	})
+	safego.Go("settings.notifyJenkinsRefresh", func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			settingSvc.RefreshNotificationSettings(ctx)
+			settingSvc.RefreshJenkinsSettings(ctx)
+		}
+	})
+	if cfg.Jenkins.URL != "" && cfg.Jenkins.WebhookToken == "" {
+		logger.L.Warn("JENKINS_URL 已配置但 JENKINS_WEBHOOK_TOKEN 为空，Jenkins 构建回调将被全部拒绝（401）；" +
+			"请在 Jenkins Notification Webhook 中配置请求头 X-UniDeploy-Token")
+	}
+	if cfg.Jenkins.WebhookToken != "" && cfg.Jenkins.URL == "" {
+		logger.L.Warn("JENKINS_WEBHOOK_TOKEN 已配置但 JENKINS_URL 为空，Jenkins 集成未启用，回调路由未注册")
+	}
+	if cfg.ArgoCD.WebhookToken == "" {
+		logger.L.Warn("ARGOCD_WEBHOOK_TOKEN 未配置，ArgoCD 状态回调路由未注册，" +
+			"部署状态将退化为纯轮询检测（收敛更慢）；建议配置后启用 Webhook 推送")
+	}
+	if cfg.GitHook.Secret == "" {
+		logger.L.Warn("GIT_WEBHOOK_SECRET 未配置，Git push 自动触发构建路由未注册，" +
+			"需要手动触发流水线；建议配置后启用自动触发")
+	}
+	if err := authSvc.SeedAdmin(ctx); err != nil {
+		logger.L.Fatal("初始化管理员账号失败", zap.Error(err))
+	}
+	if err := database.SeedSystemRoles(db); err != nil {
+		logger.L.Warn("内置角色初始化失败", zap.Error(err))
+	}
+	if err := database.SeedBuildTemplates(db); err != nil {
+		logger.L.Warn("内置构建模板初始化失败", zap.Error(err))
+	}
+}
+
+// workspaceReleaser 工作区对象回收适配（19e）：引擎只依赖 pipeline.WorkspaceReleaser
+type workspaceReleaser struct {
+	store *storage.Client
+}
+
+func (r workspaceReleaser) ReleaseWorkspace(ctx context.Context, runID uuid.UUID) error {
+	return r.store.DeletePrefix(ctx, pipeline.WorkspaceRunPrefix(runID))
+}

@@ -77,17 +77,39 @@ func (w *TemplateWriter) SetLocker(locker gitops.Locker, repoURL string) {
 	w.lockKey = gitops.LockKey(repoURL)
 }
 
-// lock 锁内执行 fn；未装配锁时直接执行（单进程测试场景，生产必须装配）
-func (w *TemplateWriter) lock(ctx context.Context, fn func() error) error {
+// lock 锁内执行 fn；若 locker 实现 gitops.LeaseLocker（Redis 锁），走带自动续租的
+// 租约并在续租丢失时立即取消锁内 context；未装配锁时直接执行（单进程测试场景）。
+func (w *TemplateWriter) lock(ctx context.Context, fn func(lockCtx context.Context) error) error {
 	if w.locker == nil {
-		return fn()
+		return fn(ctx)
+	}
+	if ll, ok := w.locker.(gitops.LeaseLocker); ok {
+		lease, err := ll.Acquire(ctx, w.lockKey)
+		if err != nil {
+			return fmt.Errorf("等待模板仓库锁失败: %w", err)
+		}
+		lockCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-lease.Lost():
+				cancel()
+			case <-done:
+			}
+		}()
+		defer func() {
+			cancel()
+			close(done)
+			lease.Release()
+		}()
+		return fn(lockCtx)
 	}
 	release, err := w.locker.Lock(ctx, w.lockKey)
 	if err != nil {
 		return fmt.Errorf("等待模板仓库锁失败: %w", err)
 	}
 	defer release()
-	return fn()
+	return fn(ctx)
 }
 
 // Write 把三件套写入模板仓（幂等：内容相同跳过；冲突默认报错）。
@@ -95,9 +117,9 @@ func (w *TemplateWriter) lock(ctx context.Context, fn func() error) error {
 // 探测与提交整体在仓库锁内执行（已装配锁时），消除读-提交间的并发窗口。
 func (w *TemplateWriter) Write(ctx context.Context, files AppTemplateFiles, opts WriteOptions) (*WriteResult, error) {
 	var result *WriteResult
-	err := w.lock(ctx, func() error {
+	err := w.lock(ctx, func(lockCtx context.Context) error {
 		var err error
-		result, err = w.writeLocked(ctx, files, opts)
+		result, err = w.writeLocked(lockCtx, files, opts)
 		return err
 	})
 	return result, err
@@ -233,34 +255,6 @@ func (w *TemplateWriter) AppFileVersions(ctx context.Context, envName, appName, 
 		versions[path] = f.LastCommitID
 	}
 	return versions, nil
-}
-
-// DeleteAppFiles never adopts a file version that appeared after the cleanup was prepared.
-func (w *TemplateWriter) DeleteAppFiles(ctx context.Context, envName, appName, valuesPath string, expected map[string]string) (bool, error) {
-	var deleted bool
-	err := w.lock(ctx, func() error {
-		opCtx, cancel := context.WithTimeout(ctx, gitops.DefaultLockBudget)
-		defer cancel()
-		versions, err := w.AppFileVersions(opCtx, envName, appName, valuesPath)
-		if err != nil {
-			return err
-		}
-		actions := make([]gitlab.CommitAction, 0, len(versions))
-		for _, path := range sortedStringKeys(versions) {
-			if expected[path] != versions[path] {
-				return fmt.Errorf("模板文件 %s 已变更，不能继续清理: %w", path, ErrFileConflict)
-			}
-			actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: path, LastCommitID: versions[path]})
-		}
-		if len(actions) == 0 {
-			return nil
-		}
-		message := fmt.Sprintf("chore(takeover): remove app template for %s in %s", appName, envName)
-		_, err = w.client.CommitFiles(opCtx, w.projectID, w.branch, message, actions)
-		deleted = err == nil
-		return err
-	})
-	return deleted, err
 }
 
 // isOptimisticLockConflict 识别 GitLab 提交冲突的 HTTP 400（last_commit_id 不匹配、

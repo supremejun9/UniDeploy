@@ -9,6 +9,7 @@ export interface NodeConfigIssue {
 
 const FIELD_LABELS: Record<string, string> = {
   host: '主机',
+  host_ids: '目标主机',
   port: 'SSH 端口',
   username: '用户名',
   auth_type: '认证方式',
@@ -17,6 +18,9 @@ const FIELD_LABELS: Record<string, string> = {
   image: '镜像地址',
   container_name: '容器名',
   ports: '端口映射',
+  project_name: 'Compose 项目名',
+  compose_content: 'Compose YAML',
+  compose_path: 'Compose 路径',
   app_name: '目标应用',
   env_name: '目标环境',
   wait_timeout_hours: '等待超时',
@@ -57,8 +61,22 @@ function push(out: NodeConfigIssue[], field: string, message: string) {
   out.push({ field, label: labelOf(field), message })
 }
 
-/** ssh_deploy 连接/认证字段即时校验：返回 { 字段名: 错误文案 }（端口可缺省默认 22） */
+const strListOf = (config: Record<string, unknown>, key: string): string[] => {
+  const v = config[key]
+  if (Array.isArray(v)) {
+    return v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim())
+  }
+  if (typeof v === 'string') {
+    return v.split(',').map((x) => x.trim()).filter(Boolean)
+  }
+  return []
+}
+
+/** ssh_deploy 连接/认证字段即时校验：返回 { 字段名: 错误文案 }（引用 host_ids 时跳过手填校验） */
 export function sshFieldErrors(config: Record<string, unknown>): Record<string, string> {
+  if (strListOf(config, 'host_ids').length > 0) {
+    return {}
+  }
   const s = (key: string) => strOf(config, key)
   const errors: Record<string, string> = {}
   if (!s('host').trim()) errors.host = '请输入主机'
@@ -79,16 +97,32 @@ export function sshFieldErrors(config: Record<string, unknown>): Record<string, 
 }
 
 function sshTargetIssues(config: Record<string, unknown>, out: NodeConfigIssue[]) {
-  const authType = trimmed(config, 'auth_type')
-  if (!authType) push(out, 'auth_type', '请选择认证方式')
-  else if (authType !== 'password' && authType !== 'private_key') push(out, 'auth_type', '认证方式仅支持密码或私钥')
+  const usesHostPool = strListOf(config, 'host_ids').length > 0
+  if (!usesHostPool) {
+    const authType = trimmed(config, 'auth_type')
+    if (!authType) push(out, 'auth_type', '请选择认证方式')
+    else if (authType !== 'password' && authType !== 'private_key') push(out, 'auth_type', '认证方式仅支持密码或私钥')
+  }
 
+  const deployMode = trimmed(config, 'deploy_mode') || 'docker_run'
   const image = trimmed(config, 'image')
-  if (!image) {
+  if (deployMode === 'docker_run' && !image) {
     push(out, 'image', '请填写镜像地址')
-  } else {
+  } else if (image) {
     const normalized = image.replace(VAR_PLACEHOLDER_RE, 'X')
     if (!SSH_IMAGE_RE.test(normalized)) push(out, 'image', '镜像地址非法（含不允许的字符）')
+  }
+
+  if (deployMode === 'docker_compose') {
+    const proj = (trimmed(config, 'project_name') || trimmed(config, 'container_name')).toLowerCase()
+    if (!proj) push(out, 'project_name', '请填写 Compose 项目名')
+    const src = trimmed(config, 'compose_source') || 'inline'
+    if (src === 'remote_path') {
+      if (!trimmed(config, 'compose_path')) push(out, 'compose_path', '请填写目标机上的 compose 文件绝对路径')
+    } else {
+      if (!trimmed(config, 'compose_content')) push(out, 'compose_content', '请填写 docker-compose.yml 内容')
+    }
+    return
   }
 
   const container = trimmed(config, 'container_name')
@@ -97,7 +131,9 @@ function sshTargetIssues(config: Record<string, unknown>, out: NodeConfigIssue[]
 
   const ports = trimmed(config, 'ports')
   if (!ports) {
-    push(out, 'ports', '请填写端口映射（如 8080:80）')
+    if (!usesHostPool) {
+      push(out, 'ports', '请填写端口映射（如 8080:80）')
+    }
   } else {
     for (const seg of ports.split(/\s+/)) {
       const m = SSH_PORT_SEG_RE.exec(seg)

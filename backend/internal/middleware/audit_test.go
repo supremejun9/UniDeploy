@@ -97,8 +97,6 @@ func TestAuditNewRoutes(t *testing.T) {
 			wantAction: "takeover.execute", wantResourceType: "takeover_task", wantResourceIDEmpty: true},
 		{name: "takeover task retry", method: http.MethodPost, tpl: "/api/v1/takeover/tasks/:id/retry", path: "/api/v1/takeover/tasks/t-1/retry",
 			wantAction: "takeover.task_retry", wantResourceType: "takeover_task", wantResourceID: "t-1"},
-		{name: "takeover task rollback", method: http.MethodPost, tpl: "/api/v1/takeover/tasks/:id/rollback", path: "/api/v1/takeover/tasks/t-1/rollback",
-			wantAction: "takeover.task_rollback", wantResourceType: "takeover_task", wantResourceID: "t-1"},
 		{name: "takeover item register", method: http.MethodPost, tpl: "/api/v1/takeover/items/:itemID/register", path: "/api/v1/takeover/items/i-9/register",
 			wantAction: "takeover.register", wantResourceType: "takeover_item", wantResourceID: "i-9"},
 		{name: "takeover item sync", method: http.MethodPost, tpl: "/api/v1/takeover/items/:itemID/sync", path: "/api/v1/takeover/items/i-9/sync",

@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ReloadOutlined } from '@ant-design/icons'
-import { Button, message } from 'antd'
+import { Button, Segmented, message } from 'antd'
 import {
+  appendDriftIgnoreFields,
   commitDriftBackfill,
   getDashboardActivity,
   getDashboardDora,
@@ -21,7 +22,7 @@ import { listDeployments } from '../api/deployments'
 import { listPipelineApprovals } from '../api/pipelines'
 import { extractErrorMessage } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
-import { PERM, hasPerm } from '../auth/permissions'
+import { PERM, hasPerm, isOpsOrAdminUser } from '../auth/permissions'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import Reveal from '../components/ui/Reveal'
@@ -31,14 +32,28 @@ import type {
   DriftItem,
 } from '../types/dashboard'
 import { DriftAttributionModal, DriftBackfillDrawer, DriftDrawer } from './dashboard/DriftDrawers'
+import DeveloperWorkspace from './dashboard/DeveloperWorkspace'
 import { DoraInfo, HealthExtra, HealthPanel, PanelTitle, StatLine, TrendCard, TrendLegend } from './dashboard/HealthTrend'
 import { DoraCard, HeatExtra, HeatPanel, RecentTable } from './dashboard/HeatDoraRecent'
+import type { ActivityFilter } from './dashboard/HeatDoraRecent'
 import { OnboardingGuide } from './dashboard/OnboardingGuide'
 import { EnvMatrix, FailurePanel, QueueCard, QueueExtra } from './dashboard/QueueEnvFailure'
 import { buildQueue } from './dashboard/utils'
 
 const POLL_FALLBACK_MS = 60000
 const TREND_DAYS = 14
+const DASHBOARD_VIEW_KEY = 'unideploy-dashboard-view'
+type DashboardViewMode = 'workspace' | 'ops'
+
+function resolveInitialDashboardView(isOpsOrAdmin: boolean): DashboardViewMode {
+  try {
+    const saved = window.localStorage.getItem(DASHBOARD_VIEW_KEY)
+    if (saved === 'workspace' || saved === 'ops') return saved
+  } catch {
+    // ignore storage errors
+  }
+  return isOpsOrAdmin ? 'ops' : 'workspace'
+}
 
 // ============================================================
 // 主组件 —— 合并方案信息架构：
@@ -47,45 +62,79 @@ const TREND_DAYS = 14
 // ============================================================
 export default function DashboardPage() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
-  // 自动刷新常开（60s 兜底轮询）；页头动作区按原型仅保留 刷新 + 新建部署
+  const isOpsOrAdmin = isOpsOrAdminUser(user)
+  const [viewMode, setViewMode] = useState<DashboardViewMode>(() =>
+    resolveInitialDashboardView(isOpsOrAdmin),
+  )
+  const isOpsView = viewMode === 'ops'
+  const handleViewChange = (next: DashboardViewMode) => {
+    setViewMode(next)
+    try {
+      window.localStorage.setItem(DASHBOARD_VIEW_KEY, next)
+    } catch {
+      // ignore storage errors
+    }
+  }
+  // 自动刷新常开（60s 兜底轮询）；页头动作区保留视角切换 + 刷新 + 新建部署
   const poll: { refetchInterval: number | false } = { refetchInterval: POLL_FALLBACK_MS }
 
-  const overviewQuery = useQuery({ queryKey: ['dashboard-overview'], queryFn: getDashboardOverview, ...poll })
+  const overviewQuery = useQuery({
+    queryKey: ['dashboard-overview'],
+    queryFn: getDashboardOverview,
+    enabled: isOpsView,
+    ...poll,
+  })
   const trendsQuery = useQuery({
     queryKey: ['dashboard-trends-14d'],
     queryFn: () => getDashboardTrends(TREND_DAYS),
+    enabled: isOpsView,
     ...poll,
   })
-  const healthQuery = useQuery({ queryKey: ['dashboard-health'], queryFn: getDashboardHealth, ...poll })
+  const healthQuery = useQuery({
+    queryKey: ['dashboard-health'],
+    queryFn: getDashboardHealth,
+    enabled: isOpsView,
+    ...poll,
+  })
   const environmentsQuery = useQuery({
     queryKey: ['dashboard-environments'],
     queryFn: getDashboardEnvironments,
+    enabled: isOpsView,
     ...poll,
   })
   const activityQuery = useQuery({ queryKey: ['dashboard-activity'], queryFn: getDashboardActivity, ...poll })
-  const doraQuery = useQuery({ queryKey: ['dashboard-dora'], queryFn: () => getDashboardDora(30), ...poll })
+  const doraQuery = useQuery({
+    queryKey: ['dashboard-dora'],
+    queryFn: () => getDashboardDora(30),
+    enabled: isOpsView,
+    ...poll,
+  })
   const failureQuery = useQuery({
     queryKey: ['dashboard-failure-reasons'],
     queryFn: getDashboardFailureReasons,
+    enabled: isOpsView,
     ...poll,
   })
   const heatmapQuery = useQuery({
     queryKey: ['dashboard-heatmap-14d'],
     queryFn: () => getDashboardHeatmap(TREND_DAYS),
+    enabled: isOpsView,
     ...poll,
   })
   const driftEnabled = hasPerm(user, permissions, PERM.EnvironmentsView)
   const driftQuery = useQuery({
     queryKey: ['dashboard-drift'],
     queryFn: getDashboardDrift,
-    enabled: driftEnabled,
+    enabled: isOpsView && driftEnabled,
     ...poll,
   })
   const runningCountQuery = useQuery({
     queryKey: ['deployments', { scope: 'hero-running-count' }],
     queryFn: async () => (await listDeployments({ status: 'running', page: 1, page_size: 1 })).total,
+    enabled: isOpsView,
     ...poll,
   })
   const canViewApprovals = hasPerm(user, permissions, PERM.ApprovalsView)
@@ -103,6 +152,7 @@ export default function DashboardPage() {
   })
 
   const [manualRefreshing, setManualRefreshing] = useState(false)
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all')
 
   // ---- 漂移治理（一键回填 Git）----
   const [driftDrawerOpen, setDriftDrawerOpen] = useState(false)
@@ -110,6 +160,7 @@ export default function DashboardPage() {
   const [backfillPreview, setBackfillPreview] = useState<DriftBackfillPreview | null>(null)
   const [backfillLoading, setBackfillLoading] = useState(false)
   const [backfillCommitting, setBackfillCommitting] = useState(false)
+  const [backfillIgnoring, setBackfillIgnoring] = useState(false)
   const backfillReqRef = useRef(0)
   const canBackfill =
     driftEnabled && hasPerm(user, permissions, PERM.ApplicationsEdit) && hasPerm(user, permissions, PERM.DeploymentsCreate)
@@ -140,7 +191,7 @@ export default function DashboardPage() {
     setBackfillPreview(null)
   }
 
-  const commitBackfill = async () => {
+  const commitBackfill = async (ignoreFields?: string[]) => {
     if (!backfillPreview || backfillPreview.status !== 'ready' || !backfillPreview.target_content) return
     setBackfillCommitting(true)
     try {
@@ -148,16 +199,37 @@ export default function DashboardPage() {
         environment: backfillPreview.environment,
         application: backfillPreview.application,
         target_content: backfillPreview.target_content,
+        ignore_fields: ignoreFields && ignoreFields.length > 0 ? ignoreFields : undefined,
       })
-      message.success(`已提交回填 commit ${res.commit_id}，ArgoCD 将自动收敛`)
+      const extraNote = ignoreFields && ignoreFields.length > 0 ? `，并同步免管 ${ignoreFields.length} 个元数据字段` : ''
+      message.success(`已提交回填 commit ${res.commit_id}${extraNote}，已触发 ArgoCD 刷新收敛`)
       closeBackfillDrawer()
-      setDriftDrawerOpen(false)
+      // 保持漂移列表抽屉打开并立即刷新，便于连续处置多项漂移
       if (driftEnabled) void driftQuery.refetch()
     } catch (err) {
       // 含集群再变化护栏（409）：集群或仓库在预览后再次变化，需重新预览
       message.error(extractErrorMessage(err))
     } finally {
       setBackfillCommitting(false)
+    }
+  }
+
+  const ignoreDriftFields = async (fields: string[]) => {
+    if (!backfillPreview || fields.length === 0) return
+    setBackfillIgnoring(true)
+    try {
+      await appendDriftIgnoreFields({
+        environment: backfillPreview.environment,
+        application: backfillPreview.application,
+        fields,
+      })
+      message.success(`已将 ${fields.length} 个字段加入 ArgoCD 免管并触发刷新`)
+      closeBackfillDrawer()
+      if (driftEnabled) void driftQuery.refetch()
+    } catch (err) {
+      message.error(extractErrorMessage(err))
+    } finally {
+      setBackfillIgnoring(false)
     }
   }
 
@@ -195,18 +267,25 @@ export default function DashboardPage() {
   const refreshAll = async () => {
     setManualRefreshing(true)
     try {
-      const tasks: Promise<unknown>[] = [
-        overviewQuery.refetch(),
-        trendsQuery.refetch(),
-        healthQuery.refetch(),
-        environmentsQuery.refetch(),
-        activityQuery.refetch(),
-        doraQuery.refetch(),
-        failureQuery.refetch(),
-        heatmapQuery.refetch(),
-        runningCountQuery.refetch(),
-      ]
-      if (driftEnabled) tasks.push(driftQuery.refetch())
+      const tasks: Promise<unknown>[] = [activityQuery.refetch()]
+      if (isOpsView) {
+        tasks.push(
+          overviewQuery.refetch(),
+          trendsQuery.refetch(),
+          healthQuery.refetch(),
+          environmentsQuery.refetch(),
+          doraQuery.refetch(),
+          failureQuery.refetch(),
+          heatmapQuery.refetch(),
+          runningCountQuery.refetch(),
+        )
+        if (driftEnabled) tasks.push(driftQuery.refetch())
+      } else {
+        tasks.push(
+          queryClient.invalidateQueries({ queryKey: ['workspace-my-apps'] }),
+          queryClient.invalidateQueries({ queryKey: ['workspace-running-deploys'] }),
+        )
+      }
       if (canViewApprovals) {
         tasks.push(pendingListQuery.refetch(), pendingPipelineApprovalsQuery.refetch())
       }
@@ -246,14 +325,27 @@ export default function DashboardPage() {
   const showOnboard = overviewLoaded && !environmentsQuery.isLoading && !hasApp
   const fullyFresh = showOnboard && !hasEnv
 
+  const pendingApprovalsTotal =
+    (pendingListQuery.data?.total ?? 0) + (pendingPipelineApprovalsQuery.data?.total ?? 0)
+
   return (
     <div className="ud-dashboard">
       <PageHeader
-        eyebrow="DELIVERY OVERVIEW"
-        title="运营仪表盘"
-        subtitle="交付健康、待办与今日节奏"
+        eyebrow={isOpsView ? 'DELIVERY OVERVIEW' : 'MY WORKSPACE'}
+        title={isOpsView ? '运营仪表盘' : '我的工作台'}
+        subtitle={isOpsView ? '交付健康、待办与今日节奏' : '常用应用快捷发布、进行中任务与最近动态'}
         extra={
           <div className="ud-dashboard-refresh">
+            <Segmented
+              size="small"
+              aria-label="视图切换"
+              value={viewMode}
+              onChange={(val) => handleViewChange(val as DashboardViewMode)}
+              options={[
+                { label: '我的工作台', value: 'workspace' },
+                { label: '运营大盘', value: 'ops' },
+              ]}
+            />
             <Button
               aria-label="刷新仪表盘"
               icon={<ReloadOutlined />}
@@ -272,7 +364,18 @@ export default function DashboardPage() {
         }
       />
 
-      {hasQueryError && (
+      {!isOpsView ? (
+        <DeveloperWorkspace
+          activityItems={activityQuery.data}
+          activityLoading={activityQuery.isLoading}
+          activityError={activityQuery.isError}
+          onRetryActivity={() => void activityQuery.refetch()}
+          pendingApprovalsCount={pendingApprovalsTotal}
+          canViewApprovals={canViewApprovals}
+        />
+      ) : (
+        <>
+          {hasQueryError && (
         <div className="ud-dash-error" role="alert">
           <span className="ud-dash-error-text">部分数据加载失败，请检查后端连接后重试。</span>
           <Button size="small" loading={manualRefreshing} onClick={refreshAll}>
@@ -352,7 +455,7 @@ export default function DashboardPage() {
                 <HeatPanel query={heatmapQuery} />
               </GlassCard>
             </Reveal>
-            <Reveal delay={320} className="ud-dash-span4">
+            <Reveal delay={320} className="ud-dash-span4 ud-dash-dora">
               <GlassCard
                 title={
                   <PanelTitle>
@@ -369,14 +472,47 @@ export default function DashboardPage() {
             </Reveal>
             <Reveal delay={360} className="ud-dash-span12">
               <GlassCard
-                title={<PanelTitle>最近活动</PanelTitle>}
+                title={
+                  <span className="ud-recent-head-title">
+                    <PanelTitle>最近活动</PanelTitle>
+                    {(activityQuery.data?.length ?? 0) > 0 && (() => {
+                      const recentSlice = (activityQuery.data ?? []).slice(0, 8)
+                      const failedCount = recentSlice.filter((a) => a.status === 'failed' || a.status === 'error').length
+                      const opts: { key: ActivityFilter; label: string; isFail?: boolean }[] = [
+                        { key: 'all', label: '全部' },
+                        { key: 'deployment', label: '部署' },
+                        { key: 'build', label: '构建' },
+                        { key: 'failed', label: failedCount > 0 ? `仅失败 (${failedCount})` : '仅失败', isFail: true },
+                      ]
+                      return (
+                        <span className="ud-recent-filters" role="group" aria-label="最近活动筛选">
+                          {opts.map((o) => (
+                            <button
+                              key={o.key}
+                              type="button"
+                              className={`ud-recent-fbtn${activityFilter === o.key ? ' is-active' : ''}${o.isFail ? ' is-fail' : ''}`}
+                              onClick={() => setActivityFilter(o.key)}
+                            >
+                              {o.label}
+                            </button>
+                          ))}
+                        </span>
+                      )
+                    })()}
+                  </span>
+                }
                 extra={
                   <a className="ud-panel-extra" onClick={() => navigate('/records?tab=deploys')}>
                     查看全部 →
                   </a>
                 }
               >
-                <RecentTable items={activityQuery.data} loading={activityQuery.isLoading} onNavigate={navigate} />
+                <RecentTable
+                  items={activityQuery.data}
+                  loading={activityQuery.isLoading}
+                  filter={activityFilter}
+                  onNavigate={navigate}
+                />
               </GlassCard>
             </Reveal>
           </div>
@@ -388,6 +524,10 @@ export default function DashboardPage() {
         items={driftQuery.data?.items ?? []}
         unavailableEnvs={driftQuery.data?.unavailable_envs ?? []}
         canBackfill={canBackfill}
+        refreshing={driftQuery.isFetching}
+        onRefresh={() => {
+          if (driftEnabled) void driftQuery.refetch()
+        }}
         onClose={() => setDriftDrawerOpen(false)}
         onBackfill={openBackfillPreview}
         onAttribution={openDriftAttribution}
@@ -398,9 +538,11 @@ export default function DashboardPage() {
         preview={backfillPreview}
         loading={backfillLoading}
         committing={backfillCommitting}
+        ignoring={backfillIgnoring}
         canCommit={canBackfill}
         onClose={closeBackfillDrawer}
         onCommit={commitBackfill}
+        onIgnoreFields={ignoreDriftFields}
       />
 
       <DriftAttributionModal
@@ -409,6 +551,8 @@ export default function DashboardPage() {
         loading={attributionLoading}
         onClose={closeAttributionModal}
       />
+        </>
+      )}
     </div>
   )
 }

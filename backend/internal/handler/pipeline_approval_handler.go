@@ -1,8 +1,6 @@
 package handler
 
 import (
-	"strconv"
-
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/middleware"
 	_ "github.com/unideploy/unideploy/internal/model" // Swagger response types
@@ -42,8 +40,7 @@ func (h *PipelineApprovalHandler) requirePipelineRunVisible(c *gin.Context, runI
 //	@Success		200			{object}	response.Envelope{data=repository.PipelineApprovalPage}	"成功"
 //	@Router			/api/v1/pipeline-approvals [get]
 func (h *PipelineApprovalHandler) List(c *gin.Context) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	page, pageSize := parsePagination(c, 20)
 	user := middleware.GetUser(c)
 	result, err := h.svc.ListApprovals(c.Request.Context(), repository.PipelineApprovalFilter{
 		Status:        c.Query("status"),

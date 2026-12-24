@@ -14,8 +14,11 @@ import (
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
 )
 
@@ -496,6 +499,7 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	var b *model.TakeoverBinding
 	var c *gitlab.Client
 	var project string
+	var targetEnv *model.Environment
 	var requireApproval, hasProd bool
 	if envID == "" {
 		app, c, project, err = s.valuesTarget(ctx, id)
@@ -503,6 +507,9 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 			return "", err
 		}
 		b = app.Takeover
+		if b != nil && b.EnvironmentID != "" && s.envs != nil {
+			targetEnv, _ = s.envs.FindByID(ctx, b.EnvironmentID)
+		}
 		// B2 应用级/存量 values 也要走生产门禁：单次扫描同时得到审批与生产标记
 		requireApproval, hasProd, err = s.valuesApprovalFlags(ctx, app)
 		if err != nil {
@@ -519,7 +526,7 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 		if err != nil {
 			return "", err
 		}
-		app, b, c, project = t.app, t.binding, t.client, t.project
+		app, b, c, project, targetEnv = t.app, t.binding, t.client, t.project, t.env
 		if t.binding.EnvironmentID == "" {
 			// 存量单文件绑定（所有环境共享）：门禁扫全部部署环境
 			requireApproval, hasProd, err = s.valuesApprovalFlags(ctx, app)
@@ -544,13 +551,24 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	if requireApproval {
 		return "", errx.Forbidden("该环境要求审批，不能通过直接提交绕过部署审批")
 	}
+	checkEnvID := envID
+	if checkEnvID == "" && b != nil && b.EnvironmentID != "" {
+		checkEnvID = b.EnvironmentID
+	}
+	if b != nil && b.EnvironmentID == "" {
+		checkEnvID = ""
+	}
+	if err := s.ensureNoActiveDeployment(ctx, app.ID, checkEnvID, "直接保存部署配置"); err != nil {
+		return "", err
+	}
 	commit, err := saveValuesTarget(ctx, app, b, c, project, in, operator, s.gitOpsLocker)
 	if err != nil {
 		return "", err
 	}
-	// 提交成功后用已知内容即时刷新快照,编辑保存不必等后台周期
+	// 提交成功后用已知内容即时刷新快照，并触发 ArgoCD 硬刷新 + 失效漂移缓存
 	// （快照为应用级展示回退，多环境各自编辑时以最后一次保存为准）
 	s.storeDeploymentConfigSnapshot(ctx, app, b.Namespace, in.Content)
+	s.refreshArgoAppForBinding(ctx, targetEnv, app, b)
 	return commit, nil
 }
 
@@ -630,52 +648,391 @@ func saveValuesTarget(ctx context.Context, app *model.Application, b *model.Take
 // 刻意不做 valuesRequireApproval 门禁：本方法只被已通过授权/审批的部署链路调用，
 // 写入内容与已受理的部署完全一致，不构成审批绕过
 func (s *ApplicationService) CommitImageTag(ctx context.Context, appID string, target model.DeploymentTarget, imageTag, operator, deploymentID string, beforeCommit func(context.Context) error) (bool, error) {
+	changed, _, err := s.CommitImageTagWithSHA(ctx, appID, target, imageTag, operator, deploymentID, beforeCommit)
+	return changed, err
+}
+
+// CommitImageTagWithSHA 与 CommitImageTag 等价，额外返回本次写入（或已命中无变更）的 GitOps Commit SHA
+func (s *ApplicationService) CommitImageTagWithSHA(ctx context.Context, appID string, target model.DeploymentTarget, imageTag, operator, deploymentID string, beforeCommit func(context.Context) error) (bool, string, error) {
 	if target.ValuesPath == "" {
-		return false, nil
+		return false, "", nil
 	}
 	app, err := s.apps.FindByID(ctx, appID)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	app.Takeover = &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, RepoURL: target.RepoURL,
 		Revision: target.Revision, ChartPath: target.Path, ValuesPath: target.ValuesPath, Namespace: target.Namespace}
 	c, project, err := s.valuesClient(ctx, app)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	b := app.Takeover
 	lockCtx, release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, b.RepoURL)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer release()
 	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
 	defer cancel()
-	f, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
-	if err != nil {
-		return false, valuesGitError(err)
-	}
-	content, err := f.DecodedContent()
-	if err != nil {
-		return false, errx.Validation("values 文件无法解码")
-	}
-	updated, changed, err := applyImageTag(content, app.Name, b.Namespace, imageTag)
-	if err != nil {
-		return false, err
-	}
-	if !changed {
-		return false, nil
-	}
-	if beforeCommit != nil {
-		if err := beforeCommit(opCtx); err != nil {
-			return false, err
+	// 仅改主容器 image.tag 属于可安全重算的幂等变更：遇到外部平台并发修改导致的
+	// last_commit_id 乐观锁冲突（gitlab.ErrBadRequest），最多重读-重算-提交 3 次，
+	// 避免并发提交直接打断正常发布。
+	const maxImageCommitRetries = 3
+	var lastErr error
+	for attempt := 0; attempt < maxImageCommitRetries; attempt++ {
+		f, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
+		if err != nil {
+			return false, "", valuesGitError(err)
+		}
+		content, err := f.DecodedContent()
+		if err != nil {
+			return false, "", errx.Validation("values 文件无法解码")
+		}
+		updated, changed, err := applyImageTag(content, app.Name, b.Namespace, imageTag)
+		if err != nil {
+			return false, "", err
+		}
+		if !changed {
+			return false, strings.TrimSpace(f.LastCommitID), nil
+		}
+		if beforeCommit != nil {
+			if err := beforeCommit(opCtx); err != nil {
+				return false, "", err
+			}
+		}
+		msg := "deploy " + app.Name + ": image tag -> " + imageTag + "\n\nUpdated via UniDeploy deployment " + deploymentID + " by " + operator
+		sha, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: updated, LastCommitID: f.LastCommitID}})
+		if err == nil {
+			return true, strings.TrimSpace(sha), nil
+		}
+		lastErr = err
+		if !errors.Is(err, gitlab.ErrBadRequest) {
+			return false, "", valuesGitError(err)
 		}
 	}
-	msg := "deploy " + app.Name + ": image tag -> " + imageTag + "\n\nUpdated via UniDeploy deployment " + deploymentID + " by " + operator
-	if _, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: updated, LastCommitID: f.LastCommitID}}); err != nil {
-		return false, valuesGitError(err)
+	return false, "", valuesGitError(lastErr)
+}
+
+// CommitValuesFromCommit 基于历史部署对应的 Git Commit SHA 还原整份 values.yaml 配置快照
+// （同时校验文件合法性与目标 imageTag 一致，避免还原损坏或错版本配置）
+func (s *ApplicationService) CommitValuesFromCommit(ctx context.Context, appID string, target model.DeploymentTarget, sourceCommitSHA, imageTag, operator, deploymentID string) (bool, string, error) {
+	if target.ValuesPath == "" || strings.TrimSpace(sourceCommitSHA) == "" {
+		return s.CommitImageTagWithSHA(ctx, appID, target, imageTag, operator, deploymentID, nil)
 	}
-	return true, nil
+	app, err := s.apps.FindByID(ctx, appID)
+	if err != nil {
+		return false, "", err
+	}
+	app.Takeover = &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, RepoURL: target.RepoURL,
+		Revision: target.Revision, ChartPath: target.Path, ValuesPath: target.ValuesPath, Namespace: target.Namespace}
+	c, project, err := s.valuesClient(ctx, app)
+	if err != nil {
+		return false, "", err
+	}
+	b := app.Takeover
+	lockCtx, release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, b.RepoURL)
+	if err != nil {
+		return false, "", err
+	}
+	defer release()
+	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
+	defer cancel()
+
+	// 读取历史 commit 时刻的 values.yaml 快照并校验结构与目标镜像版本
+	histFile, err := c.GetFile(opCtx, project, b.ValuesPath, strings.TrimSpace(sourceCommitSHA))
+	if err != nil {
+		return false, "", valuesGitError(err)
+	}
+	histContent, err := histFile.DecodedContent()
+	if err != nil {
+		return false, "", errx.Validation("历史 Commit 的 values 文件无法解码")
+	}
+	if _, err := validateValues(histContent, app.Name, b.Namespace); err != nil {
+		return false, "", err
+	}
+	// 确保还原内容中的主容器 tag 仍与目标回滚版本一致
+	restored, _, err := applyImageTag(histContent, app.Name, b.Namespace, imageTag)
+	if err != nil {
+		return false, "", err
+	}
+
+	shortSHA := strings.TrimSpace(sourceCommitSHA)
+	if len(shortSHA) > 8 {
+		shortSHA = shortSHA[:8]
+	}
+	msg := "rollback " + app.Name + ": restore values from " + shortSHA + " (tag " + imageTag + ")\n\nRestored via UniDeploy deployment " + deploymentID + " by " + operator
+	const maxRestoreRetries = 3
+	var lastErr error
+	for attempt := 0; attempt < maxRestoreRetries; attempt++ {
+		curFile, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
+		if err != nil {
+			return false, "", valuesGitError(err)
+		}
+		curContent, err := curFile.DecodedContent()
+		if err != nil {
+			return false, "", errx.Validation("当前 values 文件无法解码")
+		}
+		if strings.TrimSpace(curContent) == strings.TrimSpace(restored) {
+			return false, strings.TrimSpace(curFile.LastCommitID), nil
+		}
+		sha, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: restored, LastCommitID: curFile.LastCommitID}})
+		if err == nil {
+			return true, strings.TrimSpace(sha), nil
+		}
+		lastErr = err
+		if !errors.Is(err, gitlab.ErrBadRequest) {
+			return false, "", valuesGitError(err)
+		}
+	}
+	return false, "", valuesGitError(lastErr)
+}
+
+// ensureNoActiveDeployment 校验目标应用（或应用×环境）无在途发布（pending/running/approved），
+// 防止发版滚动窗口内在线改 values 或漂移回填把尚未滚动完的旧镜像写回 Git 顶掉新发布。
+func (s *ApplicationService) ensureNoActiveDeployment(ctx context.Context, appID, envID, actionLabel string) error {
+	if s.deploys == nil || appID == "" {
+		return nil
+	}
+	var active *model.DeploymentRecord
+	var err error
+	if strings.TrimSpace(envID) != "" {
+		active, err = s.deploys.FindActiveByAppAndEnv(ctx, appID, strings.TrimSpace(envID))
+	} else {
+		active, err = s.deploys.FindActiveByApplication(ctx, appID)
+	}
+	if err != nil {
+		return err
+	}
+	if active != nil {
+		return errx.Conflict(fmt.Sprintf(
+			"该应用当前有进行中的发布任务（状态：%s），为防止覆盖正在滚动的新版本配置，暂不允许%s；请等待发布收敛或先中止该发布",
+			active.Status, actionLabel,
+		))
+	}
+	return nil
+}
+
+// ResolveImageDigest 尽力查询指定应用+环境中目标 Tag 对应的镜像 Digest（sha256:...）。
+// 仅用于溯源记录与晋升校验，查询超时或仓库不可达时静默返回空串，不阻断正常发布。
+func (s *ApplicationService) ResolveImageDigest(ctx context.Context, appID, envID, imageTag string) string {
+	tag := strings.TrimSpace(imageTag)
+	if tag == "" || s.registry == nil {
+		return ""
+	}
+	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	tags, err := s.ListImageTags(qctx, appID, envID, 50)
+	if err != nil {
+		return ""
+	}
+	for _, t := range tags {
+		if t.Tag == tag {
+			return strings.TrimSpace(t.Digest)
+		}
+	}
+	return ""
+}
+
+// ImageTagCheckResult 跨环境晋升前的目标仓库镜像存在性预检结果。
+type ImageTagCheckResult struct {
+	TargetRepo string
+	SourceRepo string
+	Checked    bool
+	Exists     bool
+}
+
+// VerifyImageTagForEnv 校验指定镜像 Tag 是否存在于目标环境的镜像仓库中（用于跨环境晋升防错）。
+// 优先读取目标环境 GitOps values.yaml 声明的实际拉取仓库，无 values 绑定时回退目标环境构建配置；
+// 仅在明确查证仓库或 Tag 不存在时返回 Checked=true, Exists=false，网络抖动/未配置凭据时不误拦。
+func (s *ApplicationService) VerifyImageTagForEnv(ctx context.Context, appID, sourceEnvID, targetEnvID, imageTag string) ImageTagCheckResult {
+	tag := strings.TrimSpace(imageTag)
+	if tag == "" || (s.creds == nil && s.registry == nil) {
+		return ImageTagCheckResult{}
+	}
+	app, err := s.apps.FindByID(ctx, appID)
+	if err != nil {
+		return ImageTagCheckResult{}
+	}
+	targetRepo, _ := s.ValuesImageRepositoryForEnv(ctx, appID, targetEnvID)
+	sourceRepo, _ := s.ValuesImageRepositoryForEnv(ctx, appID, sourceEnvID)
+	result := ImageTagCheckResult{
+		TargetRepo: targetRepo,
+		SourceRepo: sourceRepo,
+	}
+
+	client, repoPath, displayRepo := s.resolveEnvImageClient(ctx, app, sourceEnvID, targetEnvID, targetRepo)
+	if client == nil || repoPath == "" {
+		return result
+	}
+	if result.TargetRepo == "" && displayRepo != "" {
+		result.TargetRepo = displayRepo
+	}
+
+	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	if checker, ok := client.(registry.TagExistenceChecker); ok {
+		exists, checkErr := checker.TagExists(qctx, repoPath, tag)
+		if checkErr == nil {
+			result.Checked = true
+			result.Exists = exists
+			return result
+		}
+		if errors.Is(checkErr, registry.ErrRepositoryNotFound) {
+			result.Checked = true
+			result.Exists = false
+			return result
+		}
+		logger.WithCtx(ctx).Warn("晋升前镜像精确校验跳过（仓库暂不可达或认证失败）",
+			zap.String("app", appID), zap.String("target_env", targetEnvID),
+			zap.String("repo", repoPath), zap.String("tag", tag), zap.Error(checkErr))
+		return result
+	}
+
+	const probeLimit = 100
+	tags, listErr := client.ListTags(qctx, repoPath, probeLimit)
+	if errors.Is(listErr, registry.ErrRepositoryNotFound) {
+		result.Checked = true
+		result.Exists = false
+		return result
+	}
+	if listErr != nil {
+		logger.WithCtx(ctx).Warn("晋升前镜像列表校验跳过（仓库暂不可达或认证失败）",
+			zap.String("app", appID), zap.String("target_env", targetEnvID),
+			zap.String("repo", repoPath), zap.String("tag", tag), zap.Error(listErr))
+		return result
+	}
+	for _, t := range tags {
+		if t.Tag == tag {
+			result.Checked = true
+			result.Exists = true
+			return result
+		}
+	}
+	if len(tags) < probeLimit {
+		result.Checked = true
+		result.Exists = false
+	}
+	return result
+}
+
+func (s *ApplicationService) resolveEnvImageClient(ctx context.Context, app *model.Application, sourceEnvID, targetEnvID, targetRepo string) (registry.Client, string, string) {
+	targetCfg, _ := s.effectiveBuildConfig(ctx, app, targetEnvID)
+	sourceCfg, _ := s.effectiveBuildConfig(ctx, app, sourceEnvID)
+	var targetCredID, sourceCredID string
+	if targetCfg != nil {
+		targetCredID = targetCfg.RegistryCredentialID
+	}
+	if sourceCfg != nil {
+		sourceCredID = sourceCfg.RegistryCredentialID
+	}
+
+	if strings.TrimSpace(targetRepo) != "" {
+		host, repoPath := normalizedImageLocation(targetRepo)
+		if s.creds != nil {
+			for _, credID := range []string{targetCredID, sourceCredID} {
+				if credID == "" {
+					continue
+				}
+				cred, err := s.creds.FindByID(ctx, credID)
+				if err == nil && credentialRegistryHost(*cred) == host {
+					if c, _, cerr := registry.ClientForCredential(registry.CredentialParams{
+						Type:        cred.Type,
+						RegistryURL: cred.RegistryURL,
+						Username:    cred.Username,
+						Secret:      cred.Secret,
+						Region:      cred.Region,
+						ProjectID:   cred.ProjectID,
+					}); cerr == nil {
+						return c, repoPath, targetRepo
+					}
+				}
+			}
+			if creds, err := s.creds.List(ctx); err == nil {
+				var matched []model.RegistryCredential
+				for i := range creds {
+					if credentialRegistryHost(creds[i]) == host {
+						matched = append(matched, creds[i])
+					}
+				}
+				var chosen *model.RegistryCredential
+				if len(matched) == 1 {
+					chosen = &matched[0]
+				} else if len(matched) > 1 {
+					for i := range matched {
+						_, pfx := registry.SplitBaseAndPrefix(matched[i].RegistryURL)
+						if pfx != "" && (repoPath == pfx || strings.HasPrefix(repoPath, pfx+"/")) {
+							chosen = &matched[i]
+							break
+						}
+					}
+				}
+				if chosen != nil {
+					if c, _, cerr := registry.ClientForCredential(registry.CredentialParams{
+						Type:        chosen.Type,
+						RegistryURL: chosen.RegistryURL,
+						Username:    chosen.Username,
+						Secret:      chosen.Secret,
+						Region:      chosen.Region,
+						ProjectID:   chosen.ProjectID,
+					}); cerr == nil {
+						return c, repoPath, targetRepo
+					}
+				}
+			}
+		}
+		if s.registry != nil {
+			for _, cfg := range []*model.ApplicationBuildConfig{targetCfg, sourceCfg} {
+				if cfg != nil && cfg.RegistryType != "" && credentialRegistryHost(model.RegistryCredential{Type: cfg.RegistryType, RegistryURL: cfg.RegistryURL}) == host {
+					if c, _, cerr := s.registry.ClientFor(cfg.RegistryType, cfg.RegistryURL); cerr == nil {
+						return c, repoPath, targetRepo
+					}
+				}
+			}
+		}
+		if host == "docker.io" {
+			return registry.NewDockerHubClient("", ""), repoPath, targetRepo
+		}
+		return nil, "", targetRepo
+	}
+
+	// 无 GitOps values 仓库声明时，按目标环境构建配置解析
+	if targetCfg != nil && targetCfg.RegistryCredentialID != "" && s.creds != nil {
+		if cred, err := s.creds.FindByID(ctx, targetCfg.RegistryCredentialID); err == nil {
+			regURL, urlErr := applicationRegistryURL(targetCfg.RegistryURL, cred.RegistryURL)
+			if urlErr == nil {
+				if c, pfx, cerr := registry.ClientForCredential(registry.CredentialParams{
+					Type:        cred.Type,
+					RegistryURL: regURL,
+					Username:    cred.Username,
+					Secret:      cred.Secret,
+					Region:      cred.Region,
+					ProjectID:   cred.ProjectID,
+				}); cerr == nil {
+					rp := registry.JoinRepo(pfx, app.Name)
+					h := credentialRegistryHost(*cred)
+					display := rp
+					if h != "" {
+						display = h + "/" + rp
+					}
+					return c, rp, display
+				}
+			}
+		}
+	}
+	if targetCfg != nil && targetCfg.RegistryType != "" && s.registry != nil {
+		if c, pfx, cerr := s.registry.ClientFor(targetCfg.RegistryType, targetCfg.RegistryURL); cerr == nil {
+			rp := registry.JoinRepo(pfx, app.Name)
+			h := credentialRegistryHost(model.RegistryCredential{Type: targetCfg.RegistryType, RegistryURL: targetCfg.RegistryURL})
+			display := rp
+			if h != "" {
+				display = h + "/" + rp
+			}
+			return c, rp, display
+		}
+	}
+	return nil, "", ""
 }
 
 // applyImageTag 原地修改 values 主容器镜像的 tag（YAML Node 往返，注释与键序
@@ -702,15 +1059,29 @@ func applyImageTag(content, name, namespace, tag string) (string, bool, error) {
 				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: tag})
 		}
 	} else {
-		// 整串镜像：node 是主容器映射，image 为标量
+		// 整串镜像：node 是主容器映射，image 为标量；若顶层同时存在同源 image.repository/tag，同步更新顶层 tag 防止双处漂移
 		img := yamlField(node, "image")
 		repo := imageRepository(current)
 		if repo == "" {
 			return "", false, errx.Validation("values 镜像地址无效")
 		}
-		if updated := repo + ":" + tag; img.Value != updated {
+		updated := repo + ":" + tag
+		containerChanged := img.Value != updated
+		if containerChanged {
 			img.Value = updated
-		} else {
+		}
+		topChanged := false
+		if len(doc.Content) > 0 {
+			if topImg := yamlField(doc.Content[0], "image"); topImg != nil && topImg.Kind == yaml.MappingNode {
+				if topRepo := yamlField(topImg, "repository"); topRepo != nil && topRepo.Value != "" && sameImageRepository(topRepo.Value, repo) {
+					if topTag := yamlField(topImg, "tag"); topTag != nil && topTag.Kind == yaml.ScalarNode && topTag.Value != tag {
+						topTag.Value = tag
+						topChanged = true
+					}
+				}
+			}
+		}
+		if !containerChanged && !topChanged {
 			return content, false, nil
 		}
 	}

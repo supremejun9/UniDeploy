@@ -279,8 +279,6 @@ type RedisConfig struct {
 }
 
 type GitOpsConfig struct {
-	// RetryMax GITOPS_RETRY_MAX：乐观锁冲突的最大提交尝试次数（含首次，默认 5）
-	RetryMax int
 	// LockTTL GITOPS_LOCK_TIMEOUT：分布式锁 TTL（默认 30s，须大于单次提交耗时）
 	LockTTL time.Duration
 }
@@ -417,7 +415,7 @@ func Load() *Config {
 			TrustedProxies: splitCSV(getEnvString("TRUSTED_PROXIES", "")),
 		},
 		Features: FeaturesConfig{
-			SSHDeployEnabled: getEnvBool("SSH_DEPLOY_ENABLED", false, release),
+			SSHDeployEnabled: getEnvBool("SSH_DEPLOY_ENABLED", true, release),
 			ArtifactsEnabled: getEnvBool("ARTIFACTS_ENABLED", false, release),
 		},
 		Database: DatabaseConfig{
@@ -523,8 +521,7 @@ func Load() *Config {
 			DB:       getEnvInt("REDIS_DB", 0, release),
 		},
 		GitOps: GitOpsConfig{
-			RetryMax: getEnvInt("GITOPS_RETRY_MAX", 5, release),
-			LockTTL:  getEnvDurationSeconds("GITOPS_LOCK_TIMEOUT", 30*time.Second, release),
+			LockTTL: getEnvDurationSeconds("GITOPS_LOCK_TIMEOUT", 30*time.Second, release),
 		},
 		Leader: LeaderConfig{
 			Mode:      strings.ToLower(getEnvString("LEADER_ELECTION", "auto")),

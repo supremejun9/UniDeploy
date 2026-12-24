@@ -50,7 +50,7 @@ export default function GitRefSelect({ pipelineId, value, onChange }: GitRefSele
           onChange={(e) => onChange(e.target.value)}
         />
         {pipelineId && refsQuery.isError && (
-          <Typography.Text type="danger" style={{ fontSize: 11 }}>
+          <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
             分支列表获取失败（检查 GitLab 接入与应用仓库配置），可直接输入
           </Typography.Text>
         )}

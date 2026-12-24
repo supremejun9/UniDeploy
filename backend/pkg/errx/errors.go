@@ -40,10 +40,6 @@ func New(code int, message string, httpStatus int) *AppError {
 	return &AppError{Code: code, Message: message, HTTPStatus: httpStatus}
 }
 
-func Wrap(code int, message string, httpStatus int, cause error) *AppError {
-	return &AppError{Code: code, Message: message, HTTPStatus: httpStatus, cause: cause}
-}
-
 func Validation(message string) *AppError {
 	return New(40001, message, http.StatusBadRequest)
 }

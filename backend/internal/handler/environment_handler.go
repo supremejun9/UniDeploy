@@ -31,10 +31,13 @@ func (h *EnvironmentHandler) ListNamespaces(c *gin.Context) {
 
 type CreateEnvironmentRequest struct {
 	Name             string   `json:"name" binding:"required" example:"dev"`
-	K8sClusterURL    string   `json:"k8s_cluster_url" binding:"required" example:"https://k8s-dev.example.com:6443"`
-	Kubeconfig       string   `json:"kubeconfig" binding:"required" example:"<base64 kubeconfig>"`
-	ArgoCDURL        string   `json:"argocd_url" binding:"required" example:"https://argocd-dev.example.com"`
-	ArgoCDToken      string   `json:"argocd_token" binding:"required"`
+	EnvType          string   `json:"env_type" example:"gitops"`
+	HostTags         []string `json:"host_tags"`
+	BuildEnvID       string   `json:"build_env_id"`
+	K8sClusterURL    string   `json:"k8s_cluster_url" example:"https://k8s-dev.example.com:6443"`
+	Kubeconfig       string   `json:"kubeconfig" example:"<base64 kubeconfig>"`
+	ArgoCDURL        string   `json:"argocd_url" example:"https://argocd-dev.example.com"`
+	ArgoCDToken      string   `json:"argocd_token"`
 	RegistryURL      string   `json:"registry_url" example:"registry.example.com/team"`
 	IsActive         *bool    `json:"is_active"`
 	RequireApproval  bool     `json:"require_approval" example:"false"`
@@ -44,11 +47,18 @@ type CreateEnvironmentRequest struct {
 	// 回滚审批开关：默认 false（回滚免审批，保证故障恢复 MTTR）
 	RollbackRequireApproval bool `json:"rollback_require_approval" example:"false"`
 	// 生产环境标记：控制 developer 部署/回滚限制与 Pod 生产操作开关，默认按名称含 prod 推断
-	IsProduction *bool `json:"is_production"`
+	IsProduction                *bool  `json:"is_production"`
+	DefaultRegistryCredentialID string `json:"default_registry_credential_id"`
+	DefaultRegistryProject      string `json:"default_registry_project"`
+	DefaultNamespace            string `json:"default_namespace"`
+	DefaultPipelineTemplateID   string `json:"default_pipeline_template_id"`
 }
 
 type UpdateEnvironmentRequest struct {
 	Name                *string                       `json:"name"`
+	EnvType             *string                       `json:"env_type"`
+	HostTags            *[]string                     `json:"host_tags"`
+	BuildEnvID          *string                       `json:"build_env_id"`
 	K8sClusterURL       *string                       `json:"k8s_cluster_url"`
 	Kubeconfig          *string                       `json:"kubeconfig"`
 	ArgoCDURL           *string                       `json:"argocd_url"`
@@ -61,7 +71,11 @@ type UpdateEnvironmentRequest struct {
 	// 回滚审批开关：显式传值才修改
 	RollbackRequireApproval *bool `json:"rollback_require_approval"`
 	// 生产环境标记：显式传值才修改
-	IsProduction *bool `json:"is_production"`
+	IsProduction                *bool   `json:"is_production"`
+	DefaultRegistryCredentialID *string `json:"default_registry_credential_id"`
+	DefaultRegistryProject      *string `json:"default_registry_project"`
+	DefaultNamespace            *string `json:"default_namespace"`
+	DefaultPipelineTemplateID   *string `json:"default_pipeline_template_id"`
 }
 
 // List
@@ -120,18 +134,25 @@ func (h *EnvironmentHandler) Create(c *gin.Context) {
 		active = *req.IsActive
 	}
 	env, err := h.svc.Create(c.Request.Context(), service.CreateEnvironmentInput{
-		Name:                    req.Name,
-		K8sClusterURL:           req.K8sClusterURL,
-		KubeconfigB64:           req.Kubeconfig,
-		ArgoCDURL:               req.ArgoCDURL,
-		ArgoCDToken:             req.ArgoCDToken,
-		RegistryURL:             req.RegistryURL,
-		IsActive:                active,
-		RequireApproval:         req.RequireApproval,
-		DefaultApprovers:        req.DefaultApprovers,
-		ApprovalStepsConfig:     req.ApprovalStepsConfig,
-		RollbackRequireApproval: req.RollbackRequireApproval,
-		IsProduction:            req.IsProduction,
+		Name:                        req.Name,
+		EnvType:                     req.EnvType,
+		HostTags:                    req.HostTags,
+		BuildEnvID:                  req.BuildEnvID,
+		K8sClusterURL:               req.K8sClusterURL,
+		KubeconfigB64:               req.Kubeconfig,
+		ArgoCDURL:                   req.ArgoCDURL,
+		ArgoCDToken:                 req.ArgoCDToken,
+		RegistryURL:                 req.RegistryURL,
+		IsActive:                    active,
+		RequireApproval:             req.RequireApproval,
+		DefaultApprovers:            req.DefaultApprovers,
+		ApprovalStepsConfig:         req.ApprovalStepsConfig,
+		RollbackRequireApproval:     req.RollbackRequireApproval,
+		IsProduction:                req.IsProduction,
+		DefaultRegistryCredentialID: req.DefaultRegistryCredentialID,
+		DefaultRegistryProject:      req.DefaultRegistryProject,
+		DefaultNamespace:            req.DefaultNamespace,
+		DefaultPipelineTemplateID:   req.DefaultPipelineTemplateID,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -163,18 +184,25 @@ func (h *EnvironmentHandler) Update(c *gin.Context) {
 		return
 	}
 	env, err := h.svc.Update(c.Request.Context(), c.Param("id"), service.UpdateEnvironmentInput{
-		Name:                    req.Name,
-		K8sClusterURL:           req.K8sClusterURL,
-		KubeconfigB64:           req.Kubeconfig,
-		ArgoCDURL:               req.ArgoCDURL,
-		ArgoCDToken:             req.ArgoCDToken,
-		RegistryURL:             req.RegistryURL,
-		IsActive:                req.IsActive,
-		RequireApproval:         req.RequireApproval,
-		DefaultApprovers:        req.DefaultApprovers,
-		ApprovalStepsConfig:     req.ApprovalStepsConfig,
-		RollbackRequireApproval: req.RollbackRequireApproval,
-		IsProduction:            req.IsProduction,
+		Name:                        req.Name,
+		EnvType:                     req.EnvType,
+		HostTags:                    req.HostTags,
+		BuildEnvID:                  req.BuildEnvID,
+		K8sClusterURL:               req.K8sClusterURL,
+		KubeconfigB64:               req.Kubeconfig,
+		ArgoCDURL:                   req.ArgoCDURL,
+		ArgoCDToken:                 req.ArgoCDToken,
+		RegistryURL:                 req.RegistryURL,
+		IsActive:                    req.IsActive,
+		RequireApproval:             req.RequireApproval,
+		DefaultApprovers:            req.DefaultApprovers,
+		ApprovalStepsConfig:         req.ApprovalStepsConfig,
+		RollbackRequireApproval:     req.RollbackRequireApproval,
+		IsProduction:                req.IsProduction,
+		DefaultRegistryCredentialID: req.DefaultRegistryCredentialID,
+		DefaultRegistryProject:      req.DefaultRegistryProject,
+		DefaultNamespace:            req.DefaultNamespace,
+		DefaultPipelineTemplateID:   req.DefaultPipelineTemplateID,
 	})
 	if err != nil {
 		response.Fail(c, err)

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -290,6 +291,9 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 	if err != nil {
 		return false, false, deploymentArgoWriteError(err)
 	}
+	// 在触发 ArgoCD Refresh / Tracked Sync 之前采样应用时间基线，避免网络往返耗时导致
+	// AppliedAt 晚于旧 revision 调谐完成时间而缩小防旧窗口。
+	appliedAt := time.Now()
 	// S5 纯 GitOps：Git 提交后通知 ArgoCD 硬刷新，秒级感知新 commit 而不干等 3 分钟默认轮询
 	if spec.PureGitOps && gitChanged {
 		if rerr := client.RefreshApplicationInProject(ctx, target.Name, target.Project); rerr != nil {
@@ -306,16 +310,20 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			if takeoverArgoOperationActive(live) {
 				return false, false, errx.Conflict("ArgoCD 应用正在执行其他操作，未发送回滚同步")
 			}
-			claimed, err := s.deploys.ClaimRollbackSync(ctx, record.ID, time.Now())
+			claimed, err := s.deploys.ClaimRollbackSync(ctx, record.ID, appliedAt)
 			if err != nil || !claimed {
 				return false, false, err
 			}
-			sendErr := client.SyncApplicationTracked(ctx, target.Name, target.Project, "rollback:"+record.ID)
+			rollbackRev := ""
+			if spec.PureGitOps && strings.TrimSpace(record.GitCommitSHA) != "" {
+				rollbackRev = strings.TrimSpace(record.GitCommitSHA)
+			}
+			sendErr := client.SyncApplicationTrackedWithRevision(ctx, target.Name, target.Project, "rollback:"+record.ID, rollbackRev)
 			ok, err := s.confirmAfterArgoDispatch(ctx, record.ID, sendErr)
 			return ok, false, err
 		}
 	}
-	ok, err := s.deploys.MarkApplied(ctx, record.ID, time.Now())
+	ok, err := s.deploys.MarkApplied(ctx, record.ID, appliedAt)
 	return ok, !specChanged && !gitChanged, err
 }
 

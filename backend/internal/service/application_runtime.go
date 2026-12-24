@@ -60,6 +60,23 @@ func (s *ApplicationService) RuntimeConfigs(ctx context.Context, id string) ([]A
 	results := make([]ApplicationRuntimeConfig, len(app.DeploymentLocations))
 	var wg sync.WaitGroup
 	limit := make(chan struct{}, 4)
+	// 预批量加载所需环境，消除每个部署位置 N+1 查库
+	envIDSet := make(map[string]struct{}, len(app.DeploymentLocations))
+	envIDs := make([]string, 0, len(app.DeploymentLocations))
+	for _, loc := range app.DeploymentLocations {
+		if loc.EnvironmentID != "" {
+			if _, ok := envIDSet[loc.EnvironmentID]; !ok {
+				envIDSet[loc.EnvironmentID] = struct{}{}
+				envIDs = append(envIDs, loc.EnvironmentID)
+			}
+		}
+	}
+	envByID := make(map[string]model.Environment, len(envIDs))
+	if loaded, lerr := s.envs.FindByIDs(ctx, envIDs); lerr == nil {
+		for _, e := range loaded {
+			envByID[e.ID] = e
+		}
+	}
 	for i := range app.DeploymentLocations {
 		wg.Add(1)
 		go func(i int, loc model.DeploymentLocation) {
@@ -81,8 +98,8 @@ func (s *ApplicationService) RuntimeConfigs(ctx context.Context, id string) ([]A
 				EnvironmentName: loc.EnvironmentName,
 				Namespace:       loc.Namespace,
 			}
-			env, envErr := s.envs.FindByID(ctx, loc.EnvironmentID)
-			if envErr != nil {
+			env, ok := envByID[loc.EnvironmentID]
+			if !ok {
 				item.Error = "环境不存在或已删除"
 				results[i] = item
 				return
@@ -129,21 +146,24 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 		return
 	}
 	states := make([]deploymentState, len(jobs))
-	// 同一批应用常部署在同一批环境：kubeconfig 按环境 ID 去重读取
-	var envMu sync.Mutex
-	kubeconfigs := map[string][]byte{}
-	kubeconfigOf := func(envID string) []byte {
-		envMu.Lock()
-		defer envMu.Unlock()
-		if cfg, ok := kubeconfigs[envID]; ok {
-			return cfg
+	// 并发前一次性批量预加载 kubeconfig，避免持锁 DB I/O 串行化全部并发协程
+	envIDSet := make(map[string]struct{})
+	envIDs := make([]string, 0)
+	for _, jb := range jobs {
+		if jb.loc.EnvironmentID != "" {
+			if _, ok := envIDSet[jb.loc.EnvironmentID]; !ok {
+				envIDSet[jb.loc.EnvironmentID] = struct{}{}
+				envIDs = append(envIDs, jb.loc.EnvironmentID)
+			}
 		}
-		cfg := []byte(nil)
-		if env, err := s.envs.FindByID(ctx, envID); err == nil {
-			cfg = []byte(env.K8sKubeconfig)
+	}
+	kubeconfigs := make(map[string][]byte, len(envIDs))
+	if loaded, err := s.envs.FindByIDs(ctx, envIDs); err == nil {
+		for _, env := range loaded {
+			if env.K8sKubeconfig != "" {
+				kubeconfigs[env.ID] = []byte(env.K8sKubeconfig)
+			}
 		}
-		kubeconfigs[envID] = cfg
-		return cfg
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -174,29 +194,27 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 			if len(pending) == 0 {
 				return
 			}
-			fill := func(st deploymentState) {
+			// 瞬时错误/超时仅填充本次响应，不写入全局缓存，防止单次抖动污染其他请求 15 秒
+			fillNoCache := func(st deploymentState) {
 				for _, idx := range pending {
-					jb := jobs[idx]
-					key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + apps[jb.appIdx].Name
 					states[idx] = st
-					s.runtimeCache.put(key, st)
 				}
 			}
 			select {
 			case limit <- struct{}{}:
 				defer func() { <-limit }()
 			case <-ctx.Done():
-				fill(deploymentState{Error: "读取集群 Deployment 超时"})
+				fillNoCache(deploymentState{Error: "读取集群 Deployment 超时"})
 				return
 			}
-			kubeconfig := kubeconfigOf(k.envID)
+			kubeconfig := kubeconfigs[k.envID]
 			if kubeconfig == nil {
-				fill(deploymentState{Error: "环境不存在或 kubeconfig 缺失"})
+				fillNoCache(deploymentState{Error: "环境不存在或 kubeconfig 缺失"})
 				return
 			}
 			summaries, err := k8s.ListDeploymentSummaries(ctx, kubeconfig, k.namespace)
 			if err != nil {
-				fill(deploymentState{Error: "读取集群 Deployment 失败"})
+				fillNoCache(deploymentState{Error: "读取集群 Deployment 失败"})
 				return
 			}
 			for _, idx := range pending {

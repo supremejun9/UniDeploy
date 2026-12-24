@@ -9,13 +9,15 @@
     <!-- 首屏启动占位：JS 包加载/挂载前显示品牌启动页，React 首次渲染会替换 #root 内容 -->
     <style>
       html {
-        background: #ffffff;
+        background: #eaf0f8;
+        overscroll-behavior: none;
       }
       html[data-theme='dark'] {
         background: #0a0a0a;
       }
       body {
         margin: 0;
+        overscroll-behavior: none;
       }
       .ud-boot {
         position: fixed;
@@ -27,8 +29,10 @@
         gap: 10px;
         background: inherit;
         color: #18181b;
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+        font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI',
           'Microsoft YaHei', sans-serif;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
       }
       html[data-theme='dark'] .ud-boot {
         color: #e5e5e5;

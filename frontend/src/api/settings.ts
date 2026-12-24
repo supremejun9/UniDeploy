@@ -20,6 +20,14 @@ import type {
   BuildTemplateParam,
   BuildTemplatePreview,
   BuildTemplateVersion,
+  DeployHost,
+  DeployHostOption,
+  DeployHostTestResult,
+  PipelineTemplate,
+  PipelineTemplateNode,
+  PipelineTemplateScene,
+  PipelineTemplateTargetEnvType,
+  SSHAuthType,
 } from '../types/setting'
 import type { Role } from '../types/role'
 
@@ -222,6 +230,25 @@ export async function testGitLabRepo(id: string): Promise<{ ok: boolean; message
   return res.data
 }
 
+export interface SyncBuiltinTemplatesResult {
+  branch: string
+  commit_id?: string
+  templates: string[]
+  files_checked: number
+  files_created: number
+  files_updated: number
+  up_to_date: boolean
+}
+
+export async function syncGitLabRepoTemplates(id: string): Promise<SyncBuiltinTemplatesResult> {
+  const res = await apiPost<SyncBuiltinTemplatesResult>(
+    `/v1/settings/gitlab/repos/${id}/sync-templates`,
+    undefined,
+    { timeout: 60_000 },
+  )
+  return res.data
+}
+
 // ---- 角色管理 ----
 
 export async function listRoles(): Promise<Role[]> {
@@ -392,5 +419,98 @@ export async function listBuildTemplateOptions(): Promise<BuildTemplateOption[]>
 
 export async function listBuildTemplateVersions(id: string): Promise<BuildTemplateVersion[]> {
   const res = await apiGet<BuildTemplateVersion[]>(`/v1/settings/build-templates/${id}/versions`)
+  return res.data
+}
+
+// ---- 全局部署主机池（系统设置 → 部署资源 → 部署主机）----
+
+export interface DeployHostPayload {
+  name: string
+  host: string
+  port?: number
+  username: string
+  auth_type: SSHAuthType
+  password?: string
+  private_key?: string
+  known_hosts?: string
+  tags?: string[]
+  remarks?: string
+}
+
+export async function listDeployHosts(): Promise<DeployHost[]> {
+  const res = await apiGet<DeployHost[]>('/v1/settings/deploy-hosts')
+  return res.data
+}
+
+export async function createDeployHost(payload: DeployHostPayload): Promise<DeployHost> {
+  const res = await apiPost<DeployHost>('/v1/settings/deploy-hosts', payload)
+  return res.data
+}
+
+export async function updateDeployHost(id: string, payload: Partial<DeployHostPayload>): Promise<DeployHost> {
+  const res = await apiPut<DeployHost>(`/v1/settings/deploy-hosts/${id}`, payload)
+  return res.data
+}
+
+export async function deleteDeployHost(id: string): Promise<void> {
+  await apiDelete<void>(`/v1/settings/deploy-hosts/${id}`)
+}
+
+export async function testDeployHost(id: string): Promise<DeployHostTestResult> {
+  const res = await apiPost<DeployHostTestResult>(`/v1/settings/deploy-hosts/${id}/test`)
+  return res.data
+}
+
+export async function listDeployHostOptions(envId?: string): Promise<DeployHostOption[]> {
+  const res = await apiGet<DeployHostOption[]>(
+    '/v1/settings/deploy-host-options',
+    envId ? { params: { env_id: envId } } : undefined,
+  )
+  return res.data
+}
+
+// ---- DAG 流水线模板（系统设置 → 部署资源 → 流水线模板）----
+
+export interface PipelineTemplatePayload {
+  name: string
+  scene?: PipelineTemplateScene
+  target_env_type?: PipelineTemplateTargetEnvType
+  description?: string
+  nodes: PipelineTemplateNode[]
+  is_active?: boolean
+}
+
+export async function listPipelineTemplates(): Promise<PipelineTemplate[]> {
+  const res = await apiGet<PipelineTemplate[]>('/v1/settings/pipeline-templates')
+  return res.data
+}
+
+export async function createPipelineTemplate(payload: PipelineTemplatePayload): Promise<PipelineTemplate> {
+  const res = await apiPost<PipelineTemplate>('/v1/settings/pipeline-templates', payload)
+  return res.data
+}
+
+export async function updatePipelineTemplate(
+  id: string,
+  payload: Partial<PipelineTemplatePayload>,
+): Promise<PipelineTemplate> {
+  const res = await apiPut<PipelineTemplate>(`/v1/settings/pipeline-templates/${id}`, payload)
+  return res.data
+}
+
+export async function deletePipelineTemplate(id: string): Promise<void> {
+  await apiDelete<void>(`/v1/settings/pipeline-templates/${id}`)
+}
+
+export async function clonePipelineTemplate(id: string, name?: string): Promise<PipelineTemplate> {
+  const res = await apiPost<PipelineTemplate>(`/v1/settings/pipeline-templates/${id}/clone`, name ? { name } : {})
+  return res.data
+}
+
+export async function listPipelineTemplateOptions(envType?: string): Promise<PipelineTemplate[]> {
+  const res = await apiGet<PipelineTemplate[]>(
+    '/v1/settings/pipeline-template-options',
+    envType ? { params: { env_type: envType } } : undefined,
+  )
   return res.data
 }

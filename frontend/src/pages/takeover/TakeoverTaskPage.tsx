@@ -3,17 +3,17 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowLeftOutlined,
-  SyncOutlined,
-  CheckCircleFilled,
-  InfoCircleFilled,
   AppstoreOutlined,
+  ArrowLeftOutlined,
+  CheckCircleFilled,
+  ClockCircleFilled,
   ExportOutlined,
+  InfoCircleFilled,
+  SyncOutlined,
 } from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Card,
   Checkbox,
   Descriptions,
   Input,
@@ -21,8 +21,8 @@ import {
   Popconfirm,
   Progress,
   Result,
+  Skeleton,
   Space,
-  Statistic,
   Table,
   Tag,
   Tooltip,
@@ -33,14 +33,15 @@ import type { ColumnsType } from 'antd/es/table'
 import {
   confirmTakeoverCleanup,
   getTakeoverTask,
-  retryTakeoverTask,
   registerTakeoverApplication,
   registerTaskFailedRegistrations,
+  retryTakeoverTask,
   syncTakeoverItem,
 } from '../../api/takeover'
 import { listEnvironments } from '../../api/environments'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
+import GlassCard from '../../components/ui/GlassCard'
 import { ui } from '../../theme/tokens'
 import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
@@ -64,9 +65,14 @@ function hasPendingCleanup(item: TakeoverTaskItem) {
 }
 
 function canVerifyItemCleanup(item: TakeoverTaskItem) {
-  return hasPendingCleanup(item) && !item.graduated_at && !item.registration_review_required &&
+  return (
+    hasPendingCleanup(item) &&
+    !item.graduated_at &&
+    !item.registration_review_required &&
     (item.status === 'success' || item.status === 'failed' || item.status === 'rolled_back') &&
-    item.sync_status !== 'syncing' && item.sync_status !== 'unknown'
+    item.sync_status !== 'syncing' &&
+    item.sync_status !== 'unknown'
+  )
 }
 
 function ItemStatusTag({ status }: { status: TakeoverStatus }) {
@@ -128,7 +134,8 @@ export default function TakeoverTaskPage() {
   })
 
   const cleanupMutation = useMutation({
-    mutationFn: ({ item, reason }: { item: TakeoverTaskItem; reason: string }) => confirmTakeoverCleanup(item.id, reason),
+    mutationFn: ({ item, reason }: { item: TakeoverTaskItem; reason: string }) =>
+      confirmTakeoverCleanup(item.id, reason),
     onSuccess: (_, { item }) => {
       setCleanupEvidence(null)
       message.success('已核验原目标不存在，接管清理记录已收尾')
@@ -153,8 +160,7 @@ export default function TakeoverTaskPage() {
       if (result.failures.length > 0) {
         const shown = result.failures.slice(0, 3)
         const summary = shown.map((f) => `${f.app_name}：${f.reason}`).join('\n')
-        const suffix =
-          result.failures.length > 3 ? `\n等 ${result.failures.length} 项失败` : ''
+        const suffix = result.failures.length > 3 ? `\n等 ${result.failures.length} 项失败` : ''
         message.warning(`${summary}${suffix}`)
       }
       invalidate()
@@ -180,23 +186,36 @@ export default function TakeoverTaskPage() {
     return c
   }, [items])
   const doneCount = items.length - counts.pending - counts.running
-  const retryableItems = items.filter((item) => !item.application_id && !item.graduated_at && !item.cleanup_argo_status)
+  const retryableItems = items.filter(
+    (item) => !item.application_id && !item.graduated_at && !item.cleanup_argo_status,
+  )
   const retryableFailed = retryableItems.filter((item) => item.status === 'failed').length
   const conflictSkipped = retryableItems.filter(
     (item) => item.status === 'skipped' && item.error.startsWith('模板文件已存在且内容不同'),
   ).length
   const retryableCount = retryableFailed + conflictSkipped
-  const unregisteredCount = items.filter((item) => item.status === 'success' && !item.application_id && !item.graduated_at && !item.cleanup_argo_status).length
+  const unregisteredCount = items.filter(
+    (item) =>
+      item.status === 'success' &&
+      !item.application_id &&
+      !item.graduated_at &&
+      !item.cleanup_argo_status,
+  ).length
   const syncStatus = task?.sync_status
   const batchSyncStatus = syncStatus ? syncStatusMeta[syncStatus] : undefined
   const hasUnconfirmedSync = syncStatus === 'unknown'
   const hasPendingCleanupItems = items.some((item) => !item.graduated_at && hasPendingCleanup(item))
   const cleanupItem = items.find((item) => item.id === cleanupEvidence?.item.id)
-  const canReadCleanup = (task?.status === 'success' || task?.status === 'failed') && !error && !isFetching
-  const cleanupMatches = !!(cleanupItem && canVerifyItemCleanup(cleanupItem) &&
-    cleanupItem.updated_at === cleanupEvidence?.item.updated_at)
+  const canReadCleanup =
+    (task?.status === 'success' || task?.status === 'failed') && !error && !isFetching
+  const cleanupMatches = !!(
+    cleanupItem &&
+    canVerifyItemCleanup(cleanupItem) &&
+    cleanupItem.updated_at === cleanupEvidence?.item.updated_at
+  )
   const cleanupReason = cleanupEvidence?.reason.trim() ?? ''
-  const validCleanupReason = cleanupReason.length > 0 && new TextEncoder().encode(cleanupReason).length <= 1000
+  const validCleanupReason =
+    cleanupReason.length > 0 && new TextEncoder().encode(cleanupReason).length <= 1000
   const canSubmitCleanup = canVerifyCleanup && canReadCleanup && cleanupMatches && validCleanupReason
 
   const env = (environments ?? []).find((e) => e.id === task?.env_id)
@@ -210,8 +229,7 @@ export default function TakeoverTaskPage() {
     {
       title: '应用名称',
       dataIndex: 'app_name',
-      width: 168,
-      ellipsis: true,
+      width: 172,
       render: (name: string) => (
         <Space size={6}>
           <AppstoreOutlined style={{ color: ui.runningText }} />
@@ -222,7 +240,7 @@ export default function TakeoverTaskPage() {
     {
       title: '应用管理',
       key: 'registration',
-      width: 112,
+      width: 124,
       render: (_, record) => (
         <Space className="task-row-actions" size={8} wrap>
           {record.application_id ? (
@@ -233,8 +251,13 @@ export default function TakeoverTaskPage() {
           {record.application_id && record.registration_review_required && !record.graduated_at ? (
             <Tag color="warning">登记待核验</Tag>
           ) : null}
-          {record.status === 'success' && record.argocd_app_name && !record.graduated_at && !record.cleanup_argo_status &&
-          canTakeover && isAdminUser(user) && (!record.application_id || record.registration_review_required) ? (
+          {record.status === 'success' &&
+          record.argocd_app_name &&
+          !record.graduated_at &&
+          !record.cleanup_argo_status &&
+          canTakeover &&
+          isAdminUser(user) &&
+          (!record.application_id || record.registration_review_required) ? (
             <Button
               type="link"
               size="small"
@@ -250,17 +273,17 @@ export default function TakeoverTaskPage() {
         </Space>
       ),
     },
-    { title: '命名空间', dataIndex: 'namespace', width: 108, ellipsis: true },
+    { title: '命名空间', dataIndex: 'namespace', width: 116 },
     {
       title: '模板',
       dataIndex: 'template',
-      width: 96,
+      width: 118,
       render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : '-'),
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 120,
+      width: 132,
       render: (status: TakeoverStatus, record) => {
         if (record.graduated_at) {
           return (
@@ -271,20 +294,22 @@ export default function TakeoverTaskPage() {
         }
         if (record.cleanup_argo_status === 'verified_absent') return <Tag color="green">清理已核验</Tag>
         if (hasPendingCleanup(record)) return <Tag color="warning">清理待核验</Tag>
-        const sync = status === 'success' && record.sync_status ? syncStatusMeta[record.sync_status] : undefined
+        const sync =
+          status === 'success' && record.sync_status ? syncStatusMeta[record.sync_status] : undefined
         return sync ? <Tag color={sync.color}>{sync.label}</Tag> : <ItemStatusTag status={status} />
       },
     },
     {
       title: '错误 / 原因',
       dataIndex: 'error',
+      width: 240,
       render: (reason: string, record) => {
         const text = [reason, record.sync_error].filter(Boolean).join('\n')
         if (!text) return '-'
         return (
           <Typography.Text
             type={record.status === 'failed' || record.sync_status === 'failed' ? 'danger' : 'warning'}
-            style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+            style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
           >
             {text}
           </Typography.Text>
@@ -294,15 +319,14 @@ export default function TakeoverTaskPage() {
     {
       title: 'ArgoCD',
       dataIndex: 'argocd_app_name',
-      width: 170,
-      ellipsis: true,
+      width: 210,
       render: (v: string, record) =>
         record.status === 'success' && v ? (
           <Typography.Link
             href={argocdBase ? `${argocdBase}/applications/${v}` : undefined}
             target="_blank"
             rel="noreferrer"
-            style={{ fontSize: 13 }}
+            style={{ fontSize: 13, whiteSpace: 'nowrap' }}
           >
             {v} <ExportOutlined aria-hidden="true" />
           </Typography.Link>
@@ -313,20 +337,31 @@ export default function TakeoverTaskPage() {
     {
       title: '操作',
       key: 'operation',
-      width: 88,
+      width: 108,
       fixed: 'right',
       render: (_, record) => {
         if (canVerifyCleanup && canVerifyItemCleanup(record)) {
           return (
-            <Button type="link" disabled={!canReadCleanup || cleanupMutation.isPending}
-              onClick={() => setCleanupEvidence({ item: record, reason: '' })}>
+            <Button
+              type="link"
+              disabled={!canReadCleanup || cleanupMutation.isPending}
+              onClick={() => setCleanupEvidence({ item: record, reason: '' })}
+            >
               核验清理
             </Button>
           )
         }
-        if (!canTakeover || record.graduated_at || record.registration_review_required || record.cleanup_argo_status ||
-          !record.application_id || !record.argocd_app_name || record.status !== 'success' ||
-          (record.sync_status !== 'pending' && record.sync_status !== 'failed')) return null
+        if (
+          !canTakeover ||
+          record.graduated_at ||
+          record.registration_review_required ||
+          record.cleanup_argo_status ||
+          !record.application_id ||
+          !record.argocd_app_name ||
+          record.status !== 'success' ||
+          (record.sync_status !== 'pending' && record.sync_status !== 'failed')
+        )
+          return null
         if (env?.require_approval) {
           return (
             <Tooltip title="目标环境已开启部署审批，不支持在此直接同步；请前往应用详情发起部署走审批流程，或在检查差异后由管理员在 ArgoCD 控制台人工同步">
@@ -343,14 +378,19 @@ export default function TakeoverTaskPage() {
             <Button
               type="link"
               loading={syncMutation.isPending && syncMutation.variables === record.id}
-              onClick={() => Modal.confirm({
-                title: `确认同步 ${record.app_name}？`,
-                content: '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
-                okText: '确认同步',
-                cancelText: '取消',
-                onOk: () => syncMutation.mutateAsync(record.id).then(() => undefined),
-              })}
-            >{record.sync_status === 'failed' ? '重试同步' : '同步'}</Button>
+              onClick={() =>
+                Modal.confirm({
+                  title: `确认同步 ${record.app_name}？`,
+                  content:
+                    '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
+                  okText: '确认同步',
+                  cancelText: '取消',
+                  onOk: () => syncMutation.mutateAsync(record.id).then(() => undefined),
+                })
+              }
+            >
+              {record.sync_status === 'failed' ? '重试同步' : '同步'}
+            </Button>
           </Tooltip>
         )
       },
@@ -371,33 +411,49 @@ export default function TakeoverTaskPage() {
         skipped: '已跳过',
       }[task.status] ?? task.status)
     : ''
-  const displayTaskLabel = (task?.status === 'success' ? batchSyncStatus?.label : undefined) ?? taskLabel
+  const displayTaskLabel =
+    (task?.status === 'success' ? batchSyncStatus?.label : undefined) ?? taskLabel
   const duration = task?.finished_at
     ? Math.max(0, Math.round((Date.parse(task.finished_at) - Date.parse(task.created_at)) / 1000))
     : null
   const allSucceeded = task?.status === 'success' && task.total > 0 && counts.success === task.total
 
+  // 语义化任务结果图标：消除「绿色对勾 + 黄色已接管未同步」自相矛盾
+  const renderOutcomeIcon = () => {
+    if (!task) return null
+    if (task.status === 'success') {
+      if (syncStatus === 'pending' || syncStatus === 'unknown') {
+        return <ClockCircleFilled className="task-outcome-icon warning" data-testid="outcome-icon-warning" />
+      }
+      if (syncStatus === 'syncing') {
+        return <SyncOutlined spin className="task-outcome-icon running" data-testid="outcome-icon-running" />
+      }
+      return <CheckCircleFilled className="task-outcome-icon success" data-testid="outcome-icon-success" />
+    }
+    return (
+      <InfoCircleFilled
+        className={`task-outcome-icon ${task.status === 'failed' ? 'failure' : ''}`}
+        data-testid={task.status === 'failed' ? 'outcome-icon-failure' : 'outcome-icon-info'}
+      />
+    )
+  }
+
   return (
     <Space
       className="takeover-page takeover-task-detail"
       direction="vertical"
-      size={12}
+      size={14}
       style={{ width: '100%' }}
     >
-      <div className="task-breadcrumb">
-        <Typography.Link onClick={() => navigate('/takeover')}>接管工作台</Typography.Link>
-        <span>/</span>
-        <span>任务详情</span>
-      </div>
       <div className="task-heading">
-        <Space size={12} wrap>
+        <Space size={10} wrap>
           <Button
             type="text"
-            aria-label="返回接管页"
+            aria-label="返回存量纳管"
             icon={<ArrowLeftOutlined />}
             onClick={() => navigate('/takeover')}
           />
-          <Typography.Title level={3} style={{ margin: 0, fontSize: 18, lineHeight: '26px' }}>
+          <Typography.Title level={3} style={{ margin: 0, fontSize: 19, lineHeight: '26px' }}>
             接管任务详情
           </Typography.Title>
           {task ? (
@@ -479,8 +535,12 @@ export default function TakeoverTaskPage() {
         />
       ) : null}
       {hasPendingCleanupItems && (
-        <Alert type="warning" showIcon message="有未完成的历史清理"
-          description="平台不再发起新的外部清理。管理员可在原明细核验 ArgoCD 和模板仓证据；证据不足时保留清理记录。" />
+        <Alert
+          type="warning"
+          showIcon
+          message="有未完成的历史清理"
+          description="平台不再发起新的外部清理。管理员可在原明细核验 ArgoCD 和模板仓证据；证据不足时保留清理记录。"
+        />
       )}
 
       <Modal
@@ -493,7 +553,9 @@ export default function TakeoverTaskPage() {
         maskClosable={false}
         cancelButtonProps={{ disabled: cleanupMutation.isPending }}
         okButtonProps={{ disabled: !canSubmitCleanup }}
-        onCancel={() => { if (!cleanupMutation.isPending) setCleanupEvidence(null) }}
+        onCancel={() => {
+          if (!cleanupMutation.isPending) setCleanupEvidence(null)
+        }}
         onOk={() => {
           if (canSubmitCleanup && cleanupEvidence && !cleanupMutation.isPending) {
             cleanupMutation.mutate({ item: cleanupEvidence.item, reason: cleanupReason })
@@ -508,7 +570,9 @@ export default function TakeoverTaskPage() {
           aria-label="核验依据或工单编号"
           placeholder="核验依据或工单编号（请勿填写凭据）"
           value={cleanupEvidence?.reason ?? ''}
-          onChange={(e) => setCleanupEvidence((prior) => prior && { ...prior, reason: e.target.value })}
+          onChange={(e) =>
+            setCleanupEvidence((prior) => prior && { ...prior, reason: e.target.value })
+          }
           disabled={!canReadCleanup || !cleanupMatches || !canVerifyCleanup || cleanupMutation.isPending}
           status={cleanupReason && !validCleanupReason ? 'error' : undefined}
           rows={2}
@@ -547,18 +611,14 @@ export default function TakeoverTaskPage() {
       </Modal>
 
       {isLoading ? (
-        <Card loading />
+        <GlassCard>
+          <Skeleton active paragraph={{ rows: 6 }} />
+        </GlassCard>
       ) : task ? (
         <>
-          <Card>
+          <GlassCard>
             <div className="task-outcome">
-              {task.status === 'success' ? (
-                <CheckCircleFilled className="task-outcome-icon success" />
-              ) : (
-                <InfoCircleFilled
-                  className={`task-outcome-icon ${task.status === 'failed' ? 'failure' : ''}`}
-                />
-              )}
+              {renderOutcomeIcon()}
               <div>
                 <Typography.Title level={4} style={{ margin: '0 0 6px' }}>
                   {allSucceeded
@@ -576,7 +636,7 @@ export default function TakeoverTaskPage() {
             <Space direction="vertical" size={16} style={{ width: '100%' }}>
               <Descriptions
                 size="small"
-                column={{ xs: 1, md: 2 }}
+                column={{ xs: 1, md: 3 }}
                 items={[
                   {
                     key: 'id',
@@ -614,38 +674,67 @@ export default function TakeoverTaskPage() {
                 />
               ) : null}
             </Space>
-          </Card>
+          </GlassCard>
 
-          <Card className="task-metrics-card">
-            <div className="task-metrics">
-              <Statistic title="应用总数" value={task.total} />
-              <Statistic
-                title="已接管"
-                value={counts.success}
-                valueStyle={{ color: counts.success ? ui.successText : ui.textTertiary }}
-              />
-              <Statistic
-                title="失败"
-                value={counts.failed}
-                valueStyle={{ color: counts.failed ? ui.errorText : ui.textTertiary }}
-              />
-              <Statistic
-                title="已跳过"
-                value={counts.skipped}
-                valueStyle={{ color: counts.skipped ? ui.warningText : ui.textTertiary }}
-              />
-              <Statistic
-                title="等待 / 进行中"
-                value={counts.pending + counts.running}
-                valueStyle={{ color: counts.pending + counts.running ? ui.runningText : ui.textTertiary }}
-              />
+          <div className="ud-statline is-5col">
+            <div className="ud-statline-cell">
+              <span className="ud-statline-label">应用总数</span>
+              <span className="ud-statline-val">{task.total}</span>
             </div>
-          </Card>
+            <div className="ud-statline-cell">
+              <span className="ud-statline-label">已接管</span>
+              <span
+                className="ud-statline-val"
+                style={{ color: counts.success ? ui.successText : ui.textTertiary }}
+              >
+                {counts.success}
+              </span>
+            </div>
+            <div className="ud-statline-cell">
+              <span className="ud-statline-label">失败</span>
+              <span
+                className="ud-statline-val"
+                style={{ color: counts.failed ? ui.errorText : ui.textTertiary }}
+              >
+                {counts.failed}
+              </span>
+            </div>
+            <div className="ud-statline-cell">
+              <span className="ud-statline-label">已跳过</span>
+              <span
+                className="ud-statline-val"
+                style={{ color: counts.skipped ? ui.warningText : ui.textTertiary }}
+              >
+                {counts.skipped}
+              </span>
+            </div>
+            <div className="ud-statline-cell">
+              <span className="ud-statline-label">等待 / 进行中</span>
+              <span
+                className="ud-statline-val"
+                style={{ color: counts.pending + counts.running ? ui.runningText : ui.textTertiary }}
+              >
+                {counts.pending + counts.running}
+              </span>
+            </div>
+          </div>
 
-          <Card
-            title={`应用明细（${items.length}）`}
-            extra={<Typography.Text type="secondary">共 {items.length} 个应用</Typography.Text>}
-          >
+          <GlassCard>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 12,
+              }}
+            >
+              <Typography.Text strong style={{ fontSize: 15 }}>
+                应用明细（{items.length}）
+              </Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                共 {items.length} 个应用
+              </Typography.Text>
+            </div>
             {items.length === 0 ? (
               <EmptyState description="任务暂无明细记录" />
             ) : (
@@ -662,13 +751,17 @@ export default function TakeoverTaskPage() {
                   columns[5],
                   columns[7],
                 ]}
-                tableLayout="fixed"
-                scroll={{ x: 960 }}
+                scroll={{ x: 'max-content' }}
                 dataSource={items}
-                pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
+                pagination={{
+                  pageSize: 20,
+                  showSizeChanger: true,
+                  pageSizeOptions: [20, 50],
+                  hideOnSinglePage: true,
+                }}
               />
             )}
-          </Card>
+          </GlassCard>
         </>
       ) : null}
     </Space>

@@ -28,6 +28,8 @@ var ErrLockTimeout = errors.New("获取 GitOps 锁超时")
 const (
 	// DefaultTTL 锁 TTL：须大于单次 Git 提交耗时，30s 为保守值，操作更慢需调大
 	DefaultTTL = 30 * time.Second
+	// DefaultLockBudget 锁内单次 Git 操作预算：留出 TTL 安全余量，防止超时释放后仍向 GitLab 提交
+	DefaultLockBudget = 25 * time.Second
 	// DefaultWaitTimeout 获取锁的等待上限，超时报 ErrLockTimeout
 	DefaultWaitTimeout = 10 * time.Second
 	// lockKeyPrefix 分布式锁 key 前缀：gitops:lock:<canonical repoURL>

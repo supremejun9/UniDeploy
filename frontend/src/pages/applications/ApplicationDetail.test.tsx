@@ -37,6 +37,8 @@ vi.mock('../../api/pods', () => ({
   listApplicationPods: vi.fn(async () => []),
 }))
 vi.mock('../../api/deployments', () => ({
+  createDeployment: vi.fn(),
+  extractWorkloadChangeDetail: vi.fn(() => null),
   listDeployments: vi.fn(),
   syncDeployment: vi.fn(),
   getDeploymentStatus: vi.fn(),
@@ -49,6 +51,8 @@ vi.mock('../../api/settings', () => ({
   listCredentialOptions: vi.fn(async () => []),
   listCredentialProjects: vi.fn(async () => []),
   listBuildTemplateOptions: vi.fn(async () => []),
+  listBaseImageOptions: vi.fn(async () => []),
+  listDeployHostOptions: vi.fn(async () => []),
 }))
 vi.mock('./DeploymentTemplatePanel', () => ({
   default: ({
@@ -89,6 +93,24 @@ vi.mock('../../components/pod/PodsPanel', () => ({
   ),
 }))
 vi.mock('../../components/applications/MemberPanel', () => ({ default: () => null }))
+vi.mock('./HostEnvOverviewCard', () => ({
+  default: ({ env }: { env: { name: string } }) => <div>主机概览卡片 {env.name}</div>,
+}))
+vi.mock('./HostDeploymentsPanel', () => ({
+  default: ({ applicationId, environmentId }: { applicationId: string; environmentId?: string }) => (
+    <div>主机部署历史 {applicationId} {environmentId}</div>
+  ),
+}))
+vi.mock('./HostDeployConfigPanel', () => ({
+  default: ({ environmentId }: { environmentId?: string }) => (
+    <div>主机部署配置 {environmentId}</div>
+  ),
+}))
+vi.mock('./HostDockerPanel', () => ({
+  default: ({ applicationId, environmentId }: { applicationId: string; environmentId?: string }) => (
+    <div>Docker 容器面板 {applicationId} {environmentId}</div>
+  ),
+}))
 
 const app: Application = {
   id: 'app-1',
@@ -228,22 +250,22 @@ it('多绑定应用切换到非主绑定环境时展示该环境的 GitOps 配�
 })
 
 describe('应用仓库编辑', () => {
-  it.each(['普通应用', '接管应用'])('%s 可以进入流水线和 Pods 页签', async (kind) => {
+  it.each(['普通应用', '接管应用'])('%s 可以进入构建流程、应用设置和概览实例区', async (kind) => {
     show(kind === '普通应用' ? { ...app, takeover: undefined } : app)
-    const pipelineTab = await screen.findByRole('tab', { name: /^流水线/ })
+    const pipelineTab = await screen.findByRole('tab', { name: /^构建流程/ })
     expect(pipelineTab).not.toHaveAttribute('aria-disabled', 'true')
     await userEvent.click(pipelineTab)
     expect(
       await screen.findByText(kind === '普通应用' ? '流水线面板 app-1' : '流水线面板 app-1 @env-1'),
     ).toBeInTheDocument()
-    // 部署配置在环境区：有环境上下文时按环境读写该环境的 values 文件
-    await userEvent.click(screen.getByRole('tab', { name: /^部署配置/ }))
+    // 部署配置收敛在「应用设置 → 部署配置」子页签：按环境读写 values 文件
+    await userEvent.click(screen.getByRole('tab', { name: /^应用设置/ }))
+    await userEvent.click(await screen.findByRole('tab', { name: /^部署配置/ }))
     expect(
       await screen.findByText(kind === '普通应用' ? '部署配置面板' : '部署配置面板 @env-1(env-1)'),
     ).toBeInTheDocument()
-    const podTab = screen.getByRole('tab', { name: /^Pods/ })
-    expect(podTab).not.toHaveAttribute('aria-disabled', 'true')
-    await userEvent.click(podTab)
+    // Pod 面板已直接内嵌在「概览与实例」页签下方
+    await userEvent.click(screen.getByRole('tab', { name: /^概览与实例/ }))
     expect(
       await screen.findByText(`Pod 面板 app-1 ${kind === '接管应用' ? 'env-1' : '全部环境'}`),
     ).toBeInTheDocument()
@@ -251,10 +273,10 @@ describe('应用仓库编辑', () => {
 
   it('接管应用构建后的部署使用普通控制台入口', async () => {
     show()
-    await userEvent.click(await screen.findByRole('tab', { name: /^流水线/ }))
+    await userEvent.click(await screen.findByRole('tab', { name: /^构建流程/ }))
     expect(screen.getByRole('button', { name: '打开部署控制台' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '打开 GitOps 发布' })).not.toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: /^流水线/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /^构建流程/ })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('接管应用在环境区按环境编辑构建配置（镜像仓库 + Dockerfile）', async () => {
@@ -271,7 +293,7 @@ describe('应用仓库编辑', () => {
     })
     show()
     await screen.findByText('已接管（托管中）')
-    await userEvent.click(screen.getByRole('tab', { name: /^构建配置/ }))
+    await userEvent.click(screen.getByRole('tab', { name: /^应用设置/ }))
     await waitFor(() =>
       expect(screen.getByRole('tab', { name: /^构建配置/ })).toHaveAttribute('aria-selected', 'true'),
     )
@@ -372,9 +394,9 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
       </QueryClientProvider>,
     )
     await screen.findByText('已接管（托管中）')
-    await userEvent.click(screen.getByRole('tab', { name: /^流水线/ }))
+    await userEvent.click(screen.getByRole('tab', { name: /^构建流程/ }))
     expect(search).toContain('tab=pipeline')
-    await userEvent.click(screen.getByRole('tab', { name: /^环境概览/ }))
+    await userEvent.click(screen.getByRole('tab', { name: /^概览与实例/ }))
     expect(search).not.toContain('tab=')
   })
 
@@ -514,8 +536,10 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
       ),
     )
     await waitFor(() => expect(getDeploymentStatus).toHaveBeenCalledWith('dep-uat'))
-    await waitFor(() => expect(screen.getByRole('button', { name: /^同\s?步$/ })).toBeEnabled())
-    await userEvent.click(screen.getByRole('button', { name: /^同\s?步$/ }))
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    const resyncItem = await screen.findByRole('menuitem', { name: /重新同步到集群/ })
+    expect(resyncItem).not.toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(resyncItem)
     await waitFor(() => expect(syncDeployment).toHaveBeenCalledWith('dep-uat'))
   })
 
@@ -531,7 +555,8 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     ])
     show(crossEnvApp)
     await screen.findByText('已接管（托管中）')
-    await userEvent.click(screen.getByRole('tab', { name: /^部署配置/ }))
+    await userEvent.click(screen.getByRole('tab', { name: /^应用设置/ }))
+    await userEvent.click(await screen.findByRole('tab', { name: /^部署配置/ }))
     expect(await screen.findByText(/部署配置面板 @env-1/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '把草稿标记为脏' }))
     // 未保存时切环境：弹确认，取消后仍留在 dev
@@ -623,9 +648,9 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     expect(screen.getByRole('button', { name: /^查\s?看日志$/ })).toBeInTheDocument()
     // 部署记录按环境生效后才带出该按钮（首帧不再拉全量，故等待记录返回）
     expect(await screen.findByRole('button', { name: /查看 Pod 事件/ })).toBeInTheDocument()
-    // Pods Tab 徽标展示实时 ready/desired 数字（限定 tab bar，避开横幅文案）
+    // 概览与实例 Tab 徽标展示实时 ready/desired 数字（限定 tab bar，避开横幅文案）
     expect(
-      within(screen.getByRole('tab', { name: /^Pods/ })).getByText('0/1'),
+      within(screen.getByRole('tab', { name: /^概览与实例/ })).getByText('0/1'),
     ).toBeInTheDocument()
   })
 
@@ -635,9 +660,9 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     // 正常态不占横幅，副本对照由对比表承担
     expect(await screen.findByText('1 ready')).toBeInTheDocument()
     expect(screen.queryByText(/集群运行副本数不符合期望/)).not.toBeInTheDocument()
-    // 全就绪时 Pods Tab 不显示徽标
+    // 全就绪时概览与实例 Tab 不显示徽标
     expect(
-      within(screen.getByRole('tab', { name: /^Pods/ })).queryByText('1/1'),
+      within(screen.getByRole('tab', { name: /^概览与实例/ })).queryByText('1/1'),
     ).not.toBeInTheDocument()
   })
 
@@ -646,13 +671,13 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     expect(await screen.findByText('已接管（托管中）')).toBeInTheDocument()
     expect(screen.queryByText(/集群运行副本数不符合期望/)).not.toBeInTheDocument()
     expect(
-      within(screen.getByRole('tab', { name: /^Pods/ })).queryByText('0/1'),
+      within(screen.getByRole('tab', { name: /^概览与实例/ })).queryByText('0/1'),
     ).not.toBeInTheDocument()
     // 横幅快捷操作不出现
     expect(screen.queryByRole('button', { name: /查看 Pod 事件/ })).not.toBeInTheDocument()
   })
 
-  it('重新同步对最近一次部署触发 sync', async () => {
+  it('重新同步（收纳在更多操作中）对最近一次部署触发 sync', async () => {
     // 触发同步需要 deployments:create 权限（与后端 PermDeploymentsCreate 对齐）
     useAuthStore
       .getState()
@@ -681,17 +706,20 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
       page_size: 20,
     })
     show()
-    // 部署记录查询 resolve 前同步按钮先以禁用态渲染，等记录就绪后再断言可点
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^同\s?步$/ })).toBeEnabled()
-    })
-    await userEvent.click(screen.getByRole('button', { name: /^同\s?步$/ }))
+    await waitFor(() => expect(getDeploymentStatus).toHaveBeenCalledWith('dep-1'))
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    const resyncItem = await screen.findByRole('menuitem', { name: /重新同步到集群/ })
+    expect(resyncItem).not.toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(resyncItem)
     await waitFor(() => expect(syncDeployment).toHaveBeenCalledWith('dep-1'))
   })
 
-  it('没有部署记录时重新同步按钮禁用', async () => {
+  it('没有部署记录时更多操作中的重新同步菜单项禁用', async () => {
     show()
-    expect(await screen.findByRole('button', { name: /^同\s?步$/ })).toBeDisabled()
+    await screen.findByText('已接管（托管中）')
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    const resyncItem = await screen.findByRole('menuitem', { name: /重新同步到集群/ })
+    expect(resyncItem).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('横幅「查看日志」按钮切换到 Pods 页签', async () => {
@@ -866,5 +894,59 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     // artifacts_enabled 默认为 false 且无 settings:manage 权限：两按钮均不渲染
     expect(screen.queryByRole('button', { name: '在制品中查找该 Tag' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '检查仓库凭证' })).not.toBeInTheDocument()
+  })
+
+  it('非 K8s 主机环境收敛为 4 个顶层页签并在概览内嵌 Docker 容器面板', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([
+      {
+        id: 'env-host',
+        name: 'docker-demo',
+        env_type: 'host',
+        host_tags: ['demo-docker'],
+        is_production: false,
+      },
+    ] as never)
+    const hostApp: Application = {
+      ...app,
+      takeover: undefined,
+      deployment_locations: [
+        { environment_id: 'env-host', environment_name: 'docker-demo', namespace: '' },
+      ],
+    }
+    show(hostApp)
+    expect(await screen.findByText('主机概览卡片 docker-demo')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^概览与实例/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^发布记录/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^构建流程/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^应用设置/ })).toBeInTheDocument()
+    // 概览页直接展示 Docker 容器面板，无需额外切换
+    expect(await screen.findByText('Docker 容器面板 app-1 env-host')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('tab', { name: /^发布记录/ }))
+    expect(await screen.findByText('主机部署历史 app-1 env-host')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('tab', { name: /^应用设置/ }))
+    await userEvent.click(await screen.findByRole('tab', { name: /^部署配置/ }))
+    expect(await screen.findByText('主机部署配置 env-host')).toBeInTheDocument()
+  })
+
+  it('非 K8s 主机应用「接入环境」严格按类型隔离，仅展示其他 Docker 主机环境而不混入 K8s 环境', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { id: 'env-host-1', name: 'docker-dev', env_type: 'host', is_production: false },
+      { id: 'env-host-2', name: 'docker-prod', env_type: 'host', is_production: true },
+      { id: 'env-k8s-dev', name: 'k8s-dev', env_type: 'gitops', is_production: false },
+    ] as never)
+    const hostApp: Application = {
+      ...app,
+      takeover: undefined,
+      deployment_locations: [
+        { environment_id: 'env-host-1', environment_name: 'docker-dev', namespace: '' },
+      ],
+    }
+    show(hostApp)
+    expect(await screen.findByText('主机概览卡片 docker-dev')).toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('add-env-btn'))
+    expect(await screen.findByText('docker-prod')).toBeInTheDocument()
+    expect(screen.queryByText('k8s-dev')).not.toBeInTheDocument()
   })
 })

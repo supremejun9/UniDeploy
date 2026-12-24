@@ -1,19 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert } from 'antd'
+import { ExclamationCircleFilled, InfoCircleFilled, WarningFilled } from '@ant-design/icons'
+import { Tooltip } from 'antd'
 import { buildNodeLogsWebSocketUrl, type NodeLogFrame } from '../../../api/pipelines'
 import { fetchWsTicket } from '../../../api/pods'
 import { extractErrorMessage } from '../../../api/client'
 import BuildLogModal from '../../BuildLogModal'
+import { translateFailureCategory } from '../../ui/statusMeta'
 import { NODE_STATUS_STYLE, metaOfNode } from '../dagMeta'
+import { formatDuration } from '../../../utils/format'
 import { useBatchedLogLines } from '../../../utils/useBatchedLogLines'
 import type { PipelineRunNodeView } from '../../../types/pipeline'
 
 interface NodeLogDrawerProps {
   node: PipelineRunNodeView | null
   onClose: () => void
+  /** 画布选中了另一节点时提示显式切换日志，避免误触断开当前 WebSocket */
+  pendingSwitchNode?: PipelineRunNodeView | null
+  onSwitchNode?: (nodeRunId: string) => void
+  onOpenDeployment?: (deploymentId: string) => void
   /** 上游/下游节点名，用于 Dock 底部链路提示 */
   upstream?: Array<{ node_name: string }>
   downstream?: Array<{ node_name: string }>
+  expanded?: boolean
+  onToggleExpand?: () => void
 }
 
 const RECONNECT_DELAY_MS = 3000
@@ -26,9 +35,19 @@ const TERMINAL_STATUSES = new Set(['success', 'failed', 'aborted', 'skipped'])
  * 活跃节点流式跟随容器）。ws_unsupported（argocd 等无 K8s Job 类型）与
  * missing_external_ref（Job 尚未拉起）显示明确提示，后者自动延迟重连。
  */
-export default function NodeLogDrawer({ node, onClose, upstream = [], downstream = [] }: NodeLogDrawerProps) {
+export default function NodeLogDrawer({
+  node,
+  onClose,
+  pendingSwitchNode,
+  onSwitchNode,
+  onOpenDeployment,
+  upstream = [],
+  downstream = [],
+  expanded,
+  onToggleExpand,
+}: NodeLogDrawerProps) {
   const { lines, appendLines, resetLines, flushLines } = useBatchedLogLines()
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ text: string; tone: 'info' | 'warning' | 'error' } | null>(null)
   const [closed, setClosed] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
   const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -76,13 +95,19 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
             } else if (frame.type === 'error') {
               if (frame.reason === 'ws_unsupported') {
                 finished = true
-                setNotice('该节点类型无 K8s 日志流（部署走部署记录链路），可在部署历史查看详情')
+                setNotice({
+                  text: '该节点类型无 K8s 日志流（部署走部署记录链路），可在部署详情追踪进度',
+                  tone: 'info',
+                })
               } else if (frame.reason === 'missing_external_ref') {
-                setNotice('节点任务尚未拉起（排队/调度中），稍后自动重试…')
+                setNotice({
+                  text: '节点任务尚未拉起（排队/调度中），稍后自动重试…',
+                  tone: 'warning',
+                })
                 scheduleRetry()
               } else {
                 finished = true
-                setNotice(`日志流错误：${frame.reason}`)
+                setNotice({ text: `日志流错误：${frame.reason}`, tone: 'error' })
               }
               ws.close()
             } else if (frame.type === 'done') {
@@ -96,18 +121,18 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
           }
         }
         ws.onerror = () => {
-          if (!disposed) setNotice('日志连接异常，请稍后重试')
+          if (!disposed) setNotice({ text: '日志连接异常，请稍后重试', tone: 'error' })
         }
         ws.onclose = () => {
           if (wsRef.current === ws) wsRef.current = null
           if (disposed || finished) return
           // 非主动关闭：保留已收日志并延迟重连（后端对终态节点回放快照，重连可补齐缺帧）
-          setNotice('日志连接已断开，正在重连…')
+          setNotice({ text: '日志连接已断开，正在重连…', tone: 'warning' })
           scheduleRetry()
         }
       } catch (err) {
         if (!disposed) {
-          setNotice(extractErrorMessage(err))
+          setNotice({ text: extractErrorMessage(err), tone: 'error' })
           scheduleRetry()
         }
       }
@@ -126,13 +151,15 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
   const nodeMeta = node ? metaOfNode(node.node_type, node.config_snapshot) : null
   const ended = !!node && TERMINAL_STATUSES.has(node.status)
   const dockSubject = node
-    ? `${node.node_name}${node.duration_seconds != null ? ` · ${node.duration_seconds}s` : ''}`
+    ? `${node.node_name}${node.duration_seconds != null ? ` · ${formatDuration(node.duration_seconds)}` : ''}`
     : undefined
+  const isDeployNode = node?.node_type === 'argocd_deploy' || node?.node_type === 'ssh_deploy'
   const dockMeta = node ? (
     <>
-      {nodeMeta && <span>{nodeMeta.label}</span>}
-      {node.external_ref && (
-        <span className="ud-log-dock-ref" title={node.external_ref}>ref: {node.external_ref}</span>
+      {nodeMeta && (
+        <Tooltip title={node.external_ref ? `内部任务 ID：${node.external_ref}` : undefined}>
+          <span>{nodeMeta.label}</span>
+        </Tooltip>
       )}
       {ended && <span>已结束 · 快照</span>}
     </>
@@ -146,7 +173,50 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
       status={node?.status ?? 'pending'}
       statusText={statusStyle?.text}
       logs={lines}
-      banner={notice ? <Alert type="info" showIcon message={notice} data-testid="node-log-notice" /> : undefined}
+      banner={
+        notice || (pendingSwitchNode && onSwitchNode) ? (
+          <>
+            {notice && (
+              <div
+                className={`ud-log-slim-notice is-${notice.tone}`}
+                role={notice.tone === 'error' ? 'alert' : 'status'}
+                data-testid="node-log-notice"
+              >
+                {notice.tone === 'error' ? (
+                  <ExclamationCircleFilled aria-hidden="true" />
+                ) : notice.tone === 'warning' ? (
+                  <WarningFilled aria-hidden="true" />
+                ) : (
+                  <InfoCircleFilled aria-hidden="true" />
+                )}
+                <span>{notice.text}</span>
+                {isDeployNode && node?.external_ref && onOpenDeployment && (
+                  <button
+                    type="button"
+                    className="ud-log-pin-switch"
+                    onClick={() => onOpenDeployment(node.external_ref!)}
+                  >
+                    查看部署详情 →
+                  </button>
+                )}
+              </div>
+            )}
+            {pendingSwitchNode && onSwitchNode && (
+              <div className="ud-log-slim-notice is-info" role="status" data-testid="node-log-switch-hint">
+                <InfoCircleFilled aria-hidden="true" />
+                <span>画布已选中「{pendingSwitchNode.node_name}」，当前日志流保持锁定</span>
+                <button
+                  type="button"
+                  className="ud-log-pin-switch"
+                  onClick={() => onSwitchNode(pendingSwitchNode.id)}
+                >
+                  切换日志到此节点
+                </button>
+              </div>
+            )}
+          </>
+        ) : undefined
+      }
       showLineNumbers
       emptyText={closed ? '该节点没有产生日志' : '等待日志输出…'}
       downloadName={`node-${node?.node_name ?? 'node'}.log`}
@@ -154,31 +224,36 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
       errorKeywords={ERROR_KEYWORDS}
       dockSubject={dockSubject}
       dockMeta={dockMeta}
+      dockExpanded={expanded}
+      onToggleDockExpand={onToggleExpand}
       footer={
         <div className="ud-log-dock-foot-row">
           <span>上游 {upstream.length ? upstream.map((n) => n.node_name).join(' / ') : '—'}</span>
           <span>下游 {downstream.length ? downstream.map((n) => n.node_name).join(' / ') : '—'}</span>
-          <span className="ud-log-dock-hint">横向滚动查看完整行 · 换行可切换</span>
+          <span className="ud-log-dock-hint">ESC 或点击遮罩关闭 · 支持搜索与仅看错误</span>
         </div>
       }
     >
       {node && node.status === 'failed' && node.failure_detail && (
-        <Alert
-          type="error"
-          showIcon
-          data-testid="node-failure-summary"
-          message={node.failure_detail.summary}
-          // 紧凑两行：摘要 + 单行「类别 · 证据 · 建议」，避免详情块挤压日志区
-          description={
-            <span style={{ fontSize: 12 }}>
-              {[
-                node.failure_detail.category ? `类别 ${node.failure_detail.category}` : null,
-                node.failure_detail.evidence ? `证据 ${node.failure_detail.evidence}` : null,
-                node.failure_detail.suggestion ? `建议 ${node.failure_detail.suggestion}` : null,
-              ].filter(Boolean).join(' · ') || undefined}
-            </span>
-          }
-        />
+        <Tooltip
+          title={[
+            node.failure_detail.summary,
+            node.failure_detail.evidence ? `证据：${node.failure_detail.evidence}` : null,
+            node.failure_detail.suggestion ? `建议：${node.failure_detail.suggestion}` : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        >
+          <div className="ud-log-slim-notice is-error" role="alert" data-testid="node-failure-summary">
+            <ExclamationCircleFilled aria-hidden="true" />
+            <strong className="ud-log-slim-summary">{node.failure_detail.summary}</strong>
+            {node.failure_detail.category && (
+              <span className="ud-log-slim-tag">
+                {translateFailureCategory(node.failure_detail.category)}
+              </span>
+            )}
+          </div>
+        </Tooltip>
       )}
     </BuildLogModal>
   )

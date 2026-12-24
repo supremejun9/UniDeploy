@@ -2,20 +2,16 @@ package executors
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
-
-	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/native"
 	"github.com/unideploy/unideploy/internal/pipeline"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/sshclient"
 )
 
 // SSH 部署节点的连接与执行参数：ConnectTimeout 限制 TCP 握手，ServerAlive
@@ -28,6 +24,15 @@ const (
 	sshJobDeadline        = int64(1800) // 与 shell/native 构建 Job 超时对齐（30min）
 	sshSecretSuffix       = "ssh"
 	sshContainerName      = shellContainerName // 单容器 main：日志 WS 按该名跟读
+
+	SSHDeployModeDockerRun     = "docker_run"
+	SSHDeployModeDockerCompose = "docker_compose"
+
+	SSHTransportDirect = "direct"
+	SSHTransportJob    = "job"
+
+	SSHComposeSourceInline     = "inline"
+	SSHComposeSourceRemotePath = "remote_path"
 )
 
 // sshOptions ssh 客户端公共选项（默认指纹未登记模式）：跳过主机指纹确认、
@@ -42,29 +47,29 @@ var sshOptionsHostKeyPinned = fmt.Sprintf(
 	"-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts -o ConnectTimeout=%d -o ServerAliveInterval=%d -o ServerAliveCountMax=%d",
 	sshConnectTimeoutSecs, sshKeepAliveSecs, sshKeepAliveMax)
 
-// 配置白名单：目标机地址、用户名、容器名、镜像引用全部限定安全字符集，
-// 从源头杜绝这些值进入 shell（本地脚本与远端命令各一层单引号包裹兜底）
-var (
-	sshHostPattern  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`) // 域名/IPv4
-	sshUserPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
-	containerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
-	// 镜像引用字符集：registry host/project/name:tag@digest 的合法字符，
-	// 不含任何 shell 元字符（空白/引号/;/&/|/$/` 均被拒绝）
-	imageRefChars = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,511}$`)
-	portSegRe     = regexp.MustCompile(`^([0-9]{1,5})(:[0-9]{1,5})?(/[a-z]+)?$`)
-)
+// RegistryAuthInfo 私有镜像仓库登录凭证（供目标机拉取私有镜像时临时 docker login）
+type RegistryAuthInfo struct {
+	RegistryHost string
+	Username     string
+	Password     string
+}
 
-// SSHDeployExecutor SSH 部署节点：平台后端不直连目标机，而是在集群内拉起
-// alpine 单容器 Job，经 Secret 挂载凭证（密码/私钥 → /root/.ssh/），容器内
-// 安装 openssh-client 后 ssh 到目标 Linux 机器执行 docker 滚动替换：
-// pull 新镜像 → stop/rm 旧容器 → run 新容器。标准输出/错误实时上报 WriteLog，
-// 成功后产出 DEPLOY_STATUS=success 供下游节点消费。
-// config: host/username/auth_type(password|private_key)/password/private_key/
-// image（支持 ${IMAGE_REF} 变量）/container_name/ports（如 "8080:80"，空格分隔多条）/
-// known_hosts（可选多行，非空时启用严格主机指纹校验）
+// RegistryLookupFunc 按 (applicationID, environmentID) 解析该应用生效的镜像仓库凭证
+type RegistryLookupFunc func(ctx context.Context, appID, envID string) (*RegistryAuthInfo, error)
+
+// SSHDeployExecutor SSH 主机部署节点：
+// 支持两种目标来源（全局部署主机 host_ids 引用 / 存量手填单主机）、
+// 两种执行通道（direct 后端进程 SSH 直连[默认] / job K8s 集群 alpine 跳板 Job）、
+// 两种部署模式（docker_run 单容器增强表单 / docker_compose 多容器编排），
+// 自动为私有镜像仓库注入临时 docker login 并于退出前 trap logout 清理。
 type SSHDeployExecutor struct {
-	client *native.Client
-	image  string
+	client         *native.Client
+	image          string
+	hosts          *repository.DeployHostRepository
+	envs           *repository.EnvironmentRepository
+	registryLookup RegistryLookupFunc
+	// directExec 可在测试中替换真实 SSH 执行（nil 时调用 sshclient.Exec）
+	directExec func(ctx context.Context, cfg sshclient.Config, command string, onLine func(string)) error
 }
 
 // 编译期接口满足性检查
@@ -74,12 +79,26 @@ func NewSSHDeployExecutor(client *native.Client, image string) *SSHDeployExecuto
 	return &SSHDeployExecutor{client: client, image: image}
 }
 
+func (e *SSHDeployExecutor) SetDeployHosts(hosts *repository.DeployHostRepository) {
+	e.hosts = hosts
+}
+
+func (e *SSHDeployExecutor) SetEnvironments(envs *repository.EnvironmentRepository) {
+	e.envs = envs
+}
+
+func (e *SSHDeployExecutor) SetRegistryLookup(fn RegistryLookupFunc) {
+	e.registryLookup = fn
+}
+
 func (e *SSHDeployExecutor) Type() string { return "ssh_deploy" }
 
 // CancelExternal 恢复重放路径回收孤儿 SSH 部署 Job（统一 Cancel 接口）。
-// 取消中断远端 docker 滚动替换属预期语义：目标机状态以重跑节点为准。
-// 重启后 Execute 的 defer 回收已消亡，Job 与凭证 Secret 都要按名补删
+// direct 模式无外部 K8s Job（externalRef 为空或带 direct: 前缀），跳过 Job 回收。
 func (e *SSHDeployExecutor) CancelExternal(ctx context.Context, tc *pipeline.TaskContext, externalRef string) {
+	if e.client == nil || externalRef == "" || strings.HasPrefix(externalRef, "direct:") {
+		return
+	}
 	deleteJobOnCancel(ctx, e.client, externalRef, tc, "SSH 部署")
 	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer scancel()
@@ -88,34 +107,248 @@ func (e *SSHDeployExecutor) CancelExternal(ctx context.Context, tc *pipeline.Tas
 	}
 }
 
+type sshTargetHost struct {
+	name       string
+	host       string
+	port       int
+	username   string
+	authType   string
+	password   string
+	privateKey string
+	knownHosts string
+}
+
 // sshConfig 校验后的节点配置
 type sshConfig struct {
-	host          string
-	port          int
-	username      string
-	authType      string // password | private_key
-	password      string
-	privateKey    string
-	image         string
-	containerName string
-	ports         []string // 已校验的端口映射段
-	knownHosts    string   // 非空时写入 Secret 并启用严格主机指纹校验
+	host           string
+	port           int
+	username       string
+	authType       string // password | private_key
+	password       string
+	privateKey     string
+	knownHosts     string
+	hostIDs        []string
+	transport      string // direct | job
+	deployMode     string // docker_run | docker_compose
+	image          string
+	containerName  string
+	ports          []string
+	restartPolicy  string
+	envVars        []string // KEY=VALUE
+	volumes        []string // /host:/container[:ro|rw]
+	network        string
+	composeSource  string // inline | remote_path
+	composeContent string
+	composePath    string
+	projectName    string
+	serviceName    string
+	registryAuth   *RegistryAuthInfo
+	appID          string
+	envID          string
+	isProduction   bool
 }
 
 func (e *SSHDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) error {
-	cfg, err := parseSSHConfig(tc.Node.Config, tc.Variables)
+	cfg, targets, err := e.resolveExecution(ctx, tc)
 	if err != nil {
 		return err
 	}
 
+	// 可选解析私有镜像仓库凭证（仅在镜像 host 匹配时注入临时 docker login）
+	if e.registryLookup != nil && tc.ApplicationID != "" && cfg.image != "" {
+		if auth, lerr := e.registryLookup(ctx, tc.ApplicationID, tc.EnvironmentID); lerr == nil && auth != nil && auth.RegistryHost != "" && auth.Username != "" && auth.Password != "" {
+			if imageMatchesRegistryHost(cfg.image, auth.RegistryHost) {
+				cfg.registryAuth = auth
+			}
+		}
+	}
+
+	hostLabels := make([]string, 0, len(targets))
+	for i, target := range targets {
+		label := fmt.Sprintf("%s (%s:%d)", target.name, target.host, target.port)
+		if target.name == "" {
+			label = fmt.Sprintf("%s:%d", target.host, target.port)
+		}
+		hostLabels = append(hostLabels, label)
+
+		targetCfg := *cfg
+		targetCfg.host = target.host
+		targetCfg.port = target.port
+		targetCfg.username = target.username
+		targetCfg.authType = target.authType
+		targetCfg.password = target.password
+		targetCfg.privateKey = target.privateKey
+		targetCfg.knownHosts = target.knownHosts
+
+		if len(targets) > 1 {
+			tc.WriteLog(fmt.Sprintf("===== [%d/%d] 开始部署目标主机: %s =====", i+1, len(targets), label))
+		}
+		var execErr error
+		if targetCfg.transport == SSHTransportDirect {
+			execErr = e.executeDirect(ctx, tc, &targetCfg, label)
+		} else {
+			execErr = e.executeViaJob(ctx, tc, &targetCfg)
+		}
+		if execErr != nil {
+			if len(targets) > 1 {
+				tc.WriteLog(fmt.Sprintf("主机 %s 部署失败，串行滚动中止（已完成 %d/%d 台）", label, i, len(targets)))
+			}
+			return execErr
+		}
+	}
+
+	tc.ReportOutput("DEPLOY_STATUS", "success")
+	if cfg.image != "" {
+		tc.ReportOutput("DEPLOY_IMAGE", cfg.image)
+	}
+	tc.ReportOutput("DEPLOY_HOSTS", strings.Join(hostLabels, ", "))
+	tc.ReportOutput("DEPLOY_MODE", cfg.deployMode)
+	return nil
+}
+
+func (e *SSHDeployExecutor) resolveExecution(ctx context.Context, tc *pipeline.TaskContext) (*sshConfig, []sshTargetHost, error) {
+	rawCfg := tc.Node.Config
+	hostIDs := configStringList(rawCfg, "host_ids")
+
+	if len(hostIDs) > 0 {
+		cfg, err := parseSSHDeploySpec(rawCfg, tc.Variables, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		cfg.hostIDs = hostIDs
+		if cfg.transport == "" {
+			cfg.transport = SSHTransportDirect
+		}
+		if e.hosts == nil {
+			return nil, nil, fmt.Errorf("部署主机服务未装配，无法解析 host_ids")
+		}
+		loaded, err := e.hosts.FindByIDs(ctx, hostIDs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("查询部署主机失败: %w", err)
+		}
+		byID := make(map[string]model.DeployHost, len(loaded))
+		for _, h := range loaded {
+			byID[h.ID] = h
+		}
+		var allowedTags []string
+		isProd := false
+		if e.envs != nil {
+			if tc.EnvironmentID == "" {
+				return nil, nil, fmt.Errorf("引用部署主机池（host_ids）必须绑定主机型发布环境，拒绝越权执行")
+			}
+			env, eerr := e.envs.FindByID(ctx, tc.EnvironmentID)
+			if eerr != nil {
+				return nil, nil, fmt.Errorf("校验环境主机权限失败: %w", eerr)
+			}
+			if env == nil || !env.IsHost() {
+				return nil, nil, fmt.Errorf("当前环境不是 Docker 主机环境，禁止通过 ssh_deploy 引用主机池")
+			}
+			isProd = env.IsProduction
+			allowedTags = env.HostTags
+		}
+		cfg.appID = tc.ApplicationID
+		cfg.envID = tc.EnvironmentID
+		cfg.isProduction = isProd
+		targets := make([]sshTargetHost, 0, len(hostIDs))
+		for _, id := range hostIDs {
+			h, ok := byID[id]
+			if !ok {
+				return nil, nil, fmt.Errorf("引用的部署主机不存在或已删除（host_id=%s）", id)
+			}
+			if !h.MatchesEnvTags(allowedTags) {
+				return nil, nil, fmt.Errorf("主机 %s（%s）不在当前环境允许的主机标签范围内，拒绝跨环境部署", h.Name, h.Host)
+			}
+			if isProd && strings.TrimSpace(h.KnownHosts) == "" {
+				return nil, nil, fmt.Errorf("生产环境主机 %s（%s）未配置 known_hosts 主机指纹，请先在「系统设置 → 部署主机」测试连通并固化指纹", h.Name, h.Host)
+			}
+			targets = append(targets, sshTargetHost{
+				name:       h.Name,
+				host:       h.Host,
+				port:       h.Port,
+				username:   h.Username,
+				authType:   h.AuthType,
+				password:   h.Password,
+				privateKey: h.PrivateKey,
+				knownHosts: h.KnownHosts,
+			})
+		}
+		return cfg, targets, nil
+	}
+
+	// 兼容存量手填单主机配置
+	cfg, err := parseSSHConfig(rawCfg, tc.Variables)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg.appID = tc.ApplicationID
+	cfg.envID = tc.EnvironmentID
+	if tc.EnvironmentID != "" && e.envs != nil {
+		env, eerr := e.envs.FindByID(ctx, tc.EnvironmentID)
+		if eerr != nil && !errors.Is(eerr, model.ErrEnvironmentNotFound) {
+			return nil, nil, fmt.Errorf("校验环境属性失败: %w", eerr)
+		}
+		if env != nil {
+			if !env.IsHost() {
+				return nil, nil, fmt.Errorf("当前环境 %q 不是 Docker 主机环境，禁止执行 ssh_deploy 节点", env.Name)
+			}
+			cfg.isProduction = env.IsProduction
+		}
+	}
+	if cfg.isProduction && strings.TrimSpace(cfg.knownHosts) == "" {
+		return nil, nil, fmt.Errorf("生产环境 SSH 部署节点必须配置 known_hosts 主机指纹")
+	}
+	if cfg.transport == "" {
+		cfg.transport = SSHTransportJob
+	}
+	return cfg, []sshTargetHost{{
+		host:       cfg.host,
+		port:       cfg.port,
+		username:   cfg.username,
+		authType:   cfg.authType,
+		password:   cfg.password,
+		privateKey: cfg.privateKey,
+		knownHosts: cfg.knownHosts,
+	}}, nil
+}
+
+func (e *SSHDeployExecutor) executeDirect(ctx context.Context, tc *pipeline.TaskContext, cfg *sshConfig, label string) error {
+	tc.SetExternalRef("direct:" + cfg.host)
+	tc.WriteLog(fmt.Sprintf("SSH 直连部署开始: %s@%s（模式 %s，镜像 %s）", cfg.username, label, cfg.deployMode, cfg.image))
+
+	cmd := remoteCommand(cfg)
+	sshCfg := sshclient.Config{
+		Host:              cfg.host,
+		Port:              cfg.port,
+		Username:          cfg.username,
+		AuthType:          cfg.authType,
+		Password:          cfg.password,
+		PrivateKey:        cfg.privateKey,
+		KnownHosts:        cfg.knownHosts,
+		RequireKnownHosts: cfg.isProduction,
+	}
+	var err error
+	if e.directExec != nil {
+		err = e.directExec(ctx, sshCfg, cmd, tc.WriteLog)
+	} else {
+		err = sshclient.Exec(ctx, sshCfg, cmd, nil, tc.WriteLog)
+	}
+	if err != nil {
+		return fmt.Errorf("SSH 直连部署失败（%s）: %w", label, err)
+	}
+	tc.WriteLog(fmt.Sprintf("SSH 直连部署完成: %s", label))
+	return nil
+}
+
+func (e *SSHDeployExecutor) executeViaJob(ctx context.Context, tc *pipeline.TaskContext, cfg *sshConfig) error {
+	if e.client == nil {
+		return fmt.Errorf("集群 Job 客户端未配置，请切换执行通道为 direct 直连模式")
+	}
 	jobName := "ssh-" + native.DeriveJobName(tc.NodeRunID.String(), time.Now())
 	secretName := native.SecretName(jobName, sshSecretSuffix)
 	secret := sshSecretSpec(secretName, tc.Node.PipelineID, tc.RunID.String(), cfg)
 	if err := e.client.CreateSecret(ctx, secret); err != nil {
 		return fmt.Errorf("创建 SSH 凭证 Secret 失败: %w", err)
 	}
-	// Job 终态后回收凭证：ctx 可能已取消，回收走独立 ctx；按名删除——
-	// 同 run 并行节点共用 run-id 标签，不能连带误删其他节点的 Secret
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -142,11 +375,7 @@ func (e *SSHDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 	tc.SetExternalRef(jobName)
 	tc.WriteLog(fmt.Sprintf("SSH 部署 Job 已创建: %s（%s@%s:%d，镜像 %s，容器 %s）",
 		jobName, cfg.username, cfg.host, cfg.port, cfg.image, cfg.containerName))
-	if err := e.watch(ctx, jobName, tc); err != nil {
-		return err
-	}
-	tc.ReportOutput("DEPLOY_STATUS", "success")
-	return nil
+	return e.watch(ctx, jobName, tc)
 }
 
 // watch 轮询 Job 终态；日志由独立 goroutine 流式跟读（绑定子 logCtx），终态排空后取消防止 goroutine 泄漏
@@ -172,7 +401,6 @@ func (e *SSHDeployExecutor) watch(ctx context.Context, jobName string, tc *pipel
 		case <-ticker.C:
 			job, err := e.client.GetJob(ctx, jobName)
 			if err != nil {
-				// 瞬时抖动/传播延迟继续等；连续失败超阈值判死，防节点无限悬挂
 				if ferr := guard.onErr(err); ferr != nil {
 					return fmt.Errorf("SSH 部署 Job 状态查询失败: %w", ferr)
 				}
@@ -195,237 +423,6 @@ func (e *SSHDeployExecutor) watch(ctx context.Context, jobName string, tc *pipel
 	}
 }
 
-// streamLogs 等 Pod 出现后跟读主容器日志逐行上报；读取错误静默结束
-// （终态判定以 Job 状态为准，日志是尽力而为的数据面）
 func (e *SSHDeployExecutor) streamLogs(ctx context.Context, jobName string, tc *pipeline.TaskContext) {
 	followPodLogs(ctx, e.client, jobName, sshContainerName, tc, nil)
 }
-
-// parseSSHConfig 读取并校验节点配置：必填项、白名单字符集、端口范围、
-// auth_type 与凭证字段配对；image 先做 ${VAR} 变量展开再校验（展开值
-// 同样受白名单约束，上游产出不合规即拒绝）
-func parseSSHConfig(cfg model.JSONMap, vars map[string]string) (*sshConfig, error) {
-	c := &sshConfig{port: defaultSSHPort}
-	var err error
-	if c.host, err = requireConfig(cfg, "host"); err != nil {
-		return nil, err
-	}
-	if c.username, err = requireConfig(cfg, "username"); err != nil {
-		return nil, err
-	}
-	if c.authType, err = requireConfig(cfg, "auth_type"); err != nil {
-		return nil, err
-	}
-	if c.image, err = requireConfig(cfg, "image"); err != nil {
-		return nil, err
-	}
-	if c.containerName, err = requireConfig(cfg, "container_name"); err != nil {
-		return nil, err
-	}
-	if p := configStr(cfg, "port"); p != "" {
-		v, convErr := strconv.Atoi(p)
-		if convErr != nil || v < 1 || v > 65535 {
-			return nil, fmt.Errorf("端口非法（须为 1-65535 的数字）: %s", p)
-		}
-		c.port = v
-	}
-	switch c.authType {
-	case "password":
-		if c.password, err = requireConfig(cfg, "password"); err != nil {
-			return nil, err
-		}
-	case "private_key":
-		if c.privateKey, err = requireConfig(cfg, "private_key"); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, fmt.Errorf("auth_type 仅支持 password/private_key: %q", c.authType)
-	}
-	if c.image, err = ExpandVars(c.image, vars); err != nil {
-		return nil, fmt.Errorf("镜像变量解析失败: %w", err)
-	}
-	if !sshHostPattern.MatchString(c.host) {
-		return nil, fmt.Errorf("host 非法（仅允许域名或 IPv4）: %s", c.host)
-	}
-	if !sshUserPattern.MatchString(c.username) {
-		return nil, fmt.Errorf("username 非法（仅允许字母、数字与 . _ -）: %s", c.username)
-	}
-	if !imageRefChars.MatchString(c.image) {
-		return nil, fmt.Errorf("镜像引用非法（含不允许的字符）: %s", c.image)
-	}
-	if !containerNameRe.MatchString(c.containerName) {
-		return nil, fmt.Errorf("容器名非法（字母或数字开头，仅允许字母、数字与 . _ -）: %s", c.containerName)
-	}
-	if c.ports, err = parsePortMappings(configStr(cfg, "ports")); err != nil {
-		return nil, err
-	}
-	// known_hosts 可选：多行原文写入 Secret 挂载为 known_hosts 文件，
-	// 不进命令行（ssh 参数只传挂载路径），无需白名单
-	c.knownHosts = configStr(cfg, "known_hosts")
-	return c, nil
-}
-
-// parsePortMappings 校验端口映射串（"8080:80 443:443/udp"），返回规范化段列表
-func parsePortMappings(s string) ([]string, error) {
-	fields := strings.Fields(s)
-	if len(fields) == 0 {
-		return nil, fmt.Errorf("缺少端口映射（如 8080:80）")
-	}
-	out := make([]string, 0, len(fields))
-	for _, f := range fields {
-		m := portSegRe.FindStringSubmatch(f)
-		if m == nil {
-			return nil, fmt.Errorf("端口映射非法（应为 宿主端口:容器端口[/协议]）: %s", f)
-		}
-		for _, part := range []string{m[1], strings.TrimPrefix(m[2], ":")} {
-			if part == "" {
-				continue
-			}
-			v, _ := strconv.Atoi(part)
-			if v < 1 || v > 65535 {
-				return nil, fmt.Errorf("端口超出范围（1-65535）: %s", part)
-			}
-		}
-		out = append(out, f)
-	}
-	return out, nil
-}
-
-// remoteCommand 渲染远端 docker 滚动替换命令：所有动态片段经 shQuote
-// 单引号包裹，目标机 shell 无法解释注入片段
-func remoteCommand(cfg *sshConfig) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "docker pull %s", shQuote(cfg.image))
-	// 旧容器不存在不视为失败：首次部署时 stop/rm 均无对象
-	fmt.Fprintf(&b, " && (docker stop %s || true)", shQuote(cfg.containerName))
-	fmt.Fprintf(&b, " && (docker rm %s || true)", shQuote(cfg.containerName))
-	fmt.Fprintf(&b, " && docker run -d --name %s", shQuote(cfg.containerName))
-	for _, p := range cfg.ports {
-		fmt.Fprintf(&b, " -p %s", shQuote(p))
-	}
-	fmt.Fprintf(&b, " %s", shQuote(cfg.image))
-	return b.String()
-}
-
-// shQuote shell 单引号安全包裹：内部单引号以 '\” 续接（与前端 shellQuote 同规则）
-func shQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-// containerScript 渲染 Pod 主容器脚本：预装镜像（alpine-ssh）直接复用自带
-// openssh-client/sshpass，缺哪个补装哪个（在线 apk add 仅作回退）；
-// 经挂载的凭证连接目标机执行远端命令。exec 前置让 ssh 成为 PID 1，
-// 退出码即容器退出码。known_hosts 非空时切换严格指纹校验选项
-func containerScript(cfg *sshConfig) string {
-	passwordMode := cfg.authType == "password"
-	authPrefix := "ssh -i /root/.ssh/private_key"
-	if passwordMode {
-		authPrefix = "sshpass -f /root/.ssh/password ssh"
-	}
-	opts := sshOptions
-	if cfg.knownHosts != "" {
-		opts = sshOptionsHostKeyPinned
-	}
-	return renderSSHLaunch(passwordMode, authPrefix, opts, cfg.port, cfg.username, cfg.host, remoteCommand(cfg))
-}
-
-// renderSSHLaunch 渲染 SSH Job 主容器脚本的公共段（部署与探测共用，安装逻辑
-// 保持同源）：逐项探测 ssh/sshpass 是否已预装，只补装缺失包，避免纯 alpine
-// 基础镜像场景下的全量在线安装
-func renderSSHLaunch(passwordMode bool, authPrefix, opts string, port int, username, host, remote string) string {
-	var b strings.Builder
-	b.WriteString("set -e\nneed=\"\"\ncommand -v ssh >/dev/null 2>&1 || need=\"$need openssh-client\"\n")
-	if passwordMode {
-		b.WriteString("command -v sshpass >/dev/null 2>&1 || need=\"$need sshpass\"\n")
-	}
-	fmt.Fprintf(&b, "[ -z \"$need\" ] || apk add --no-cache$need\nexec %s %s -p %d %s@%s %s\n",
-		authPrefix, opts, port, username, host, shQuote(remote))
-	return b.String()
-}
-
-type sshJobInput struct {
-	name       string
-	namespace  string
-	pipelineID string
-	runID      string
-	secretName string
-	image      string
-	cfg        *sshConfig
-}
-
-// sshJobSpec 单容器 alpine Job：凭证 Secret 只读挂载 /root/.ssh/（0400），
-// 失败不重试、完成 TTL 自清理、ActiveDeadlineSeconds 兜底防 Job 卡死
-func sshJobSpec(in sshJobInput) *batchv1.Job {
-	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      in.name,
-			Namespace: in.namespace,
-			Labels:    native.BuildResourceLabels(in.pipelineID, in.runID),
-		},
-		Spec: batchv1.JobSpec{
-			BackoffLimit:            newInt32(0),
-			ActiveDeadlineSeconds:   int64Ptr(sshJobDeadline),
-			TTLSecondsAfterFinished: newInt32(3600),
-			Template: corev1.PodTemplateSpec{
-				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyNever,
-					// 与 native/job.go 同规则：构建 Pod 不挂载 ServiceAccount Token
-					AutomountServiceAccountToken: newBoolPtr(false),
-					Volumes: []corev1.Volume{{
-						Name: "ssh-auth",
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{
-								SecretName:  in.secretName,
-								DefaultMode: newInt32(0o400),
-							},
-						},
-					}},
-					Containers: []corev1.Container{{
-						Name:    sshContainerName,
-						Image:   in.image,
-						Command: []string{"/bin/sh", "-c", containerScript(in.cfg)},
-						VolumeMounts: []corev1.VolumeMount{{
-							Name:      "ssh-auth",
-							MountPath: "/root/.ssh",
-							ReadOnly:  true,
-						}},
-						Resources: corev1.ResourceRequirements{
-							Requests: corev1.ResourceList{
-								corev1.ResourceCPU:    resource.MustParse("100m"),
-								corev1.ResourceMemory: resource.MustParse("128Mi"),
-							},
-							Limits: corev1.ResourceList{
-								corev1.ResourceCPU:    resource.MustParse("500m"),
-								corev1.ResourceMemory: resource.MustParse("512Mi"),
-							},
-						},
-					}},
-				},
-			},
-		},
-	}
-}
-
-// sshSecretSpec SSH 凭证 Secret：密码或私钥二选一；known_hosts 非空时一并写入
-// （同 Secret 机制，随 /root/.ssh/ 只读挂载为 known_hosts 文件），打 run 标签便于审计与排查
-func sshSecretSpec(name, pipelineID, runID string, cfg *sshConfig) *corev1.Secret {
-	data := map[string][]byte{}
-	if cfg.authType == "password" {
-		data["password"] = []byte(cfg.password)
-	} else {
-		data["private_key"] = []byte(cfg.privateKey)
-	}
-	if cfg.knownHosts != "" {
-		data["known_hosts"] = []byte(cfg.knownHosts)
-	}
-	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   name,
-			Labels: native.BuildResourceLabels(pipelineID, runID),
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: data, // client-go 序列化时自动 base64
-	}
-}
-
-func int64Ptr(v int64) *int64 { return &v }

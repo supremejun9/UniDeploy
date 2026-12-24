@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { CalendarOutlined, RedoOutlined, ReloadOutlined, RollbackOutlined } from '@ant-design/icons'
-import { Alert, Button, Input, Pagination, Segmented, Select, Skeleton, Space, Table, Typography } from 'antd'
+import { BugOutlined, CalendarOutlined, RedoOutlined, ReloadOutlined, RiseOutlined, RollbackOutlined } from '@ant-design/icons'
+import { Alert, Button, DatePicker, Input, Pagination, Segmented, Select, Skeleton, Space, Table, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { extractErrorMessage } from '../api/client'
@@ -39,10 +39,7 @@ const statusOptions = [
 ]
 
 const activeStatuses = new Set(['pending', 'running', 'pending_approval', 'approved'])
-const dateFieldValue = (value?: string) =>
-  value && dayjs(value).isValid() ? dayjs(value).format('YYYY-MM-DDTHH:mm') : ''
-const toIso = (value: string) =>
-  value && dayjs(value).isValid() ? dayjs(value).toISOString() : undefined
+const defaultPageSize = 20
 
 export default function DeploymentHistoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const navigate = useNavigate()
@@ -56,7 +53,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
   const startTime = get('start_time')
   const endTime = get('end_time')
   const page = pageParam(filters, 'page', 1)
-  const pageSize = pageParam(filters, 'page_size', 10)
+  const pageSize = pageParam(filters, 'page_size', defaultPageSize)
   const [searchInput, setSearchInput] = useState(search ?? '')
   // 卡片/表格视图与构建记录共用同一偏好键（与 PipelineConsole 一致的交互）
   const [view, setView] = useState<RecordView>(readRecordView)
@@ -134,29 +131,49 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
   const permissions = useAuthStore((s) => s.permissions)
   const canCreate = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const canRollback = hasPerm(user, permissions, PERM.DeploymentsRollback)
-  const { handleRetry, openRollback, openDiagnosis, retryingId, highlightId, modals } = useDeploymentActions()
-  const items = data?.items ?? []
+  const { handleRetry, openRollback, openPromote, openDiagnosis, retryingId, highlightId, modals } = useDeploymentActions()
+  const items = useMemo(() => data?.items ?? [], [data?.items])
   const retry = () => void refetch()
 
-  // 表格视图列定义：与卡片视图同一套字段口径（应用/版本、状态、环境/命名空间、操作人、时间、操作）
+  const statsSummary = useMemo(() => {
+    const successCnt = items.filter((r) => r.status === 'success').length
+    const failedCnt = items.filter((r) => r.status === 'failed').length
+    const activeCnt = items.filter((r) => activeStatuses.has(r.status)).length
+    const durations = items
+      .map((r) => r.duration_seconds)
+      .filter((v): v is number => typeof v === 'number' && v > 0)
+    const avgSec = durations.length
+      ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length)
+      : null
+    return { successCnt, failedCnt, activeCnt, avgSec }
+  }, [items])
+
+  // 表格视图列定义：与卡片视图同一套字段口径（补齐失败原因摘要、诊断入口与已删除应用保护）
   const columns: ColumnsType<DeploymentRecord> = [
     {
       title: '应用 / 版本',
       dataIndex: 'application_id',
       ellipsis: true,
       render: (_, r) => (
-        <Space size={4}>
-          <strong
-            title={r.application?.name ? undefined : r.application_id}
-            style={{ cursor: r.application?.name ? undefined : 'help' }}
-          >
-            {r.application?.name || appNameById.get(r.application_id) || `已删除应用 ${r.application_id.slice(0, 8)}`}
-          </strong>
-          <span className="ud-mono">{r.image_tag}</span>
-          <Typography.Text type="secondary" className="ud-mono" style={{ fontSize: 11 }} title={r.id}>
-            #{r.id.slice(0, 6)}
-          </Typography.Text>
-        </Space>
+        <div>
+          <Space size={4}>
+            <strong
+              title={r.application?.name ? undefined : r.application_id}
+              style={{ cursor: r.application?.name ? undefined : 'help' }}
+            >
+              {r.application?.name || appNameById.get(r.application_id) || `已删除应用 ${r.application_id.slice(0, 8)}`}
+            </strong>
+            <span className="ud-mono">{r.image_tag}</span>
+            <Typography.Text type="secondary" className="ud-mono" style={{ fontSize: 12 }} title={r.id}>
+              #{r.id.slice(0, 6)}
+            </Typography.Text>
+          </Space>
+          {r.status === 'failed' && r.error_message && (
+            <Tooltip title={r.error_message}>
+              <div className="ud-record-table-reason">{r.error_message}</div>
+            </Tooltip>
+          )}
+        </div>
       ),
     },
     {
@@ -206,31 +223,74 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
     {
       title: '操作',
       key: 'actions',
-      width: 150,
+      width: 212,
       align: 'right',
-      render: (_, r) => (
-        <Space size={2}>
-          {r.status === 'failed' && canCreate && (
-            <Button size="small" icon={<RedoOutlined />} loading={retryingId === r.id} onClick={() => handleRetry(r)}>
-              重试
+      fixed: 'right',
+      render: (_, r) => {
+        const appDeleted = !r.application && !appNameById.has(r.application_id)
+        return (
+          <Space size={4}>
+            {r.status === 'failed' && (
+              <Button
+                size="small"
+                danger
+                icon={<BugOutlined />}
+                onClick={() => openDiagnosis(r)}
+              >
+                诊断
+              </Button>
+            )}
+            {r.status === 'failed' && canCreate && !appDeleted && (
+              <Button size="small" icon={<RedoOutlined />} loading={retryingId === r.id} onClick={() => handleRetry(r)}>
+                重试
+              </Button>
+            )}
+            {r.status === 'success' && canCreate && !appDeleted && (
+              <Button size="small" icon={<RiseOutlined />} onClick={() => openPromote(r)}>
+                晋升
+              </Button>
+            )}
+            {r.status === 'success' && canRollback && !appDeleted && (
+              <Button size="small" icon={<RollbackOutlined />} onClick={() => openRollback(r)}>
+                回滚
+              </Button>
+            )}
+            <Button type="link" size="small" onClick={() => navigate(`/deployments/${r.id}`)}>
+              详情
             </Button>
-          )}
-          {r.status === 'success' && canRollback && (
-            <Button size="small" icon={<RollbackOutlined />} onClick={() => openRollback(r)}>
-              回滚
-            </Button>
-          )}
-          <Button type="link" size="small" onClick={() => navigate(`/deployments/${r.id}`)}>
-            详情
-          </Button>
-        </Space>
-      ),
+          </Space>
+        )
+      },
     },
   ]
 
   return (
     <div className="ud-record-panel">
       {!embedded && <PageHeader title="部署历史" subtitle="检索发布、查看失败详情或回滚。" />}
+      {data && !invalidRange && (
+        <div className="ud-statline" style={{ marginBottom: 12 }}>
+          <div className="ud-statline-cell">
+            <span className="ud-statline-label">部署记录总数</span>
+            <span className="ud-statline-val">{data.total}</span>
+          </div>
+          <div className="ud-statline-cell">
+            <span className="ud-statline-label">本页成功 / 失败</span>
+            <span className="ud-statline-val">
+              {statsSummary.successCnt} / {statsSummary.failedCnt}
+            </span>
+          </div>
+          <div className="ud-statline-cell">
+            <span className="ud-statline-label">进行中</span>
+            <span className="ud-statline-val">{statsSummary.activeCnt}</span>
+          </div>
+          <div className="ud-statline-cell">
+            <span className="ud-statline-label">本页平均耗时</span>
+            <span className="ud-statline-val">
+              {statsSummary.avgSec != null ? formatDuration(statsSummary.avgSec) : '—'}
+            </span>
+          </div>
+        </div>
+      )}
       <GlassCard className="ud-record-surface" aria-label="部署记录">
         <div className="ud-record-toolbar" role="group" aria-label="部署筛选">
           <Input.Search
@@ -299,26 +359,66 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
             时间范围
           </Button>
         </div>
-        <div hidden={!timeOpen} id="deployment-time-fields" className="ud-record-dates">
-          <label>
-            开始时间
-            <Input
-              type="datetime-local"
-              value={dateFieldValue(startTime)}
-              max={dateFieldValue(endTime) || undefined}
-              onChange={(e) => update({ start_time: toIso(e.target.value), page: undefined })}
-            />
-          </label>
-          <label>
-            结束时间
-            <Input
-              type="datetime-local"
-              value={dateFieldValue(endTime)}
-              min={dateFieldValue(startTime) || undefined}
-              onChange={(e) => update({ end_time: toIso(e.target.value), page: undefined })}
-            />
-          </label>
-        </div>
+        {timeOpen && (
+          <div id="deployment-time-fields" className="ud-record-date-bar">
+            <label htmlFor="deploy-start-time" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+              开始时间
+              <DatePicker
+                id="deploy-start-time"
+                aria-label="开始时间"
+                showTime
+                placeholder="选择开始时间"
+                value={startTime && dayjs(startTime).isValid() ? dayjs(startTime) : null}
+                onChange={(d) => update({ start_time: d ? d.toISOString() : undefined, page: undefined })}
+              />
+            </label>
+            <span style={{ color: 'var(--ud-text-tertiary)', fontSize: 12 }}>→</span>
+            <label htmlFor="deploy-end-time" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+              结束时间
+              <DatePicker
+                id="deploy-end-time"
+                aria-label="结束时间"
+                showTime
+                placeholder="选择结束时间"
+                value={endTime && dayjs(endTime).isValid() ? dayjs(endTime) : null}
+                onChange={(d) => update({ end_time: d ? d.toISOString() : undefined, page: undefined })}
+              />
+            </label>
+            <Button
+              size="small"
+              onClick={() =>
+                update({
+                  start_time: dayjs().subtract(24, 'hour').toISOString(),
+                  end_time: undefined,
+                  page: undefined,
+                })
+              }
+            >
+              近 24 小时
+            </Button>
+            <Button
+              size="small"
+              onClick={() =>
+                update({
+                  start_time: dayjs().subtract(7, 'day').toISOString(),
+                  end_time: undefined,
+                  page: undefined,
+                })
+              }
+            >
+              近 7 天
+            </Button>
+            {hasTime && (
+              <Button
+                size="small"
+                type="link"
+                onClick={() => update({ start_time: undefined, end_time: undefined, page: undefined })}
+              >
+                清除时间
+              </Button>
+            )}
+          </div>
+        )}
         <div className="ud-record-results">
           <span role="status">{data ? `${data.total} 条部署` : '部署结果'}</span>
           {items.some((r) => activeStatuses.has(r.status)) && (
@@ -369,23 +469,16 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
             }
           />
         ) : cards ? (
-          <div className="ud-deploy-table" role="table" aria-label="部署结果">
-            <div className="ud-deploy-thead" role="row">
-              <span role="columnheader">应用 / 版本</span>
-              <span role="columnheader">状态</span>
-              <span role="columnheader">环境 / 命名空间</span>
-              <span role="columnheader">操作人</span>
-              <span role="columnheader">时间 · 耗时</span>
-              <span role="columnheader">操作</span>
-            </div>
+          <div className="ud-deploy-list" role="list" aria-label="部署结果">
             {groupByDay(items, (r) => r.created_at).map((group) => (
               <Fragment key={group.label}>
-                <div className="ud-record-day" role="row">
-                  <span role="cell">{group.label}</span>
+                <div className="ud-record-day" role="listitem">
+                  {group.label}
                 </div>
                 {group.rows.map((r) => (
                   <DeploymentRecordCard
                     key={r.id}
+                    variant="card"
                     record={r}
                     applicationName={appNameById.get(r.application_id)}
                     highlighted={r.id === highlightId}
@@ -394,6 +487,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
                     canRollback={canRollback}
                     onRetry={handleRetry}
                     onRollback={openRollback}
+                    onPromote={openPromote}
                     onDiagnose={openDiagnosis}
                   />
                 ))}
@@ -424,7 +518,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
             onChange={(p, ps) =>
               update({
                 page: p === 1 ? undefined : String(p),
-                page_size: ps === 10 ? undefined : String(ps),
+                page_size: ps === defaultPageSize ? undefined : String(ps),
               })
             }
           />

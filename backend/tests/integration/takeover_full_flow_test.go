@@ -458,7 +458,9 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 	beforeTask := getTaskView(t, server, taskID)
 	beforeGit, beforeWorkloads := fx.gl.Files(), fx.k8s.snapshot()
 	assertReadOnlyTakeover(t, fx)
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/takeover/tasks/"+taskID+"/rollback", adminTok, nil), http.StatusConflict, 40901)
+	if w := doRequest(t, server, http.MethodPost, "/api/v1/takeover/tasks/"+taskID+"/rollback", adminTok, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("废弃的整批回滚路由应已下线(404)，实际 %d", w.Code)
+	}
 	if !reflect.DeepEqual(beforeTask, getTaskView(t, server, taskID)) {
 		t.Fatal("暂停整批外部回滚后，毕业项和仍登记项都应保持原状")
 	}

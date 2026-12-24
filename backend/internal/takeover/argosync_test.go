@@ -166,7 +166,7 @@ func legacyDualSourceManifest(cfg ArgoAppConfig) map[string]any {
 				"namespace": cfg.DestinationNamespace,
 			},
 			"syncPolicy": map[string]any{
-				"syncOptions": []any{"CreateNamespace=true"},
+				"syncOptions": []any{"CreateNamespace=true", "RespectIgnoreDifferences=true"},
 			},
 		},
 	}
@@ -348,6 +348,45 @@ func TestChecksumIgnoreDifferences(t *testing.T) {
 	plain.Spec.Template.Annotations = map[string]string{"yangtse.io/network": "app-a"}
 	if ChecksumIgnoreDifferences(plain) != nil {
 		t.Fatal("无 checksum 注解时不应生成免管规则")
+	}
+}
+
+func TestDefaultTakeoverIgnoreDifferencesRancherAndRestartedAt(t *testing.T) {
+	d := newDeployment("office-bpm", "kr-local", "harbor.example.com/dist/office-bpm:v1", nil)
+	d.Annotations = map[string]string{
+		"cattle.io/status": `{"Conditions":[]}`,
+		"custom/keep":      "1",
+	}
+	d.Spec.Template.Namespace = "kr-local"
+	d.Spec.Template.Annotations = map[string]string{
+		"checksum/config":                   "abc",
+		"cattle.io/timestamp":               "2026-12-23T10:21:20Z",
+		"kubectl.kubernetes.io/restartedAt": "2026-03-15T16:18:43+08:00",
+		"prometheus.io/scrape":              "true",
+	}
+	ig := DefaultTakeoverIgnoreDifferences(d)
+	if len(ig) != 1 {
+		t.Fatalf("应生成 1 条 Deployment 免管规则: %v", ig)
+	}
+	ptrs, _ := ig[0]["jsonPointers"].([]string)
+	want := []string{
+		"/metadata/annotations/cattle.io~1status",
+		"/spec/template/metadata/annotations/cattle.io~1timestamp",
+		"/spec/template/metadata/annotations/checksum~1config",
+		"/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt",
+		"/spec/template/metadata/namespace",
+	}
+	if len(ptrs) != len(want) {
+		t.Fatalf("jsonPointers 数量不符: got=%v want=%v", ptrs, want)
+	}
+	for i := range want {
+		if ptrs[i] != want[i] {
+			t.Fatalf("jsonPointers[%d] = %q, want %q", i, ptrs[i], want[i])
+		}
+	}
+	userFields := DefaultTakeoverUserIgnoreFields(d)
+	if len(userFields) != 4 {
+		t.Fatalf("用户可见免管字段应为 4 条（不含 checksum/*），实际: %v", userFields)
 	}
 }
 

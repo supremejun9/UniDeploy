@@ -434,3 +434,41 @@ func TestNormalizeDeploymentTypedQuantityEquivalent(t *testing.T) {
 		t.Fatalf("等价资源量规范化后应完全一致: severity=%s diff=%s", got.Severity, got.Diff)
 	}
 }
+
+// TestValidateSystemOnlyAnnotationsNoGhostNilDiff 仅含系统注解的一侧过滤后应删除 annotations 键，
+// 不得留下 annotations: nil 导致与无 annotations 键一侧比对出假差异
+func TestValidateSystemOnlyAnnotationsNoGhostNilDiff(t *testing.T) {
+	existing := map[string]any{
+		"metadata": map[string]any{
+			"name":        "demo",
+			"namespace":   "ns",
+			"annotations": map[string]any{"deployment.kubernetes.io/revision": "5"},
+		},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "demo"}},
+				"spec": map[string]any{
+					"serviceAccount":     "my-sa",
+					"serviceAccountName": "my-sa",
+					"containers":         []any{map[string]any{"name": "app", "image": "demo:v1"}},
+				},
+			},
+		},
+	}
+	rendered := map[string]any{
+		"metadata": map[string]any{"name": "demo", "namespace": "ns"},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "demo"}},
+				"spec": map[string]any{
+					"serviceAccountName": "my-sa",
+					"containers":         []any{map[string]any{"name": "app", "image": "demo:v1"}},
+				},
+			},
+		},
+	}
+	result := ValidateRendering(existing, rendered)
+	if !result.Consistent || result.Severity != SeverityNone {
+		t.Fatalf("系统注解与废弃 serviceAccount 镜像字段不应产生差异: severity=%s diff=%s", result.Severity, result.Diff)
+	}
+}

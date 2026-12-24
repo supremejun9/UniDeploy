@@ -84,6 +84,18 @@ func (h *AuthHandler) isAdminOf(c *gin.Context, userID string) bool {
 	return ok
 }
 
+// rolesOf 返回用户全部有效角色列表（用于前端多角色场景下的 ops/admin 判定）
+func (h *AuthHandler) rolesOf(c *gin.Context, userID string) []string {
+	if h.perms == nil {
+		return nil
+	}
+	roles, err := h.perms.EffectiveRoles(c.Request.Context(), userID)
+	if err != nil {
+		return nil
+	}
+	return roles
+}
+
 type LoginRequest struct {
 	Username string `json:"username" binding:"required" example:"admin"`
 	Password string `json:"password" binding:"required" example:"admin123"`
@@ -132,6 +144,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		"user":        result.User,
 		"permissions": h.permissionsOf(c, result.User.ID),
 		"is_admin":    h.isAdminOf(c, result.User.ID),
+		"roles":       h.rolesOf(c, result.User.ID),
 	})
 }
 
@@ -270,6 +283,7 @@ func (h *AuthHandler) Profile(c *gin.Context) {
 		"user":        profile,
 		"permissions": h.permissionsOf(c, profile.ID),
 		"is_admin":    h.isAdminOf(c, profile.ID),
+		"roles":       h.rolesOf(c, profile.ID),
 	})
 }
 

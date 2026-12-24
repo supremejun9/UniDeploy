@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
-import { Alert, Button, Descriptions, Input, Modal, Space, Tag, Typography, Skeleton } from 'antd'
+import { Alert, Button, Collapse, Descriptions, Input, Modal, Space, Tag, Typography, Skeleton } from 'antd'
 import {
   getApplicationValues,
   saveApplicationValues,
@@ -10,8 +10,44 @@ import {
 import type { ApplicationValues } from '../../api/applications'
 import type { Application } from '../../types/application'
 import { extractErrorMessage } from '../../api/client'
+import DiffView from '../../components/takeover/DiffView'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
+import { fontMono } from '../../theme/tokens'
+
+/** 生成带 2 行上下文的轻量 unified diff，供提交前 DiffView 行级高亮核对 */
+function buildValuesUnifiedDiff(filePath: string, beforeText: string, afterText: string): string {
+  if (beforeText === afterText) return ''
+  const oldLines = beforeText.split('\n')
+  const newLines = afterText.split('\n')
+  let prefix = 0
+  while (
+    prefix < oldLines.length &&
+    prefix < newLines.length &&
+    oldLines[prefix] === newLines[prefix]
+  ) {
+    prefix++
+  }
+  let oldEnd = oldLines.length - 1
+  let newEnd = newLines.length - 1
+  while (oldEnd >= prefix && newEnd >= prefix && oldLines[oldEnd] === newLines[newEnd]) {
+    oldEnd--
+    newEnd--
+  }
+  const ctxStart = Math.max(0, prefix - 2)
+  const oldCtxEnd = Math.min(oldLines.length - 1, oldEnd + 2)
+  const newCtxEnd = Math.min(newLines.length - 1, newEnd + 2)
+  const out: string[] = [
+    `--- a/${filePath}`,
+    `+++ b/${filePath}`,
+    `@@ -${ctxStart + 1},${oldCtxEnd - ctxStart + 1} +${ctxStart + 1},${newCtxEnd - ctxStart + 1} @@`,
+  ]
+  for (let i = ctxStart; i < prefix; i++) out.push(` ${oldLines[i]}`)
+  for (let i = prefix; i <= oldEnd; i++) out.push(`-${oldLines[i]}`)
+  for (let i = prefix; i <= newEnd; i++) out.push(`+${newLines[i]}`)
+  for (let i = oldEnd + 1; i <= oldCtxEnd; i++) out.push(` ${oldLines[i]}`)
+  return out.join('\n')
+}
 
 export default function DeploymentTemplatePanel({
   app,
@@ -67,6 +103,13 @@ export default function DeploymentTemplatePanel({
     }
   }, [query.data, snapshot, editing, content])
   const dirty = !!snapshot && content !== snapshot.content
+  const unifiedDiff = useMemo(
+    () =>
+      snapshot && dirty
+        ? buildValuesUnifiedDiff(snapshot.file_path || 'values.yaml', snapshot.content, content)
+        : '',
+    [snapshot, dirty, content],
+  )
   useEffect(() => {
     onDirtyChange?.(dirty)
   }, [dirty, onDirtyChange])
@@ -155,30 +198,74 @@ export default function DeploymentTemplatePanel({
     )
   }
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Alert
-        type="info"
-        showIcon
-        message={
-          environmentId
-            ? `编辑 GitOps 部署配置${environmentName ? `（环境：${environmentName}）` : ''}`
-            : '编辑 GitOps 部署配置'
-        }
-        description="同步 GitLab 只提交该环境的 values 文件，不主动执行 ArgoCD 同步。若 ArgoCD 已开启自动同步，本次提交可能自动部署到集群。"
-      />
+    <Space direction="vertical" size={14} style={{ width: '100%' }}>
+      {snapshot.deployment_config && (
+        <div
+          style={{
+            padding: '12px 14px',
+            borderRadius: 10,
+            border: '1px solid var(--ud-border)',
+            background: 'var(--ud-bg-faint)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <Space size={16} wrap>
+            <div>
+              <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
+                当前环境常用运行参数{environmentName ? `（${environmentName}）` : ''}
+              </Typography.Text>
+              <Space size={12} wrap style={{ marginTop: 4 }}>
+                <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                  副本数：{snapshot.deployment_config.replicas}
+                </Tag>
+                {snapshot.deployment_config.containers.map((c) => (
+                  <Tag key={c.name} style={{ marginInlineEnd: 0 }}>
+                    {snapshot.deployment_config!.containers.length > 1 ? `${c.name} · ` : ''}
+                    CPU {c.cpu_limit || '不限'} / 内存 {c.memory_limit || '不限'}
+                  </Tag>
+                ))}
+              </Space>
+            </div>
+          </Space>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            日常调副本和 CPU/内存可直接点顶部「编辑应用」；改环境变量、探针等高级项在下方编辑 YAML。
+          </Typography.Text>
+        </div>
+      )}
       {snapshot.env_note ? <Alert type="warning" showIcon message={snapshot.env_note} /> : null}
-      {/* 固定两列：antd 响应式 column 对象在桌面断点回退默认 3 列，span=2 的长内容会被压缩错位 */}
-      <Descriptions bordered size="small" column={2}>
-        <Descriptions.Item label="GitOps 仓库" span={2}>
-          {snapshot.repo_url}
-        </Descriptions.Item>
-        <Descriptions.Item label="分支">{snapshot.branch}</Descriptions.Item>
-        <Descriptions.Item label="Chart 路径">{snapshot.chart_path}</Descriptions.Item>
-        <Descriptions.Item label="Values 路径">{snapshot.file_path}</Descriptions.Item>
-        <Descriptions.Item label="文件版本">
-          <Typography.Text copyable>{snapshot.last_commit_id}</Typography.Text>
-        </Descriptions.Item>
-      </Descriptions>
+      <Collapse
+        size="small"
+        items={[
+          {
+            key: 'gitops-meta',
+            label: (
+              <Space size={8} wrap>
+                <span>高级：部署配置仓库与文件元信息</span>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {snapshot.branch} · {snapshot.file_path}
+                </Typography.Text>
+              </Space>
+            ),
+            children: (
+              <Descriptions bordered size="small" column={2}>
+                <Descriptions.Item label="配置仓库" span={2}>
+                  {snapshot.repo_url}
+                </Descriptions.Item>
+                <Descriptions.Item label="分支">{snapshot.branch}</Descriptions.Item>
+                <Descriptions.Item label="模板路径">{snapshot.chart_path}</Descriptions.Item>
+                <Descriptions.Item label="配置文件路径">{snapshot.file_path}</Descriptions.Item>
+                <Descriptions.Item label="当前版本">
+                  <Typography.Text copyable>{snapshot.last_commit_id}</Typography.Text>
+                </Descriptions.Item>
+              </Descriptions>
+            ),
+          },
+        ]}
+      />
       {snapshot.read_only_reason ? (
         <Alert type="warning" showIcon message={snapshot.read_only_reason} />
       ) : null}
@@ -254,7 +341,7 @@ export default function DeploymentTemplatePanel({
         </Button>
         {dirty ? <Tag color="orange">未提交修改</Tag> : <Tag>与已加载版本一致</Tag>}
       </Space>
-      {/* 原型：暗色主题 YAML 代码块，预览与编辑共用同一视觉 */}
+      {/* 原型：暗色主题 YAML 代码块，预览与编辑共用同一视觉，编辑态支持 Tab 2 空格缩进 */}
       <Input.TextArea
         aria-label="values YAML"
         className="ud-yaml-dark"
@@ -262,13 +349,26 @@ export default function DeploymentTemplatePanel({
         readOnly={!editing || mutation.isPending}
         spellCheck={false}
         onChange={(e) => setContent(e.target.value)}
+        onKeyDown={(e) => {
+          if (!editing || mutation.isPending || e.key !== 'Tab') return
+          e.preventDefault()
+          const target = e.currentTarget
+          const start = target.selectionStart ?? content.length
+          const end = target.selectionEnd ?? content.length
+          const next = `${content.slice(0, start)}  ${content.slice(end)}`
+          setContent(next)
+          window.requestAnimationFrame(() => {
+            target.selectionStart = start + 2
+            target.selectionEnd = start + 2
+          })
+        }}
         autoSize={{ minRows: 22, maxRows: 40 }}
         style={{ tabSize: 2 }}
       />
       <Modal
         title="确认同步 GitLab"
         open={review}
-        width={1000}
+        width="min(1000px, 94vw)"
         okText="确认提交"
         cancelText="返回编辑"
         confirmLoading={mutation.isPending}
@@ -278,7 +378,7 @@ export default function DeploymentTemplatePanel({
         onCancel={() => setReview(false)}
         onOk={() => mutation.mutate()}
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={16}>
+        <Space direction="vertical" style={{ width: '100%' }} size={14}>
           <Alert
             type="warning"
             showIcon
@@ -293,25 +393,33 @@ export default function DeploymentTemplatePanel({
             onChange={(e) => setCommitMessage(e.target.value)}
             disabled={mutation.isPending}
           />
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 12 }}>
+          {unifiedDiff && (
             <div>
-              <Typography.Text strong>修改前</Typography.Text>
+              <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+                变更差异预览（Diff）
+              </Typography.Text>
+              <DiffView diff={unifiedDiff} details={[]} />
+            </div>
+          )}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
+            <div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>修改前全文</Typography.Text>
               <Input.TextArea
                 aria-label="修改前"
                 readOnly
                 value={snapshot.content}
-                rows={14}
-                style={{ fontFamily: 'monospace' }}
+                rows={6}
+                style={{ fontFamily: fontMono, fontSize: 12, marginTop: 4 }}
               />
             </div>
             <div>
-              <Typography.Text strong>修改后</Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>修改后全文</Typography.Text>
               <Input.TextArea
                 aria-label="修改后"
                 readOnly
                 value={content}
-                rows={14}
-                style={{ fontFamily: 'monospace' }}
+                rows={6}
+                style={{ fontFamily: fontMono, fontSize: 12, marginTop: 4 }}
               />
             </div>
           </div>

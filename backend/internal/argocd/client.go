@@ -231,12 +231,6 @@ func (c *Client) CreateApplication(ctx context.Context, spec ApplicationSpec) er
 	return c.do(ctx, http.MethodPost, "/api/v1/applications?upsert=true", manifest, nil)
 }
 
-// PostApplication 创建 Application（不带 upsert：已存在返回 ErrApplicationExists，
-// 供接管等"冲突即失败"场景）
-func (c *Client) PostApplication(ctx context.Context, manifest map[string]any) error {
-	return c.do(ctx, http.MethodPost, "/api/v1/applications", manifest, nil)
-}
-
 func (c *Client) PostApplicationOnce(ctx context.Context, manifest map[string]any) error {
 	body, err := json.Marshal(manifest)
 	if err != nil {
@@ -259,9 +253,49 @@ func (c *Client) PutApplication(ctx context.Context, name string, manifest map[s
 	return c.do(ctx, http.MethodPut, appPath(name), manifest, nil)
 }
 
-// DeleteApplication 删除 Application（级联删除行为由 ArgoCD 侧 finalizer 配置决定）
-func (c *Client) DeleteApplication(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, appPath(name), nil, nil)
+// PutApplicationInProject 按项目范围整体更新 Application（兼容项目域 Token）
+func (c *Client) PutApplicationInProject(ctx context.Context, name, project string, manifest map[string]any) error {
+	return c.withoutRedirects().do(ctx, http.MethodPut, appPathInProject(name, project), manifest, nil)
+}
+
+// PatchApplicationSpecInProject 优先使用带 UID + resourceVersion + project 断言的 JSON Patch
+// 精确更新 spec 差异（避免全量 PUT 覆盖并发修改）；若对象未返回 uid/resourceVersion（如极简测试替身），
+// 则回退到项目域 PutApplicationInProject。
+func (c *Client) PatchApplicationSpecInProject(ctx context.Context, name, project string, live map[string]any, beforeSpec, afterSpec any) error {
+	meta, _ := live["metadata"].(map[string]any)
+	uid, _ := meta["uid"].(string)
+	version, _ := meta["resourceVersion"].(string)
+	if uid == "" || version == "" {
+		return c.PutApplicationInProject(ctx, name, project, live)
+	}
+	ops := []map[string]any{
+		{"op": "test", "path": "/metadata/uid", "value": uid},
+		{"op": "test", "path": "/metadata/resourceVersion", "value": version},
+	}
+	if project != "" {
+		ops = append(ops, map[string]any{"op": "test", "path": "/spec/project", "value": project})
+	}
+	baseLen := len(ops)
+	ops = appendSpecPatch(ops, "/spec", beforeSpec, afterSpec)
+	if len(ops) == baseLen {
+		return nil
+	}
+	patch, err := json.Marshal(ops)
+	if err != nil {
+		return err
+	}
+	payload := map[string]string{"patchType": "json", "patch": string(patch)}
+	if project != "" {
+		payload["project"] = project
+	}
+	if namespace, _ := meta["namespace"].(string); namespace != "" {
+		payload["appNamespace"] = namespace
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return c.writeOnce(ctx, http.MethodPatch, appPathInProject(name, project), body)
 }
 
 // DeleteApplicationInProject 按项目范围删除 Application（防止跨项目同名误删）
@@ -723,9 +757,11 @@ func upsertHelmParameter(source map[string]any, key, value string) (bool, error)
 }
 
 type ApplicationStatus struct {
-	Images []string `json:"images,omitempty"`
-	Health string   `json:"health"`
-	Sync   string   `json:"sync"`
+	Images       []string  `json:"images,omitempty"`
+	Health       string    `json:"health"`
+	Sync         string    `json:"sync"`
+	SyncRevision string    `json:"sync_revision,omitempty"`
+	ReconciledAt time.Time `json:"reconciled_at,omitempty"`
 }
 
 func StatusFromApplication(app map[string]any) *ApplicationStatus {
@@ -734,15 +770,60 @@ func StatusFromApplication(app map[string]any) *ApplicationStatus {
 	sync, _ := status["sync"].(map[string]any)
 	healthStatus, _ := health["status"].(string)
 	syncStatus, _ := sync["status"].(string)
+	syncRevision, _ := sync["revision"].(string)
 	summary, _ := status["summary"].(map[string]any)
 	images, _ := summary["images"].([]any)
-	out := &ApplicationStatus{Health: orUnknown(healthStatus), Sync: orUnknown(syncStatus)}
+	out := &ApplicationStatus{
+		Health:       orUnknown(healthStatus),
+		Sync:         orUnknown(syncStatus),
+		SyncRevision: strings.TrimSpace(syncRevision),
+	}
+	if reconciled, _ := status["reconciledAt"].(string); reconciled != "" {
+		if ts, err := time.Parse(time.RFC3339, reconciled); err == nil {
+			out.ReconciledAt = ts
+		}
+	}
 	for _, image := range images {
 		if ref, ok := image.(string); ok {
 			out.Images = append(out.Images, ref)
 		}
 	}
 	return out
+}
+
+// ResourcesFromApplication 直接从 Application.status.resources 提取托管资源清单与健康状态，
+// 避免在终态观测收敛瞬间额外发一次 /resource-tree 请求。
+func ResourcesFromApplication(app map[string]any) []ResourceNode {
+	status, _ := app["status"].(map[string]any)
+	raw, _ := status["resources"].([]any)
+	if len(raw) == 0 {
+		return nil
+	}
+	str := func(v any) string {
+		s, _ := v.(string)
+		return s
+	}
+	nodes := make([]ResourceNode, 0, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		node := ResourceNode{
+			Group:     str(m["group"]),
+			Kind:      str(m["kind"]),
+			Namespace: str(m["namespace"]),
+			Name:      str(m["name"]),
+		}
+		if health, ok := m["health"].(map[string]any); ok {
+			node.Health = str(health["status"])
+		}
+		if node.Kind == "" && node.Name == "" {
+			continue
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes
 }
 
 func (c *Client) GetApplicationStatus(ctx context.Context, name string) (*ApplicationStatus, error) {
@@ -759,14 +840,18 @@ type ApplicationSummary struct {
 	Health            string
 	Sync              string
 	DestinationServer string
+	AutoSync          bool
+	Takeover          bool
+	OperationPhase    string
 }
 
-// ListApplications 返回 ArgoCD 实例中的应用列表（仪表盘健康统计用）
+// ListApplications 返回 ArgoCD 实例中的应用列表（仪表盘健康统计与漂移分类用）
 func (c *Client) ListApplications(ctx context.Context) ([]ApplicationSummary, error) {
 	var payload struct {
 		Items []struct {
 			Metadata struct {
-				Name string `json:"name"`
+				Name   string            `json:"name"`
+				Labels map[string]string `json:"labels"`
 			} `json:"metadata"`
 			Status struct {
 				Health struct {
@@ -775,11 +860,19 @@ func (c *Client) ListApplications(ctx context.Context) ([]ApplicationSummary, er
 				Sync struct {
 					Status string `json:"status"`
 				} `json:"sync"`
+				OperationState struct {
+					Phase string `json:"phase"`
+				} `json:"operationState"`
 			} `json:"status"`
 			Spec struct {
 				Destination struct {
 					Server string `json:"server"`
 				} `json:"destination"`
+				SyncPolicy *struct {
+					Automated *struct {
+						Enabled *bool `json:"enabled"`
+					} `json:"automated"`
+				} `json:"syncPolicy"`
 			} `json:"spec"`
 		} `json:"items"`
 	}
@@ -788,11 +881,18 @@ func (c *Client) ListApplications(ctx context.Context) ([]ApplicationSummary, er
 	}
 	apps := make([]ApplicationSummary, 0, len(payload.Items))
 	for _, item := range payload.Items {
+		autoSync := false
+		if item.Spec.SyncPolicy != nil && item.Spec.SyncPolicy.Automated != nil {
+			autoSync = item.Spec.SyncPolicy.Automated.Enabled == nil || *item.Spec.SyncPolicy.Automated.Enabled
+		}
 		apps = append(apps, ApplicationSummary{
 			Name:              item.Metadata.Name,
 			Health:            orUnknown(item.Status.Health.Status),
 			Sync:              orUnknown(item.Status.Sync.Status),
 			DestinationServer: item.Spec.Destination.Server,
+			AutoSync:          autoSync,
+			Takeover:          item.Metadata.Labels["unideploy.io/takeover"] == "true",
+			OperationPhase:    item.Status.OperationState.Phase,
 		})
 	}
 	return apps, nil
@@ -875,7 +975,16 @@ func (c *Client) SyncApplication(ctx context.Context, name string) error {
 }
 
 func (c *Client) SyncApplicationInProject(ctx context.Context, name, project string) error {
-	body, err := json.Marshal(map[string]string{"project": project})
+	return c.SyncApplicationInProjectWithRevision(ctx, name, project, "")
+}
+
+// SyncApplicationInProjectWithRevision 按项目触发手动同步，可选指定目标 Git revision（PureGitOps 锚定本次提交）。
+func (c *Client) SyncApplicationInProjectWithRevision(ctx context.Context, name, project, revision string) error {
+	payload := map[string]string{"project": project}
+	if strings.TrimSpace(revision) != "" {
+		payload["revision"] = strings.TrimSpace(revision)
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -917,7 +1026,20 @@ func syncRequestMatches(raw any, requestID string) bool {
 }
 
 func (c *Client) SyncApplicationTracked(ctx context.Context, name, project, requestID string) error {
-	body, err := json.Marshal(map[string]any{"project": project, "infos": []map[string]string{{"name": SyncRequestInfo, "value": requestID}}})
+	return c.SyncApplicationTrackedWithRevision(ctx, name, project, requestID, "")
+}
+
+// SyncApplicationTrackedWithRevision 发送带幂等请求标识与可选目标 Git Revision 的 ArgoCD 同步请求，
+// 防止 repo-server 缓存滞后时将刚提交前的旧 Git SHA 同步下发。
+func (c *Client) SyncApplicationTrackedWithRevision(ctx context.Context, name, project, requestID, revision string) error {
+	payload := map[string]any{
+		"project": project,
+		"infos":   []map[string]string{{"name": SyncRequestInfo, "value": requestID}},
+	}
+	if rev := strings.TrimSpace(revision); rev != "" {
+		payload["revision"] = rev
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -1040,9 +1162,34 @@ func orUnknown(s string) string {
 	return s
 }
 
-// RefreshApplication resolves the committed branch before requesting synchronization.
-func (c *Client) RefreshApplication(ctx context.Context, name string) error {
-	return c.RefreshApplicationInProject(ctx, name, "")
+// ManagedResource ArgoCD managed-resources 接口返回的单个受管资源状态（含 live/target/normalized 文本）
+type ManagedResource struct {
+	Group               string `json:"group"`
+	Version             string `json:"version"`
+	Kind                string `json:"kind"`
+	Namespace           string `json:"namespace"`
+	Name                string `json:"name"`
+	TargetState         string `json:"targetState"`
+	LiveState           string `json:"liveState"`
+	NormalizedLiveState string `json:"normalizedLiveState"`
+	PredictedLiveState  string `json:"predictedLiveState"`
+	Diff                string `json:"diff"`
+	Modified            bool   `json:"modified"`
+}
+
+// GetManagedResources 拉取 ArgoCD 应用受管资源的精确差异状态（用于漂移字段级定位与一键加免管）
+func (c *Client) GetManagedResources(ctx context.Context, name, project string) ([]ManagedResource, error) {
+	path := appPath(name) + "/managed-resources"
+	if project != "" {
+		path += "?project=" + url.QueryEscape(project)
+	}
+	var resp struct {
+		Items []ManagedResource `json:"items"`
+	}
+	if err := c.withoutRedirects().do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Items, nil
 }
 
 // RefreshApplicationInProject 触发 ArgoCD 对指定项目下应用的 Git 硬刷新，
@@ -1055,9 +1202,4 @@ func (c *Client) RefreshApplicationInProject(ctx context.Context, name, project 
 		path += "?refresh=hard"
 	}
 	return c.withoutRedirects().do(ctx, http.MethodGet, path, nil, nil)
-}
-
-// DeleteApplicationPreservingResources removes management without deleting cluster workloads.
-func (c *Client) DeleteApplicationPreservingResources(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, appPath(name)+"?cascade=false", nil, nil)
 }

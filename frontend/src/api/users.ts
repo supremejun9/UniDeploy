@@ -28,13 +28,6 @@ export async function inviteUser(payload: InviteUserPayload): Promise<InviteUser
   return res.data
 }
 
-export async function updateUserRole(id: string, role: string): Promise<User> {
-  const res = await apiPut<User>(`/v1/users/${id}/role`, {
-    role,
-  })
-  return res.data
-}
-
 export async function setUserRoles(id: string, roles: string[]): Promise<string[]> {
   const res = await apiPut<string[]>(
     `/v1/users/${id}/roles`,

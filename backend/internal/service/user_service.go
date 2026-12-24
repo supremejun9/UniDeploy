@@ -83,15 +83,6 @@ func (s *UserService) Invite(ctx context.Context, username string, email string,
 	return user, initialPassword, nil
 }
 
-// UpdateRole 修改用户角色；不允许修改自己（避免自我降权锁死）
-func (s *UserService) UpdateRole(ctx context.Context, userID string, role string, operator string) (*model.User, error) {
-	if !model.IsValidRole(role) {
-		return nil, errx.Validation("不合法的角色: " + role)
-	}
-	user, _, err := s.roles.SetUserRoles(ctx, userID, []string{role}, operator)
-	return user, err
-}
-
 // Delete 删除用户（软删除）；单事务内校验自删、admin 保护与最后活跃 admin 保护
 func (s *UserService) Delete(ctx context.Context, userID string, operator string) error {
 	return s.users.DeleteProtected(ctx, userID, operator)

@@ -4,7 +4,9 @@ import { CodeOutlined, FileTextOutlined, GlobalOutlined, ReloadOutlined } from '
 import {
   Button,
   Form,
+  Modal,
   Select,
+  Skeleton,
   Space,
   Table,
   Tag,
@@ -107,9 +109,9 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: 'Pod 名称',
       dataIndex: 'name',
-      width: 300,
+      ellipsis: true,
       render: (name: string, record) => (
-        <div>
+        <div style={{ minWidth: 0 }}>
           <Tooltip title={name}>
             <Typography.Text className="pods-panel__name">{name}</Typography.Text>
           </Tooltip>
@@ -121,30 +123,33 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         </div>
       ),
     },
-    {
-      title: '环境',
-      dataIndex: 'environment',
-      width: 80,
-      ellipsis: true,
-      render: (env: string) => <Tag color="geekblue">{env}</Tag>,
-    },
+    ...(!environmentId
+      ? [
+          {
+            title: '环境',
+            dataIndex: 'environment',
+            width: 76,
+            ellipsis: true,
+            render: (env: string) => <Tag color="geekblue">{env}</Tag>,
+          },
+        ]
+      : []),
     {
       title: '命名空间',
       dataIndex: 'namespace',
-      width: 110,
+      width: 92,
       ellipsis: true,
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 115,
+      width: 100,
       render: (s: string) => <StatusTag {...k8sStatusToTag(s)} />,
     },
     {
       title: 'Pod IP',
       dataIndex: 'ip',
-      width: 140,
-      ellipsis: true,
+      width: 146,
       render: (ip?: string) =>
         ip ? (
           <Typography.Text copyable={{ text: ip, tooltips: ['复制 IP', '已复制'] }} className="pods-panel__ip">
@@ -157,7 +162,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '镜像版本',
       key: 'image-version',
-      width: 170,
+      width: 184,
       render: (_, record) => {
         const containers = record.containers ?? []
         if (containers.length === 0) return '-'
@@ -185,7 +190,8 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '重启次数',
       dataIndex: 'restarts',
-      width: 90,
+      width: 72,
+      align: 'right',
       render: (n: number) =>
         n > 0 ? <Typography.Text type="warning">{n}</Typography.Text> : n,
     },
@@ -199,8 +205,9 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '操作',
       key: 'actions',
-      width: 250,
-      fixed: 'right',
+      width: 224,
+      align: 'right',
+      fixed: 'right' as const,
       render: (_, record) => {
         const isProd = prodEnvs.has(record.environment)
         const logsBlocked = isProd && !canLogs
@@ -313,8 +320,8 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         columns={tableColumns}
         dataSource={pods}
         loading={podsQuery.isLoading}
-        tableLayout={hasPods ? undefined : 'fixed'}
-        scroll={hasPods ? { x: 'max-content' } : undefined}
+        tableLayout="fixed"
+        scroll={hasPods ? { x: environmentId ? 960 : 1040 } : undefined}
         pagination={{ pageSize: 20, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个 Pod` }}
         locale={{
           emptyText: (
@@ -336,7 +343,19 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         onClose={() => setTarget(null)}
       />
       {target?.kind === 'shell' && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <Modal
+              open
+              title="正在加载终端组件…"
+              footer={null}
+              onCancel={() => setTarget(null)}
+              width="min(860px, 94vw)"
+            >
+              <Skeleton active paragraph={{ rows: 6 }} />
+            </Modal>
+          }
+        >
           <PodTerminalModal
             applicationId={applicationId}
             pod={target.pod}

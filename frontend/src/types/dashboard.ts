@@ -75,6 +75,10 @@ export interface DriftItem {
   environment: string
   sync_status: string
   checked_at: string
+  auto_sync?: boolean
+  takeover?: boolean
+  syncing?: boolean
+  category?: 'drift' | 'takeover_pending_sync' | 'syncing'
 }
 
 export interface DriftSummary {
@@ -94,15 +98,24 @@ export interface DriftBackfillDiffDetail {
   rendered: unknown
 }
 
+export interface DriftFieldDiff {
+  path: string
+  json_pointer: string
+  live: unknown
+  target: unknown
+  ignorable: boolean
+}
+
 export interface DriftBackfillPreview {
   status: DriftBackfillStatus
   /** 非 ready 状态的说明文案 */
   message?: string
   application: string
   platform_app?: string
-  /** 平台应用 ID：no_change 状态跳转应用详情配置免管字段 */
+  /** 平台应用 ID：跳转应用详情或一键配置免管字段 */
   platform_app_id?: string
   environment: string
+  environment_id?: string
   namespace?: string
   repo_url?: string
   branch?: string
@@ -115,6 +128,12 @@ export interface DriftBackfillPreview {
   /** 渲染校验等级：minor 可提交需确认，major 已阻断 */
   render_severity?: 'none' | 'minor' | 'major'
   render_details?: DriftBackfillDiffDetail[]
+  /** ArgoCD managed-resources 实时对比出的 Deployment 漂移字段（含 JSON Pointer，支持一键加免管） */
+  argo_diff_details?: DriftFieldDiff[]
+  /** 是否支持一键追加免管字段（覆盖接管中与已毕业 GitOps 应用） */
+  can_ignore_fields?: boolean
+  /** 是否处于「接管待首同步」观察态（尚未执行首次 ArgoCD 同步打标） */
+  pending_initial_sync?: boolean
 }
 
 /** 漂移归因结论：bypass_suspected=命中旁路写入；argocd_only=全部来自 ArgoCD 调谐；unknown=无法归因 */
@@ -128,6 +147,8 @@ export interface DriftAttributionEntry {
   /** argocd / kubectl / rancher / system / other */
   classification: string
   fields?: string[]
+  /** 为 true 表示该写入早于最近一次 ArgoCD 同步 */
+  stale?: boolean
 }
 
 export interface DriftAttributionResult {

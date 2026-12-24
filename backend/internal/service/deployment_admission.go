@@ -93,6 +93,10 @@ type CreateDeploymentInput struct {
 	// IdempotencyKey DAG 部署节点的创建幂等键（dag:<node_run_id>:<attempt>）：
 	// 非空时随记录落库，崩溃窗口后凭键查回原部署，不产生第二条记录
 	IdempotencyKey string
+	// ImageDigest 可选：镜像不可变摘要（sha256:...）；晋升时继承来源记录，普通部署尽力自动补查
+	ImageDigest string
+	// PromotedFromID 可选：环境晋升来源部署记录 ID（UUID）
+	PromotedFromID string
 	// 零等待节点不能先成功、再让尚可执行的审批脱离该次运行。
 	DisallowPendingApproval bool
 }
@@ -118,12 +122,14 @@ type ArgoCDLiveStatus struct {
 }
 
 type DeploymentStatusResult struct {
-	Record           *model.DeploymentRecord `json:"record"`
-	Argocd           *ArgoCDLiveStatus       `json:"argocd,omitempty"`
-	Resources        []argocd.ResourceNode   `json:"resources,omitempty"`
-	Error            string                  `json:"error,omitempty"`
-	AppliedAt        *time.Time              `json:"applied_at,omitempty"`
-	UnconfirmedWrite string                  `json:"unconfirmed_write,omitempty" enums:"application_create,rollback_sync"`
+	Record           *model.DeploymentRecord           `json:"record"`
+	Argocd           *ArgoCDLiveStatus                 `json:"argocd,omitempty"`
+	Resources        []argocd.ResourceNode             `json:"resources,omitempty"`
+	Snapshot         *model.DeploymentTerminalSnapshot `json:"snapshot,omitempty"`
+	Approval         *model.DeploymentApproval         `json:"approval,omitempty"`
+	Error            string                            `json:"error,omitempty"`
+	AppliedAt        *time.Time                        `json:"applied_at,omitempty"`
+	UnconfirmedWrite string                            `json:"unconfirmed_write,omitempty" enums:"application_create,rollback_sync"`
 }
 
 func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeploymentInput, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
@@ -150,6 +156,9 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	}
 	if !env.IsActive {
 		return nil, errx.Validation("环境已停用: " + env.Name)
+	}
+	if env.IsHost() {
+		return nil, errx.Validation("Docker 主机环境不支持直接发起 ArgoCD 部署，请通过流水线执行 SSH 部署节点")
 	}
 	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
@@ -207,6 +216,15 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 			zap.String("env", env.Name), zap.String("envID", env.ID), zap.String("argoName", argoName))
 	}
 
+	imageDigest := strings.TrimSpace(in.ImageDigest)
+	if imageDigest == "" && s.applicationSvc != nil {
+		imageDigest = s.applicationSvc.ResolveImageDigest(ctx, app.ID, env.ID, imageTag)
+	}
+	var promotedFromPtr *string
+	if pid := strings.TrimSpace(in.PromotedFromID); pid != "" {
+		promotedFromPtr = &pid
+	}
+
 	// 需要审批的环境：developer 发起后进入审批流，由审批人放行。
 	// 配置了审批链（approval_steps_config，R22）时按链展开；否则走单级 default_approvers
 	if env.RequireApproval {
@@ -214,6 +232,8 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 			ApplicationID:         app.ID,
 			EnvironmentID:         env.ID,
 			ImageTag:              imageTag,
+			ImageDigest:           imageDigest,
+			PromotedFromID:        promotedFromPtr,
 			Status:                model.DeploymentStatusPendingApproval,
 			Description:           in.Description,
 			Operator:              user.Username,
@@ -263,6 +283,8 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		ApplicationID:         app.ID,
 		EnvironmentID:         env.ID,
 		ImageTag:              imageTag,
+		ImageDigest:           imageDigest,
+		PromotedFromID:        promotedFromPtr,
 		Status:                model.DeploymentStatusPending,
 		Description:           in.Description,
 		Operator:              user.Username,

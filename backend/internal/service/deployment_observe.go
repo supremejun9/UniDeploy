@@ -14,20 +14,21 @@ import (
 	"go.uber.org/zap"
 )
 
-func (s *DeploymentService) observeDeployment(ctx context.Context, record *model.DeploymentRecord) (string, error) {
+func (s *DeploymentService) observeDeployment(ctx context.Context, record *model.DeploymentRecord) (string, map[string]any, error) {
 	binding, err := s.envBinding(ctx, record.Application, record.EnvironmentID)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	target, err := deploymentObservationTarget(record, binding)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	live, source, err := readDeploymentApplication(ctx, s.argo(record.Environment), record, target)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return observedDeploymentStatus(ctx, record, live, source)
+	terminal, err := observedDeploymentStatus(ctx, record, live, source)
+	return terminal, live, err
 }
 
 var errTrackedRollbackPending = errors.New("未读到本次回滚同步的终态")
@@ -54,6 +55,17 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 	if terminal == "" {
 		return "", nil
 	}
+	// 瞬态防误判：ArgoCD 仍有在途 Sync 操作（operation 非空或 Running/Terminating）时，
+	// 无论当前残留状态是 Healthy+Synced 还是 Degraded，均不提前落终态，等待在途操作完成。
+	if takeoverArgoOperationActive(live) {
+		return "", nil
+	}
+	// Degraded + OutOfSync 且刚应用不久（2 分钟宽限内）说明新清单尚未完成同步，继续等待收敛。
+	if terminal == model.DeploymentStatusFailed {
+		if status.Sync != model.ArgoSyncSynced && record.AppliedAt != nil && time.Since(*record.AppliedAt) < 2*time.Minute {
+			return "", nil
+		}
+	}
 	if record.GitOpsImage != "" {
 		matched, err := matchesDeploymentImage(ctx, record, status, record.Environment)
 		if !matched || err != nil {
@@ -71,6 +83,16 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 		// S5 纯 GitOps：标准态无 image.tag 参数（兼容滚动升级前在途记录保留同 tag 参数）；
 		// 若存在指向其他版本的残留覆盖参数则不得误判收敛
 		if paramTag != "" && paramTag != record.ImageTag {
+			return "", nil
+		}
+		// 纯 GitOps 提交了明确 GitCommitSHA 时，若 ArgoCD 尚未同步到该 commit 且上次调谐时间
+		// 早于 AppliedAt+2s（覆盖 Git 提交前已启动但在提交后刚落盘的在途旧 revision 调谐），
+		// 说明看到的仍是旧 commit 的 Healthy+Synced，不得提前误判成功
+		// （单仓并发提交导致 HEAD 推进到更新 commit 时 reconciledAt > AppliedAt+2s 会正常放行）。
+		if terminal == model.DeploymentStatusSuccess && record.GitCommitSHA != "" &&
+			status.SyncRevision != "" && status.SyncRevision != record.GitCommitSHA &&
+			!status.ReconciledAt.IsZero() && record.AppliedAt != nil &&
+			status.ReconciledAt.Before(record.AppliedAt.Add(2*time.Second)) {
 			return "", nil
 		}
 	} else if paramTag != record.ImageTag {
@@ -119,7 +141,7 @@ func observedDeploymentFailureReason(record *model.DeploymentRecord, terminal st
 	return "ArgoCD 报告应用健康状态为 Degraded"
 }
 
-func (s *DeploymentService) recordDeploymentObservation(ctx context.Context, record *model.DeploymentRecord, terminal string, errorMessage string) (bool, error) {
+func (s *DeploymentService) recordDeploymentObservation(ctx context.Context, record *model.DeploymentRecord, terminal string, errorMessage string, liveApp map[string]any) (bool, error) {
 	if terminal == "" {
 		if record.Status != model.DeploymentStatusPending {
 			return false, nil
@@ -139,7 +161,7 @@ func (s *DeploymentService) recordDeploymentObservation(ctx context.Context, rec
 		s.stopPolling(record.ID)
 		record.Status, record.FinishedAt = terminal, &now
 		record.ErrorMessage = errorMessage
-		s.onDeploymentTerminal(record, now)
+		s.onDeploymentTerminalWithLive(record, now, liveApp)
 	}
 	return updated, err
 }
@@ -165,7 +187,7 @@ func (s *DeploymentService) ReconcileTimedOutDeployments(ctx context.Context) (i
 			continue
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		terminal, readErr := s.observeDeployment(readCtx, record)
+		terminal, liveApp, readErr := s.observeDeployment(readCtx, record)
 		cancel()
 		reason := ""
 		// 回滚同步终态读不出（ArgoCD 丢 operation / 并发写覆盖）时有限宽限：
@@ -199,7 +221,7 @@ func (s *DeploymentService) ReconcileTimedOutDeployments(ctx context.Context) (i
 				reason = observedDeploymentFailureReason(record, terminal)
 			}
 		}
-		updated, err := s.recordDeploymentObservation(ctx, record, terminal, reason)
+		updated, err := s.recordDeploymentObservation(ctx, record, terminal, reason, liveApp)
 		if err != nil {
 			return converged, err
 		}
@@ -321,9 +343,16 @@ func (s *DeploymentService) finish(recordID string, status string, message strin
 }
 
 func (s *DeploymentService) onDeploymentTerminal(record *model.DeploymentRecord, finishedAt time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	s.onDeploymentTerminalWithLive(record, finishedAt, nil)
+}
+
+func (s *DeploymentService) onDeploymentTerminalWithLive(record *model.DeploymentRecord, finishedAt time.Time, liveApp map[string]any) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
+	s.captureTerminalSnapshot(ctx, record, finishedAt, liveApp)
 	metrics.ObserveDeploymentDuration(record.StartedAt, finishedAt)
+	s.statusCache.invalidateAppEnv(record.ApplicationID, record.EnvironmentID)
+	s.notifyDriftChanged(record.EnvironmentID)
 	s.settleRollbackHistory(ctx, record)
 	s.publishTerminalEvent(record.ID, record.Status)
 	if s.graduator != nil && record.Application != nil && record.Application.Takeover != nil {

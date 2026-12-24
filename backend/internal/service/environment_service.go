@@ -11,10 +11,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/sshclient"
 	"github.com/unideploy/unideploy/pkg/crypto"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
@@ -35,14 +37,25 @@ const probeHealthTimeout = 45 * time.Second
 const probeConcurrency = 8
 
 type EnvironmentService struct {
-	envs    *repository.EnvironmentRepository
-	deploys *repository.DeploymentRepository
-	apps    *repository.ApplicationRepository
-	users   *repository.UserRepository
+	envs        *repository.EnvironmentRepository
+	deploys     *repository.DeploymentRepository
+	apps        *repository.ApplicationRepository
+	users       *repository.UserRepository
+	deployHosts *repository.DeployHostRepository
 	// countsCache 环境列表 counts 装配缓存（List 专用，60s TTL）：环境列表页
 	// 高频刷新时避免每次执行两个批量计数 SQL。查询失败不上抛缓存
 	// （put 仅在计数成功后调用）
 	countsCache *simpleTTLCache[*model.EnvironmentCounts]
+}
+
+// SetDeployHosts 注入部署主机仓储（Host 型环境探活用）
+func (s *EnvironmentService) SetDeployHosts(r *repository.DeployHostRepository) {
+	s.deployHosts = r
+}
+
+// InvalidateCountsCache 清空环境关联统计缓存（应用增删/换绑环境后调用，避免列表按钮滞后）
+func (s *EnvironmentService) InvalidateCountsCache() {
+	s.countsCache.clear()
 }
 
 func NewEnvironmentService(envs *repository.EnvironmentRepository, deploys *repository.DeploymentRepository, apps *repository.ApplicationRepository, users *repository.UserRepository) *EnvironmentService {
@@ -51,6 +64,9 @@ func NewEnvironmentService(envs *repository.EnvironmentRepository, deploys *repo
 
 type CreateEnvironmentInput struct {
 	Name             string
+	EnvType          string
+	HostTags         []string
+	BuildEnvID       string
 	K8sClusterURL    string
 	KubeconfigB64    string
 	ArgoCDURL        string
@@ -65,22 +81,33 @@ type CreateEnvironmentInput struct {
 	RollbackRequireApproval bool
 	// 生产环境标记：未显式传入时按非生产处理（不再按名称含 prod 推断，
 	// 存量行已由迁移 0015 回填；旧脚本依赖推断的行为变更记 Warn 提示）
-	IsProduction *bool
+	IsProduction                *bool
+	DefaultRegistryCredentialID string
+	DefaultRegistryProject      string
+	DefaultNamespace            string
+	DefaultPipelineTemplateID   string
 }
 
 type UpdateEnvironmentInput struct {
-	Name                    *string
-	K8sClusterURL           *string
-	KubeconfigB64           *string
-	ArgoCDURL               *string
-	ArgoCDToken             *string
-	RegistryURL             *string
-	IsActive                *bool
-	RequireApproval         *bool
-	DefaultApprovers        *[]string
-	ApprovalStepsConfig     *model.ApprovalStepConfigList
-	RollbackRequireApproval *bool
-	IsProduction            *bool
+	Name                        *string
+	EnvType                     *string
+	HostTags                    *[]string
+	BuildEnvID                  *string
+	K8sClusterURL               *string
+	KubeconfigB64               *string
+	ArgoCDURL                   *string
+	ArgoCDToken                 *string
+	RegistryURL                 *string
+	IsActive                    *bool
+	RequireApproval             *bool
+	DefaultApprovers            *[]string
+	ApprovalStepsConfig         *model.ApprovalStepConfigList
+	RollbackRequireApproval     *bool
+	IsProduction                *bool
+	DefaultRegistryCredentialID *string
+	DefaultRegistryProject      *string
+	DefaultNamespace            *string
+	DefaultPipelineTemplateID   *string
 }
 
 type ConnectionComponentResult struct {
@@ -90,13 +117,18 @@ type ConnectionComponentResult struct {
 }
 
 type ConnectionTestResult struct {
-	K8s    ConnectionComponentResult `json:"k8s"`
-	ArgoCD ConnectionComponentResult `json:"argocd"`
+	K8s    ConnectionComponentResult  `json:"k8s"`
+	ArgoCD ConnectionComponentResult  `json:"argocd"`
+	Hosts  *ConnectionComponentResult `json:"hosts,omitempty"`
 }
 
 func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInput) (*model.Environment, error) {
-	if !crypto.Enabled() {
-		return nil, errx.ServiceUnavailable("未配置 SECRET_ENCRYPT_KEY，无法保存环境密钥")
+	envType := strings.TrimSpace(in.EnvType)
+	if envType == "" {
+		envType = model.EnvTypeGitOps
+	}
+	if !model.IsValidEnvType(envType) {
+		return nil, errx.Validation("环境类型仅支持 gitops 或 host")
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
@@ -105,18 +137,35 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 	if !envNamePattern.MatchString(name) {
 		return nil, errx.Validation("环境名称仅支持小写字母、数字与中划线（如 dev/test/staging/prod）")
 	}
-	if err := validateURL("K8s 集群地址", in.K8sClusterURL); err != nil {
-		return nil, err
-	}
-	if err := validateURL("ArgoCD 地址", in.ArgoCDURL); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(in.ArgoCDToken) == "" {
-		return nil, errx.Validation("ArgoCD Token 不能为空")
-	}
-	kubeconfig, err := decodeKubeconfig(in.KubeconfigB64)
-	if err != nil {
-		return nil, err
+
+	var kubeconfig string
+	var buildEnvID *string
+	if envType == model.EnvTypeGitOps {
+		if !crypto.Enabled() {
+			return nil, errx.ServiceUnavailable("未配置 SECRET_ENCRYPT_KEY，无法保存环境密钥")
+		}
+		if err := validateURL("K8s 集群地址", in.K8sClusterURL); err != nil {
+			return nil, err
+		}
+		if err := validateURL("ArgoCD 地址", in.ArgoCDURL); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(in.ArgoCDToken) == "" {
+			return nil, errx.Validation("ArgoCD Token 不能为空")
+		}
+		var err error
+		kubeconfig, err = decodeKubeconfig(in.KubeconfigB64)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if bid := strings.TrimSpace(in.BuildEnvID); bid != "" {
+			resolved, err := s.validateBuildEnvID(ctx, bid, "")
+			if err != nil {
+				return nil, err
+			}
+			buildEnvID = &resolved
+		}
 	}
 	exists, err := s.envs.ExistsByName(ctx, name, "")
 	if err != nil {
@@ -133,18 +182,31 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 			zap.String("environment", name))
 	}
 	env := &model.Environment{
-		Name:                    name,
-		K8sClusterURL:           strings.TrimSpace(in.K8sClusterURL),
-		K8sKubeconfig:           kubeconfig,
-		ArgoCDURL:               strings.TrimSpace(in.ArgoCDURL),
-		ArgoCDToken:             strings.TrimSpace(in.ArgoCDToken),
-		RegistryURL:             strings.TrimSpace(in.RegistryURL),
-		IsActive:                in.IsActive,
-		RequireApproval:         in.RequireApproval,
-		DefaultApprovers:        cleanApprovers(in.DefaultApprovers),
-		ApprovalStepsConfig:     in.ApprovalStepsConfig,
-		RollbackRequireApproval: in.RollbackRequireApproval,
-		IsProduction:            isProduction,
+		Name:                        name,
+		EnvType:                     envType,
+		HostTags:                    cleanHostTags(in.HostTags),
+		BuildEnvID:                  buildEnvID,
+		K8sClusterURL:               strings.TrimSpace(in.K8sClusterURL),
+		K8sKubeconfig:               kubeconfig,
+		ArgoCDURL:                   strings.TrimSpace(in.ArgoCDURL),
+		ArgoCDToken:                 strings.TrimSpace(in.ArgoCDToken),
+		RegistryURL:                 strings.TrimSpace(in.RegistryURL),
+		IsActive:                    in.IsActive,
+		RequireApproval:             in.RequireApproval,
+		DefaultApprovers:            cleanApprovers(in.DefaultApprovers),
+		ApprovalStepsConfig:         in.ApprovalStepsConfig,
+		RollbackRequireApproval:     in.RollbackRequireApproval,
+		IsProduction:                isProduction,
+		DefaultRegistryCredentialID: strings.TrimSpace(in.DefaultRegistryCredentialID),
+		DefaultRegistryProject:      strings.TrimSpace(in.DefaultRegistryProject),
+		DefaultNamespace:            strings.TrimSpace(in.DefaultNamespace),
+		DefaultPipelineTemplateID:   strings.TrimSpace(in.DefaultPipelineTemplateID),
+	}
+	if envType == model.EnvTypeHost {
+		env.K8sClusterURL = ""
+		env.K8sKubeconfig = ""
+		env.ArgoCDURL = ""
+		env.ArgoCDToken = ""
 	}
 	if err := in.ApprovalStepsConfig.Validate(); err != nil {
 		return nil, errx.Validation("审批链配置不合法: " + err.Error())
@@ -189,13 +251,17 @@ func (s *EnvironmentService) List(ctx context.Context, filter repository.Environ
 	if err != nil {
 		return nil, err
 	}
+	appCounts, err := s.apps.CountAssociatedByEnvironmentIDs(ctx, miss)
+	if err != nil {
+		return nil, err
+	}
 	for i := range envs {
 		if envs[i].Counts != nil {
 			continue // 已从缓存装配
 		}
 		st := deployStats[envs[i].ID]
 		envs[i].Counts = &model.EnvironmentCounts{
-			Applications:        st.Applications,
+			Applications:        appCounts[envs[i].ID],
 			Deployments:         st.Total,
 			ActiveDeployments:   st.Active,
 			RegisteredTakeovers: takeoverCounts[envs[i].ID],
@@ -235,28 +301,52 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 		}
 		env.Name = name
 	}
-	if in.K8sClusterURL != nil {
-		if err := validateURL("K8s 集群地址", *in.K8sClusterURL); err != nil {
-			return nil, err
+	if in.EnvType != nil {
+		et := strings.TrimSpace(*in.EnvType)
+		if et != "" && et != env.EnvType {
+			return nil, errx.Validation("环境类型创建后不允许修改（如需变更请新建对应类型的环境）")
 		}
-		env.K8sClusterURL = strings.TrimSpace(*in.K8sClusterURL)
 	}
-	// 敏感字段：留空（或不传）则保持原值不变，非空则重新加密存储
-	if in.KubeconfigB64 != nil && strings.TrimSpace(*in.KubeconfigB64) != "" {
-		kubeconfig, err := decodeKubeconfig(*in.KubeconfigB64)
-		if err != nil {
-			return nil, err
+	if env.IsHost() {
+		if in.HostTags != nil {
+			env.HostTags = cleanHostTags(*in.HostTags)
 		}
-		env.K8sKubeconfig = kubeconfig
-	}
-	if in.ArgoCDURL != nil {
-		if err := validateURL("ArgoCD 地址", *in.ArgoCDURL); err != nil {
-			return nil, err
+		if in.BuildEnvID != nil {
+			bid := strings.TrimSpace(*in.BuildEnvID)
+			if bid == "" {
+				env.BuildEnvID = nil
+			} else {
+				resolved, verr := s.validateBuildEnvID(ctx, bid, env.ID)
+				if verr != nil {
+					return nil, verr
+				}
+				env.BuildEnvID = &resolved
+			}
 		}
-		env.ArgoCDURL = strings.TrimSpace(*in.ArgoCDURL)
-	}
-	if in.ArgoCDToken != nil && strings.TrimSpace(*in.ArgoCDToken) != "" {
-		env.ArgoCDToken = strings.TrimSpace(*in.ArgoCDToken)
+	} else {
+		if in.K8sClusterURL != nil {
+			if err := validateURL("K8s 集群地址", *in.K8sClusterURL); err != nil {
+				return nil, err
+			}
+			env.K8sClusterURL = strings.TrimSpace(*in.K8sClusterURL)
+		}
+		// 敏感字段：留空（或不传）则保持原值不变，非空则重新加密存储
+		if in.KubeconfigB64 != nil && strings.TrimSpace(*in.KubeconfigB64) != "" {
+			kubeconfig, err := decodeKubeconfig(*in.KubeconfigB64)
+			if err != nil {
+				return nil, err
+			}
+			env.K8sKubeconfig = kubeconfig
+		}
+		if in.ArgoCDURL != nil {
+			if err := validateURL("ArgoCD 地址", *in.ArgoCDURL); err != nil {
+				return nil, err
+			}
+			env.ArgoCDURL = strings.TrimSpace(*in.ArgoCDURL)
+		}
+		if in.ArgoCDToken != nil && strings.TrimSpace(*in.ArgoCDToken) != "" {
+			env.ArgoCDToken = strings.TrimSpace(*in.ArgoCDToken)
+		}
 	}
 	if in.RegistryURL != nil {
 		env.RegistryURL = strings.TrimSpace(*in.RegistryURL)
@@ -281,6 +371,18 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 	}
 	if in.IsProduction != nil {
 		env.IsProduction = *in.IsProduction
+	}
+	if in.DefaultRegistryCredentialID != nil {
+		env.DefaultRegistryCredentialID = strings.TrimSpace(*in.DefaultRegistryCredentialID)
+	}
+	if in.DefaultRegistryProject != nil {
+		env.DefaultRegistryProject = strings.TrimSpace(*in.DefaultRegistryProject)
+	}
+	if in.DefaultNamespace != nil {
+		env.DefaultNamespace = strings.TrimSpace(*in.DefaultNamespace)
+	}
+	if in.DefaultPipelineTemplateID != nil {
+		env.DefaultPipelineTemplateID = strings.TrimSpace(*in.DefaultPipelineTemplateID)
 	}
 	if err := s.validateApprovers(ctx, env); err != nil {
 		return nil, err
@@ -378,9 +480,14 @@ func (s *EnvironmentService) TestConnection(ctx context.Context, id string) (*Co
 	return result, nil
 }
 
-// probeEnvironment 对单个环境执行连通性探测（K8s Discovery + ArgoCD /api/v1/version），
+// probeEnvironment 对单个环境执行连通性探测：
+// - gitops 环境：K8s Discovery + ArgoCD /api/v1/version
+// - host 环境：探测该环境可见主机池的 SSH 连通性（并同步更新主机状态）
 // 手动 test-connection 与后台周期探活共用同一逻辑，保证两者判定口径一致
 func (s *EnvironmentService) probeEnvironment(ctx context.Context, env *model.Environment) (*ConnectionTestResult, string) {
+	if env.IsHost() {
+		return s.probeHostEnvironment(ctx, env)
+	}
 	result := &ConnectionTestResult{}
 	if version, err := k8s.CheckConnectivity(ctx, []byte(env.K8sKubeconfig)); err != nil {
 		result.K8s = ConnectionComponentResult{OK: false, Message: err.Error()}
@@ -399,6 +506,106 @@ func (s *EnvironmentService) probeEnvironment(ctx context.Context, env *model.En
 		status = "healthy"
 	}
 	return result, status
+}
+
+func (s *EnvironmentService) probeHostEnvironment(ctx context.Context, env *model.Environment) (*ConnectionTestResult, string) {
+	result := &ConnectionTestResult{
+		K8s:    ConnectionComponentResult{OK: true, Message: "主机环境无需 K8s 集群"},
+		ArgoCD: ConnectionComponentResult{OK: true, Message: "主机环境无需 ArgoCD"},
+	}
+	if s.deployHosts == nil {
+		result.Hosts = &ConnectionComponentResult{OK: true, Message: "部署主机服务未启用"}
+		return result, "unknown"
+	}
+	allHosts, err := s.deployHosts.List(ctx)
+	if err != nil {
+		result.Hosts = &ConnectionComponentResult{OK: false, Message: "读取部署主机失败: " + err.Error()}
+		return result, "unhealthy"
+	}
+	matched := make([]model.DeployHost, 0, len(allHosts))
+	for _, h := range allHosts {
+		if h.MatchesEnvTags(env.HostTags) {
+			matched = append(matched, h)
+		}
+	}
+	if len(matched) == 0 {
+		result.Hosts = &ConnectionComponentResult{OK: false, Message: "当前环境标签未匹配到任何部署主机"}
+		return result, "unhealthy"
+	}
+	var (
+		okCount atomic.Int64
+		wg      sync.WaitGroup
+		sem     = make(chan struct{}, 4)
+	)
+	for i := range matched {
+		h := matched[i]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			_, probeErr := sshclient.Probe(ctx, deployHostSSHConfig(&h, env.IsProduction, 0))
+			now := time.Now()
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			if probeErr == nil {
+				okCount.Add(1)
+				if uerr := s.deployHosts.UpdateConnectionStatus(writeCtx, h.ID, "healthy", &now); uerr != nil {
+					logger.L.Warn("回写部署主机连通性状态失败", zap.String("host_id", h.ID), zap.Error(uerr))
+				}
+			} else {
+				if uerr := s.deployHosts.UpdateConnectionStatus(writeCtx, h.ID, "unhealthy", &now); uerr != nil {
+					logger.L.Warn("回写部署主机连通性状态失败", zap.String("host_id", h.ID), zap.Error(uerr))
+				}
+			}
+			cancel()
+		}()
+	}
+	wg.Wait()
+	passed := int(okCount.Load())
+	total := len(matched)
+	if passed == total {
+		result.Hosts = &ConnectionComponentResult{
+			OK:      true,
+			Message: fmt.Sprintf("全部 %d 台匹配主机连通正常", total),
+		}
+		return result, "healthy"
+	}
+	if passed > 0 {
+		result.Hosts = &ConnectionComponentResult{
+			OK:      false,
+			Message: fmt.Sprintf("%d/%d 台匹配主机连通（部分主机不可达）", passed, total),
+		}
+		return result, "unhealthy"
+	}
+	result.Hosts = &ConnectionComponentResult{
+		OK:      false,
+		Message: fmt.Sprintf("全部 %d 台匹配主机均无法连接", total),
+	}
+	return result, "unhealthy"
+}
+
+func (s *EnvironmentService) validateBuildEnvID(ctx context.Context, buildEnvID string, selfID string) (string, error) {
+	if _, err := uuid.Parse(buildEnvID); err != nil {
+		return "", errx.Validation("构建集群环境 ID 无效")
+	}
+	if selfID != "" && buildEnvID == selfID {
+		return "", errx.Validation("不能将自身指定为构建集群环境")
+	}
+	target, err := s.envs.FindByID(ctx, buildEnvID)
+	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return "", errx.Validation("所选构建集群环境不存在")
+		}
+		return "", err
+	}
+	if target.IsHost() {
+		return "", errx.Validation("构建集群环境必须是 K8s/GitOps 类型环境")
+	}
+	return target.ID, nil
 }
 
 // ProbeAllEnvironments 后台周期探活：对全部环境（含停用，仪表盘健康卡片同样展示停用环境）

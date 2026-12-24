@@ -3,6 +3,13 @@ package service
 import (
 	"strings"
 	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+
+	"github.com/unideploy/unideploy/internal/takeover"
 )
 
 func TestUnifiedLineDiff(t *testing.T) {
@@ -85,5 +92,287 @@ func TestUnifiedLineDiffLarge(t *testing.T) {
 	}
 	if strings.Count(got, "- old line") != 1200 || strings.Count(got, "+ new line") != 1200 {
 		t.Fatal("大规模退化 diff 行数不完整")
+	}
+}
+
+func TestMergeBackfillValuesPreservesServiceIngressAndComments(t *testing.T) {
+	current := `# UniDeploy 自动初始化
+app:
+  name: demo-api
+  namespace: dev
+  business: core
+  team: platform
+image:
+  repository: harbor.example.com/dev/demo-api
+  tag: v1.0.0
+  pullPolicy: IfNotPresent
+replicas: 1
+strategy: {}
+containers:
+  - name: demo-api
+volumes: []
+nodeSelector: {}
+# 业务网关入口，回填绝不可丢失
+service:
+  enabled: true
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+ingress:
+  enabled: true
+  hosts:
+    - host: demo.example.com
+`
+	replicas := int32(3)
+	surge := intstr.FromString("25%")
+	unavail := intstr.FromString("25%")
+	revLimit := int32(10)
+	deadline := int32(600)
+	live := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "demo-api",
+			Namespace: "dev",
+			Labels:    map[string]string{"app": "demo-api"},
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas:                &replicas,
+			RevisionHistoryLimit:    &revLimit,
+			ProgressDeadlineSeconds: &deadline,
+			Strategy: appsv1.DeploymentStrategy{
+				Type: appsv1.RollingUpdateDeploymentStrategyType,
+				RollingUpdate: &appsv1.RollingUpdateDeployment{
+					MaxSurge:       &surge,
+					MaxUnavailable: &unavail,
+				},
+			},
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "demo-api"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "demo-api"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Name:            "demo-api",
+						Image:           "harbor.example.com/dev/demo-api:v1.0.0",
+						ImagePullPolicy: corev1.PullIfNotPresent,
+					}},
+				},
+			},
+		},
+	}
+
+	rev, err := takeover.ReverseDeployment(live)
+	if err != nil {
+		t.Fatalf("ReverseDeployment 失败: %v", err)
+	}
+	merged, changed, _, err := mergeBackfillValues(current, rev)
+	if err != nil {
+		t.Fatalf("mergeBackfillValues 失败: %v", err)
+	}
+	if !changed {
+		t.Fatalf("replicas 从 1 变为 3，应识别为有变更")
+	}
+	for _, mustKeep := range []string{
+		"# UniDeploy 自动初始化",
+		"# 业务网关入口，回填绝不可丢失",
+		"business: core",
+		"team: platform",
+		"service:",
+		"enabled: true",
+		"ingress:",
+		"host: demo.example.com",
+		"replicas: 3",
+	} {
+		if !strings.Contains(merged, mustKeep) {
+			t.Errorf("合并后丢失关键内容 %q:\n%s", mustKeep, merged)
+		}
+	}
+	// 默认 strategy / revisionHistoryLimit / progressDeadlineSeconds / service / ingress 不应产生变更行
+	diff := unifiedLineDiff(current, merged)
+	for _, line := range strings.Split(diff, "\n") {
+		if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "+ ") {
+			continue
+		}
+		if strings.Contains(line, "strategy") || strings.Contains(line, "service:") || strings.Contains(line, "ingress:") || strings.Contains(line, "containers:") {
+			t.Fatalf("diff 不应改动无关字段或破坏 service/ingress:\n%s", diff)
+		}
+	}
+}
+
+func TestMergeBackfillValuesSemanticNoChange(t *testing.T) {
+	current := `# 注释保留
+app:
+  name: demo-api
+  namespace: dev
+  team: platform
+image:
+  repository: harbor.example.com/dev/demo-api
+  tag: v1.0.0
+  pullPolicy: IfNotPresent
+replicas: 2
+strategy: {}
+containers:
+  - name: demo-api
+volumes: []
+service:
+  enabled: true
+`
+	replicas := int32(2)
+	surge := intstr.FromString("25%")
+	unavail := intstr.FromString("25%")
+	live := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "demo-api",
+			Namespace: "dev",
+			Labels:    map[string]string{"app": "demo-api"},
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Strategy: appsv1.DeploymentStrategy{
+				Type: appsv1.RollingUpdateDeploymentStrategyType,
+				RollingUpdate: &appsv1.RollingUpdateDeployment{
+					MaxSurge:       &surge,
+					MaxUnavailable: &unavail,
+				},
+			},
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "demo-api"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "demo-api"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Name:            "demo-api",
+						Image:           "harbor.example.com/dev/demo-api:v1.0.0",
+						ImagePullPolicy: corev1.PullIfNotPresent,
+					}},
+				},
+			},
+		},
+	}
+	rev, err := takeover.ReverseDeployment(live)
+	if err != nil {
+		t.Fatalf("ReverseDeployment 失败: %v", err)
+	}
+	_, changed, _, err := mergeBackfillValues(current, rev)
+	if err != nil {
+		t.Fatalf("mergeBackfillValues 失败: %v", err)
+	}
+	if changed {
+		t.Fatalf("集群与仓库语义完全一致，应判定 no_change (changed=false)")
+	}
+}
+
+func TestDiffArgoManagedObjects(t *testing.T) {
+	live := map[string]any{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata": map[string]any{
+			"name":              "demo",
+			"uid":               "1111-2222",
+			"resourceVersion":   "99999",
+			"generation":        float64(5),
+			"creationTimestamp": "2026-12-23T00:00:00Z",
+			"managedFields":     []any{map[string]any{"manager": "argocd-controller"}},
+			"labels": map[string]any{
+				"app.kubernetes.io/instance": "demo-dev",
+			},
+			"annotations": map[string]any{
+				"deployment.kubernetes.io/revision":                "12",
+				"kubectl.kubernetes.io/last-applied-configuration": `{"apiVersion":"apps/v1"}`,
+				"argocd.argoproj.io/tracking-id":                   "demo-dev:apps/Deployment:default/demo",
+				"cattle.io/timestamp":                              "2026-12-23T01:00:00Z",
+			},
+		},
+		"spec": map[string]any{
+			"replicas":                float64(3),
+			"revisionHistoryLimit":    float64(10),
+			"progressDeadlineSeconds": float64(600),
+			"selector":                map[string]any{"matchLabels": map[string]any{"app": "demo"}},
+			"template": map[string]any{
+				"metadata": map[string]any{
+					"creationTimestamp": nil,
+					"annotations": map[string]any{
+						"cattle.io/timestamp": "2026-07-03T10:15:24Z",
+					},
+				},
+				"spec": map[string]any{
+					"restartPolicy":                 "Always",
+					"dnsPolicy":                     "ClusterFirst",
+					"schedulerName":                 "default-scheduler",
+					"terminationGracePeriodSeconds": float64(30),
+					"securityContext":               map[string]any{},
+					"serviceAccountName":            "demo-sa",
+					"serviceAccount":                "demo-sa",
+					"containers": []any{
+						map[string]any{
+							"name":                     "app",
+							"image":                    "demo:v1",
+							"terminationMessagePath":   "/dev/termination-log",
+							"terminationMessagePolicy": "File",
+							"resources":                map[string]any{},
+							"ports": []any{
+								map[string]any{"containerPort": float64(8080), "protocol": "TCP"},
+							},
+						},
+					},
+					"initContainers": []any{
+						map[string]any{
+							"name":                     "init",
+							"image":                    "busybox:1",
+							"terminationMessagePath":   "/dev/termination-log",
+							"terminationMessagePolicy": "File",
+							"resources":                map[string]any{},
+						},
+					},
+				},
+			},
+		},
+		"status": map[string]any{"readyReplicas": float64(3)},
+	}
+	target := map[string]any{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata": map[string]any{
+			"name": "demo",
+		},
+		"spec": map[string]any{
+			"replicas": float64(2),
+			"selector": map[string]any{"matchLabels": map[string]any{"app": "demo"}},
+			"template": map[string]any{
+				"spec": map[string]any{
+					"serviceAccountName": "demo-sa",
+					"containers": []any{
+						map[string]any{
+							"name":  "app",
+							"image": "demo:v1",
+							"ports": []any{
+								map[string]any{"containerPort": float64(8080)},
+							},
+						},
+					},
+					"initContainers": []any{
+						map[string]any{
+							"name":  "init",
+							"image": "busybox:1",
+						},
+					},
+				},
+			},
+		},
+	}
+	diffs := diffArgoManagedObjects(live, target, 20)
+	if len(diffs) != 3 {
+		t.Fatalf("期望仅保留 3 条真实差异（过滤系统元数据与 K8s 默认值），实际 %d: %+v", len(diffs), diffs)
+	}
+	if diffs[0].JSONPointer != "/metadata/annotations/cattle.io~1timestamp" || !diffs[0].Ignorable {
+		t.Fatalf("注解路径转义错误: %+v", diffs[0])
+	}
+	if diffs[1].JSONPointer != "/spec/replicas" || !diffs[1].Ignorable {
+		t.Fatalf("副本数差异路径错误: %+v", diffs[1])
+	}
+	if diffs[2].JSONPointer != "/spec/template/metadata/annotations/cattle.io~1timestamp" || !diffs[2].Ignorable {
+		t.Fatalf("Pod 模板注解路径错误: %+v", diffs[2])
+	}
+	if isIgnorableDeploymentPointer("/spec/selector/matchLabels/app") || isIgnorableDeploymentPointer("/metadata/name") {
+		t.Fatal("selector 与 metadata.name 不应允许免管")
 	}
 }

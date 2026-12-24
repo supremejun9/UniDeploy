@@ -370,6 +370,187 @@ func TestTemplateServiceEnabled(t *testing.T) {
 	}
 }
 
+// TestTemplateFlinkNoAppLabelAndServiceAccount 回归真实接管拦截案例（flink-recovery-trigger）：
+// 1. Deployment metadata / selector / pod template 均无 app 标签（使用 app.kubernetes.io/name）
+// 2. PodSpec 带自定义 serviceAccountName，且 K8s API Server 自动镜像填充了废弃字段 serviceAccount
+// 3. 含 K8s 默认补全字段（ports.protocol=TCP、configMap.defaultMode=420、httpGet.scheme=HTTP、fieldRef.apiVersion=v1）
+// 4. 含高频 Rancher/K8s 字段（tty/stdin、enableServiceLinks=false、matchExpressions）
+// 反推 + 模板渲染 + 校验应完全一致（SeverityNone，0 差异）。
+func TestTemplateFlinkNoAppLabelAndServiceAccount(t *testing.T) {
+	const name = "flink-recovery-trigger"
+	defaultMode := int32(420)
+	enableSvcLinks := false
+	d := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: "bigdata",
+			Labels:    map[string]string{"app.kubernetes.io/name": name},
+			Annotations: map[string]string{
+				"deployment.kubernetes.io/revision": "4",
+			},
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: int32Ptr(1),
+			Selector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"app.kubernetes.io/name": name},
+				MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "tier", Operator: metav1.LabelSelectorOpIn, Values: []string{"worker"}},
+				},
+			},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: map[string]string{
+						"app.kubernetes.io/name": name,
+						"tier":                   "worker",
+					},
+				},
+				Spec: corev1.PodSpec{
+					ServiceAccountName:       name,
+					DeprecatedServiceAccount: name,
+					EnableServiceLinks:       &enableSvcLinks,
+					Containers: []corev1.Container{{
+						Name:            "trigger",
+						Image:           "harbor.example.com/bigdata/flink-recovery-trigger:v1.2.0",
+						ImagePullPolicy: corev1.PullIfNotPresent,
+						TTY:             true,
+						Stdin:           true,
+						Ports:           []corev1.ContainerPort{{Name: "http", ContainerPort: 8080, Protocol: corev1.ProtocolTCP}},
+						Env: []corev1.EnvVar{{
+							Name: "POD_IP",
+							ValueFrom: &corev1.EnvVarSource{
+								FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "status.podIP"},
+							},
+						}},
+						ReadinessProbe: &corev1.Probe{
+							ProbeHandler: corev1.ProbeHandler{
+								HTTPGet: &corev1.HTTPGetAction{
+									Path:   "/health",
+									Port:   intstr.FromInt32(8080),
+									Scheme: corev1.URISchemeHTTP,
+								},
+							},
+							InitialDelaySeconds: 0,
+							PeriodSeconds:       10,
+							TimeoutSeconds:      1,
+							SuccessThreshold:    1,
+							FailureThreshold:    3,
+						},
+					}},
+					Volumes: []corev1.Volume{{
+						Name: "cfg",
+						VolumeSource: corev1.VolumeSource{
+							ConfigMap: &corev1.ConfigMapVolumeSource{
+								LocalObjectReference: corev1.LocalObjectReference{Name: "flink-cfg"},
+								DefaultMode:          &defaultMode,
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+
+	values, err := ReverseDeployment(d)
+	if err != nil {
+		t.Fatalf("反推失败: %v", err)
+	}
+	if !values.MetaOmitApp || !values.PodOmitApp || !values.SelectorOmitApp {
+		t.Fatalf("无 app 标签时三个 OmitApp 标志均应为 true: meta=%v pod=%v sel=%v",
+			values.MetaOmitApp, values.PodOmitApp, values.SelectorOmitApp)
+	}
+	valuesMap, err := ValuesToMap(values)
+	if err != nil {
+		t.Fatalf("values 转 map 失败: %v", err)
+	}
+	result, err := ValidateFromFiles(seedDir("generic"), valuesMap, d)
+	if err != nil {
+		t.Fatalf("渲染验证失败: %v", err)
+	}
+	if !result.Consistent || result.Severity != SeverityNone {
+		t.Fatalf("应完全渲染一致，实际 severity=%s\ndiff:\n%s", result.Severity, result.Diff)
+	}
+}
+
+// TestTemplateCustomAppLabelPreserved 现网 app 标签值与 Deployment 名不一致时，
+// 反推与渲染必须原样保留自定义 app 值（不得覆盖为 Deployment 名导致 selector 不可变冲突）
+func TestTemplateCustomAppLabelPreserved(t *testing.T) {
+	d := newDeployment("flink-worker-v2", "bigdata", "harbor.example.com/bigdata/flink:v2", func(dep *appsv1.Deployment) {
+		dep.Labels = map[string]string{"app": "flink-shared"}
+		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "flink-shared"}}
+		dep.Spec.Template.Labels = map[string]string{"app": "flink-shared"}
+		dep.Spec.Template.Spec.Containers[0].ImagePullPolicy = corev1.PullIfNotPresent
+	})
+	values, err := ReverseDeployment(d)
+	if err != nil {
+		t.Fatalf("反推失败: %v", err)
+	}
+	valuesMap, err := ValuesToMap(values)
+	if err != nil {
+		t.Fatalf("values 转 map 失败: %v", err)
+	}
+	result, err := ValidateFromFiles(seedDir("java-springboot"), valuesMap, d)
+	if err != nil {
+		t.Fatalf("渲染验证失败: %v", err)
+	}
+	if !result.Consistent {
+		t.Fatalf("自定义 app 标签值应完全保留，实际 diff:\n%s", result.Diff)
+	}
+}
+
+// TestTemplateReadinessGatesAndResizePolicy 验证云厂商/Kruise readinessGates、默认 NotRequired resizePolicy 归一化
+// 以及显式 RestartContainer resizePolicy 原样保留渲染。
+func TestTemplateReadinessGatesAndResizePolicy(t *testing.T) {
+	// 1. 默认 NotRequired resizePolicy + readinessGates：不污染 values，且校验 0 差异
+	d1 := newDeployment("alb-app", "prod", "harbor.example.com/prod/alb-app:v1", func(dep *appsv1.Deployment) {
+		dep.Labels = map[string]string{"app": "alb-app"}
+		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "alb-app"}}
+		dep.Spec.Template.Labels = map[string]string{"app": "alb-app"}
+		dep.Spec.Template.Spec.ReadinessGates = []corev1.PodReadinessGate{
+			{ConditionType: "target-health.alb.k8s.alicloud"},
+		}
+		dep.Spec.Template.Spec.Containers[0].ImagePullPolicy = corev1.PullIfNotPresent
+		dep.Spec.Template.Spec.Containers[0].ResizePolicy = []corev1.ContainerResizePolicy{
+			{ResourceName: corev1.ResourceCPU, RestartPolicy: corev1.NotRequired},
+			{ResourceName: corev1.ResourceMemory, RestartPolicy: corev1.NotRequired},
+		}
+	})
+	v1, err := ReverseDeployment(d1)
+	if err != nil {
+		t.Fatalf("反推失败: %v", err)
+	}
+	if len(v1.Containers[0].ResizePolicy) != 0 {
+		t.Fatalf("默认 NotRequired resizePolicy 不应写入 values: %+v", v1.Containers[0].ResizePolicy)
+	}
+	m1, _ := ValuesToMap(v1)
+	res1, err := ValidateFromFiles(seedDir("generic"), m1, d1)
+	if err != nil || !res1.Consistent {
+		t.Fatalf("readinessGates + 默认 resizePolicy 应渲染一致: err=%v diff=\n%s", err, res1.Diff)
+	}
+
+	// 2. 显式 RestartContainer resizePolicy：必须写回 values 并渲染一致
+	d2 := newDeployment("jvm-resize", "prod", "harbor.example.com/prod/jvm-resize:v1", func(dep *appsv1.Deployment) {
+		dep.Labels = map[string]string{"app": "jvm-resize"}
+		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "jvm-resize"}}
+		dep.Spec.Template.Labels = map[string]string{"app": "jvm-resize"}
+		dep.Spec.Template.Spec.Containers[0].ImagePullPolicy = corev1.PullIfNotPresent
+		dep.Spec.Template.Spec.Containers[0].ResizePolicy = []corev1.ContainerResizePolicy{
+			{ResourceName: corev1.ResourceMemory, RestartPolicy: corev1.RestartContainer},
+		}
+	})
+	v2, err := ReverseDeployment(d2)
+	if err != nil {
+		t.Fatalf("反推失败: %v", err)
+	}
+	if len(v2.Containers[0].ResizePolicy) != 1 {
+		t.Fatalf("显式 RestartContainer resizePolicy 应写入 values")
+	}
+	m2, _ := ValuesToMap(v2)
+	res2, err := ValidateFromFiles(seedDir("java-springboot"), m2, d2)
+	if err != nil || !res2.Consistent {
+		t.Fatalf("显式 resizePolicy 应渲染一致: err=%v diff=\n%s", err, res2.Diff)
+	}
+}
+
 // anyMap any → map[string]any（测试辅助，非 map 返回 nil）
 func anyMap(v any) map[string]any {
 	m, _ := v.(map[string]any)

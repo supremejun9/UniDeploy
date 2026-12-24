@@ -69,6 +69,20 @@ type DeploymentLocation struct {
 	// IsProduction 环境的生产标记：列表页据此把生产环境渲染为红色，
 	// 以显式标记为准而非环境名称推断；环境已删除时回退 false
 	IsProduction bool `json:"is_production"`
+	// EnvType 环境部署形态（gitops / host）：列表页据此区分 K8s 与 Docker 主机应用
+	EnvType string `json:"env_type,omitempty"`
+}
+
+// ApplicationLatestDeployment 应用最近一次成功发布摘要（列表页「当前版本 / 最近发布」列使用）
+type ApplicationLatestDeployment struct {
+	ID              string    `json:"id"`
+	ImageTag        string    `json:"image_tag"`
+	EnvironmentID   string    `json:"environment_id,omitempty"`
+	EnvironmentName string    `json:"environment_name,omitempty"`
+	DeployedBy      string    `json:"deployed_by,omitempty"`
+	DeployedAt      time.Time `json:"deployed_at"`
+	// Source 发布记录来源：deployment（ArgoCD 部署记录）或 pipeline（主机 SSH 流水线）
+	Source string `json:"source,omitempty"`
 }
 
 // ApplicationRuntimeLocation 单个部署位置的集群读取明细（多位置应用的 Tooltip 展示）
@@ -136,6 +150,9 @@ type Application struct {
 	// RuntimeStatus 列表接口 with_runtime=true 时装配的运行状态（非持久化）：
 	// 聚合各部署位置的集群 Deployment 副本数，供列表页状态灯与 Ready 列展示
 	RuntimeStatus *ApplicationRuntimeStatus `gorm:"-" json:"runtime_status,omitempty"`
+	// LatestDeployment 列表接口装配的最近一次成功发布摘要（非持久化）：
+	// 覆盖 ArgoCD 部署记录与主机 SSH 流水线部署，供列表页「当前版本 / 最近发布」列展示
+	LatestDeployment *ApplicationLatestDeployment `gorm:"-" json:"latest_deployment,omitempty"`
 	ID            string                    `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）
 	Name            string `gorm:"uniqueIndex:idx_applications_name,where:deleted_at IS NULL;size:255;not null" json:"name"`

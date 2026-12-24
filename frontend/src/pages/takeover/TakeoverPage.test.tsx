@@ -195,7 +195,7 @@ describe('接管页', () => {
     expect(screen.getByText('office-bpm')).toBeInTheDocument()
   })
 
-  it('同名资源按命名空间区分，修改搜索清空选择', async () => {
+  it('同名资源按命名空间区分，修改搜索保留已勾选资源且可一键清空', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({
       env_id: 'env-1',
       deployments: [rows[0], { ...rows[0], namespace: 'other' }],
@@ -209,6 +209,9 @@ describe('接管页', () => {
     expect(within(dialog).getByText('kr-local/office-bpm')).toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('button', { name: /取.*消/ }))
     await userEvent.type(screen.getByRole('searchbox', { name: '搜索资源' }), 'other')
+    // 跨筛选保留已勾选的 kr-local/office-bpm
+    expect(screen.getByRole('button', { name: /批量接管/ })).not.toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: '清空选择' }))
     expect(screen.getByRole('button', { name: /批量接管/ })).toBeDisabled()
   })
 

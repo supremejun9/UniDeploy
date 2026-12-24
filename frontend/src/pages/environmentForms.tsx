@@ -2,13 +2,19 @@ import { useEffect } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button, Divider, Form, Input, Modal, Radio, Select, Space, Switch, Tag, message } from 'antd'
-import { createEnvironment, updateEnvironment } from '../api/environments'
-import { listRoles } from '../api/settings'
+import { createEnvironment, listEnvironments, updateEnvironment } from '../api/environments'
+import {
+  listCredentialOptions,
+  listCredentialProjects,
+  listDeployHostOptions,
+  listPipelineTemplateOptions,
+  listRoles,
+} from '../api/settings'
 import { listUsers } from '../api/users'
 import { extractErrorMessage } from '../api/client'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
-import type { ApprovalStepConfig, Environment } from '../types/environment'
+import type { ApprovalStepConfig, Environment, EnvironmentType } from '../types/environment'
 
 interface ApprovalFormValues {
   require_approval: boolean
@@ -292,14 +298,312 @@ function ProductionField() {
   )
 }
 
-interface CreateEnvironmentFormValues extends ApprovalFormValues {
+/** Host 型环境配置项：可见主机标签池 + 可选构建集群环境 */
+function HostEnvFields({ enabled }: { enabled: boolean }) {
+  const hostOptionsQuery = useQuery({
+    queryKey: ['deploy-host-options'],
+    queryFn: () => listDeployHostOptions(),
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+  })
+  const envsQuery = useQuery({
+    queryKey: ['environments-gitops-for-build'],
+    queryFn: () => listEnvironments({ is_active: true }),
+    enabled,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const tagSet = new Set<string>()
+  for (const h of hostOptionsQuery.data ?? []) {
+    for (const t of h.tags ?? []) tagSet.add(t)
+  }
+  const tagOptions = Array.from(tagSet).sort().map((t) => ({ value: t, label: t }))
+  const gitopsEnvOptions = (envsQuery.data ?? [])
+    .filter((e) => (e.env_type ?? 'gitops') === 'gitops')
+    .map((e) => ({ value: e.id, label: `${e.name}（${e.k8s_cluster_url}）` }))
+
+  return (
+    <>
+      <Form.Item
+        name="host_tags"
+        label="可见部署主机标签"
+        extra="限定该环境流水线可选择的部署主机安全范围（匹配任一标签即允许）；留空表示允许选择主机池中全部主机"
+      >
+        <Select
+          mode="tags"
+          placeholder="输入或选择主机标签，如 prod / test"
+          options={tagOptions}
+          tokenSeparators={[',', ' ']}
+        />
+      </Form.Item>
+      <Form.Item
+        name="build_env_id"
+        label="构建集群环境（可选）"
+        extra="该环境下的 git_clone / buildkit 构建 Job 落在哪个 K8s 集群执行；留空默认使用平台内置构建集群"
+      >
+        <Select
+          allowClear
+          placeholder="默认使用平台内置构建集群"
+          options={gitopsEnvOptions}
+        />
+      </Form.Item>
+    </>
+  )
+}
+
+/** 环境级应用接入默认配置（S16）：配置一次后，研发新建应用选择该环境时自动带入，减少重复填表 */
+function EnvironmentDefaultFields({ enabled, isHost }: { enabled: boolean; isHost: boolean }) {
+  const form = Form.useFormInstance()
+  const credId = Form.useWatch('default_registry_credential_id', form) as string | undefined
+  const credsQuery = useQuery({
+    queryKey: ['credential-options'],
+    queryFn: listCredentialOptions,
+    enabled,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const selectedCred = (credsQuery.data ?? []).find((c) => c.id === credId)
+  const supportsProjects =
+    selectedCred?.type === 'harbor' || selectedCred?.type === 'huaweicloud_swr'
+  const projectsQuery = useQuery({
+    queryKey: ['credential-projects', credId ?? ''],
+    queryFn: () => listCredentialProjects(credId!),
+    enabled: enabled && !!credId && supportsProjects,
+    retry: false,
+  })
+  const envType: EnvironmentType = isHost ? 'host' : 'gitops'
+  const pipelineTemplatesQuery = useQuery({
+    queryKey: ['pipeline-template-options', envType],
+    queryFn: () => listPipelineTemplateOptions(envType),
+    enabled,
+    staleTime: 60_000,
+    retry: false,
+  })
+
+  return (
+    <>
+      <Form.Item
+        name="default_registry_credential_id"
+        label="默认镜像凭证（可选）"
+        extra="新建应用选中该环境时自动预填该镜像凭证，研发可按需修改"
+      >
+        <Select
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          placeholder="不预设（新建应用时手动选择）"
+          loading={credsQuery.isLoading}
+          options={(credsQuery.data ?? []).map((c) => ({
+            value: c.id,
+            label: `${c.name}（${c.type} · ${c.username}）`,
+          }))}
+          onChange={() => form.setFieldValue('default_registry_project', '')}
+        />
+      </Form.Item>
+      <Form.Item
+        name="default_registry_project"
+        label="默认镜像项目 / 组织（可选）"
+        extra="搭配默认镜像凭证使用，如 Harbor 项目名或 SWR 组织名"
+      >
+        {supportsProjects && (projectsQuery.data?.length ?? 0) > 0 ? (
+          <Select
+            allowClear
+            showSearch
+            placeholder="选择默认项目"
+            options={(projectsQuery.data ?? []).map((p) => ({ value: p, label: p }))}
+          />
+        ) : (
+          <Input placeholder="如 team-backend（可留空）" />
+        )}
+      </Form.Item>
+      {!isHost && (
+        <Form.Item
+          name="default_namespace"
+          label="默认 K8s 命名空间（可选）"
+          extra="新建 K8s 应用选择该环境时自动预选该命名空间（若集群存在）"
+        >
+          <Input placeholder="如 default / dev-apps（可留空）" />
+        </Form.Item>
+      )}
+      <Form.Item
+        name="default_pipeline_template_id"
+        label="默认流水线模板（可选）"
+        extra="该环境在 DAG 画布选择模板时将置顶推荐该模板（留空则按环境类型自动推荐内置模板）"
+      >
+        <Select
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          placeholder="不预设（按环境类型自动推荐）"
+          loading={pipelineTemplatesQuery.isLoading}
+          options={(pipelineTemplatesQuery.data ?? []).map((t) => ({
+            value: t.id,
+            label: `${t.name}${t.is_builtin ? '（内置）' : ''}`,
+          }))}
+        />
+      </Form.Item>
+    </>
+  )
+}
+
+interface EnvironmentFormValues extends ApprovalFormValues {
   name: string
-  k8s_cluster_url: string
-  kubeconfig: string
-  argocd_url: string
-  argocd_token: string
+  env_type: EnvironmentType
+  host_tags?: string[]
+  build_env_id?: string
+  k8s_cluster_url?: string
+  kubeconfig?: string
+  argocd_url?: string
+  argocd_token?: string
   is_active: boolean
   is_production: boolean
+  default_registry_credential_id?: string
+  default_registry_project?: string
+  default_namespace?: string
+  default_pipeline_template_id?: string
+}
+
+function EnvironmentFormBody({
+  mode,
+  isHost,
+  active,
+  requireApproval,
+}: {
+  mode: 'create' | 'edit'
+  isHost: boolean
+  active: boolean
+  requireApproval: boolean
+}) {
+  const isCreate = mode === 'create'
+  return (
+    <>
+      <Divider plain orientation="left">
+        {isCreate ? '基本信息与部署目标' : '基本信息'}
+      </Divider>
+      {isCreate ? (
+        <Form.Item name="env_type" label="环境类型" rules={[{ required: true }]}>
+          <Radio.Group
+            optionType="button"
+            buttonStyle="solid"
+            options={[
+              { value: 'gitops', label: 'K8s / GitOps 环境' },
+              { value: 'host', label: 'Docker 主机环境' },
+            ]}
+          />
+        </Form.Item>
+      ) : (
+        <Form.Item label="环境类型">
+          <Tag color={isHost ? 'purple' : 'blue'}>
+            {isHost ? 'Docker 主机环境' : 'K8s / GitOps 环境'}
+          </Tag>
+        </Form.Item>
+      )}
+      <Form.Item
+        name="name"
+        label="环境名称"
+        rules={
+          isCreate
+            ? [
+                { required: true, message: '环境名称不能为空' },
+                {
+                  pattern: /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/,
+                  message: '仅支持小写字母、数字与中划线（如 dev/test/staging/prod）',
+                },
+              ]
+            : [{ required: true, message: '环境名称不能为空' }]
+        }
+      >
+        {isCreate ? (
+          <Input placeholder={isHost ? 'host-test / host-prod' : 'dev / test / staging / prod'} />
+        ) : (
+          <Input disabled />
+        )}
+      </Form.Item>
+      <ProductionField />
+      <Form.Item name="is_active" label="启用环境" valuePropName="checked">
+        <Switch />
+      </Form.Item>
+
+      {isHost ? (
+        <>
+          <Divider plain orientation="left">
+            主机池与构建集群
+          </Divider>
+          <HostEnvFields enabled={active && isHost} />
+        </>
+      ) : (
+        <>
+          <Divider plain orientation="left">
+            集群连接
+          </Divider>
+          <Form.Item
+            name="k8s_cluster_url"
+            label="K8s 集群地址"
+            rules={[
+              { required: true, message: 'K8s 集群地址不能为空' },
+              { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
+            ]}
+          >
+            <Input placeholder="https://k8s-dev.example.com:6443" />
+          </Form.Item>
+          <Form.Item
+            name="kubeconfig"
+            label={isCreate ? 'kubeconfig（base64 或直接粘贴 YAML）' : 'kubeconfig'}
+            rules={isCreate ? [{ required: true, message: 'kubeconfig 不能为空' }] : undefined}
+            extra={
+              isCreate
+                ? '将以 AES-256-GCM 加密存储，不会在任何接口中回显'
+                : '留空则不修改，填写新值将覆盖旧值（支持 base64 或直接粘贴 YAML，加密存储）'
+            }
+          >
+            <Input.TextArea
+              rows={5}
+              placeholder={
+                isCreate
+                  ? 'base64 编码的 kubeconfig 内容'
+                  : '已配置，留空则不修改；填写新值请粘贴 base64 或 YAML'
+              }
+            />
+          </Form.Item>
+          <Divider plain orientation="left">
+            ArgoCD
+          </Divider>
+          <Form.Item
+            name="argocd_url"
+            label="ArgoCD 地址"
+            rules={[
+              { required: true, message: 'ArgoCD 地址不能为空' },
+              { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
+            ]}
+          >
+            <Input placeholder="https://argocd-dev.example.com" />
+          </Form.Item>
+          <Form.Item
+            name="argocd_token"
+            label="ArgoCD API Token"
+            rules={isCreate ? [{ required: true, message: 'ArgoCD Token 不能为空' }] : undefined}
+            extra={isCreate ? undefined : '留空则不修改，填写新值将覆盖旧值（加密存储）'}
+          >
+            <Input.TextArea
+              rows={2}
+              placeholder={
+                isCreate ? 'ArgoCD 项目/账户 Token' : '已配置，留空则不修改；粘贴新 Token 将覆盖旧值'
+              }
+            />
+          </Form.Item>
+        </>
+      )}
+      <Divider plain orientation="left">
+        应用接入默认配置（可选）
+      </Divider>
+      <EnvironmentDefaultFields enabled={active} isHost={isHost} />
+      <Divider plain orientation="left">
+        审批策略
+      </Divider>
+      <ApprovalFields requireApproval={requireApproval} />
+    </>
+  )
 }
 
 export function CreateEnvironmentModal({
@@ -311,21 +615,26 @@ export function CreateEnvironmentModal({
   onClose: () => void
   onSuccess: () => void | Promise<void>
 }) {
-  const [form] = Form.useForm<CreateEnvironmentFormValues>()
+  const [form] = Form.useForm<EnvironmentFormValues>()
   const requireApproval = Form.useWatch('require_approval', form) ?? false
+  const envType = Form.useWatch('env_type', form) ?? 'gitops'
+  const isHost = envType === 'host'
 
   useEffect(() => {
     form.resetFields()
   }, [open, form])
 
   const createMutation = useMutation({
-    mutationFn: (values: CreateEnvironmentFormValues) =>
+    mutationFn: (values: EnvironmentFormValues) =>
       createEnvironment({
         ...values,
+        env_type: values.env_type || 'gitops',
+        host_tags: values.env_type === 'host' ? (values.host_tags ?? []) : undefined,
+        build_env_id: values.env_type === 'host' ? (values.build_env_id || '') : undefined,
         approval_steps_config: normalizeApprovalChain(values),
       }),
     onSuccess: async () => {
-      message.success('环境创建成功，密钥已加密存储')
+      message.success(isHost ? 'Docker 主机环境创建成功' : '环境创建成功，密钥已加密存储')
       await onSuccess()
     },
     onError: (error) => message.error(extractErrorMessage(error)),
@@ -341,7 +650,9 @@ export function CreateEnvironmentModal({
       okText="创建"
       cancelText="取消"
       destroyOnHidden
-      width={640}
+      centered
+      width="min(640px, 94vw)"
+      styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto', paddingRight: 8 } }}
     >
       <Form
         form={form}
@@ -349,6 +660,8 @@ export function CreateEnvironmentModal({
         layout="vertical"
         autoComplete="off"
         initialValues={{
+          env_type: 'gitops',
+          host_tags: [],
           is_active: true,
           is_production: false,
           require_approval: false,
@@ -358,105 +671,47 @@ export function CreateEnvironmentModal({
           approval_steps_config: [],
         }}
         onFinish={(values) => createMutation.mutate(values)}
-        onValuesChange={(changed: Partial<CreateEnvironmentFormValues>) => {
+        onValuesChange={(changed: Partial<EnvironmentFormValues>) => {
           // 名称含 prod 时预填生产开关；用户手动拨过开关后不再覆盖
           if (changed.name !== undefined && !form.isFieldTouched('is_production')) {
             form.setFieldValue('is_production', changed.name.toLowerCase().includes('prod'))
+          }
+          // 切换环境类型时清空默认流水线模板，避免 K8s 与 Host 模板错配
+          if (changed.env_type !== undefined) {
+            form.setFieldValue('default_pipeline_template_id', undefined)
           }
         }}
         onFinishFailed={({ errorFields }) => {
           if (errorFields[0]) form.scrollToField(errorFields[0].name)
         }}
       >
-        <Divider plain orientation="left">
-          集群连接
-        </Divider>
-        <Form.Item
-          name="name"
-          label="环境名称"
-          rules={[
-            { required: true, message: '环境名称不能为空' },
-            {
-              pattern: /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/,
-              message: '仅支持小写字母、数字与中划线（如 dev/test/staging/prod）',
-            },
-          ]}
-        >
-          <Input placeholder="dev / test / staging / prod" />
-        </Form.Item>
-        <ProductionField />
-        <Form.Item
-          name="k8s_cluster_url"
-          label="K8s 集群地址"
-          rules={[
-            { required: true, message: 'K8s 集群地址不能为空' },
-            {
-              pattern: /^https?:\/\//,
-              message: '必须以 http:// 或 https:// 开头',
-            },
-          ]}
-        >
-          <Input placeholder="https://k8s-dev.example.com:6443" />
-        </Form.Item>
-        <Form.Item
-          name="kubeconfig"
-          label="kubeconfig（base64 或直接粘贴 YAML）"
-          rules={[{ required: true, message: 'kubeconfig 不能为空' }]}
-          extra="将以 AES-256-GCM 加密存储，不会在任何接口中回显"
-        >
-          <Input.TextArea rows={5} placeholder="base64 编码的 kubeconfig 内容" />
-        </Form.Item>
-        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
-          <Switch />
-        </Form.Item>
-        <Divider plain orientation="left">
-          ArgoCD
-        </Divider>
-        <Form.Item
-          name="argocd_url"
-          label="ArgoCD 地址"
-          rules={[
-            { required: true, message: 'ArgoCD 地址不能为空' },
-            { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
-          ]}
-        >
-          <Input placeholder="https://argocd-dev.example.com" />
-        </Form.Item>
-        <Form.Item
-          name="argocd_token"
-          label="ArgoCD API Token"
-          rules={[{ required: true, message: 'ArgoCD Token 不能为空' }]}
-        >
-          <Input.TextArea rows={2} placeholder="ArgoCD 项目/账户 Token" />
-        </Form.Item>
-        <Divider plain orientation="left">
-          审批策略
-        </Divider>
-        <ApprovalFields requireApproval={requireApproval} />
+        <EnvironmentFormBody
+          mode="create"
+          isHost={isHost}
+          active={open}
+          requireApproval={requireApproval}
+        />
       </Form>
     </Modal>
   )
 }
 
-interface EditEnvironmentFormValues extends ApprovalFormValues {
-  name: string
-  k8s_cluster_url: string
-  kubeconfig?: string
-  argocd_url: string
-  argocd_token?: string
-  is_active: boolean
-  is_production: boolean
-}
-
-function envToFormValues(env: Environment): EditEnvironmentFormValues {
+function envToFormValues(env: Environment): EnvironmentFormValues {
   return {
     name: env.name,
+    env_type: env.env_type ?? 'gitops',
+    host_tags: env.host_tags ?? [],
+    build_env_id: env.build_env_id ?? undefined,
     k8s_cluster_url: env.k8s_cluster_url,
     kubeconfig: undefined,
     argocd_url: env.argocd_url,
     argocd_token: undefined,
     is_active: env.is_active,
     is_production: env.is_production,
+    default_registry_credential_id: env.default_registry_credential_id || undefined,
+    default_registry_project: env.default_registry_project || undefined,
+    default_namespace: env.default_namespace || undefined,
+    default_pipeline_template_id: env.default_pipeline_template_id || undefined,
     ...approvalFormDefaults(env),
   }
 }
@@ -470,8 +725,9 @@ export function EditEnvironmentModal({
   onClose: () => void
   onSuccess: () => void | Promise<void>
 }) {
-  const [form] = Form.useForm<EditEnvironmentFormValues>()
+  const [form] = Form.useForm<EnvironmentFormValues>()
   const requireApproval = Form.useWatch('require_approval', form) ?? false
+  const isHost = (env?.env_type ?? 'gitops') === 'host'
 
   useEffect(() => {
     form.resetFields()
@@ -481,19 +737,25 @@ export function EditEnvironmentModal({
   }, [env, form])
 
   const updateMutation = useMutation({
-    mutationFn: (values: EditEnvironmentFormValues) =>
+    mutationFn: (values: EnvironmentFormValues) =>
       updateEnvironment(env!.id, {
         name: values.name,
-        k8s_cluster_url: values.k8s_cluster_url,
-        kubeconfig: values.kubeconfig?.trim() ? values.kubeconfig.trim() : undefined,
-        argocd_url: values.argocd_url,
-        argocd_token: values.argocd_token?.trim() ? values.argocd_token.trim() : undefined,
+        host_tags: isHost ? (values.host_tags ?? []) : undefined,
+        build_env_id: isHost ? (values.build_env_id ?? '') : undefined,
+        k8s_cluster_url: isHost ? undefined : values.k8s_cluster_url,
+        kubeconfig: !isHost && values.kubeconfig?.trim() ? values.kubeconfig.trim() : undefined,
+        argocd_url: isHost ? undefined : values.argocd_url,
+        argocd_token: !isHost && values.argocd_token?.trim() ? values.argocd_token.trim() : undefined,
         is_active: values.is_active,
         is_production: values.is_production,
         require_approval: values.require_approval,
         rollback_require_approval: values.rollback_require_approval,
         default_approvers: values.default_approvers ?? [],
         approval_steps_config: normalizeApprovalChain(values),
+        default_registry_credential_id: values.default_registry_credential_id ?? '',
+        default_registry_project: values.default_registry_project ?? '',
+        default_namespace: isHost ? '' : (values.default_namespace ?? ''),
+        default_pipeline_template_id: values.default_pipeline_template_id ?? '',
       }),
     onSuccess: async () => {
       message.success('环境已更新')
@@ -512,7 +774,9 @@ export function EditEnvironmentModal({
       okText="保存"
       cancelText="取消"
       destroyOnHidden
-      width={640}
+      centered
+      width="min(640px, 94vw)"
+      styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto', paddingRight: 8 } }}
     >
       <Form
         form={form}
@@ -525,64 +789,12 @@ export function EditEnvironmentModal({
           if (errorFields[0]) form.scrollToField(errorFields[0].name)
         }}
       >
-        <Divider plain orientation="left">
-          集群连接
-        </Divider>
-        <Form.Item
-          name="name"
-          label="环境名称"
-          rules={[{ required: true, message: '环境名称不能为空' }]}
-        >
-          <Input disabled />
-        </Form.Item>
-        <ProductionField />
-        <Form.Item
-          name="k8s_cluster_url"
-          label="K8s 集群地址"
-          rules={[
-            { required: true, message: 'K8s 集群地址不能为空' },
-            { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
-          ]}
-        >
-          <Input placeholder="https://k8s-dev.example.com:6443" />
-        </Form.Item>
-        <Form.Item
-          name="kubeconfig"
-          label="kubeconfig"
-          extra="留空则不修改，填写新值将覆盖旧值（支持 base64 或直接粘贴 YAML，加密存储）"
-        >
-          <Input.TextArea
-            rows={5}
-            placeholder="已配置，留空则不修改；填写新值请粘贴 base64 或 YAML"
-          />
-        </Form.Item>
-        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
-          <Switch />
-        </Form.Item>
-        <Divider plain orientation="left">
-          ArgoCD
-        </Divider>
-        <Form.Item
-          name="argocd_url"
-          label="ArgoCD 地址"
-          rules={[
-            { required: true, message: 'ArgoCD 地址不能为空' },
-            { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
-          ]}
-        >
-          <Input placeholder="https://argocd-dev.example.com" />
-        </Form.Item>
-        <Form.Item
-          name="argocd_token"
-          label="ArgoCD API Token"
-          extra="留空则不修改，填写新值将覆盖旧值（加密存储）"
-        >
-          <Input.TextArea rows={2} placeholder="已配置，留空则不修改；粘贴新 Token 将覆盖旧值" />
-        </Form.Item>
-        <Divider plain orientation="left">
-          审批策略
-        </Divider>
-        <ApprovalFields requireApproval={requireApproval} />
+        <EnvironmentFormBody
+          mode="edit"
+          isHost={isHost}
+          active={!!env}
+          requireApproval={requireApproval}
+        />
       </Form>
     </Modal>
   )

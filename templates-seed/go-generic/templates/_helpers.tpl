@@ -64,6 +64,10 @@ tag 为空（digest 形态 repo@sha256:...）时不追加 :tag */}}
   volumeMounts:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+  {{- with $c.volumeDevices }}
+  volumeDevices:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   {{- with $c.startupProbe }}
   startupProbe:
     {{- toYaml . | nindent 4 }}
@@ -78,6 +82,28 @@ tag 为空（digest 形态 repo@sha256:...）时不追加 :tag */}}
   {{- end }}
   {{- with $c.lifecycle }}
   lifecycle:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if $c.stdin }}
+  stdin: true
+  {{- end }}
+  {{- if $c.stdinOnce }}
+  stdinOnce: true
+  {{- end }}
+  {{- if $c.tty }}
+  tty: true
+  {{- end }}
+  {{- with $c.terminationMessagePath }}
+  terminationMessagePath: {{ . | quote }}
+  {{- end }}
+  {{- with $c.terminationMessagePolicy }}
+  terminationMessagePolicy: {{ . }}
+  {{- end }}
+  {{- with $c.restartPolicy }}
+  restartPolicy: {{ . }}
+  {{- end }}
+  {{- with $c.resizePolicy }}
+  resizePolicy:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 {{- end -}}

@@ -34,6 +34,7 @@ export default function DeploymentReleaseList({
   const {
     handleRetry,
     openRollback,
+    openPromote,
     openDiagnosis,
     retryingId,
     highlightId,
@@ -76,6 +77,7 @@ export default function DeploymentReleaseList({
                 canRollback={canRollback}
                 onRetry={handleRetry}
                 onRollback={openRollback}
+                onPromote={openPromote}
                 onDiagnose={openDiagnosis}
               />
             ))}

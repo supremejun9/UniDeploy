@@ -2,9 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PlusOutlined, ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import {
-  Alert,
   Button,
-  Card,
   Form,
   Input,
   Modal,
@@ -13,6 +11,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -27,7 +26,9 @@ import {
 import { extractErrorMessage } from '../../api/client'
 import { invalidateBuildCredentials } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
+import QueryState from '../../components/ui/QueryState'
 import type { BuildCredential, BuildCredentialType } from '../../types/setting'
+import SettingsSection from './SettingsSection'
 
 const typeLabels: Record<BuildCredentialType, string> = {
   maven_settings: 'Maven Settings',
@@ -122,46 +123,69 @@ export default function BuildCredentialSettingsPage() {
   })
 
   const columns: ColumnsType<BuildCredential> = [
-    { title: '名称', dataIndex: 'name', width: 220 },
+    {
+      title: '名称',
+      dataIndex: 'name',
+      width: 164,
+      ellipsis: true,
+      render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+    },
     {
       title: '类型',
       dataIndex: 'type',
-      width: 150,
+      width: 128,
       render: (t: BuildCredentialType) => (
-        <Tag color={typeTagColors[t] ?? 'default'}>{typeLabels[t] ?? t}</Tag>
+        <Tag color={typeTagColors[t] ?? 'default'} style={{ margin: 0 }}>
+          {typeLabels[t] ?? t}
+        </Tag>
       ),
     },
     {
       title: 'Host',
       dataIndex: 'host',
+      width: 148,
+      ellipsis: true,
       render: (v: string | undefined, r) => (r.type === 'git_token' ? v || '-' : '-'),
     },
     {
       title: '备注',
       dataIndex: 'remarks',
-      ellipsis: true,
-      render: (v: string | undefined) => v || '-',
+      ellipsis: { showTitle: false },
+      render: (v: string | undefined) =>
+        v ? (
+          <Tooltip title={v}>
+            <Typography.Text ellipsis style={{ display: 'block' }}>
+              {v}
+            </Typography.Text>
+          </Tooltip>
+        ) : (
+          <Typography.Text type="secondary">-</Typography.Text>
+        ),
     },
     {
       title: '存储方式',
       key: 'storage',
-      width: 108,
-      render: () => <Tag color="default">加密存储</Tag>,
+      width: 92,
+      render: () => (
+        <Tag color="default" style={{ margin: 0 }}>
+          加密存储
+        </Tag>
+      ),
     },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
-      width: 165,
+      width: 148,
       responsive: ['xxl'],
-      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 150,
+      width: 124,
       fixed: 'right',
       render: (_, record) => (
-        <Space>
+        <Space size={6}>
           <Button
             size="small"
             onClick={() => {
@@ -188,16 +212,18 @@ export default function BuildCredentialSettingsPage() {
   ]
 
   return (
-    <Card
-      title={
-        <Space>
-          <SafetyCertificateOutlined />
-          <span>构建凭证</span>
-        </Space>
-      }
+    <SettingsSection
+      icon={<SafetyCertificateOutlined />}
+      title="构建凭证"
+      description="统一加密管理 Maven / NPM / Git 私有构建凭证，在构建节点直接绑定（Git Token 同时用于源码拉取与分支/Tag 下拉）。"
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} aria-label="刷新构建凭证" onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
+          <Button
+            icon={<ReloadOutlined />}
+            aria-label="刷新构建凭证"
+            onClick={() => void listQuery.refetch()}
+            loading={listQuery.isFetching}
+          />
           <Button
             type="primary"
             icon={<PlusOutlined />}
@@ -211,22 +237,24 @@ export default function BuildCredentialSettingsPage() {
         </Space>
       }
     >
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="统一管理构建期私有依赖凭证与源码 Git 令牌：Maven settings.xml / NPM .npmrc / Git Token 均加密存储，可在 DAG 镜像构建（buildkit）节点直接绑定；其中 Git Token 按 Host 自动同时服务于源码克隆、分支/Tag 下拉及构建期私有 Git 依赖拉取"
-      />
-      <Table<BuildCredential>
-        rowKey="id"
-        size="middle"
-        scroll={{ x: 'max-content' }}
-        columns={columns}
-        dataSource={listQuery.data ?? []}
-        loading={listQuery.isLoading}
-        pagination={false}
-        locale={{ emptyText: <EmptyState description="还没有构建凭证" /> }}
-      />
+      <QueryState
+        isError={listQuery.isError && !listQuery.data}
+        error={listQuery.error}
+        errorTitle="构建凭证加载失败"
+        onRetry={() => void listQuery.refetch()}
+        retrying={listQuery.isFetching}
+      >
+        <Table<BuildCredential>
+          rowKey="id"
+          size="middle"
+          scroll={{ x: 'max-content' }}
+          columns={columns}
+          dataSource={listQuery.data ?? []}
+          loading={listQuery.isLoading}
+          pagination={false}
+          locale={{ emptyText: <EmptyState description="还没有构建凭证" /> }}
+        />
+      </QueryState>
 
       <Modal
         title={editing ? '编辑构建凭证' : '新增构建凭证'}
@@ -249,7 +277,12 @@ export default function BuildCredentialSettingsPage() {
         destroyOnHidden
         width={640}
       >
-        <Form form={form} layout="vertical" autoComplete="off" initialValues={{ type: 'maven_settings' }}>
+        <Form
+          form={form}
+          layout="vertical"
+          autoComplete="off"
+          initialValues={{ type: 'maven_settings' }}
+        >
           <Form.Item name="name" label="名称" rules={[{ required: true, message: '名称不能为空' }]}>
             <Input placeholder="如 nexus-maven" />
           </Form.Item>
@@ -289,6 +322,6 @@ export default function BuildCredentialSettingsPage() {
           </Typography.Text>
         </Form>
       </Modal>
-    </Card>
+    </SettingsSection>
   )
 }

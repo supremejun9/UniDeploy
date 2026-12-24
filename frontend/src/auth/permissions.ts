@@ -66,6 +66,18 @@ export function isAdminUser(user: AuthUser | null | undefined): boolean {
 }
 
 /**
+ * 运维或管理员判定：有效角色含 admin 或 ops（兼容多角色；旧会话缺 roles 时回退主角色名）。
+ */
+export function isOpsOrAdminUser(user: AuthUser | null | undefined): boolean {
+  if (!user) return false
+  if (isAdminUser(user)) return true
+  if (Array.isArray(user.roles) && user.roles.length > 0) {
+    return user.roles.includes('ops') || user.roles.includes('admin')
+  }
+  return user.role === 'ops'
+}
+
+/**
  * 计算用户有效权限集合：
  * 优先使用后端返回的 permissions（支持自定义角色），缺失时回退内置角色映射。
  */

@@ -55,13 +55,6 @@ func (r *RegistryCredentialRepository) Delete(ctx context.Context, id string) er
 	return nil
 }
 
-// CountByType 统计某类型的凭证数量（删除凭证前提示用）
-func (r *RegistryCredentialRepository) CountByType(ctx context.Context, credType string) (int64, error) {
-	var n int64
-	err := r.db.WithContext(ctx).Model(&model.RegistryCredential{}).Where("type = ?", credType).Count(&n).Error
-	return n, err
-}
-
 func (r *RegistryCredentialRepository) ExistsByName(ctx context.Context, name string, excludeID string) (bool, error) {
 	var n int64
 	query := r.db.WithContext(ctx).Model(&model.RegistryCredential{}).Where("name = ?", name)

@@ -14,11 +14,6 @@ func (s *ApplicationService) SetGitOpsBindingRepo(r *repository.ApplicationGitOp
 	s.gitopsBindings = r
 }
 
-// GitOpsBindingRepo 暴露仓储给部署/接管等同进程服务复用（避免各自重复装配）
-func (s *ApplicationService) GitOpsBindingRepo() *repository.ApplicationGitOpsBindingRepository {
-	return s.gitopsBindings
-}
-
 // GitOpsBindingForEnv 导出版按环境绑定解析（不修改 app），供 Pod/部署等同进程服务复用。
 // 返回 nil 表示该环境无绑定（非绑定环境，走标准路径）。
 func (s *ApplicationService) GitOpsBindingForEnv(ctx context.Context, app *model.Application, envID string) (*model.GitOpsBinding, error) {

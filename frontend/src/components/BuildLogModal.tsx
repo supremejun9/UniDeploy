@@ -1,6 +1,16 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
-import { CloseOutlined, CopyOutlined, DownloadOutlined, FilterOutlined, MenuOutlined } from '@ant-design/icons'
-import { Button, Input, Modal, Space, Typography } from 'antd'
+import {
+  CloseOutlined,
+  CopyOutlined,
+  DownloadOutlined,
+  DownOutlined,
+  FilterOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
+  MenuOutlined,
+  UpOutlined,
+} from '@ant-design/icons'
+import { Button, Input, Modal, Space, Tooltip, Typography } from 'antd'
 import LogViewer, { type LogViewerHandle } from './LogViewer'
 import StatusTag from './StatusTag'
 import { BUILD_STATUS_TEXT } from './ui/statusMeta'
@@ -47,6 +57,9 @@ export interface BuildLogModalProps {
   dockSubject?: ReactNode
   /** Dock 标题下方元信息行（类型 / ref / 结束态） */
   dockMeta?: ReactNode
+  /** Dock 宽度加宽态控制（用于运行页同屏读长日志） */
+  dockExpanded?: boolean
+  onToggleDockExpand?: () => void
 }
 
 /**
@@ -80,6 +93,8 @@ export default function BuildLogModal({
   footer,
   dockSubject,
   dockMeta,
+  dockExpanded,
+  onToggleDockExpand,
 }: BuildLogModalProps) {
   const label = statusText ?? BUILD_STATUS_TEXT[status] ?? status
   const ended = TERMINAL_STATUSES.has(status)
@@ -116,17 +131,30 @@ export default function BuildLogModal({
               <StatusTag status={status} text={label} />
               {dockSubject && <span className="ud-log-dock-subject">{dockSubject}</span>}
               {liveBadge}
+              {dockMeta && <span className="ud-log-dock-meta">{dockMeta}</span>}
             </div>
-            {dockMeta && <div className="ud-log-dock-meta">{dockMeta}</div>}
           </div>
-          <Button
-            type="text"
-            size="small"
-            icon={<CloseOutlined />}
-            onClick={onClose}
-            aria-label="返回节点详情"
-            title="返回节点详情"
-          />
+          <Space size={2}>
+            {onToggleDockExpand && (
+              <Tooltip title={dockExpanded ? '恢复默认宽度' : '展开宽屏日志'}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={dockExpanded ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                  onClick={onToggleDockExpand}
+                  aria-label={dockExpanded ? '恢复日志面板宽度' : '展开宽屏日志'}
+                />
+              </Tooltip>
+            )}
+            <Button
+              type="text"
+              size="small"
+              icon={<CloseOutlined />}
+              onClick={onClose}
+              aria-label="返回节点详情"
+              title="关闭日志抽屉（ESC）"
+            />
+          </Space>
         </header>
         <div className="ud-log-dock-body">
           {(banner || children) && (
@@ -145,7 +173,25 @@ export default function BuildLogModal({
               onChange={(e) => setKeyword(e.target.value)}
               onSearch={() => viewerRef.current?.jumpToNextMatch()}
             />
-            {matchCount > 0 && <span className="ud-log-dock-match">{matchCount} 行</span>}
+            {matchCount > 0 && (
+              <>
+                <span className="ud-log-dock-match">{matchCount} 行</span>
+                <Space.Compact size="small">
+                  <Button
+                    size="small"
+                    aria-label="上一处匹配"
+                    icon={<UpOutlined />}
+                    onClick={() => viewerRef.current?.jumpToPrevMatch()}
+                  />
+                  <Button
+                    size="small"
+                    aria-label="下一处匹配"
+                    icon={<DownOutlined />}
+                    onClick={() => viewerRef.current?.jumpToNextMatch()}
+                  />
+                </Space.Compact>
+              </>
+            )}
             <Button
               size="small"
               icon={<FilterOutlined />}
@@ -245,10 +291,11 @@ export default function BuildLogModal({
           height="min(56vh, 540px)"
           copyText={copyText}
           emptyText={emptyText}
-          showLineNumbers={showLineNumbers}
+          showLineNumbers={showLineNumbers ?? true}
+          showTimestamp
           downloadName={downloadName}
           highlightKeywords={highlightKeywords}
-          errorKeywords={errorKeywords}
+          errorKeywords={errorKeywords ?? ['error', 'failed', '失败', '异常', 'exception', 'traceback', 'fatal']}
         />
       </div>
     </Modal>

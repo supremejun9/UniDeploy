@@ -54,6 +54,8 @@ type DriftAttributionEntry struct {
 	Time           string   `json:"time,omitempty"`
 	Classification string   `json:"classification"`
 	Fields         []string `json:"fields,omitempty"`
+	// Stale 为 true 表示该写入早于最近一次 ArgoCD 同步（可能是接管前遗留或历史非冲突元数据写入）
+	Stale bool `json:"stale,omitempty"`
 }
 
 // DriftAttributionResult 归因结果：Suspect 为最近一次非 ArgoCD 写入（旁路嫌疑）
@@ -151,8 +153,15 @@ func mapKeySegment(raw string) string {
 }
 
 // analyzeManagedFields 汇总写入者时间线并选出旁路嫌疑：
-// argocd/系统控制器的记录只进时间线；kubectl/rancher/其他中取时间最近者
+// argocd/系统控制器的记录只进时间线；kubectl/rancher/其他中取时间最近者。
 func analyzeManagedFields(d *appsv1.Deployment) []DriftAttributionEntry {
+	return analyzeManagedFieldsWithBaseline(d, time.Time{})
+}
+
+// analyzeManagedFieldsWithBaseline 支持传入平台纳管/绑定创建时间作为额外基准：
+// 任何早于 max(最近一次 ArgoCD 调谐时间, 平台纳管时间) 的非系统写入均标记为 Stale=true，
+// 避免从未执行过首次 Sync 的接管应用把半年前的陈年 kubectl 记录误报为活跃旁路告警。
+func analyzeManagedFieldsWithBaseline(d *appsv1.Deployment, baseline time.Time) []DriftAttributionEntry {
 	entries := make([]DriftAttributionEntry, 0, len(d.ManagedFields))
 	for _, mf := range d.ManagedFields {
 		entry := DriftAttributionEntry{
@@ -171,6 +180,24 @@ func analyzeManagedFields(d *appsv1.Deployment) []DriftAttributionEntry {
 		tj, _ := time.Parse(time.RFC3339, entries[j].Time)
 		return ti.After(tj)
 	})
+	cutoff := baseline.UTC()
+	for i := range entries {
+		if entries[i].Classification == DriftManagerArgoCD && entries[i].Time != "" {
+			if t, err := time.Parse(time.RFC3339, entries[i].Time); err == nil && t.After(cutoff) {
+				cutoff = t
+			}
+		}
+	}
+	if !cutoff.IsZero() {
+		for i := range entries {
+			if entries[i].Classification == DriftManagerArgoCD || entries[i].Classification == DriftManagerSystem || entries[i].Time == "" {
+				continue
+			}
+			if t, err := time.Parse(time.RFC3339, entries[i].Time); err == nil && t.Before(cutoff) {
+				entries[i].Stale = true
+			}
+		}
+	}
 	return entries
 }
 
@@ -268,6 +295,10 @@ func (s *ApplicationService) driftAttribution(ctx context.Context, env *model.En
 	}
 	out.Namespace = namespace
 	live, err := k8s.FindDeploymentByInstance(ctx, []byte(env.K8sKubeconfig), namespace, application)
+	if err != nil && apierrors.IsNotFound(err) && app != nil && app.Name != "" && app.Name != application {
+		// 接管待首同步阶段工作负载尚未打上 app.kubernetes.io/instance 标签，且集群名称常为平台应用名而非 ArgoCD 应用名
+		live, err = k8s.GetDeployment(ctx, []byte(env.K8sKubeconfig), namespace, app.Name)
+	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			// 工作负载不在/已删除：漂移形态超出归因语义，优雅降级而非报错
@@ -277,7 +308,11 @@ func (s *ApplicationService) driftAttribution(ctx context.Context, env *model.En
 		}
 		return nil, errx.ServiceUnavailableDetail("无法读取集群工作负载: ", err)
 	}
-	out.Entries = analyzeManagedFields(live)
+	var baseline time.Time
+	if app != nil && !app.CreatedAt.IsZero() {
+		baseline = app.CreatedAt
+	}
+	out.Entries = analyzeManagedFieldsWithBaseline(live, baseline)
 	if len(out.Entries) == 0 {
 		out.Status = DriftAttributionUnknown
 		out.Message = "集群未返回 managedFields 字段所有权信息，无法归因写入来源"
@@ -286,8 +321,13 @@ func (s *ApplicationService) driftAttribution(ctx context.Context, env *model.En
 	if suspect := suspectOf(out.Entries); suspect != nil {
 		out.Status = DriftAttributionBypass
 		out.Suspect = suspect
-		out.Message = fmt.Sprintf("检测到旁路写入：最近一次非平台写入来自 %s（%s），平台期望配置被绕过",
-			suspect.Manager, driftOperationLabel(suspect.Operation))
+		if suspect.Stale {
+			out.Message = fmt.Sprintf("发现历史遗留写入来自 %s（%s），该写入早于平台纳管或 ArgoCD 最近一次同步（不会触发旁路告警；若属 live-only 元数据可配置免管）",
+				suspect.Manager, driftOperationLabel(suspect.Operation))
+		} else {
+			out.Message = fmt.Sprintf("检测到旁路写入：最近一次非平台写入来自 %s（%s），平台期望配置被绕过",
+				suspect.Manager, driftOperationLabel(suspect.Operation))
+		}
 		out.Signature = buildDriftSignature(environment, application, suspect)
 		return out, nil
 	}
@@ -387,7 +427,7 @@ func (w *DriftAttributionWatcher) ScanOnce(ctx context.Context) (int, error) {
 				zap.String("environment", item.Environment), zap.Error(err))
 			continue
 		}
-		if result.Status != DriftAttributionBypass || result.Suspect == nil || result.Signature == "" {
+		if result.Status != DriftAttributionBypass || result.Suspect == nil || result.Suspect.Stale || result.Signature == "" {
 			continue
 		}
 		aggregate := "drift:" + item.Environment + ":" + item.Application

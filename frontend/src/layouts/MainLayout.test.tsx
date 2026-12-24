@@ -92,6 +92,28 @@ describe('MainLayout', () => {
     expect(screen.queryByText('制品管理')).not.toBeInTheDocument()
   })
 
+  it('S14：普通研发角色侧边栏精简为工作台/应用/发布记录/待审批，隐藏部署控制台与存量纳管', () => {
+    useAuthStore.setState({
+      user: { id: 'u2', username: 'dev1', email: 'dev1@example.com', role: 'developer' },
+      permissions: [
+        'deployments:view',
+        'deployments:create',
+        'applications:view',
+        'pipelines:view',
+        'approvals:view',
+        'environments:view',
+      ],
+    })
+    renderLayout()
+    expect(screen.getByText('工作台')).toBeInTheDocument()
+    expect(screen.getByText('应用管理')).toBeInTheDocument()
+    expect(screen.getByText('发布记录')).toBeInTheDocument()
+    expect(screen.getByText('待审批')).toBeInTheDocument()
+    expect(screen.queryByText('部署控制台')).not.toBeInTheDocument()
+    expect(screen.queryByText('存量纳管')).not.toBeInTheDocument()
+    expect(screen.queryByText('环境管理')).not.toBeInTheDocument()
+  })
+
   it('Header 显示当前页面标题', () => {
     renderLayout('/records')
     expect(screen.getByTestId('page-title')).toHaveTextContent('发布记录')

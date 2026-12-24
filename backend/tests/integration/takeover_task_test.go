@@ -114,7 +114,9 @@ func TestTakeoverTaskRollback(t *testing.T) {
 
 	beforeFiles, beforeWorkloads := fx.gl.Files(), fx.k8s.snapshot()
 	assertReadOnlyTakeover(t, fx)
-	requireEnvelope(t, doRequest(t, fx.server, http.MethodPost, "/api/v1/takeover/tasks/"+taskID+"/rollback", adminTok, nil), http.StatusConflict, 40901)
+	if w := doRequest(t, fx.server, http.MethodPost, "/api/v1/takeover/tasks/"+taskID+"/rollback", adminTok, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("废弃的整批回滚路由应已下线(404)，实际 %d", w.Code)
+	}
 	after := getTaskView(t, fx.server, taskID)
 	if !reflect.DeepEqual(after, view) || !fx.argo.Has("office-bpm-tk-task-rollback") ||
 		!maps.Equal(beforeFiles, fx.gl.Files()) || !reflect.DeepEqual(beforeWorkloads, fx.k8s.snapshot()) {
@@ -381,7 +383,6 @@ func TestTakeoverSyncTimeoutProbesOnlyMatchingRequest(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	requireEnvelope(t, doRequest(t, fx.server, http.MethodPost, url, adminTok, nil), http.StatusConflict, 40901)
-	requireEnvelope(t, doRequest(t, fx.server, http.MethodPost, "/api/v1/takeover/tasks/"+taskID+"/rollback", adminTok, nil), http.StatusConflict, 40901)
 	if fx.argo.DeleteCount() != 0 || fx.gl.CommitCount() != 1 {
 		t.Fatal("同步结果未确认时不能清理 ArgoCD 或 Git")
 	}

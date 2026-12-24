@@ -28,8 +28,9 @@ func NewHarborClient(baseURL string, username string, password string) *HarborCl
 }
 
 type harborArtifact struct {
-	Size int64 `json:"size"`
-	Tags []struct {
+	Digest string `json:"digest"`
+	Size   int64  `json:"size"`
+	Tags   []struct {
 		Name     string    `json:"name"`
 		PullTime time.Time `json:"pull_time"`
 		PushTime time.Time `json:"push_time"`
@@ -85,10 +86,50 @@ func (c *HarborClient) ListTags(ctx context.Context, repo string, limit int) ([]
 			if createdAt.IsZero() {
 				createdAt = tag.PullTime
 			}
-			tags = append(tags, TagInfo{Tag: tag.Name, CreatedAt: createdAt, Size: artifact.Size})
+			tags = append(tags, TagInfo{Tag: tag.Name, CreatedAt: createdAt, Size: artifact.Size, Digest: strings.TrimSpace(artifact.Digest)})
 		}
 	}
 	return SortByCreatedDesc(tags), nil
+}
+
+// TagExists 精确探测 Harbor 仓库中指定 Tag 是否存在（GET artifacts/{tag}）。
+// 返回 (false, nil) 表示仓库或 Tag 明确不存在（HTTP 404）；认证/网络异常返回 error 供调用方区分。
+func (c *HarborClient) TagExists(ctx context.Context, repo, tag string) (bool, error) {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return false, nil
+	}
+	project, name := "library", repo
+	if parts := strings.SplitN(repo, "/", 2); len(parts) == 2 {
+		project, name = parts[0], parts[1]
+	}
+	escapedName := strings.ReplaceAll(url.PathEscape(name), "%2F", "%252F")
+	endpoint := fmt.Sprintf(
+		"%s/api/v2.0/projects/%s/repositories/%s/artifacts/%s",
+		c.baseURL, url.PathEscape(project), escapedName, escapeSegment(tag),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false, err
+	}
+	if c.username != "" {
+		req.SetBasicAuth(c.username, c.password)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("%w: harbor api 调用失败: %w", ErrRegistryConnectionFailed, err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return false, ErrUnauthorized
+	default:
+		return false, fmt.Errorf("%w: harbor api HTTP %d", ErrRegistryConnectionFailed, resp.StatusCode)
+	}
 }
 
 // Ping 验证 Harbor 凭证：请求当前用户信息，认证失败返回 ErrUnauthorized

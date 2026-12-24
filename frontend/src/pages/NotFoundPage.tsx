@@ -1,9 +1,11 @@
 import { useNavigate } from 'react-router-dom'
 import { Button, Result, Typography } from 'antd'
+import { useThemeStore } from '../stores/themeStore'
 import { gradients } from '../theme/tokens'
 
 export default function NotFoundPage() {
   const navigate = useNavigate()
+  const isDark = useThemeStore((s) => s.resolvedMode) === 'dark'
   return (
     <div
       className="ud-page-bg"
@@ -17,7 +19,9 @@ export default function NotFoundPage() {
             style={{
               fontSize: 96,
               margin: 0,
-              background: gradients.brandWide,
+              background: isDark
+                ? 'linear-gradient(90deg, #60A5FA 0%, #34D399 100%)'
+                : gradients.brandWide,
               WebkitBackgroundClip: 'text',
               WebkitTextFillColor: 'transparent',
             }}

@@ -93,6 +93,7 @@ var nodeDeclaredOutputs = map[string][]string{
 	model.NodeTypeGitClone:     {"WORKSPACE_REF", "GIT_COMMIT", "GIT_REF"},
 	model.NodeTypeBuildKit:     {"IMAGE_REF"},
 	model.NodeTypeArgoCDDeploy: {"DEPLOYMENT_ID"},
+	model.NodeTypeSSHDeploy:    {"DEPLOY_STATUS", "DEPLOY_IMAGE", "DEPLOY_HOSTS", "DEPLOY_MODE"},
 	model.NodeTypeApproval:     {"APPROVED_BY", "APPROVAL_COMMENT"},
 }
 
@@ -251,7 +252,8 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 			return nil, errx.Conflict("编排已被他人更新，请刷新画布后重新保存")
 		}
 	}
-	// 若流水线已绑定单一环境（方案 A），解析该环境名以校验 argocd_deploy 目标不越界
+	// 若流水线已绑定单一环境（方案 A），解析该环境以校验 argocd_deploy / ssh_deploy 目标不越界
+	var lockedEnv *model.Environment
 	var lockedEnvName string
 	if envID := dag.EnvID(); envID != "" && s.envs != nil {
 		env, eerr := s.envs.FindByID(ctx, envID)
@@ -261,6 +263,7 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 			}
 			return nil, eerr
 		}
+		lockedEnv = env
 		lockedEnvName = strings.TrimSpace(env.Name)
 	}
 	seen := make(map[string]struct{}, len(inputs))
@@ -328,8 +331,16 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 			}
 		}
 		if def.NodeType == model.NodeTypeArgoCDDeploy && lockedEnvName != "" {
+			if lockedEnv != nil && lockedEnv.IsHost() {
+				return nil, errx.Validation(fmt.Sprintf("节点 %q 为 ArgoCD 部署节点，不能用于 Docker 主机环境 %q", name, lockedEnvName))
+			}
 			if targetEnv, _ := def.Config["env_name"].(string); strings.TrimSpace(targetEnv) != "" && strings.TrimSpace(targetEnv) != lockedEnvName {
 				return nil, errx.Validation(fmt.Sprintf("节点 %q 的目标环境 %q 与该流水线绑定环境 %q 不一致", name, strings.TrimSpace(targetEnv), lockedEnvName))
+			}
+		}
+		if def.NodeType == model.NodeTypeSSHDeploy {
+			if err := s.validateSSHDeployNodeConfig(ctx, name, def.Config, lockedEnv); err != nil {
+				return nil, err
 			}
 		}
 		defs = append(defs, def)
@@ -428,6 +439,56 @@ func (s *PipelineService) GetRunNode(ctx context.Context, nodeRunID string) (*mo
 	return node, nil
 }
 
+// parseConfigStringList 严格解析节点 config 中的字符串列表字段（支持 JSON 字符串数组或逗号分隔串）。
+func parseConfigStringList(cfg model.JSONMap, key, nodeName string) ([]string, error) {
+	raw, ok := cfg[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	switch v := raw.(type) {
+	case string:
+		return splitIDs(v), nil
+	case []string:
+		return splitIDs(strings.Join(v, ",")), nil
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			str, isStr := item.(string)
+			if !isStr {
+				return nil, errx.Validation(fmt.Sprintf("节点 %q 的 %s 元素需为字符串", nodeName, key))
+			}
+			parts = append(parts, str)
+		}
+		return splitIDs(strings.Join(parts, ",")), nil
+	default:
+		return nil, errx.Validation(fmt.Sprintf("节点 %q 的 %s 格式非法", nodeName, key))
+	}
+}
+
+// extractConfigStringList 宽松提取节点 config 中的字符串列表（忽略非法元素，用于只读读取路径）。
+func extractConfigStringList(cfg model.JSONMap, key string) []string {
+	raw, ok := cfg[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		return splitIDs(strings.Join(v, ","))
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	case string:
+		return splitIDs(v)
+	default:
+		return nil
+	}
+}
+
 // validateBuildKitNodeConfig 校验 DAG buildkit 节点级构建配置（S2-C）：
 //   - context_dir 禁止包含 .. 路径段（防止逃逸 /workspace）；
 //   - build_credential_ids（支持 JSON 字符串数组或逗号分隔串）需全部存在且未软删。
@@ -443,34 +504,53 @@ func (s *PipelineService) validateBuildKitNodeConfig(ctx context.Context, nodeNa
 			}
 		}
 	}
-	rawCreds, ok := cfg["build_credential_ids"]
-	if !ok || rawCreds == nil {
-		return nil
-	}
-	var ids []string
-	switch v := rawCreds.(type) {
-	case string:
-		ids = splitIDs(v)
-	case []string:
-		ids = splitIDs(strings.Join(v, ","))
-	case []any:
-		parts := make([]string, 0, len(v))
-		for _, item := range v {
-			str, ok := item.(string)
-			if !ok {
-				return errx.Validation(fmt.Sprintf("节点 %q 的 build_credential_ids 元素需为字符串", nodeName))
-			}
-			parts = append(parts, str)
-		}
-		ids = splitIDs(strings.Join(parts, ","))
-	default:
-		return errx.Validation(fmt.Sprintf("节点 %q 的 build_credential_ids 格式非法", nodeName))
+	ids, err := parseConfigStringList(cfg, "build_credential_ids", nodeName)
+	if err != nil {
+		return err
 	}
 	if len(ids) == 0 {
 		return nil
 	}
-	if err := s.validateBuildCredentialIDs(ctx, ids); err != nil {
+	return s.validateBuildCredentialIDs(ctx, ids)
+}
+
+// validateSSHDeployNodeConfig 校验 ssh_deploy 节点的环境隔离与 host_ids 引用：
+// 1) K8s/GitOps 绑定环境禁止编排 ssh_deploy 节点（与 argocd_deploy 禁止用于主机环境对称）；
+// 2) 引用全局主机池 host_ids 必须绑定主机型环境且全部命中该环境的 host_tags 允许范围，防止跨环境越权部署到生产主机。
+func (s *PipelineService) validateSSHDeployNodeConfig(ctx context.Context, nodeName string, cfg model.JSONMap, lockedEnv *model.Environment) error {
+	if lockedEnv != nil && !lockedEnv.IsHost() {
+		return errx.Validation(fmt.Sprintf("节点 %q 为 SSH 部署节点，不能用于 K8s 环境 %q", nodeName, lockedEnv.Name))
+	}
+	ids, err := parseConfigStringList(cfg, "host_ids", nodeName)
+	if err != nil {
 		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if lockedEnv == nil || !lockedEnv.IsHost() {
+		return errx.Validation(fmt.Sprintf("节点 %q 引用了部署主机池（host_ids），仅允许在 Docker 主机环境流水线中使用", nodeName))
+	}
+	if s.deployHosts == nil {
+		return errx.ServiceUnavailable("部署主机服务未配置")
+	}
+	loaded, err := s.deployHosts.FindByIDsSummary(ctx, ids)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]model.DeployHost, len(loaded))
+	for _, h := range loaded {
+		byID[h.ID] = h
+	}
+	allowedTags := lockedEnv.HostTags
+	for _, id := range ids {
+		h, exists := byID[id]
+		if !exists {
+			return errx.Validation(fmt.Sprintf("节点 %q 引用的部署主机不存在或已删除（%s）", nodeName, id))
+		}
+		if !h.MatchesEnvTags(allowedTags) {
+			return errx.Validation(fmt.Sprintf("节点 %q 引用的主机 %q 不在环境 %q 允许的标签范围内", nodeName, h.Name, lockedEnv.Name))
+		}
 	}
 	return nil
 }

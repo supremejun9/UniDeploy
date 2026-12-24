@@ -550,10 +550,9 @@ describe('DashboardPage 趋势图（echarts）', () => {
     }
     expect(option.xAxis.data).toEqual(['09-05', '09-06'])
     // 原型拍板：构建=蓝在左（series[0]）、部署=绿在右（series[1]）
-    expect(option.series[0]).toMatchObject({ name: '构建', data: [3, 7] })
-    expect(option.series[1]).toMatchObject({ name: '部署', data: [2, 5] })
-    expect(option.series[2]).toMatchObject({ name: '失败' })
-    expect(option.series[2].data).toEqual([[1, expect.any(Number)]])
+    expect(option.series[0]).toMatchObject({ name: '构建', type: 'bar', data: [3, 7] })
+    expect(option.series[1]).toMatchObject({ name: '部署', type: 'bar', data: [2, 5] })
+    expect(option.series[2]).toMatchObject({ name: '失败', type: 'line', data: [0, 1] })
   })
 
   it('组件卸载时 dispose 图表实例', async () => {
@@ -561,5 +560,18 @@ describe('DashboardPage 趋势图（echarts）', () => {
     await waitFor(() => expect(initMock).toHaveBeenCalled())
     unmount()
     expect(chartMock.dispose).toHaveBeenCalled()
+  })
+
+  it('S15：普通研发角色默认进入「我的工作台」视图，并支持一键切回运营大盘', async () => {
+    window.localStorage.removeItem('unideploy-dashboard-view')
+    useAuthStore.getState().setAuth({ id: 'dev-1', username: 'alice', email: 'a@b.c', role: 'developer' })
+    useAuthStore.getState().setPermissions(['applications:view', 'deployments:create'])
+    renderPage()
+    expect(await screen.findByText('常用应用快捷发布')).toBeInTheDocument()
+    expect(screen.getByText('进行中与待处理')).toBeInTheDocument()
+    // 点击顶部切换器可查看运营大盘
+    fireEvent.click(screen.getByText('运营大盘'))
+    expect(await screen.findByText('交付健康度')).toBeInTheDocument()
+    window.localStorage.removeItem('unideploy-dashboard-view')
   })
 })

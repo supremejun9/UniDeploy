@@ -31,6 +31,8 @@ function renderPage(search = '') {
       { path: '/settings', element: <SettingsPage /> },
       // 接管已迁出为独立工作台：供 ?tab=takeover 深链重定向断言
       { path: '/takeover', element: <div>takeover-workbench</div> },
+      // 部署主机已归并至环境管理：供 ?tab=deploy-hosts 深链重定向断言
+      { path: '/environments', element: <div>environments-hosts-workbench</div> },
     ],
     {
       initialEntries: [`/settings${search}`],
@@ -52,10 +54,14 @@ beforeEach(() => {
 
 // 接管已迁出为独立运维工作台 /takeover：设置页不再承载该分区，旧深链重定向
 describe('接管深链重定向', () => {
-  it('?tab=takeover 重定向到 /takeover 工作台', () => {
+  it('?tab=takeover 重定向到 /takeover 工作台，?tab=deploy-hosts 归并重定向到 /environments?tab=hosts', () => {
     useAuthStore.getState().setPermissions(['settings:manage'])
-    renderPage('?tab=takeover')
+    const { unmount } = renderPage('?tab=takeover')
     expect(screen.getByText('takeover-workbench')).toBeInTheDocument()
+    unmount()
+
+    renderPage('?tab=deploy-hosts')
+    expect(screen.getByText('environments-hosts-workbench')).toBeInTheDocument()
   })
 
   it('settings:manage 权限时渲染构建凭证分区', () => {

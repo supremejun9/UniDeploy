@@ -1,20 +1,51 @@
-import { useNavigate, useParams } from 'react-router-dom'
-import { Alert, Button, Skeleton, Space, Typography } from 'antd'
+import { useEffect, useState } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Alert, Button, Skeleton, Space, message } from 'antd'
 import dayjs from 'dayjs'
+import GlassCard from '../../components/ui/GlassCard'
+import QueryState from '../../components/ui/QueryState'
 import { extractExpectedImageTag } from '../../utils/applicationBinding'
 import ApplicationDetailTabs from './ApplicationDetailTabs'
 import DetailHeader from './DetailHeader'
 import EnvTabBar from './EnvTabBar'
 import GitOpsHealthBanner from './GitOpsHealthBanner'
+import HostDeployModal from './HostDeployModal'
 import OnboardEnvironmentModal from './OnboardEnvironmentModal'
 import TakeoverStatusBanner from './TakeoverStatusBanner'
+import UnifiedPublishModal from './UnifiedPublishModal'
 import { useApplicationDetail } from './useApplicationDetail'
 
 export default function ApplicationDetailPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const detail = useApplicationDetail(id)
   const { app, appQuery, runtimeQuery, environmentsQuery, valuesQuery, deploymentsQuery, podsQuery, argocdStatusQuery } = detail
+  const [hostDeployOpen, setHostDeployOpen] = useState(false)
+  const [k8sPublishOpen, setK8sPublishOpen] = useState(false)
+
+  const activeEnv = (environmentsQuery.data ?? []).find((e) => e.id === detail.activeEnvId)
+  const isHostEnv = activeEnv?.env_type === 'host'
+
+  // 支持从新建应用向导或工作台「去发布」（?deploy=1）直达统一发布弹窗
+  useEffect(() => {
+    if (searchParams.get('deploy') !== '1') return
+    if (!environmentsQuery.isSuccess) return
+    if (activeEnv) {
+      if (isHostEnv) setHostDeployOpen(true)
+      else setK8sPublishOpen(true)
+    } else {
+      message.info('当前应用尚未接入部署环境，请先接入环境后再发起发布')
+    }
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete('deploy')
+        return next
+      },
+      { replace: true },
+    )
+  }, [activeEnv, environmentsQuery.isSuccess, isHostEnv, searchParams, setSearchParams])
 
   if (appQuery.isLoading) {
     return <Skeleton active paragraph={{ rows: 8 }} title />
@@ -40,7 +71,16 @@ export default function ApplicationDetailPage() {
     )
   }
   if (!app) {
-    return <Typography.Text type="danger">应用不存在或已删除</Typography.Text>
+    return (
+      <GlassCard>
+        <QueryState
+          isEmpty
+          emptyKind="detail"
+          emptyDescription="应用不存在或已删除"
+          emptyAction={{ label: '返回应用列表', onClick: () => navigate('/applications') }}
+        />
+      </GlassCard>
+    )
   }
 
   const graduationAttempt =
@@ -55,15 +95,31 @@ export default function ApplicationDetailPage() {
         environmentId={detail.activeEnvId}
         environmentName={detail.activeEnvName}
         onOpenDeploymentConfig={detail.onOpenDeploymentConfig}
+        onOpenPipeline={() => setHostDeployOpen(true)}
+        onOpenPublish={() => (isHostEnv ? setHostDeployOpen(true) : setK8sPublishOpen(true))}
+        isHostEnv={isHostEnv}
         environments={environmentsQuery.data}
         argocd={argocdStatusQuery.data?.argocd ?? null}
         argocdUrl={detail.envArgocdUrl}
         latestDeployment={detail.envLatestDeployment}
+        envDeployments={detail.envDeployments}
         dataStale={detail.deploymentsStale}
         onSync={detail.onSync}
         syncing={detail.syncMutation.isPending}
         syncDisabled={detail.syncDisabled}
         onOpenLogs={detail.onOpenLogs}
+      />
+
+      <EnvTabBar
+        app={app}
+        envTabs={detail.envTabs}
+        activeEnvId={detail.activeEnvId}
+        runtimeRows={runtimeQuery.data ?? []}
+        environments={environmentsQuery.data ?? []}
+        availableEnvsToAdd={detail.availableEnvsToAdd}
+        canEdit={detail.canEdit}
+        onSwitchEnv={detail.onSwitchEnv}
+        onSelectOnboardEnv={(env) => detail.confirmDiscardDrafts(() => detail.setOnboardTargetEnv(env))}
       />
 
       <TakeoverStatusBanner
@@ -86,7 +142,7 @@ export default function ApplicationDetailPage() {
         />
       )}
 
-      {runtimeQuery.isError && (
+      {!isHostEnv && runtimeQuery.isError && (
         <Alert
           type="warning"
           showIcon
@@ -101,31 +157,21 @@ export default function ApplicationDetailPage() {
         />
       )}
 
-      <GitOpsHealthBanner
-        rows={detail.envRows}
-        loading={runtimeQuery.isLoading}
-        pods={detail.envPods}
-        argocdHealth={argocdStatusQuery.data?.argocd?.health ?? null}
-        deploymentId={detail.deploymentsStale ? undefined : detail.envLatestDeployment?.id}
-        artifactsEnabled={detail.features.artifacts_enabled}
-        onOpenPods={detail.onOpenLogs}
-        onOpenArtifacts={detail.onOpenArtifacts}
-        onSync={detail.onSync}
-        syncing={detail.syncMutation.isPending}
-        syncDisabled={detail.syncDisabled}
-      />
-
-      <EnvTabBar
-        app={app}
-        envTabs={detail.envTabs}
-        activeEnvId={detail.activeEnvId}
-        runtimeRows={runtimeQuery.data ?? []}
-        environments={environmentsQuery.data ?? []}
-        availableEnvsToAdd={detail.availableEnvsToAdd}
-        canEdit={detail.canEdit}
-        onSwitchEnv={detail.onSwitchEnv}
-        onSelectOnboardEnv={(env) => detail.confirmDiscardDrafts(() => detail.setOnboardTargetEnv(env))}
-      />
+      {!isHostEnv && (
+        <GitOpsHealthBanner
+          rows={detail.envRows}
+          loading={runtimeQuery.isLoading}
+          pods={detail.envPods}
+          argocdHealth={argocdStatusQuery.data?.argocd?.health ?? null}
+          deploymentId={detail.deploymentsStale ? undefined : detail.envLatestDeployment?.id}
+          artifactsEnabled={detail.features.artifacts_enabled}
+          onOpenPods={detail.onOpenLogs}
+          onOpenArtifacts={detail.onOpenArtifacts}
+          onSync={detail.onSync}
+          syncing={detail.syncMutation.isPending}
+          syncDisabled={detail.syncDisabled}
+        />
+      )}
 
       <ApplicationDetailTabs
         app={app}
@@ -137,6 +183,7 @@ export default function ApplicationDetailPage() {
         envBinding={detail.envBinding}
         activeEnvId={detail.activeEnvId}
         activeEnvName={detail.activeEnvName}
+        activeEnv={activeEnv}
         podsBadge={detail.podsBadge}
         pods={podsQuery.data}
         envArgocdUrl={detail.envArgocdUrl}
@@ -168,6 +215,26 @@ export default function ApplicationDetailPage() {
         onBound={detail.onEnvironmentBound}
         onSwitchExistingEnv={detail.onSwitchExistingEnv}
       />
+
+      {isHostEnv ? (
+        <HostDeployModal
+          open={hostDeployOpen}
+          app={app}
+          env={activeEnv}
+          onClose={() => setHostDeployOpen(false)}
+          onOpenDeployConfig={detail.onOpenDeploymentConfig}
+          onOpenPipeline={detail.onOpenPipeline}
+        />
+      ) : (
+        <UnifiedPublishModal
+          open={k8sPublishOpen}
+          app={app}
+          env={activeEnv}
+          currentImageTag={detail.deploymentsStale ? undefined : detail.envLatestDeployment?.image_tag}
+          onClose={() => setK8sPublishOpen(false)}
+          onOpenPipeline={detail.onOpenPipeline}
+        />
+      )}
     </div>
   )
 }

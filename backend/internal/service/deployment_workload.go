@@ -177,7 +177,8 @@ func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID 
 }
 
 // commitPureGitOpsImageTag S5 纯 GitOps 强一致写入：在触碰 ArgoCD 之前将目标
-// image.tag 提交到 Git values.yaml，失败直接阻断部署，不再静默降级为双写。
+// image.tag（或按历史 Commit 还原的 values.yaml 快照）提交到 Git values.yaml，
+// 失败直接阻断部署，同时持久化本次 GitOps Commit SHA 供溯源与按 Commit 回滚使用。
 func (s *DeploymentService) commitPureGitOpsImageTag(ctx context.Context, app *model.Application, target model.DeploymentTarget, record *model.DeploymentRecord) (bool, error) {
 	if target.ValuesPath == "" || record.ImageTag == "" {
 		return false, nil
@@ -185,17 +186,37 @@ func (s *DeploymentService) commitPureGitOpsImageTag(ctx context.Context, app *m
 	if s.applicationSvc == nil {
 		return false, errx.ServiceUnavailable("GitOps 配置服务未装配，无法写入 values.yaml")
 	}
-	committed, err := s.applicationSvc.CommitImageTag(ctx, app.ID, target, record.ImageTag, record.Operator, record.ID, nil)
+	var (
+		committed bool
+		commitSHA string
+		err       error
+	)
+	if target.RestoreValuesCommitSHA != "" {
+		committed, commitSHA, err = s.applicationSvc.CommitValuesFromCommit(
+			ctx, app.ID, target, target.RestoreValuesCommitSHA, record.ImageTag, record.Operator, record.ID,
+		)
+	} else {
+		committed, commitSHA, err = s.applicationSvc.CommitImageTagWithSHA(
+			ctx, app.ID, target, record.ImageTag, record.Operator, record.ID, nil,
+		)
+	}
 	if err != nil {
 		logger.WithCtx(ctx).Warn("纯 GitOps 写入 values.yaml 失败，已中止部署",
 			zap.String("deployment", record.ID), zap.String("app", app.Name),
 			zap.String("image_tag", record.ImageTag), zap.Error(err))
 		return false, err
 	}
+	if commitSHA != "" {
+		record.GitCommitSHA = commitSHA
+		if uerr := s.deploys.UpdateGitCommitSHA(ctx, record.ID, commitSHA); uerr != nil {
+			logger.WithCtx(ctx).Warn("记录 GitOps Commit SHA 失败（不影响部署执行）",
+				zap.String("deployment", record.ID), zap.String("commit_sha", commitSHA), zap.Error(uerr))
+		}
+	}
 	if committed {
 		logger.WithCtx(ctx).Info("纯 GitOps 已提交镜像版本至 Git values.yaml",
 			zap.String("deployment", record.ID), zap.String("app", app.Name),
-			zap.String("image_tag", record.ImageTag))
+			zap.String("image_tag", record.ImageTag), zap.String("commit_sha", commitSHA))
 	}
 	return committed, nil
 }

@@ -94,10 +94,6 @@ func (r *PipelineRepository) FindByID(ctx context.Context, id string) (*model.Pi
 	return &pipeline, nil
 }
 
-func (r *PipelineRepository) FindByApplicationID(ctx context.Context, applicationID string) (*model.Pipeline, error) {
-	return r.FindByApplicationAndEnv(ctx, applicationID, "")
-}
-
 // FindByApplicationAndEnv 按「应用 × 环境」查询流水线：
 //   - environmentID 非空时精确命中该环境的独立流水线；
 //   - environmentID 为空时（兼容旧调用）优先返回未绑定环境的默认行，其次按创建时间取最早一条。
@@ -390,25 +386,6 @@ func (r *PipelineRepository) FindActiveRunByBuild(ctx context.Context, jobName s
 	return &run, nil
 }
 
-// FindActiveRunByApplication 返回应用（经流水线关联）最新的 pending/running 构建/发布
-// 运行记录；无在途 run 返回 (nil, nil)。触发并发互斥预检用
-func (r *PipelineRepository) FindActiveRunByApplication(ctx context.Context, applicationID string) (*model.PipelineRun, error) {
-	var run model.PipelineRun
-	err := r.db.WithContext(ctx).
-		Joins("JOIN pipelines ON pipelines.id = pipeline_runs.pipeline_id").
-		Where("pipelines.application_id = ? AND pipelines.deleted_at IS NULL AND pipeline_runs.status IN ?",
-			applicationID, []string{model.PipelineRunStatusPending, model.PipelineRunStatusRunning}).
-		Order("pipeline_runs.created_at DESC").
-		First(&run).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &run, nil
-}
-
 // FindLatestActiveByPipeline 返回流水线最新的 pending/running 记录
 func (r *PipelineRepository) FindLatestActiveByPipeline(ctx context.Context, pipelineID string) (*model.PipelineRun, error) {
 	var run model.PipelineRun
@@ -560,4 +537,14 @@ func buildImageTag(tag string, ordinal int) string {
 		suffix = fmt.Sprintf("-%d", ordinal)
 	}
 	return tag[:min(len(tag), maxTagLength-len(suffix))] + suffix
+}
+
+// UpdateSourceTemplate 记录流水线套用模板的溯源信息（ID 与版本号）
+func (r *PipelineRepository) UpdateSourceTemplate(ctx context.Context, pipelineID, templateID string, version int) error {
+	return r.db.WithContext(ctx).Model(&model.Pipeline{}).
+		Where("id = ?", pipelineID).
+		Updates(map[string]any{
+			"source_template_id":      templateID,
+			"source_template_version": version,
+		}).Error
 }

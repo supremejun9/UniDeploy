@@ -26,31 +26,98 @@ const (
 	AuditDeploymentConfirmWrite = "deployment.confirm_argo_write"
 )
 
+type DeploymentSnapshotResource struct {
+	Group     string `json:"group,omitempty"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	Health    string `json:"health,omitempty"`
+}
+
+type DeploymentSnapshotContainer struct {
+	Name        string `json:"name"`
+	Image       string `json:"image,omitempty"`
+	Ready       bool   `json:"ready"`
+	Restarts    int32  `json:"restarts"`
+	State       string `json:"state,omitempty"`
+	StateReason string `json:"state_reason,omitempty"`
+}
+
+type DeploymentSnapshotPod struct {
+	Name       string                        `json:"name"`
+	Status     string                        `json:"status"`
+	Restarts   int32                         `json:"restarts"`
+	StartTime  *time.Time                    `json:"start_time,omitempty"`
+	Containers []DeploymentSnapshotContainer `json:"containers,omitempty"`
+}
+
+type DeploymentSnapshotEvent struct {
+	FirstSeen  time.Time `json:"first_seen"`
+	LastSeen   time.Time `json:"last_seen"`
+	Type       string    `json:"type"`
+	Reason     string    `json:"reason"`
+	Message    string    `json:"message"`
+	Count      int32     `json:"count"`
+	ObjectName string    `json:"object_name"`
+}
+
+type DeploymentSnapshotPodLog struct {
+	Pod       string `json:"pod"`
+	Container string `json:"container,omitempty"`
+	Previous  bool   `json:"previous,omitempty"`
+	TailLines int    `json:"tail_lines,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Log       string `json:"log"`
+}
+
+// DeploymentTerminalSnapshot 部署收敛为终态（success/failed）瞬间采集的不可变现场快照
+type DeploymentTerminalSnapshot struct {
+	CapturedAt        time.Time                    `json:"captured_at"`
+	FinalStatus       string                       `json:"final_status"`
+	Namespace         string                       `json:"namespace,omitempty"`
+	ArgocdHealth      string                       `json:"argocd_health,omitempty"`
+	ArgocdSync        string                       `json:"argocd_sync,omitempty"`
+	SyncRevision      string                       `json:"sync_revision,omitempty"`
+	DesiredReplicas   *int32                       `json:"desired_replicas,omitempty"`
+	ReadyReplicas     *int32                       `json:"ready_replicas,omitempty"`
+	AvailableReplicas *int32                       `json:"available_replicas,omitempty"`
+	Resources         []DeploymentSnapshotResource `json:"resources,omitempty"`
+	Pods              []DeploymentSnapshotPod      `json:"pods,omitempty"`
+	Events            []DeploymentSnapshotEvent    `json:"events,omitempty"`
+	PodLogs           []DeploymentSnapshotPodLog   `json:"pod_logs,omitempty"`
+	LogsRestricted    bool                         `json:"logs_restricted,omitempty"`
+	CaptureErrors     []string                     `json:"capture_errors,omitempty"`
+}
+
 type DeploymentTarget struct {
-	ArgoURL              string `json:"argo_url"`
-	ArgoUID              string `json:"argo_uid,omitempty"`
-	ArgoCreateState      string `json:"argo_create_state,omitempty"`
-	ArgoCreateHelmDigest string `json:"argo_create_helm_digest,omitempty"`
-	Project              string `json:"project"`
-	Name                 string `json:"name"`
-	Namespace            string `json:"namespace"`
-	ClusterURL           string `json:"cluster_url"`
-	Server               string `json:"server"`
-	RepoURL              string `json:"repo_url"`
-	Revision             string `json:"revision"`
-	Path                 string `json:"path"`
-	ValuesPath           string `json:"values_path,omitempty"`
-	ReleaseName          string `json:"release_name,omitempty"`
+	ArgoURL                string `json:"argo_url"`
+	ArgoUID                string `json:"argo_uid,omitempty"`
+	ArgoCreateState        string `json:"argo_create_state,omitempty"`
+	ArgoCreateHelmDigest   string `json:"argo_create_helm_digest,omitempty"`
+	Project                string `json:"project"`
+	Name                   string `json:"name"`
+	Namespace              string `json:"namespace"`
+	ClusterURL             string `json:"cluster_url"`
+	Server                 string `json:"server"`
+	RepoURL                string `json:"repo_url"`
+	Revision               string `json:"revision"`
+	Path                   string `json:"path"`
+	ValuesPath             string `json:"values_path,omitempty"`
+	ReleaseName            string `json:"release_name,omitempty"`
+	RestoreValuesCommitSHA string `json:"restore_values_commit_sha,omitempty"`
 }
 
 type DeploymentRecord struct {
-	ID            string `gorm:"primaryKey;type:uuid" json:"id"`
-	ApplicationID string `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
-	EnvironmentID string `gorm:"column:environment_id;type:uuid;not null;index" json:"environment_id"`
-	GitOpsImage   string `gorm:"column:git_ops_image;size:1024;default:''" json:"gitops_image,omitempty"`
-	ImageTag      string `gorm:"column:image_tag;size:255;not null" json:"image_tag"`
-	Status        string `gorm:"size:50;not null;default:pending;index" json:"status"`
-	Description   string `gorm:"type:text" json:"description"`
+	ID             string  `gorm:"primaryKey;type:uuid" json:"id"`
+	ApplicationID  string  `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
+	EnvironmentID  string  `gorm:"column:environment_id;type:uuid;not null;index" json:"environment_id"`
+	GitOpsImage    string  `gorm:"column:git_ops_image;size:1024;default:''" json:"gitops_image,omitempty"`
+	ImageTag       string  `gorm:"column:image_tag;size:255;not null" json:"image_tag"`
+	ImageDigest    string  `gorm:"column:image_digest;size:128;not null;default:''" json:"image_digest,omitempty"`
+	GitCommitSHA   string  `gorm:"column:git_commit_sha;size:64;not null;default:''" json:"git_commit_sha,omitempty"`
+	PromotedFromID *string `gorm:"column:promoted_from_id;type:uuid;index:idx_deployment_records_promoted_from_id" json:"promoted_from_id,omitempty"`
+	Status         string  `gorm:"size:50;not null;default:pending;index" json:"status"`
+	Description    string  `gorm:"type:text" json:"description"`
 	// ErrorMessage 系统写入的失败原因（终态收敛/执行失败路径落库）；
 	// description 为用户发布备注，两者不可混用
 	ErrorMessage          string     `gorm:"column:error_message;type:text" json:"error_message,omitempty"`
@@ -66,8 +133,10 @@ type DeploymentRecord struct {
 	// 审批通过后执行部署所需的原始参数
 	TargetRevision     *string           `gorm:"column:target_revision;size:255" json:"target_revision"`
 	Path               *string           `gorm:"column:path;size:255" json:"path"`
-	Target             *DeploymentTarget `gorm:"serializer:json;type:jsonb" json:"-"`
-	AppliedAt          *time.Time        `json:"-"`
+	Target             *DeploymentTarget           `gorm:"serializer:json;type:jsonb" json:"-"`
+	// TerminalSnapshot 部署终态只读快照：列表接口不序列化（json:"-"），由详情接口按权限返回
+	TerminalSnapshot   *DeploymentTerminalSnapshot `gorm:"column:terminal_snapshot;serializer:json;type:jsonb" json:"-"`
+	AppliedAt          *time.Time                  `json:"-"`
 	RollbackSyncSentAt *time.Time        `json:"-"`
 	ReconcileCheckedAt *time.Time        `json:"-"`
 	// Force 仅跳过接管迁移的工作负载差异检查，不跳过目标归属校验。

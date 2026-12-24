@@ -94,6 +94,10 @@ func (s *TakeoverService) runItemSync(ctx context.Context, item model.TakeoverIt
 		defer persistCancel()
 		if err := s.takeoverRepo.FinishItemSync(persistCtx, item.ID, item.SyncRequestID, model.TakeoverSyncRunning, status, message, at); err != nil {
 			logger.L.Error("保存接管同步状态失败", zap.String("item_id", item.ID), zap.Error(err))
+			return
+		}
+		if status == model.TakeoverSyncDone {
+			s.notifyTakeoverChanged(item.ApplicationID, item.EnvironmentID)
 		}
 	}
 	env, client, err := s.takeoverOperationEnvironment(ctx, &item)
@@ -108,21 +112,45 @@ func (s *TakeoverService) runItemSync(ctx context.Context, item model.TakeoverIt
 		logger.L.Error("保存接管同步发送标记失败", zap.String("item_id", item.ID), zap.Error(err))
 		return
 	}
+	// 手动同步前先触发硬刷新，确保 ArgoCD 读到最新接管提交的 values.yaml
+	refreshCtx, refreshCancel := context.WithTimeout(ctx, 5*time.Second)
+	if rerr := client.RefreshApplicationInProject(refreshCtx, item.ArgoCDAppName, item.ArgoProject); rerr != nil {
+		logger.L.Warn("接管同步前触发 ArgoCD 刷新失败（继续同步）", zap.String("item_id", item.ID), zap.Error(rerr))
+	}
+	refreshCancel()
 	sendErr := client.SyncApplicationTracked(ctx, item.ArgoCDAppName, item.ArgoProject, item.SyncRequestID)
 	if sendErr != nil {
 		logger.L.Warn("接管同步发送结果未确认", zap.String("item_id", item.ID), zap.Error(sendErr))
 	}
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
+	// sendErr != nil 时不因首次瞬时未见 operationState 立刻落入 unknown，
+	// 最多做 3 次短间隔回查（覆盖 ArgoCD 已受理但状态写入延迟的窗口）
+	sendErrProbeLimit := 3
+	sendErrProbes := 0
 	for {
 		if live, err := readBoundTakeoverApp(ctx, client, &item, env); err == nil {
 			if status, message, at := takeoverSyncResult(live, item.SyncRequestID); status != "" {
 				finish(status, message, at)
 				return
 			}
+			// 若已观测到本次 SyncRequestID 在运行，说明 ArgoCD 已受理，清除 sendErr 正常等待终态
+			if argocd.ApplicationHasSyncRequest(live, item.SyncRequestID) {
+				sendErr = nil
+			}
 		}
 		if sendErr != nil {
-			break
+			sendErrProbes++
+			if sendErrProbes >= sendErrProbeLimit {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				finish(model.TakeoverSyncUnknown, "未确认本次 ArgoCD 同步结果，平台仅回查，不会重发", nil)
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -213,6 +241,10 @@ func (s *TakeoverService) probeItemSync(ctx context.Context, item *model.Takeove
 	if status, message, at := takeoverSyncResult(live, item.SyncRequestID); status != "" {
 		if err := s.takeoverRepo.FinishItemSync(ctx, item.ID, item.SyncRequestID, model.TakeoverSyncUnknown, status, message, at); err != nil {
 			logger.L.Error("保存接管同步回查结果失败", zap.String("item_id", item.ID), zap.Error(err))
+			return
+		}
+		if status == model.TakeoverSyncDone {
+			s.notifyTakeoverChanged(item.ApplicationID, item.EnvironmentID)
 		}
 	}
 }

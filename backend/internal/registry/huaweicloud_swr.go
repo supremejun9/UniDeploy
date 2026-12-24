@@ -164,6 +164,7 @@ type swrTagListResponse struct {
 
 type swrTagDetailResponse struct {
 	Name     string `json:"name"`
+	Digest   string `json:"digest"`
 	Created  string `json:"created"` // RFC3339
 	Size     int64  `json:"size"`
 	Manifest struct {
@@ -226,6 +227,7 @@ func (c *SWRClient) ListTags(ctx context.Context, repo string, limit int) ([]Tag
 		// Manifest 解析创建时间（容错：单 tag 失败不中断整体）
 		if detail, err := c.tagDetail(ctx, token, repo, tag.Name); err == nil {
 			info.Size = detail.Size
+			info.Digest = strings.TrimSpace(detail.Digest)
 			if t, err := time.Parse(time.RFC3339, detail.Created); err == nil {
 				info.CreatedAt = t
 			}

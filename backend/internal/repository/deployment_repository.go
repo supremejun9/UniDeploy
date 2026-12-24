@@ -385,6 +385,22 @@ func (r *DeploymentRepository) FindActiveByAppAndEnv(ctx context.Context, applic
 	return &record, nil
 }
 
+// FindActiveByApplication 查询该应用在任意环境的在途部署（用于存量跨环境共享单文件 values.yaml 的写互斥）。
+func (r *DeploymentRepository) FindActiveByApplication(ctx context.Context, applicationID string) (*model.DeploymentRecord, error) {
+	var record model.DeploymentRecord
+	err := r.db.WithContext(ctx).
+		Where("application_id = ? AND status IN ?", applicationID, ActiveDeploymentStatuses()).
+		Order("created_at DESC").
+		First(&record).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &record, nil
+}
+
 // IsDuplicateActiveDeployment 判断建表错误是否由在途部署唯一索引（并发兜底）触发
 func IsDuplicateActiveDeployment(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "idx_deployments_active_app_env")
@@ -455,28 +471,6 @@ func (r *DeploymentRepository) ListPendingGraduations(ctx context.Context) ([]mo
 	return items, err
 }
 
-// UpdateStatus 更新部署状态；finishedAt 非空时视为终态并计算 duration_seconds
-func (r *DeploymentRepository) UpdateStatus(ctx context.Context, id string, status string, finishedAt *time.Time) error {
-	updates := map[string]any{
-		"status":     status,
-		"updated_at": time.Now(),
-	}
-	if finishedAt != nil {
-		updates["finished_at"] = *finishedAt
-		updates["duration_seconds"] = gorm.Expr(
-			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - started_at))::int) ELSE NULL END",
-			*finishedAt,
-		)
-	}
-	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
-		Where("id = ?", id).
-		Updates(updates)
-	if res.Error == nil && finishedAt != nil && res.RowsAffected > 0 {
-		metrics.IncDeploymentResult(status)
-	}
-	return res.Error
-}
-
 // UpdateStatusIfActive 仅当记录仍处于 pending/running 时更新状态（Webhook 与轮询并发写入时的保护），
 // 返回是否有行被更新。finishedAt 非空时视为终态并计算 duration_seconds。
 // 目标状态先经状态机校验：必须可从在途状态（pending/running）合法到达
@@ -511,11 +505,7 @@ func (r *DeploymentRepository) UpdateObservedStatusWithMessage(ctx context.Conte
 	return r.updateStatusIfActive(ctx, id, status, finishedAt, errorMessage, condition)
 }
 
-func (r *DeploymentRepository) ExpireUnapplied(ctx context.Context, id string, started bool, cutoff, now time.Time) (bool, error) {
-	return r.ExpireUnappliedWithMessage(ctx, id, started, cutoff, now, "")
-}
-
-// ExpireUnappliedWithMessage 同 ExpireUnapplied，并落库失败原因
+// ExpireUnappliedWithMessage 收敛长时间未应用的部署并落库失败原因
 func (r *DeploymentRepository) ExpireUnappliedWithMessage(ctx context.Context, id string, started bool, cutoff, now time.Time, errorMessage string) (bool, error) {
 	condition := "status = 'pending' AND started_at IS NULL AND created_at < ?"
 	if started {
@@ -569,6 +559,29 @@ func (r *DeploymentRepository) MarkApplied(ctx context.Context, id string, now t
 	return res.RowsAffected == 1, res.Error
 }
 
+// SaveTerminalSnapshot 首次写入部署终态只读快照（write-once，避免后续回滚或补偿覆盖发布当时现场）
+func (r *DeploymentRepository) SaveTerminalSnapshot(ctx context.Context, id string, snap *model.DeploymentTerminalSnapshot) error {
+	if snap == nil {
+		return nil
+	}
+	return r.db.WithContext(ctx).
+		Model(&model.DeploymentRecord{}).
+		Where("id = ? AND terminal_snapshot IS NULL", id).
+		Update("terminal_snapshot", snap).Error
+}
+
+// UpdateGitCommitSHA 记录本次部署实际落库/命中的 GitOps values.yaml 提交 SHA（溯源与按 Commit 回滚用）
+func (r *DeploymentRepository) UpdateGitCommitSHA(ctx context.Context, id, commitSHA string) error {
+	sha := strings.TrimSpace(commitSHA)
+	if sha == "" {
+		return nil
+	}
+	return r.db.WithContext(ctx).
+		Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Update("git_commit_sha", sha).Error
+}
+
 func (r *DeploymentRepository) ClaimArgoApplicationCreate(ctx context.Context, id, helmDigest string) (bool, error) {
 	res := r.activeUnappliedDeployment(ctx, id).
 		Where("rollback_from IS NULL AND rollback_sync_sent_at IS NULL AND target->>'argo_create_state' = ? AND target->>'argo_uid' IS NULL", model.ArgoCreateAllowed).
@@ -576,19 +589,8 @@ func (r *DeploymentRepository) ClaimArgoApplicationCreate(ctx context.Context, i
 	return res.RowsAffected == 1, res.Error
 }
 
-// FailArgoCreateBeforeDispatch is only valid when the claimant never entered the ArgoCD POST.
-func (r *DeploymentRepository) FailArgoCreateBeforeDispatch(ctx context.Context, id string, finishedAt time.Time) (bool, error) {
-	return r.FailArgoCreateBeforeDispatchWithMessage(ctx, id, finishedAt, "")
-}
-
 func (r *DeploymentRepository) FailArgoCreateBeforeDispatchWithMessage(ctx context.Context, id string, finishedAt time.Time, errorMessage string) (bool, error) {
 	return r.updateStatusIfActive(ctx, id, model.DeploymentStatusFailed, &finishedAt, errorMessage, argoCreateSent+" AND applied_at IS NULL")
-}
-
-// FailArgoCreateAfterAbsent converges dispatched creates whose evidence read kept proving
-// the Application absent; dispatchedBefore pins the grace window so a fresh dispatch owns the row.
-func (r *DeploymentRepository) FailArgoCreateAfterAbsent(ctx context.Context, id string, finishedAt, dispatchedBefore time.Time) (bool, error) {
-	return r.FailArgoCreateAfterAbsentWithMessage(ctx, id, finishedAt, dispatchedBefore, "")
 }
 
 func (r *DeploymentRepository) FailArgoCreateAfterAbsentWithMessage(ctx context.Context, id string, finishedAt, dispatchedBefore time.Time, errorMessage string) (bool, error) {
@@ -678,16 +680,6 @@ func (r *DeploymentRepository) ConfirmArgoWrite(ctx context.Context, seen *model
 	return confirmed && err == nil, err
 }
 
-// UpdateStatusOnly 仅修改状态字段，不动 finished_at / duration_seconds
-func (r *DeploymentRepository) UpdateStatusOnly(ctx context.Context, id string, status string) error {
-	return r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
-		Where("id = ?", id).
-		Updates(map[string]any{
-			"status":     status,
-			"updated_at": time.Now(),
-		}).Error
-}
-
 // TransitionApprovedToPending claims execution before any cluster write.
 func (r *DeploymentRepository) TransitionApprovedToPending(ctx context.Context, id string, startedAt time.Time) (bool, error) {
 	var accepted bool
@@ -756,6 +748,10 @@ func transitionDeploymentToFailed(db *gorm.DB, id string, fromStatus string, fin
 		"status":      model.DeploymentStatusFailed,
 		"finished_at": finishedAt,
 		"updated_at":  finishedAt,
+		"duration_seconds": gorm.Expr(
+			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (CAST(? AS timestamptz) - started_at))::int) ELSE NULL END",
+			finishedAt,
+		),
 	}
 	if errorMessage != "" {
 		updates["error_message"] = errorMessage
@@ -769,16 +765,6 @@ func transitionDeploymentToFailed(db *gorm.DB, id string, fromStatus string, fin
 		metrics.IncDeploymentResult(model.DeploymentStatusFailed)
 	}
 	return updated, res.Error
-}
-
-// UpdateStartedAt 写入开始时间（审批通过后真正开始执行时刷新，用于耗时计算）
-func (r *DeploymentRepository) UpdateStartedAt(ctx context.Context, id string, startedAt time.Time) error {
-	return r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
-		Where("id = ?", id).
-		Updates(map[string]any{
-			"started_at": startedAt,
-			"updated_at": time.Now(),
-		}).Error
 }
 
 // UpdateStartedAtIfPending 条件写开始时间（TOCTOU 闭环）：仅当记录仍为 pending
@@ -795,15 +781,6 @@ func (r *DeploymentRepository) UpdateStartedAtIfPending(ctx context.Context, id 
 		return false, res.Error
 	}
 	return res.RowsAffected > 0, nil
-}
-
-// CountActiveByEnvironment 统计环境内在途部署数（环境删除前置校验）
-func (r *DeploymentRepository) CountActiveByEnvironment(ctx context.Context, environmentID string) (int64, error) {
-	var n int64
-	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
-		Where("environment_id = ? AND status IN ?", environmentID, ActiveDeploymentStatuses()).
-		Count(&n).Error
-	return n, err
 }
 
 // EnvironmentDeployStats 环境维度部署统计聚合行
@@ -1058,10 +1035,6 @@ func rejectPendingDeploymentsTx(tx *gorm.DB, deploymentIDs []string, reason stri
 			"finished_at":   now,
 			"updated_at":    now,
 		}).Error
-}
-
-func (r *DeploymentRepository) UpdateGitOpsImage(ctx context.Context, id, image string) error {
-	return r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).Where("id = ?", id).Update("git_ops_image", image).Error
 }
 
 // DeleteTerminalRecordsBefore 分批删除 created_at 早于 cutoff 的终态部署记录及其关联审批单。

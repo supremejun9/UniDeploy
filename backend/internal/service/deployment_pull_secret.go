@@ -71,7 +71,7 @@ func registryDockerConfigJSON(cred *model.RegistryCredential) ([]byte, error) {
 // 读改写时同时完成解绑后的参数清除）。下发失败返回错误阻断部署：
 // Secret 缺失时 Pod 必然 ImagePullBackOff，继续同步只会得到一个坏部署
 func (s *DeploymentService) ensureRegistryPullSecret(ctx context.Context, app *model.Application, env *model.Environment, namespace string) (string, error) {
-	if app == nil || s.applicationSvc == nil || env == nil {
+	if app == nil || s.applicationSvc == nil || env == nil || env.IsHost() {
 		return "", nil
 	}
 	// 凭证按目标环境的构建配置解析（回退应用级初始值），各环境可用不同镜像仓库
@@ -128,6 +128,12 @@ func (s *DeploymentService) pullSecretParamIndex(ctx context.Context, app *model
 		return 0, errx.Validation("values YAML 无效，无法确定拉取凭证注入位置")
 	}
 	list, _ := values["imagePullSecrets"].([]any)
+	wantName := registryPullSecretName(app.Name)
+	for i, item := range list {
+		if m, ok := item.(map[string]any); ok && m["name"] == wantName {
+			return i, nil
+		}
+	}
 	return len(list), nil
 }
 

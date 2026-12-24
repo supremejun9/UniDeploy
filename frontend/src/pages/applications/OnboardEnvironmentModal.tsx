@@ -82,18 +82,25 @@ export default function OnboardEnvironmentModal({
     }
   }, [open, preflight, preflightQuery.isFetching])
 
+  const isHostEnv = targetEnv?.env_type === 'host'
+
   const bindMutation = useMutation({
     mutationFn: () =>
       bindApplicationEnvironment(app.id, {
         environment_id: targetEnv!.id,
-        namespace,
+        namespace: isHostEnv ? '' : namespace,
       }),
     onSuccess: async () => {
-      message.success(`已接入环境 ${targetEnv?.name ?? ''} 并初始化部署配置`)
+      message.success(
+        isHostEnv
+          ? `已接入 Docker 主机环境 ${targetEnv?.name ?? ''} 并初始化 DAG 流水线`
+          : `已接入环境 ${targetEnv?.name ?? ''} 并初始化部署配置`,
+      )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['application', app.id] }),
         queryClient.invalidateQueries({ queryKey: ['application-values'] }),
         queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] }),
+        queryClient.invalidateQueries({ queryKey: ['pipeline', app.id] }),
       ])
       if (targetEnv) {
         onBound(targetEnv.id)
@@ -180,17 +187,21 @@ export default function OnboardEnvironmentModal({
         key="bind"
         type="primary"
         loading={bindMutation.isPending}
-        disabled={!canBind || !namespace}
+        disabled={!canBind || (!isHostEnv && !namespace)}
         onClick={() => bindMutation.mutate()}
       >
-        确认接入并初始化配置
+        {isHostEnv ? '确认接入主机环境' : '确认接入并初始化配置'}
       </Button>,
     ]
   }
 
   return (
     <Modal
-      title={targetEnv ? `接入新环境：${targetEnv.name}` : '接入新环境'}
+      title={
+        targetEnv
+          ? `接入新环境：${targetEnv.name}${isHostEnv ? '（Docker 主机）' : '（K8s 集群）'}`
+          : '接入新环境'
+      }
       open={open}
       onCancel={handleClose}
       footer={renderFooter()}
@@ -202,7 +213,9 @@ export default function OnboardEnvironmentModal({
       {preflightQuery.isLoading || preflightQuery.isFetching ? (
         <Space direction="vertical" style={{ width: '100%' }} size={12}>
           <Typography.Text type="secondary">
-            正在检测目标集群是否存在存量同名负载，并读取可用命名空间...
+            {isHostEnv
+              ? '正在校验 Docker 主机环境接入状态...'
+              : '正在检测目标集群是否存在存量同名负载，并读取可用命名空间...'}
           </Typography.Text>
           <Skeleton active paragraph={{ rows: 3 }} title={false} />
         </Space>
@@ -255,32 +268,43 @@ export default function OnboardEnvironmentModal({
         </Space>
       ) : preflight?.status === 'ready' ? (
         <Space direction="vertical" style={{ width: '100%' }} size={14}>
-          <Alert
-            type="success"
-            showIcon
-            message="目标集群无存量同名负载，可安全接入"
-            description={`确认后将在 GitOps 仓库自动初始化 apps/${targetEnv?.name ?? ''}/${app.name}/values.yaml 并登记环境绑定，随后即可编辑本环境的构建配置与部署配置并发起首次发布。`}
-          />
-          <Form layout="vertical">
-            <Form.Item
-              label="目标 K8s 命名空间"
-              required
-              help={
-                (preflight.namespaces ?? []).length === 0
-                  ? '目标集群暂无可用命名空间，请先在集群中创建。'
-                  : '首次部署时将在此命名空间创建工作负载，与现有环境相互隔离。'
-              }
-            >
-              <Select
-                showSearch
-                placeholder="请选择命名空间"
-                value={namespace || undefined}
-                onChange={(v) => setNamespace(v)}
-                disabled={bindMutation.isPending || !canBind}
-                options={(preflight.namespaces ?? []).map((ns) => ({ label: ns, value: ns }))}
+          {isHostEnv ? (
+            <Alert
+              type="success"
+              showIcon
+              message="Docker 主机环境就绪，可直接接入"
+              description={`确认后将为应用「${app.name}」在环境「${targetEnv?.name ?? ''}」自动初始化标准 3 节点流水线（git_clone → buildkit → ssh_deploy，无需 K8s 命名空间与 GitOps 仓库），接入后即可在「部署配置」选择主机并一键发起部署。`}
+            />
+          ) : (
+            <>
+              <Alert
+                type="success"
+                showIcon
+                message="目标集群无存量同名负载，可安全接入"
+                description={`确认后将在 GitOps 仓库自动初始化 apps/${targetEnv?.name ?? ''}/${app.name}/values.yaml 并登记环境绑定，随后即可编辑本环境的构建配置与部署配置并发起首次发布。`}
               />
-            </Form.Item>
-          </Form>
+              <Form layout="vertical">
+                <Form.Item
+                  label="目标 K8s 命名空间"
+                  required
+                  help={
+                    (preflight.namespaces ?? []).length === 0
+                      ? '目标集群暂无可用命名空间，请先在集群中创建。'
+                      : '首次部署时将在此命名空间创建工作负载，与现有环境相互隔离。'
+                  }
+                >
+                  <Select
+                    showSearch
+                    placeholder="请选择命名空间"
+                    value={namespace || undefined}
+                    onChange={(v) => setNamespace(v)}
+                    disabled={bindMutation.isPending || !canBind}
+                    options={(preflight.namespaces ?? []).map((ns) => ({ label: ns, value: ns }))}
+                  />
+                </Form.Item>
+              </Form>
+            </>
+          )}
           {!canBind && (
             <Typography.Text type="secondary">
               仅具备应用编辑权限的应用负责人（owner）或管理员可执行环境接入。

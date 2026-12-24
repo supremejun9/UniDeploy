@@ -65,6 +65,8 @@ type DeploymentService struct {
 	statusCache *argoStatusCache
 	// prodOpsEnabled 生产环境 Pod 日志/事件读取全局开关（默认禁用，与 PodService 同口径）
 	prodOpsEnabled bool
+	// onDriftChanged 部署/Webhook 推进状态后的漂移缓存失效回调（可选）
+	onDriftChanged func(envID string)
 }
 
 func NewDeploymentService(
@@ -154,6 +156,15 @@ type TakeoverGraduator interface {
 
 // SetTakeoverGraduator 装配毕业执行器（可选）：未装配时接管应用部署成功不自动毕业
 func (s *DeploymentService) SetTakeoverGraduator(g TakeoverGraduator) { s.graduator = g }
+
+// SetOnDriftChanged 装配漂移缓存失效回调（main 装配点）
+func (s *DeploymentService) SetOnDriftChanged(f func(envID string)) { s.onDriftChanged = f }
+
+func (s *DeploymentService) notifyDriftChanged(envID string) {
+	if s.onDriftChanged != nil {
+		s.onDriftChanged(envID)
+	}
+}
 
 // SetStatusCacheTTLForTest 仅测试装配：覆盖状态缓存 TTL，
 // 集成测试用短 TTL（如 200ms）替代生产 4s，消除长 sleep 等待

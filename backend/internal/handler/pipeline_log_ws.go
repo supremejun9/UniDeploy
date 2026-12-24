@@ -200,6 +200,11 @@ func (h *PipelineHandler) nodeLogSession(conn *websocket.Conn, node *model.Pipel
 		_ = h.writeFrame(conn, wsFrame{Type: "error", Reason: "missing_external_ref"})
 		return
 	}
+	// 直连 SSH 部署无 K8s Job/Pod，告知前端降级使用快照/轮询日志，避免进入 waitPod 死循环轮询 K8s
+	if strings.HasPrefix(node.ExternalRef, "direct:") {
+		_ = h.writeFrame(conn, wsFrame{Type: "error", Reason: "ws_unsupported"})
+		return
+	}
 	h.streamNativeRun(conn, node.ExternalRef, node.Status, containers)
 }
 
@@ -243,7 +248,7 @@ func (h *PipelineHandler) runLogSession(conn *websocket.Conn, run *model.Pipelin
 func (h *PipelineHandler) streamNativeRun(conn *websocket.Conn, locator string, lastStatus string, containers []string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go safego.Go("pipeline-log-ws.reader", func() {
+	safego.Go("pipeline-log-ws.reader", func() {
 		// 只读不消费：客户端主动断开时 ReadMessage 返回错误，取消写侧
 		conn.SetReadLimit(1)
 		for {
@@ -282,6 +287,10 @@ func (h *PipelineHandler) waitPod(conn *websocket.Conn, ctx context.Context, src
 		pod, err := src.JobPod(ctx, jobName)
 		if err == nil && pod != nil {
 			return true
+		}
+		// Job 已进入终态且无存活 Pod 时退出等待，避免永久轮询
+		if st := h.finalStatus(ctx, src, jobName); st == model.PipelineRunStatusSuccess || st == model.PipelineRunStatusFailed {
+			return false
 		}
 		if !h.writeFrame(conn, wsFrame{Type: "status", Status: model.PipelineRunStatusPending}) {
 			return false

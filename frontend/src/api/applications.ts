@@ -133,6 +133,39 @@ export async function updateTakeoverIgnoreFields(
   return res.data
 }
 
+export interface GitOpsIgnoreFieldsResult {
+  environment_id: string
+  argocd_application: string
+  fields: string[]
+  checksum_fields?: string[]
+}
+
+/** 读取应用在指定环境的 ArgoCD 免管字段（覆盖接管中与已毕业 GitOps 应用） */
+export async function getGitOpsIgnoreFields(
+  id: string,
+  environmentId?: string,
+): Promise<GitOpsIgnoreFieldsResult> {
+  const res = await apiGet<GitOpsIgnoreFieldsResult>(
+    `/v1/applications/${id}/gitops/ignore-fields`,
+    environmentId ? { params: { environment_id: environmentId } } : undefined,
+  )
+  return res.data
+}
+
+/** 更新应用在指定环境的 ArgoCD 免管字段（覆盖接管中与已毕业 GitOps 应用） */
+export async function updateGitOpsIgnoreFields(
+  id: string,
+  fields: string[],
+  environmentId?: string,
+): Promise<GitOpsIgnoreFieldsResult> {
+  const res = await apiPut<GitOpsIgnoreFieldsResult>(
+    `/v1/applications/${id}/gitops/ignore-fields`,
+    { environment_id: environmentId, fields },
+    { timeout: 40_000 },
+  )
+  return res.data
+}
+
 export interface ManagedArgoApp {
   name: string
   project: string
@@ -347,5 +380,72 @@ export async function bindApplicationEnvironment(
   const res = await apiPost<ApplicationGitOpsBinding>(`/v1/applications/${id}/environments`, payload, {
     timeout: 30000,
   })
+  return res.data
+}
+
+
+// ---- 非 K8s 主机环境的 Docker 容器实时查询 / 日志 / 重启 ----
+
+export interface HostDockerContainer {
+  host_id: string
+  host_name: string
+  host_addr: string
+  container_id: string
+  name: string
+  image: string
+  state: string
+  status: string
+  ports: string
+  created_at: string
+  cpu_percent?: string
+  mem_usage?: string
+  mem_percent?: string
+}
+
+export interface HostDockerHostError {
+  host_id: string
+  host_name: string
+  host_addr: string
+  error: string
+}
+
+export interface HostDockerListResult {
+  environment_id: string
+  filter_prefix: string
+  containers: HostDockerContainer[]
+  host_errors?: HostDockerHostError[]
+}
+
+export async function listHostDockerContainers(
+  applicationId: string,
+  environmentId: string,
+): Promise<HostDockerListResult> {
+  const res = await apiGet<HostDockerListResult>(
+    `/v1/applications/${encodeURIComponent(applicationId)}/docker/containers`,
+    { params: { environment_id: environmentId }, timeout: 20000 },
+  )
+  return res.data
+}
+
+export async function getHostDockerContainerLogs(
+  applicationId: string,
+  params: { environment_id: string; host_id: string; container: string; tail?: number },
+): Promise<{ logs: string }> {
+  const res = await apiGet<{ logs: string }>(
+    `/v1/applications/${encodeURIComponent(applicationId)}/docker/logs`,
+    { params, timeout: 20000 },
+  )
+  return res.data
+}
+
+export async function restartHostDockerContainer(
+  applicationId: string,
+  payload: { environment_id: string; host_id: string; container: string },
+): Promise<{ restarted: boolean }> {
+  const res = await apiPost<{ restarted: boolean }>(
+    `/v1/applications/${encodeURIComponent(applicationId)}/docker/restart`,
+    payload,
+    { timeout: 35000 },
+  )
   return res.data
 }

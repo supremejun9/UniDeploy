@@ -480,7 +480,7 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 			Name: item.ArgoCDAppName, Project: item.ArgoProject, SystemNamespace: "argocd",
 			DestinationNamespace: item.Namespace, RepoURL: item.RepoURL, Branch: item.Revision,
 			TemplateName: item.Template, AppName: item.AppName, ValuesPath: item.ValuesPath, ItemID: item.ID,
-			IgnoreDifferences: takeover.ChecksumIgnoreDifferences(target.Deployment),
+			IgnoreDifferences: takeover.DefaultTakeoverIgnoreDifferences(target.Deployment),
 		})
 		live, err := client.GetApplicationInProject(ctx, item.ArgoCDAppName, item.ArgoProject)
 		if err == nil {
@@ -497,6 +497,9 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	registerCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	binding := repository.TakeoverItemBinding(item)
+	if len(binding.IgnoreFields) == 0 {
+		binding.IgnoreFields = takeover.DefaultTakeoverUserIgnoreFields(target.Deployment)
+	}
 	registered, err := s.takeoverRepo.RegisterApplication(registerCtx, item.ID, binding, item.ArgoUID, item.ArgoURL)
 	if err != nil {
 		if saveErr := s.takeoverRepo.SaveRegistrationError(registerCtx, item.ID, err.Error()); saveErr != nil {
@@ -505,6 +508,7 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		return
 	}
 	item.ApplicationID = registered.ID
+	s.notifyTakeoverChanged(registered.ID, item.EnvironmentID)
 }
 
 // envNameByID 解析环境名；失败如实上抛，禁止降级 "env" 生成错误 ArgoCD 应用名并落库

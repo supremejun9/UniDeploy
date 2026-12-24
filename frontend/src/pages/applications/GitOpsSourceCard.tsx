@@ -26,6 +26,8 @@ export default function GitOpsSourceCard({ app, argocdUrl, environmentId, canMan
   const binding = resolveEnvironmentBinding(app, environmentId)
   const [ignoreOpen, setIgnoreOpen] = useState(false)
   const isRegisteredTakeover = binding === app.takeover && app.takeover?.status === 'registered'
+  const ignoreEnvId = binding?.environment_id || environmentId
+  const canConfigureIgnore = isRegisteredTakeover || (!!binding && !!ignoreEnvId)
   const locations = app.deployment_locations ?? []
   const boundEnv = binding
     ? (locations.find((l) => l.environment_id === binding.environment_id)?.environment_name ??
@@ -70,9 +72,13 @@ export default function GitOpsSourceCard({ app, argocdUrl, environmentId, canMan
         <InfoRow label="Values 路径">
           <CodeValue value={binding?.values_path} />
         </InfoRow>
-        {isRegisteredTakeover && (
+        {canConfigureIgnore && (
           <InfoRow label="免管字段">
-            <IgnoreFieldTags fields={app.takeover?.ignore_fields} />
+            {isRegisteredTakeover ? (
+              <IgnoreFieldTags fields={app.takeover?.ignore_fields} />
+            ) : (
+              <Typography.Text type="secondary">按 ArgoCD 实时配置</Typography.Text>
+            )}
             {canManage && (
               <Button
                 size="small"
@@ -114,11 +120,13 @@ export default function GitOpsSourceCard({ app, argocdUrl, environmentId, canMan
           </Button>
         </div>
       ) : null}
-      {isRegisteredTakeover && (
+      {canConfigureIgnore && (
         <TakeoverIgnoreFieldsModal
           appId={app.id}
           appName={app.name}
-          fields={app.takeover?.ignore_fields ?? []}
+          environmentId={ignoreEnvId}
+          useGitOpsApi={!isRegisteredTakeover}
+          fields={isRegisteredTakeover ? (app.takeover?.ignore_fields ?? []) : []}
           open={ignoreOpen}
           onClose={() => setIgnoreOpen(false)}
           onSaved={onRefresh}

@@ -87,8 +87,9 @@ export const radius = {
 export const durations = { fast: 150, base: 250, slow: 400 } as const
 export const easing = 'cubic-bezier(0.22, 1, 0.36, 1)'
 
-export const fontSans = "-apple-system, 'PingFang SC', 'Inter', sans-serif"
-export const fontMono = "'JetBrains Mono', 'SF Mono', Consolas, monospace"
+export const fontSans =
+  "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei', sans-serif"
+export const fontMono = "ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, monospace"
 
 /** #RRGGBB → rgba(r, g, b, alpha)，供图表渐变等非 CSS 场景派生透明色 */
 export function hexToRgba(hex: string, alpha: number): string {
@@ -153,6 +154,8 @@ export const ui = {
   errorText: 'var(--ud-error)',
   neutral: 'var(--ud-neutral)',
   containerBg: 'var(--ud-glass-bg)',
+  surface: 'var(--ud-surface)',
+  surfaceSubtle: 'var(--ud-surface-subtle)',
   border: '1px solid var(--ud-glass-border)',
   subtleBg: 'var(--ud-bg-subtle)',
   faintBg: 'var(--ud-bg-faint)',
@@ -217,6 +220,8 @@ export const chartTheme = {
 export const cssVars = {
   base: {
     'color-scheme': 'light',
+    '--ud-font-sans': fontSans,
+    '--ud-font-mono': fontMono,
     '--ud-primary': colors.primary,
     '--ud-primary-text': colors.primary,
     '--ud-primary-secondary': colors.primarySecondary,
@@ -250,6 +255,8 @@ export const cssVars = {
     '--ud-dur-base': `${durations.base}ms`,
     '--ud-dur-slow': `${durations.slow}ms`,
     '--ud-glass-bg': glass.background,
+    '--ud-surface': glass.background,
+    '--ud-surface-subtle': slate[100],
     '--ud-glass-border': hexToRgba(slate[200], 0.8),
     '--ud-shadow-card': shadows.card,
     '--ud-shadow-card-hover': shadows.cardHover,
@@ -305,6 +312,8 @@ export const cssVars = {
     '--ud-sidebar-text': '#A3A3A3',
     // 卡片/容器
     '--ud-glass-bg': '#1A1A1A',
+    '--ud-surface': '#1A1A1A',
+    '--ud-surface-subtle': '#1F1F1F',
     '--ud-glass-border': 'rgba(64, 64, 64, 0.7)',
     '--ud-shadow-card': '0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 16px rgba(0, 0, 0, 0.3)',
     '--ud-shadow-card-hover': '0 2px 4px rgba(0, 0, 0, 0.45), 0 8px 24px rgba(0, 0, 0, 0.35)',

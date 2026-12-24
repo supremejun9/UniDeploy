@@ -74,8 +74,6 @@ type ApplicationService struct {
 	// 读-提交串行化。多副本部署必须装配 Redis 锁（gitops.NewLocker），
 	// 单副本可装配进程内 Mutex；未装配时仅靠 last_commit_id 乐观锁兜底
 	gitOpsLocker gitops.Locker
-	// gitOpsPolicy GitOps 写入器运行策略（重试上限 + 锁内操作预算）
-	gitOpsPolicy gitops.WriterPolicy
 	// pullSecretRefresher 换绑镜像凭证后的拉取 Secret 刷新回调（可选装配）：
 	// 由部署服务实现，尽力刷新该应用各环境的 unideploy-regcred-<app> Secret
 	pullSecretRefresher func(context.Context, *model.Application)
@@ -91,8 +89,11 @@ type ApplicationService struct {
 	// gitopsBindings 按环境 GitOps 绑定仓储（可选装配）：部署源按 (应用×环境) 多行，
 	// 根治跨环境毕业「无格子转正」；未装配时解析回退 applications.gitops 主绑定（兼容旧路径）
 	gitopsBindings *repository.ApplicationGitOpsBindingRepository
+	// pipelines 流水线仓储（可选装配）：接入 Host 型环境时自动初始化该环境的 DAG 流水线
+	pipelines *repository.PipelineRepository
 	// audits 审计仓储（可选装配）：实时清理动作留痕；未装配时仅记日志不落审计表
-	audits *repository.AuditRepository
+	audits     *repository.AuditRepository
+	tableCache sync.Map
 	// events 平台事件总线（可选装配）：毕业发布 takeover.graduated 审计留痕
 	events *repository.PlatformEventRepository
 	// snapshotRefreshMu/Running 部署配置快照异步补齐的 single-flight（4.2）：
@@ -101,10 +102,67 @@ type ApplicationService struct {
 	snapshotRefreshRunning map[string]struct{}
 	// clientsets 按 env.ID 缓存的 K8s clientset（环境接入预检/绑定复用）
 	clientsets *k8s.ClientsetCache
+	// onEnvCountsChanged 应用增删/绑定环境后的环境统计缓存失效回调（可选）
+	onEnvCountsChanged func()
+	// onDriftChanged GitOps 写入（回填/编辑 values/免管字段）后的漂移缓存失效回调（可选）
+	onDriftChanged func(envID string)
 }
 
-// SetClientsetCache 装配共享 K8s ClientsetCache（可选）
-func (s *ApplicationService) SetClientsetCache(cache *k8s.ClientsetCache) { s.clientsets = cache }
+// SetOnEnvCountsChanged 装配环境关联统计缓存失效回调（main 装配点）
+func (s *ApplicationService) SetOnEnvCountsChanged(f func()) { s.onEnvCountsChanged = f }
+
+// SetOnDriftChanged 装配漂移缓存失效回调（main 装配点）
+func (s *ApplicationService) SetOnDriftChanged(f func(envID string)) { s.onDriftChanged = f }
+
+func (s *ApplicationService) notifyEnvCountsChanged() {
+	if s.onEnvCountsChanged != nil {
+		s.onEnvCountsChanged()
+	}
+}
+
+func (s *ApplicationService) notifyDriftChanged(envID string) {
+	if s.onDriftChanged != nil {
+		s.onDriftChanged(envID)
+	}
+}
+
+// refreshArgoAppForBinding Git/免管字段写成功后尽力触发 ArgoCD 硬刷新（refresh=hard）
+// 并失效仪表盘漂移缓存，避免等待 ArgoCD 默认 3 分钟轮询与 60s 仪表盘缓存。
+// 刷新失败仅记告警，不回滚已落地的 Git 提交或 ArgoCD 写入。
+func (s *ApplicationService) refreshArgoAppForBinding(ctx context.Context, env *model.Environment, app *model.Application, b *model.TakeoverBinding) {
+	envID := ""
+	if env != nil {
+		envID = env.ID
+	}
+	defer s.notifyDriftChanged(envID)
+	if env == nil || strings.TrimSpace(env.ArgoCDURL) == "" || app == nil {
+		return
+	}
+	argoName := ""
+	argoProject := env.Name
+	if b != nil {
+		argoName = strings.TrimSpace(b.ArgoCDApplication)
+		if strings.TrimSpace(b.Project) != "" {
+			argoProject = strings.TrimSpace(b.Project)
+		}
+	}
+	if argoName == "" {
+		argoName = ArgoCDApplicationName(app.Name, env.Name)
+	}
+	client, err := s.driftArgoClient(env)
+	if err != nil || client == nil {
+		return
+	}
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := client.RefreshApplicationInProject(refreshCtx, argoName, argoProject); err != nil {
+		logger.WithCtx(ctx).Warn("触发 ArgoCD 硬刷新失败（等待定时轮询收敛）",
+			zap.String("application", app.Name),
+			zap.String("argocd_app", argoName),
+			zap.String("environment", env.Name),
+			zap.Error(err))
+	}
+}
 
 // SetPullSecretRefresher 装配换绑凭证后的拉取 Secret 刷新回调（main 装配点）
 func (s *ApplicationService) SetPullSecretRefresher(f func(context.Context, *model.Application)) {
@@ -118,15 +176,6 @@ func (s *ApplicationService) SetAudits(r *repository.AuditRepository) { s.audits
 // Redis 锁：REDIS_ADDR 未配置时锁退化为单副本语义，跨副本并发写入不受保护。
 func (s *ApplicationService) SetGitOpsLocker(l gitops.Locker) { s.gitOpsLocker = l }
 
-// SetGitOpsWriterPolicy 装配 GitOps 写入器运行策略（GITOPS_RETRY_MAX 与锁 TTL 派生的预算）
-func (s *ApplicationService) SetGitOpsWriterPolicy(p gitops.WriterPolicy) { s.gitOpsPolicy = p }
-
-// GitOpsLocker 供部署流程复用同一把锁（同仓库所有写入互斥）
-func (s *ApplicationService) GitOpsLocker() gitops.Locker { return s.gitOpsLocker }
-
-// GitOpsWriterPolicy 部署流程构造写入器时使用（未装配时用包默认值）
-func (s *ApplicationService) GitOpsWriterPolicy() gitops.WriterPolicy { return s.gitOpsPolicy }
-
 // 默认副本与资源限制通过部署配置仓库读写。
 func NewApplicationService(
 	apps *repository.ApplicationRepository,
@@ -138,6 +187,15 @@ func NewApplicationService(
 	argo ArgoCDClientFactory,
 ) *ApplicationService {
 	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo, tagCache: newImageTagCache(), runtimeCache: newRuntimeStateCache(), clientsets: k8s.NewClientsetCache()}
+}
+
+func (s *ApplicationService) hasTable(tx *gorm.DB, modelPtr any, name string) bool {
+	if v, ok := s.tableCache.Load(name); ok {
+		return v.(bool)
+	}
+	exists := tx.Migrator().HasTable(modelPtr)
+	s.tableCache.Store(name, exists)
+	return exists
 }
 
 // SetBuildTemplateRepository 装配构建模板仓储（main.go 可选装配）
@@ -179,6 +237,27 @@ type CreateApplicationInput struct {
 	RegistryURL          string
 	RegistryProject      string
 	RegistryCredentialID string
+	HostDeployConfig     *HostDeployInit
+}
+
+// HostDeployInit 非 K8s 主机应用创建时一步带入的编译镜像与部署目标配置
+type HostDeployInit struct {
+	BaseImage        string   `json:"base_image,omitempty"`
+	RuntimeBaseImage string   `json:"runtime_base_image,omitempty"`
+	HostIDs          []string `json:"host_ids,omitempty"`
+	Transport        string   `json:"transport,omitempty"`
+	DeployMode       string   `json:"deploy_mode,omitempty"`
+	ContainerName    string   `json:"container_name,omitempty"`
+	Ports            string   `json:"ports,omitempty"`
+	RestartPolicy    string   `json:"restart_policy,omitempty"`
+	Network          string   `json:"network,omitempty"`
+	Volumes          string   `json:"volumes,omitempty"`
+	EnvVars          string   `json:"env_vars,omitempty"`
+	ComposeSource    string   `json:"compose_source,omitempty"`
+	ComposeContent   string   `json:"compose_content,omitempty"`
+	ComposePath      string   `json:"compose_path,omitempty"`
+	ProjectName      string   `json:"project_name,omitempty"`
+	ServiceName      string   `json:"service_name,omitempty"`
 }
 
 type UpdateApplicationInput struct {
@@ -267,8 +346,45 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 	}
 	in.EnvironmentID = strings.TrimSpace(in.EnvironmentID)
 	in.Namespace = strings.TrimSpace(in.Namespace)
-	// Keep older API clients compatible; new clients must send the pair together.
-	if in.EnvironmentID != "" || in.Namespace != "" {
+	var targetEnv *model.Environment
+	if in.EnvironmentID != "" && s.envs != nil {
+		foundEnv, eerr := s.envs.FindByID(ctx, in.EnvironmentID)
+		if eerr != nil {
+			if errors.Is(eerr, model.ErrEnvironmentNotFound) {
+				return nil, errx.Validation("所选环境不存在或已删除")
+			}
+			return nil, eerr
+		}
+		if !foundEnv.IsActive {
+			return nil, errx.Validation("所选环境未启用")
+		}
+		targetEnv = foundEnv
+	}
+	isHostEnv := targetEnv != nil && targetEnv.IsHost()
+	// S16：继承目标环境预设的默认命名空间、镜像凭证与项目，减少研发重复填写基础设施参数
+	if targetEnv != nil {
+		if !isHostEnv && in.Namespace == "" && strings.TrimSpace(targetEnv.DefaultNamespace) != "" {
+			in.Namespace = strings.TrimSpace(targetEnv.DefaultNamespace)
+		}
+		if strings.TrimSpace(in.RegistryCredentialID) == "" && strings.TrimSpace(targetEnv.DefaultRegistryCredentialID) != "" {
+			defaultCredID := strings.TrimSpace(targetEnv.DefaultRegistryCredentialID)
+			if s.creds != nil {
+				if cred, cerr := s.creds.FindByID(ctx, defaultCredID); cerr == nil && cred != nil {
+					if strings.TrimSpace(in.RegistryType) == "" || strings.TrimSpace(in.RegistryType) == cred.Type {
+						in.RegistryCredentialID = defaultCredID
+						in.RegistryType = cred.Type
+					}
+				}
+			} else {
+				in.RegistryCredentialID = defaultCredID
+			}
+		}
+		if strings.TrimSpace(in.RegistryProject) == "" && strings.TrimSpace(targetEnv.DefaultRegistryProject) != "" {
+			in.RegistryProject = strings.TrimSpace(targetEnv.DefaultRegistryProject)
+		}
+	}
+	// Keep older API clients compatible; gitops environments must send environment_id + namespace together.
+	if !isHostEnv && (in.EnvironmentID != "" || in.Namespace != "") {
 		if in.EnvironmentID == "" || in.Namespace == "" {
 			return nil, errx.Validation("请选择 K8s 环境和名称空间")
 		}
@@ -322,14 +438,67 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 		return nil, errx.Validation(err.Error())
 	}
 	if err := s.apps.CreateWithOwner(ctx, app, operatorID, func(tx *gorm.DB) error {
+		// Host 型环境（非 K8s Docker 主机发布）：跳过 GitOps 仓库初始化，登记轻量环境绑定，
+		// 并一步初始化标准 3 节点 DAG 流水线（git_clone → buildkit → ssh_deploy），创建完即可直接发版
+		if isHostEnv {
+			binding := &model.ApplicationGitOpsBinding{
+				ApplicationID: app.ID,
+				EnvironmentID: targetEnv.ID,
+			}
+			if err := tx.Create(binding).Error; err != nil {
+				return err
+			}
+			eid := targetEnv.ID
+			p := &model.Pipeline{
+				ApplicationID: app.ID,
+				EnvironmentID: &eid,
+				Provider:      model.PipelineProviderDAG,
+			}
+			if err := tx.Create(p).Error; err != nil {
+				return err
+			}
+			nodes, err := buildInitialHostDAGNodes(tx, p.ID, app, targetEnv, in.HostDeployConfig)
+			if err != nil {
+				return err
+			}
+			for i := range nodes {
+				if err := tx.Create(&nodes[i]).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 		// The production service always has repositories configured; legacy isolated services may omit them.
 		if s.gitlabs == nil {
 			return nil
 		}
-		return s.initializeGitOpsTx(ctx, tx, app, in.EnvironmentID, in.Namespace)
+		if err := s.initializeGitOpsTx(ctx, tx, app, in.EnvironmentID, in.Namespace); err != nil {
+			return err
+		}
+		// S16：同步初始化 K8s 标准 3 节点 DAG 流水线（git_clone → buildkit → argocd_deploy），
+		// 仅在目标环境明确且流水线表可用时写入，做到「创建完即可从代码一键构建发布」
+		if targetEnv != nil && s.hasTable(tx, &model.Pipeline{}, "pipelines") && s.hasTable(tx, &model.PipelineNode{}, "pipeline_nodes") {
+			eid := targetEnv.ID
+			p := &model.Pipeline{
+				ApplicationID: app.ID,
+				EnvironmentID: &eid,
+				Provider:      model.PipelineProviderDAG,
+			}
+			if err := tx.Create(p).Error; err != nil {
+				return err
+			}
+			nodes := buildInitialK8sDAGNodes(p.ID, app, targetEnv)
+			for i := range nodes {
+				if err := tx.Create(&nodes[i]).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
+	s.notifyEnvCountsChanged()
 	return app, nil
 }
 
@@ -380,6 +549,9 @@ func (s *ApplicationService) List(ctx context.Context, filter repository.Applica
 			return nil, err
 		}
 		s.loadDeploymentConfigs(ctx, result.Items)
+		if lerr := s.apps.AttachLatestDeployments(ctx, result.Items); lerr != nil {
+			logger.WithCtx(ctx).Warn("装配应用最近发布摘要失败", zap.Error(lerr))
+		}
 		return result, nil
 	}
 	if opts.Status != "" && opts.Status != model.RuntimeHealthy && opts.Status != model.RuntimeUnhealthy {
@@ -429,8 +601,12 @@ func (s *ApplicationService) List(ctx context.Context, filter repository.Applica
 		start = len(filtered)
 	}
 	end := min(start+pageSize, len(filtered))
+	pageItems := filtered[start:end]
+	if lerr := s.apps.AttachLatestDeployments(ctx, pageItems); lerr != nil {
+		logger.WithCtx(ctx).Warn("装配应用最近发布摘要失败", zap.Error(lerr))
+	}
 	return &repository.ApplicationListResult{
-		Items:        filtered[start:end],
+		Items:        pageItems,
 		Total:        int64(len(filtered)),
 		Page:         page,
 		PageSize:     pageSize,
@@ -701,9 +877,17 @@ func (s *ApplicationService) ManagedArgoApplications(ctx context.Context, id str
 func (s *ApplicationService) Delete(ctx context.Context, id string, in DeleteApplicationInput) error {
 	if !in.CleanupArgo {
 		if len(in.CleanupArgoEnvIDs) > 0 || len(in.CleanupGitEnvIDs) > 0 {
-			return s.deleteWithLiveCleanup(ctx, id, in)
+			if err := s.deleteWithLiveCleanup(ctx, id, in); err != nil {
+				return err
+			}
+			s.notifyEnvCountsChanged()
+			return nil
 		}
-		return s.apps.Delete(ctx, id)
+		if err := s.apps.Delete(ctx, id); err != nil {
+			return err
+		}
+		s.notifyEnvCountsChanged()
+		return nil
 	}
 	if in.Confirmation == "" {
 		return errx.Validation("请先读取并确认原 ArgoCD 清理清单")
@@ -745,6 +929,7 @@ func (s *ApplicationService) Delete(ctx context.Context, id string, in DeleteApp
 		return err
 	}
 	finished = true
+	s.notifyEnvCountsChanged()
 	return nil
 }
 
@@ -774,8 +959,13 @@ func verifyArgoAbsence(ctx context.Context, client *argocd.Client, name, project
 
 // ---- 实时可选清理：自建 GitOps 应用删除时按当前绑定同步清理 ArgoCD 应用与 GitOps 目录 ----
 // 11-24 曾暂停无清单的自动清理（接管对齐期间平台库与真实 ArgoCD 对象存在错位风险）；
-// 本路径恢复该能力但加三重闸：仅管理员 + 输入应用名确认 + 删除前逐字段校验 ArgoCD
+// 本路径恢复该能力但加三重闸：管理员或运维 + 输入应用名确认 + 删除前逐字段校验 ArgoCD
 // 对象与平台绑定一致（repoURL/path/project/valueFiles/destination 不一致一律保留）。
+
+// canLiveCleanupUser 实时清理允许管理员与运维角色（含多角色并集）执行
+func canLiveCleanupUser(u middleware.CurrentUser) bool {
+	return u.IsAdmin() || u.HasRole(model.RoleOps)
+}
 
 type LiveCleanupTarget struct {
 	EnvironmentID   string `json:"environment_id"`
@@ -870,8 +1060,8 @@ func (s *ApplicationService) liveCleanupTargets(ctx context.Context, app *model.
 // deleteWithLiveCleanup 在触碰任何外部系统（ArgoCD/GitLab）前先占位并校验应用空闲
 // （无在途部署、流水线运行、外部写或接管绑定），随后按序清理 ArgoCD/Git 并原子完成软删
 func (s *ApplicationService) deleteWithLiveCleanup(ctx context.Context, id string, in DeleteApplicationInput) error {
-	if !in.User.IsAdmin() {
-		return errx.Forbidden("实时清理仅管理员可用；可仅删除平台记录")
+	if !canLiveCleanupUser(in.User) {
+		return errx.Forbidden("实时清理仅管理员或运维可用；可仅删除平台记录")
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -904,8 +1094,8 @@ func (s *ApplicationService) deleteWithLiveCleanup(ctx context.Context, id strin
 // cleanupLiveTargets 执行勾选环境的实时清理；任一步失败保留平台记录（ArgoCD 已删/
 // Git 已删的项幂等跳过，可重试补齐）
 func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, in DeleteApplicationInput) error {
-	if !in.User.IsAdmin() {
-		return errx.Forbidden("实时清理仅管理员可用；可仅删除平台记录")
+	if !canLiveCleanupUser(in.User) {
+		return errx.Forbidden("实时清理仅管理员或运维可用；可仅删除平台记录")
 	}
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
@@ -957,7 +1147,7 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 		return errx.Validation("请勾选要清理的环境")
 	}
 
-	audit, err := newLifecycleAudit(ctx, in.User, model.AuditApplicationLiveCleanup, "application", id, in.Reason, in.IP)
+	audit, err := newLiveCleanupAudit(ctx, in.User, model.AuditApplicationLiveCleanup, "application", id, in.Reason, in.IP)
 	if err != nil {
 		return err
 	}
@@ -1063,18 +1253,6 @@ func (s *ApplicationService) cleanupLiveRepoFiles(ctx context.Context, app *mode
 		}
 	}
 	return deletedFiles, nil
-}
-
-// validateLiveCleanupSpec 删除前逐字段校验 ArgoCD 对象与平台绑定一致，防误删同名/易主对象
-func validateLiveCleanupSpec(ctx context.Context, client *argocd.Client, t LiveCleanupTarget) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	live, err := client.GetApplicationInProject(ctx, t.ArgoApp, t.Project)
-	if err != nil {
-		return errx.Conflict("ArgoCD 应用读取失败，应用未删除：" + t.ArgoApp + "：" + err.Error())
-	}
-	_, err = validateLiveCleanupManifest(live, t)
-	return err
 }
 
 // validateLiveCleanupManifest 校验 ArgoCD Application 清单的 project、UID、repoURL、path、namespace

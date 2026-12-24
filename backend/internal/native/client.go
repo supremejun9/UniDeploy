@@ -9,7 +9,6 @@ import (
 	"os"
 	"sync"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -94,16 +93,5 @@ func BuildResourceLabels(pipelineID, runID string) map[string]string {
 		LabelManagedBy:  "unideploy",
 		LabelPipelineID: pipelineID,
 		LabelRunID:      runID,
-	}
-}
-
-// PodLogOptions 构建日志读取的通用选项（WS 流式与增量轮询共用），
-// container 为空时由调用方按 git-clone/buildkit 两段拼接
-func podLogOptions(container string, tailLines int64, follow bool) *corev1.PodLogOptions {
-	return &corev1.PodLogOptions{
-		Container:  container,
-		TailLines:  &tailLines,
-		Follow:     follow,
-		Timestamps: false,
 	}
 }

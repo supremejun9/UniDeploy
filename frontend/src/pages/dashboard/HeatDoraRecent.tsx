@@ -1,12 +1,13 @@
 import { Fragment } from 'react'
 import { CheckCircleOutlined, InfoCircleOutlined } from '@ant-design/icons'
-import { Alert, Skeleton } from 'antd'
+import { Alert, Skeleton, Tooltip } from 'antd'
 import { formatDuration } from '../../utils/format'
 import EmptyState from '../../components/EmptyState'
 import RelativeTime from '../../components/ui/RelativeTime'
 import StatusPill from '../../components/ui/StatusPill'
 import { ACTIVITY_STATUS_META } from '../../components/ui/statusMeta'
 import type { DashboardActivity, DashboardOverview, DoraSummary, HeatCell, HeatmapResult } from '../../types/dashboard'
+import { avatarBucket } from './utils'
 
 const FAILURE_RATE_ALERT = 0.15
 
@@ -57,12 +58,18 @@ function mapUtcCellToLocal(
 
 export function HeatExtra({ heat }: { heat?: HeatmapResult }) {
   if (!heat || heat.cells.length === 0) return <span className="ud-panel-note">近 14 天</span>
+  const total = heat.cells.reduce((a, c) => a + c.count, 0)
   const top = heat.cells.reduce((a, b) => (b.count > a.count ? b : a))
   const buckets = buildLocalBuckets()
   const { col, label } = mapUtcCellToLocal(top, buckets)
+  const share = total > 0 ? Math.round((top.count / total) * 100) : 0
   return (
-    <span className="ud-panel-note">
-      近 14 天 · 最集中 {DOW_LABELS[col]} {label}
+    <span className="ud-heat-extra">
+      <span className="ud-panel-note">近 14 天 ·</span>
+      <span className="ud-heat-peak-pill">
+        最集中 {DOW_LABELS[col]} {label}
+        {share > 0 ? ` (${share}%)` : ''}
+      </span>
     </span>
   )
 }
@@ -105,12 +112,17 @@ export function HeatPanel({ query }: { query: { data?: HeatmapResult; isLoading:
             <span className="ud-heat-row-lb">{meta.label}</span>
             {DOW_LABELS.map((d, col) => {
               const v = grid.get(`${row}-${col}`) ?? 0
+              const lv = level(v)
+              const share = total > 0 && v > 0 ? ` (${Math.round((v / total) * 100)}%)` : ''
               return (
-                <span
-                  key={d}
-                  className={`ud-heat-cell is-l${level(v)}`}
-                  title={`${DOW_LABELS[col]} ${meta.label} · ${v} 次`}
-                />
+                <Tooltip key={d} title={`${DOW_LABELS[col]} ${meta.label} · ${v} 次${share}`}>
+                  <span
+                    className={`ud-heat-cell is-l${lv}`}
+                    title={`${DOW_LABELS[col]} ${meta.label} · ${v} 次`}
+                  >
+                    {v > 0 ? <span className="ud-heat-val">{v}</span> : null}
+                  </span>
+                </Tooltip>
               )
             })}
           </Fragment>
@@ -216,31 +228,39 @@ export function DoraCard({
       : null
   const avgDur = overview?.avg_deployment_duration ?? null
 
+  const freqVal = dora.deployment_frequency
+  const leadVal = dora.lead_time_seconds
+  const cfrVal = cfrSample >= CFR_MIN_SAMPLE ? dora.change_failure_rate : null
+
   const cells = [
     {
       label: '部署频率',
       // 展示口径与目标行一致（次/周）；评级仍按 次/天 阈值计算
-      value: dora.deployment_frequency != null ? (dora.deployment_frequency * 7).toFixed(1) : '—',
+      value: freqVal != null ? (freqVal * 7).toFixed(1) : '—',
       unit: '次/周',
       grade: freq,
       target: '目标 ≥ 2 次/周',
+      met: freqVal != null ? freqVal >= 2 / 7 : null,
+      pct: freqVal != null ? Math.min(100, Math.max(12, Math.round(((freqVal * 7) / 4) * 100))) : 0,
     },
     {
       label: '变更前置时间',
-      value: dora.lead_time_seconds != null ? formatDuration(dora.lead_time_seconds) : '—',
+      value: leadVal != null ? formatDuration(leadVal) : '—',
       unit: '',
       grade: lead,
       target: '目标 < 1 天',
+      met: leadVal != null ? leadVal < 86400 : null,
+      pct: leadVal != null ? Math.min(100, Math.max(15, Math.round(100 - Math.min(leadVal, 172800) / 172800 * 85))) : 0,
     },
     {
       label: '变更失败率',
-      value: dora.change_failure_rate != null && cfrSample >= CFR_MIN_SAMPLE
-        ? `${(dora.change_failure_rate * 100).toFixed(1)}`
-        : '—',
+      value: cfrVal != null ? `${(cfrVal * 100).toFixed(1)}` : '—',
       unit: '%',
       grade: cfrGraded,
       target: '目标 ≤ 15%',
-      alert: cfrSample >= CFR_MIN_SAMPLE && dora.change_failure_rate != null && dora.change_failure_rate > FAILURE_RATE_ALERT,
+      alert: cfrVal != null && cfrVal > FAILURE_RATE_ALERT,
+      met: cfrVal != null ? cfrVal <= FAILURE_RATE_ALERT : null,
+      pct: cfrVal != null ? Math.min(100, Math.max(14, Math.round((1 - Math.min(cfrVal, 1)) * 100))) : 0,
     },
     {
       label: '平均部署耗时',
@@ -248,6 +268,8 @@ export function DoraCard({
       unit: '',
       grade: avgDur != null ? durationGrade(avgDur) : null,
       target: '目标 < 10 分钟',
+      met: avgDur != null ? avgDur < 600 : null,
+      pct: avgDur != null ? Math.min(100, Math.max(15, Math.round(100 - Math.min(avgDur, 1800) / 1800 * 85))) : 0,
     },
   ]
   const onTarget =
@@ -265,11 +287,22 @@ export function DoraCard({
             {c.unit && c.value !== '—' && <em className="ud-doragrid-unit">{c.unit}</em>}
           </span>
           <span className="ud-doragrid-target">{c.target}</span>
+          {c.met != null && (
+            <span className="ud-doragrid-meter">
+              <span className="ud-doragrid-track">
+                <i
+                  className={`is-${c.met ? (c.grade?.cls === 'elite' ? 'ok' : 'high') : 'bad'}`}
+                  style={{ width: `${c.pct}%` }}
+                />
+              </span>
+              <em className={c.met ? 'is-ok' : 'is-bad'}>{c.met ? '✓ 达标' : '! 待提升'}</em>
+            </span>
+          )}
         </div>
       ))}
       <div className="ud-doragrid-foot">
-        {onTarget ? <CheckCircleOutlined /> : <InfoCircleOutlined />}
-        <span>部署频率目标 ≥ 2 次/周 · {onTarget ? '已达标' : '未达标'}</span>
+        {onTarget ? <CheckCircleOutlined className="is-ok" /> : <InfoCircleOutlined />}
+        <span>部署频率目标 ≥ 2 次/周 · <b className={onTarget ? 'is-ok' : ''}>{onTarget ? '已达标' : '未达标'}</b></span>
       </div>
     </div>
   )
@@ -278,19 +311,32 @@ export function DoraCard({
 // ============================================================
 // 最近活动：展示最新 8 条部署与构建活动
 // ============================================================
+export type ActivityFilter = 'all' | 'deployment' | 'build' | 'failed'
+
 export function RecentTable({
   items,
   loading,
+  filter = 'all',
   onNavigate,
 }: {
   items?: DashboardActivity[]
   loading: boolean
+  filter?: ActivityFilter
   onNavigate: (to: string) => void
 }) {
   if (loading && !items) return <Skeleton active paragraph={{ rows: 4 }} />
-  const recent = (items ?? []).slice(0, 8)
-  if (recent.length === 0) {
+  const base = (items ?? []).slice(0, 8)
+  if (base.length === 0) {
     return <EmptyState description="发起一次构建或部署后此处展示最近活动" />
+  }
+  const recent =
+    filter === 'all'
+      ? base
+      : filter === 'failed'
+        ? base.filter((a) => a.status === 'failed' || a.status === 'error')
+        : base.filter((a) => a.type === filter)
+  if (recent.length === 0) {
+    return <EmptyState description="当前筛选条件下暂无活动记录" />
   }
   return (
     <div className="ud-recent" style={{ overflowX: 'auto' }}>
@@ -317,15 +363,16 @@ export function RecentTable({
                   ? `#${a.build_number}`
                   : a.image_tag ?? '—'
                 : a.image_tag ?? '—'
+            const isFailed = a.status === 'failed' || a.status === 'error'
             return (
               <tr
                 key={`${a.type}-${a.id}`}
-                className="ud-recent-row"
+                className={`ud-recent-row${isFailed ? ' is-failed' : ''}`}
                 onClick={() => a.detail_url && onNavigate(a.detail_url)}
               >
                 <td>
                   <span className="ud-recent-app">
-                    <i className="ud-recent-avatar" aria-hidden="true">
+                    <i className={`ud-recent-avatar is-av-${avatarBucket(a.application_name)}`} aria-hidden="true">
                       {a.application_name.slice(0, 2)}
                     </i>
                     {a.application_name}
@@ -342,7 +389,11 @@ export function RecentTable({
                   <StatusPill tone={meta?.tone}>{meta?.text ?? a.status}</StatusPill>
                 </td>
                 <td>
-                  <code className="ud-recent-mono">{refText}</code>
+                  {refText === '—' ? (
+                    <span className="ud-panel-note">—</span>
+                  ) : (
+                    <code className="ud-recent-ref">{refText}</code>
+                  )}
                 </td>
                 <td className="ud-recent-num">
                   {a.duration_seconds != null ? formatDuration(a.duration_seconds) : '—'}
@@ -350,6 +401,7 @@ export function RecentTable({
                 <td>{a.operator ?? '—'}</td>
                 <td className="ud-recent-num ud-recent-time">
                   <RelativeTime value={a.created_at} />
+                  {a.detail_url ? <span className="ud-recent-go" aria-hidden="true">详情 →</span> : null}
                 </td>
               </tr>
             )

@@ -7,6 +7,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // 系统标签/注解前缀与精确名：反推时排除，不进入 extraLabels/extraAnnotations。
@@ -96,12 +97,20 @@ type ValuesContainer struct {
 	Ports           []corev1.ContainerPort      `json:"ports,omitempty"`
 	Env             []corev1.EnvVar             `json:"env,omitempty"`
 	EnvFrom         []corev1.EnvFromSource      `json:"envFrom,omitempty"`
-	Resources       corev1.ResourceRequirements `json:"resources,omitempty"`
-	VolumeMounts    []corev1.VolumeMount        `json:"volumeMounts,omitempty"`
-	Lifecycle       *corev1.Lifecycle           `json:"lifecycle,omitempty"`
-	ReadinessProbe  *corev1.Probe               `json:"readinessProbe,omitempty"`
-	LivenessProbe   *corev1.Probe               `json:"livenessProbe,omitempty"`
-	StartupProbe    *corev1.Probe               `json:"startupProbe,omitempty"`
+	Resources                corev1.ResourceRequirements     `json:"resources,omitempty"`
+	VolumeMounts             []corev1.VolumeMount            `json:"volumeMounts,omitempty"`
+	VolumeDevices            []corev1.VolumeDevice           `json:"volumeDevices,omitempty"`
+	Lifecycle                *corev1.Lifecycle               `json:"lifecycle,omitempty"`
+	ReadinessProbe           *corev1.Probe                   `json:"readinessProbe,omitempty"`
+	LivenessProbe            *corev1.Probe                   `json:"livenessProbe,omitempty"`
+	StartupProbe             *corev1.Probe                   `json:"startupProbe,omitempty"`
+	Stdin                    bool                            `json:"stdin,omitempty"`
+	StdinOnce                bool                            `json:"stdinOnce,omitempty"`
+	TTY                      bool                            `json:"tty,omitempty"`
+	TerminationMessagePath   string                          `json:"terminationMessagePath,omitempty"`
+	TerminationMessagePolicy string                          `json:"terminationMessagePolicy,omitempty"`
+	RestartPolicy            *corev1.ContainerRestartPolicy  `json:"restartPolicy,omitempty"`
+	ResizePolicy             []corev1.ContainerResizePolicy  `json:"resizePolicy,omitempty"`
 }
 
 // ReversedValues 反推出的应用 values（apps/<name>/values.yaml 内容）
@@ -143,9 +152,17 @@ type ReversedValues struct {
 	// PodTemplateName 反推自现网 pod template metadata.name（Rancher/MarketUI 等发布方
 	// 会写入）；必须渲染回，否则预览与 ArgoCD 均永久显示该字段漂移
 	PodTemplateName string `json:"podTemplateName,omitempty"`
-	// SelectorOmitApp 现网 selector.matchLabels 不含 app 键时置位（Rancher workload
-	// selector 形态）：模板跳过固定 app 键。selector 不可变，渲染必须与现网逐键一致
+	// SelectorOmitApp 现网 selector.matchLabels 不含 app 键（或 app 值与 Deployment 名不同）时置位：
+	// 模板跳过固定 app 键渲染。selector 不可变，渲染必须与现网逐键一致
 	SelectorOmitApp bool `json:"selectorOmitApp,omitempty"`
+	// SelectorMatchExpressions 反推自 spec.selector.matchExpressions（不可变字段，原样渲染）
+	SelectorMatchExpressions []metav1.LabelSelectorRequirement `json:"selectorMatchExpressions,omitempty"`
+	// MetaOmitApp 现网 Deployment metadata.labels 不含与名称一致的 app 键时置位，避免模板强行注入 app 标签
+	MetaOmitApp bool `json:"metaOmitApp,omitempty"`
+	// PodOmitApp 现网 Pod template metadata.labels 不含与名称一致的 app 键时置位，避免模板注入触发滚动重建
+	PodOmitApp bool `json:"podOmitApp,omitempty"`
+	// Paused 反推自 spec.paused（仅 true 时输出）
+	Paused bool `json:"paused,omitempty"`
 	// ExtraPodAnnotations 反推自 pod template annotations（yangtse/opentelemetry 等
 	// webhook 注入的稳定注解），渲染回 pod 模板保证预览与 ArgoCD 双侧一致
 	ExtraPodAnnotations map[string]string `json:"extraPodAnnotations,omitempty"`
@@ -174,7 +191,7 @@ func derivePullPolicy(explicit, tag string, hasDigest bool) string {
 }
 
 func convertContainer(c corev1.Container) ValuesContainer {
-	return ValuesContainer{
+	vc := ValuesContainer{
 		Name:            c.Name,
 		Image:           c.Image,
 		ImagePullPolicy: deriveContainerPullPolicy(c),
@@ -187,11 +204,29 @@ func convertContainer(c corev1.Container) ValuesContainer {
 		EnvFrom:         c.EnvFrom,
 		Resources:       c.Resources,
 		VolumeMounts:    c.VolumeMounts,
+		VolumeDevices:   c.VolumeDevices,
 		Lifecycle:       c.Lifecycle,
 		ReadinessProbe:  c.ReadinessProbe,
 		LivenessProbe:   c.LivenessProbe,
 		StartupProbe:    c.StartupProbe,
+		Stdin:           c.Stdin,
+		StdinOnce:       c.StdinOnce,
+		TTY:             c.TTY,
+		RestartPolicy:   c.RestartPolicy,
 	}
+	if c.TerminationMessagePath != "" && c.TerminationMessagePath != corev1.TerminationMessagePathDefault {
+		vc.TerminationMessagePath = c.TerminationMessagePath
+	}
+	if c.TerminationMessagePolicy != "" && c.TerminationMessagePolicy != corev1.TerminationMessageReadFile {
+		vc.TerminationMessagePolicy = string(c.TerminationMessagePolicy)
+	}
+	for _, rp := range c.ResizePolicy {
+		if rp.RestartPolicy != "" && rp.RestartPolicy != corev1.NotRequired {
+			vc.ResizePolicy = c.ResizePolicy
+			break
+		}
+	}
+	return vc
 }
 
 // deriveContainerPullPolicy 容器级拉取策略：显式值优先，否则按该容器自身镜像推导
@@ -258,16 +293,32 @@ func collectExtraSpec(spec corev1.PodSpec) map[string]any {
 	add("automountServiceAccountToken", spec.AutomountServiceAccountToken, spec.AutomountServiceAccountToken == nil)
 	add("dnsConfig", spec.DNSConfig, spec.DNSConfig == nil)
 	add("dnsPolicy", spec.DNSPolicy, spec.DNSPolicy == "")
+	add("enableServiceLinks", spec.EnableServiceLinks, spec.EnableServiceLinks == nil)
 	add("hostAliases", spec.HostAliases, len(spec.HostAliases) == 0)
 	add("hostIPC", spec.HostIPC, !spec.HostIPC)
 	add("hostNetwork", spec.HostNetwork, !spec.HostNetwork)
 	add("hostPID", spec.HostPID, !spec.HostPID)
+	add("hostname", spec.Hostname, spec.Hostname == "")
+	add("nodeName", spec.NodeName, spec.NodeName == "")
+	add("os", spec.OS, spec.OS == nil)
+	add("overhead", spec.Overhead, len(spec.Overhead) == 0)
+	add("preemptionPolicy", spec.PreemptionPolicy, spec.PreemptionPolicy == nil || *spec.PreemptionPolicy == corev1.PreemptLowerPriority)
 	add("priorityClassName", spec.PriorityClassName, spec.PriorityClassName == "")
+	add("readinessGates", spec.ReadinessGates, len(spec.ReadinessGates) == 0)
+	add("resourceClaims", spec.ResourceClaims, len(spec.ResourceClaims) == 0)
 	add("runtimeClassName", spec.RuntimeClassName, spec.RuntimeClassName == nil)
 	add("schedulerName", spec.SchedulerName, spec.SchedulerName == "")
+	add("schedulingGates", spec.SchedulingGates, len(spec.SchedulingGates) == 0)
 	add("securityContext", spec.SecurityContext, spec.SecurityContext == nil)
-	add("serviceAccountName", spec.ServiceAccountName, spec.ServiceAccountName == "")
+	// 若旧工作负载仅填写了废弃的 serviceAccount 而未填 serviceAccountName，兜底归并到 serviceAccountName
+	saName := spec.ServiceAccountName
+	if saName == "" {
+		saName = spec.DeprecatedServiceAccount
+	}
+	add("serviceAccountName", saName, saName == "")
+	add("setHostnameAsFQDN", spec.SetHostnameAsFQDN, spec.SetHostnameAsFQDN == nil)
 	add("shareProcessNamespace", spec.ShareProcessNamespace, spec.ShareProcessNamespace == nil)
+	add("subdomain", spec.Subdomain, spec.Subdomain == "")
 	add("terminationGracePeriodSeconds", spec.TerminationGracePeriodSeconds, spec.TerminationGracePeriodSeconds == nil)
 	add("topologySpreadConstraints", spec.TopologySpreadConstraints, len(spec.TopologySpreadConstraints) == 0)
 	if len(extra) == 0 {
@@ -336,10 +387,32 @@ func ReverseDeployment(d *appsv1.Deployment) (*ReversedValues, error) {
 		values.MinReadySeconds = &v
 	}
 	values.ProgressDeadlineSeconds = d.Spec.ProgressDeadlineSeconds
+	values.Paused = d.Spec.Paused
 	// 标签：Pod 模板用户标签渲染回 Pod 模板；Deployment 元数据用户标签
-	// （如 business/team 检索标签）单独保留，渲染回 Deployment 元数据，两侧各自对称
+	// （如 business/team 检索标签）单独保留，渲染回 Deployment 元数据，两侧各自对称。
+	// 若现网不含 app 标签（如使用 app.kubernetes.io/name 的 Helm/Flink/Rancher 负载），
+	// 或 app 值与 Deployment 名不一致，通过 metaOmitApp/podOmitApp 关闭模板硬编码 app，
+	// 并原样保留自定义 app 值，避免假差异与接管同步触发 Pod 滚动重建。
 	values.ExtraMetaLabels = filterLabels(d.Labels)
+	if metaApp, hasMetaApp := d.Labels["app"]; !hasMetaApp {
+		values.MetaOmitApp = true
+	} else if metaApp != d.Name {
+		values.MetaOmitApp = true
+		if values.ExtraMetaLabels == nil {
+			values.ExtraMetaLabels = map[string]string{}
+		}
+		values.ExtraMetaLabels["app"] = metaApp
+	}
 	values.ExtraLabels = filterLabels(d.Spec.Template.Labels)
+	if podApp, hasPodApp := d.Spec.Template.Labels["app"]; !hasPodApp {
+		values.PodOmitApp = true
+	} else if podApp != d.Name {
+		values.PodOmitApp = true
+		if values.ExtraLabels == nil {
+			values.ExtraLabels = map[string]string{}
+		}
+		values.ExtraLabels["app"] = podApp
+	}
 	values.ExtraAnnotations = filterAnnotations(d.Annotations)
 	values.ExtraPodAnnotations = filterAnnotations(d.Spec.Template.Annotations)
 	// pod template metadata.name：Rancher 形态会写入（值为 workload 名），渲染对称
@@ -347,8 +420,18 @@ func ReverseDeployment(d *appsv1.Deployment) (*ReversedValues, error) {
 	// selector 未设置（非法但反推只读，不能 panic）时不产出 selectorLabels
 	if d.Spec.Selector != nil {
 		values.SelectorLabels = selectorExtraLabels(d.Spec.Selector.MatchLabels)
-		_, hasApp := d.Spec.Selector.MatchLabels["app"]
-		values.SelectorOmitApp = !hasApp
+		if selApp, hasApp := d.Spec.Selector.MatchLabels["app"]; !hasApp {
+			values.SelectorOmitApp = true
+		} else if selApp != d.Name {
+			values.SelectorOmitApp = true
+			if values.SelectorLabels == nil {
+				values.SelectorLabels = map[string]string{}
+			}
+			values.SelectorLabels["app"] = selApp
+		}
+		if len(d.Spec.Selector.MatchExpressions) > 0 {
+			values.SelectorMatchExpressions = d.Spec.Selector.MatchExpressions
+		}
 	}
 	values.ExtraSpec = collectExtraSpec(podSpec)
 	return values, nil

@@ -61,7 +61,13 @@ type Handlers struct {
 	BaseImage *handler.BaseImageHandler
 	// BuildTemplate 平台托管 Dockerfile 模板（settings:*；nil 时路由不注册，如部分测试场景）
 	BuildTemplate *handler.BuildTemplateHandler
-	Permission    *service.PermissionService
+	// DeployHost 全局部署主机池（settings:manage + 脱敏选项，nil 时跳过注册）
+	DeployHost *handler.DeployHostHandler
+	// PipelineTemplate DAG 流水线编排模板（settings:manage + 消费侧套用，nil 时跳过注册）
+	PipelineTemplate *handler.PipelineTemplateHandler
+	// HostDocker 非 K8s 主机环境的 Docker 容器查询/日志/重启（nil 时跳过注册）
+	HostDocker *handler.HostDockerHandler
+	Permission *service.PermissionService
 	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
 	WSTickets middleware.TicketStore
 	// TokenUser 鉴权中间件的用户回查器（存在性 + Token 版本），必填
@@ -192,7 +198,6 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		// ---- 用户管理（users:*）----
 		authed.GET("/users", perm.Require(model.PermUsersView), h.User.List)
 		authed.POST("/users", perm.Require(model.PermUsersManage), h.User.Invite)
-		authed.PUT("/users/:id/role", perm.Require(model.PermUsersManage), h.User.UpdateRole)
 		authed.PUT("/users/:id/roles", perm.Require(model.PermUsersManage), h.User.SetRoles)
 		authed.DELETE("/users/:id", perm.Require(model.PermUsersManage), h.User.Delete)
 		// SSO 身份绑定（B11）：存量账号不按同名自动合并，由管理员受审计绑定
@@ -243,6 +248,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.PUT("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Update)
 			settings.DELETE("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Delete)
 			settings.POST("/gitlab/repos/:id/test", perm.Require(model.PermSettingsManage), h.GitLabRepo.Test)
+			settings.POST("/gitlab/repos/:id/sync-templates", perm.Require(model.PermSettingsManage), h.GitLabRepo.SyncTemplates)
 
 			// ---- Native 构建凭证（settings:*，仅 admin / settings:manage）----
 			settings.GET("/build-credentials", perm.Require(model.PermSettingsManage), h.BuildCredential.List)
@@ -265,6 +271,24 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 				settings.POST("/build-templates/:id/preview", perm.Require(model.PermSettingsManage), h.BuildTemplate.Preview)
 				settings.GET("/build-templates/:id/versions", perm.Require(model.PermSettingsManage), h.BuildTemplate.ListVersions)
 			}
+
+			// ---- 全局部署主机池（settings:manage）----
+			if h.DeployHost != nil {
+				settings.GET("/deploy-hosts", perm.Require(model.PermSettingsManage), h.DeployHost.List)
+				settings.POST("/deploy-hosts", perm.Require(model.PermSettingsManage), h.DeployHost.Create)
+				settings.PUT("/deploy-hosts/:id", perm.Require(model.PermSettingsManage), h.DeployHost.Update)
+				settings.DELETE("/deploy-hosts/:id", perm.Require(model.PermSettingsManage), h.DeployHost.Delete)
+				settings.POST("/deploy-hosts/:id/test", perm.Require(model.PermSettingsManage), h.DeployHost.TestConnection)
+			}
+
+			// ---- DAG 流水线编排模板（settings:manage）----
+			if h.PipelineTemplate != nil {
+				settings.GET("/pipeline-templates", perm.Require(model.PermSettingsManage), h.PipelineTemplate.List)
+				settings.POST("/pipeline-templates", perm.Require(model.PermSettingsManage), h.PipelineTemplate.Create)
+				settings.PUT("/pipeline-templates/:id", perm.Require(model.PermSettingsManage), h.PipelineTemplate.Update)
+				settings.DELETE("/pipeline-templates/:id", perm.Require(model.PermSettingsManage), h.PipelineTemplate.Delete)
+				settings.POST("/pipeline-templates/:id/clone", perm.Require(model.PermSettingsManage), h.PipelineTemplate.Clone)
+			}
 		}
 
 		// ---- 流水线配置构建凭证下拉（轻量选项不含 Secret，登录即可读取）----
@@ -278,6 +302,16 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			authed.GET("/settings/build-template-options", h.BuildTemplate.ListOptions)
 		}
 
+		// ---- 部署主机下拉（脱敏轻量选项不含 SSH 凭证，支持 ?env_id= 过滤，需 applications:view）----
+		if h.DeployHost != nil {
+			authed.GET("/settings/deploy-host-options", perm.Require(model.PermApplicationsView), h.DeployHost.ListOptions)
+		}
+
+		// ---- 流水线模板下拉（仅启用模板，支持 ?env_type= 推荐排序，登录即可读取）----
+		if h.PipelineTemplate != nil {
+			authed.GET("/settings/pipeline-template-options", h.PipelineTemplate.ListOptions)
+		}
+
 		// ---- 镜像仓库凭证（settings:manage 仅管理员）----
 		credentials := authed.Group("/credentials", perm.Require(model.PermSettingsManage))
 		{
@@ -288,17 +322,12 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			credentials.POST("/:id/test", h.Credential.Test)
 		}
 
-		// ---- 应用表单镜像仓库选项（登录即可访问：新建/编辑应用时选择凭证与项目）----
+		// ---- 应用表单镜像仓库选项（新建/编辑应用时选择凭证与项目，列举远端项目需 applications:view）----
 		registryForm := authed.Group("/registry")
 		{
 			registryForm.GET("/credential-options", h.Credential.ListOptions)
-			registryForm.GET("/credentials/:id/projects", h.Credential.ListProjects)
+			registryForm.GET("/credentials/:id/projects", perm.Require(model.PermApplicationsView), h.Credential.ListProjects)
 		}
-
-		// ---- LDAP 顶层别名（与 /settings/ldap/* 等价，符合接口文档路径）----
-		authed.POST("/ldap/test", perm.Require(model.PermSettingsManage), h.LDAP.Test)
-		authed.POST("/ldap/sync", perm.Require(model.PermSettingsManage), h.LDAP.Sync)
-		authed.GET("/ldap/users", perm.Require(model.PermSettingsView), h.LDAP.ListLDAPUsers)
 
 		// ---- 应用（applications:*）----
 		apps := authed.Group("/applications")
@@ -322,8 +351,10 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
 			// 接管应用毕业（归属转移）：owner/admin（handler 归属判定），编辑门槛
 			apps.POST("/:id/graduate", perm.Require(model.PermApplicationsEdit), h.Application.Graduate)
-			// 接管设置：免管字段（合并 checksum 免管后透传 ArgoCD ignoreDifferences）
+			// 接管/GitOps 免管字段（合并 checksum 免管后透传 ArgoCD ignoreDifferences，支持接管与已毕业应用）
 			apps.PUT("/:id/takeover/ignore-fields", perm.Require(model.PermApplicationsEdit), h.Application.PutTakeoverIgnoreFields)
+			apps.GET("/:id/gitops/ignore-fields", perm.Require(model.PermApplicationsView), h.Application.GetGitOpsIgnoreFields)
+			apps.PUT("/:id/gitops/ignore-fields", perm.Require(model.PermApplicationsEdit), h.Application.PutGitOpsIgnoreFields)
 			apps.GET("/:id/managed-argo-apps", perm.Require(model.PermApplicationsView), h.Application.ManagedArgoApps)
 			apps.GET("/:id/live-cleanup-targets", perm.Require(model.PermApplicationsView), h.Application.LiveCleanupTargets)
 			apps.GET("/:id/runtime-config", perm.Require(model.PermApplicationsView), h.Application.RuntimeConfigs)
@@ -332,6 +363,11 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			// 源码仓分支/Tag 列表：触发构建的 TAG 下拉数据源
 			apps.GET("/:id/git-refs", perm.Require(model.PermPipelinesView), h.Pipeline.GetGitRefs)
 			apps.GET("/:id/pods", perm.Require(model.PermApplicationsView), h.Pod.ListForApplication)
+			if h.HostDocker != nil {
+				apps.GET("/:id/docker/containers", perm.Require(model.PermApplicationsView), h.HostDocker.ListContainers)
+				apps.GET("/:id/docker/logs", perm.Require(model.PermApplicationsView), h.HostDocker.ContainerLogs)
+				apps.POST("/:id/docker/restart", perm.Require(model.PermApplicationsEdit), h.HostDocker.RestartContainer)
+			}
 			// 应用维度 Pod 日志：校验运行位置与归属，developer 可查自己应用；prod 额外要求 pods:logs（handler 内校验）
 			apps.GET("/:id/pods/:namespace/:name/logs", perm.Require(model.PermApplicationsView), h.Pod.AppLogs)
 			// 应用维度 Pod 事件：日志弹窗诊断框的 Kubelet 错误详情数据源，授权语义与 logs 一致
@@ -367,6 +403,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			deployments.GET("/:id/pod-logs", perm.Require(model.PermDeploymentsView), h.Deployment.PodLogs)
 			deployments.POST("/:id/sync", perm.Require(model.PermDeploymentsCreate), h.Deployment.Sync)
 			deployments.POST("/:id/rollback", perm.Require(model.PermDeploymentsRollback), h.Deployment.Rollback)
+			deployments.POST("/:id/promote", perm.Require(model.PermDeploymentsCreate), h.Deployment.Promote)
 			deployments.POST("/:id/cancel", perm.Require(model.PermDeploymentsCreate), h.Deployment.Cancel)
 			deployments.GET("/:id/approval", perm.Require(model.PermApprovalsView), h.Approval.GetApproval)
 			deployments.POST("/:id/approval/approve", perm.Require(model.PermApprovalsApprove), h.Approval.Approve)
@@ -385,7 +422,6 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			takeover.GET("/tasks", perm.Require(model.PermDeploymentsView), h.Takeover.ListTasks)
 			takeover.GET("/tasks/:id", perm.Require(model.PermDeploymentsView), h.Takeover.GetTask)
 			takeover.POST("/tasks/:id/retry", perm.Require(model.PermDeploymentsCreate), h.Takeover.RetryTask)
-			takeover.POST("/tasks/:id/rollback", perm.Require(model.PermDeploymentsCreate), h.Takeover.RollbackTask)
 			takeover.POST("/tasks/:id/register-failed", perm.Require(model.PermApplicationsCreate), h.Takeover.RegisterTaskFailed)
 		}
 
@@ -393,12 +429,17 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		pipelines := authed.Group("/pipelines")
 		{
 			pipelines.POST("/:id/build", perm.Require(model.PermPipelinesTrigger), h.Pipeline.TriggerBuild)
-			pipelines.GET("/:id/runs", perm.Require(model.PermPipelinesView), h.Pipeline.ListRuns)
 			pipelines.GET("/:id/nodes", perm.Require(model.PermPipelinesView), h.Pipeline.ListNodes)
 			pipelines.GET("/:id/git-refs", perm.Require(model.PermPipelinesView), h.Pipeline.GetGitRefsForPipeline)
 			pipelines.PUT("/:id/nodes", perm.Require(model.PermPipelinesConfigure), h.Pipeline.SaveNodes)
+			if h.PipelineTemplate != nil {
+				pipelines.POST("/:id/apply-template", perm.Require(model.PermPipelinesConfigure), h.PipelineTemplate.ApplyTemplate)
+				pipelines.POST("/:id/save-as-template", perm.Require(model.PermSettingsManage), h.PipelineTemplate.SaveAsTemplate)
+			}
 			pipelines.POST("/notify/test", perm.Require(model.PermPipelinesConfigure), h.PipelineApproval.TestNotify)
-			pipelines.POST("/ssh/test", perm.Require(model.PermPipelinesConfigure), h.PipelineSSH.TestConnection)
+			if h.PipelineSSH != nil {
+				pipelines.POST("/ssh/test", perm.Require(model.PermPipelinesConfigure), h.PipelineSSH.TestConnection)
+			}
 		}
 
 		pipelineRuns := authed.Group("/pipeline-runs")
@@ -446,18 +487,18 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			dash.GET("/drift", perm.Require(model.PermEnvironmentsView), h.Dashboard.Drift)
 			// 漂移归因（治理层 1）：只读分析写入来源，权限与漂移列表一致
 			dash.GET("/drift/attribution", perm.Require(model.PermEnvironmentsView), h.Application.GetDriftAttribution)
-			// 漂移回填（以集群为准回填 Git）：写路径权限与 values 在线编辑一致
+			// 漂移回填（以集群为准回填 Git）与一键免管：写路径权限与 values 在线编辑一致
 			dash.POST("/drift/backfill/preview", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.PreviewDriftBackfill)
 			dash.POST("/drift/backfill", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.CommitDriftBackfill)
+			dash.POST("/drift/ignore-fields", perm.Require(model.PermApplicationsEdit), h.Application.AppendDriftIgnoreFields)
 			dash.GET("/health", perm.Require(model.PermDeploymentsView), h.Dashboard.Health)
 			dash.GET("/failure-reasons", perm.Require(model.PermDeploymentsView), h.Dashboard.FailureReasons)
 			dash.GET("/heatmap", perm.Require(model.PermDeploymentsView), h.Dashboard.Heatmap)
 		}
 
-		// ---- Pod 运维（全局维度：任意 namespace，需 pods:logs / pods:exec）----
+		// ---- Pod 运维（全局维度：网络探测兜底，需 pods:exec）----
 		pods := authed.Group("/pods")
 		{
-			pods.GET("/:namespace/:name/logs", perm.Require(model.PermPodsLogs), h.Pod.Logs)
 			pods.POST("/:namespace/:name/network-test", perm.Require(model.PermPodsExec), h.Pod.NetworkTest)
 		}
 
@@ -480,7 +521,6 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		wsAuthed.GET("/pipeline-runs/:id/logs/ws", perm.Require(model.PermPipelinesView), h.Pipeline.StreamRunLogsWS)
 		// DAG 节点日志实时流（按 run_node.external_ref 直连集群；无 Job 类型推 ws_unsupported）
 		wsAuthed.GET("/pipeline-run-nodes/:id/logs/ws", perm.Require(model.PermPipelinesView), h.Pipeline.StreamNodeLogsWS)
-		wsAuthed.GET("/pods/:namespace/:name/exec", perm.Require(model.PermPodsExec), h.Pod.Exec)
 		wsAuthed.GET("/applications/:id/pods/:namespace/:name/exec", perm.Require(model.PermApplicationsView), h.Pod.AppExec)
 		// SSE 事件推送（R31）：登录态 + 按用户可见应用过滤（不挂权限点）；
 		// 浏览器 EventSource 无法自定义请求头，鉴权与 WS 同款（Bearer 头或一次性 ticket）

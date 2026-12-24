@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusOutlined, ReloadOutlined, BlockOutlined } from '@ant-design/icons'
+import { BlockOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import {
-  Alert,
   Button,
-  Card,
   Form,
   Input,
   Modal,
@@ -27,7 +25,9 @@ import {
 import { extractErrorMessage } from '../../api/client'
 import { invalidateBaseImages } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
+import QueryState from '../../components/ui/QueryState'
 import type { BaseImage } from '../../types/setting'
+import SettingsSection from './SettingsSection'
 
 interface BaseImageFormValues {
   name: string
@@ -92,46 +92,62 @@ export default function BaseImageSettingsPage() {
   })
 
   const columns: ColumnsType<BaseImage> = [
-    { title: '名称', dataIndex: 'name', width: 150, ellipsis: true },
     {
-      title: '镜像地址',
-      dataIndex: 'image_ref',
-      width: 280,
-      ellipsis: { showTitle: false },
-      render: (v: string) => (
-        <Tooltip title={v}>
-          <Typography.Text code copyable style={{ maxWidth: '100%' }} ellipsis>
-            {v}
+      title: '名称',
+      dataIndex: 'name',
+      width: 180,
+      render: (name: string, record) => (
+        <div style={{ minWidth: 0 }}>
+          <Typography.Text strong style={{ display: 'block', wordBreak: 'break-word' }}>
+            {name}
           </Typography.Text>
-        </Tooltip>
+          {record.remarks && (
+            <Tooltip title={record.remarks}>
+              <Typography.Text
+                type="secondary"
+                ellipsis
+                style={{ display: 'block', fontSize: 12, marginTop: 2, maxWidth: '100%' }}
+              >
+                {record.remarks}
+              </Typography.Text>
+            </Tooltip>
+          )}
+        </div>
       ),
     },
     {
-      title: '备注',
-      dataIndex: 'remarks',
-      ellipsis: true,
-      render: (v: string | undefined) => v || '-',
+      title: '镜像地址',
+      dataIndex: 'image_ref',
+      render: (v: string) => (
+        <Typography.Text
+          code
+          copyable
+          style={{ wordBreak: 'break-all', whiteSpace: 'normal', fontSize: 12.5, lineHeight: 1.5 }}
+        >
+          {v}
+        </Typography.Text>
+      ),
     },
     {
       title: '状态',
       key: 'status',
-      width: 80,
+      width: 72,
       render: () => <Tag color="green">可用</Tag>,
     },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
-      width: 165,
+      width: 160,
       responsive: ['xxl'],
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 136,
+      width: 124,
       fixed: 'right',
       render: (_, record) => (
-        <Space>
+        <Space size={6}>
           <Button
             size="small"
             onClick={() => {
@@ -158,16 +174,18 @@ export default function BaseImageSettingsPage() {
   ]
 
   return (
-    <Card
-      title={
-        <Space>
-          <BlockOutlined />
-          <span>基础镜像</span>
-        </Space>
-      }
+    <SettingsSection
+      icon={<BlockOutlined />}
+      title="基础镜像"
+      description="管理 DAG 构建（buildkit）使用的基础镜像库（如 JDK 21、JDK 17、Node 20 等），编排时下拉选择；镜像地址以快照写入流水线，后续修改此处不影响已配置的应用。"
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} aria-label="刷新基础镜像" onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
+          <Button
+            icon={<ReloadOutlined />}
+            aria-label="刷新基础镜像"
+            onClick={() => void listQuery.refetch()}
+            loading={listQuery.isFetching}
+          />
           <Button
             type="primary"
             icon={<PlusOutlined />}
@@ -181,23 +199,24 @@ export default function BaseImageSettingsPage() {
         </Space>
       }
     >
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="管理 DAG 构建（buildkit）使用的基础镜像库（如 JDK 21、JDK 17、Node 20 等），编排时下拉选择；镜像地址以快照写入流水线，后续修改此处不影响已配置的应用"
-      />
-      <Table<BaseImage>
-        rowKey="id"
-        size="middle"
-        tableLayout="fixed"
-        scroll={{ x: 760 }}
-        columns={columns}
-        dataSource={listQuery.data ?? []}
-        loading={listQuery.isLoading}
-        pagination={false}
-        locale={{ emptyText: <EmptyState description="还没有基础镜像" /> }}
-      />
+      <QueryState
+        isError={listQuery.isError && !listQuery.data}
+        error={listQuery.error}
+        errorTitle="基础镜像加载失败"
+        onRetry={() => void listQuery.refetch()}
+        retrying={listQuery.isFetching}
+      >
+        <Table<BaseImage>
+          rowKey="id"
+          size="middle"
+          scroll={{ x: 'max-content' }}
+          columns={columns}
+          dataSource={listQuery.data ?? []}
+          loading={listQuery.isLoading}
+          pagination={false}
+          locale={{ emptyText: <EmptyState description="还没有基础镜像" /> }}
+        />
+      </QueryState>
 
       <Modal
         title={editing ? '编辑基础镜像' : '新增基础镜像'}
@@ -256,6 +275,6 @@ export default function BaseImageSettingsPage() {
           </Typography.Text>
         </Form>
       </Modal>
-    </Card>
+    </SettingsSection>
   )
 }

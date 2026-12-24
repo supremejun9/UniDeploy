@@ -1,201 +1,237 @@
-/* Scoped to takeover screens; shared navigation and business behavior stay unchanged. */
+/* Scoped to takeover screens — aligned with unified PageHeader + GlassCard + .ud-statline system */
 .takeover-page {
   box-sizing: border-box;
-  padding: 24px;
-  background: var(--ud-glass-bg);
-  border: 1px solid color-mix(in srgb, var(--ud-neutral) 16%, transparent);
-  border-radius: 12px;
+  padding: 0;
+  background: transparent;
+  border: 0;
 }
+
 .takeover-page > .ant-space-item {
   min-width: 0;
 }
-.takeover-page .ant-tabs-nav {
-  margin-bottom: 0;
-}
-.takeover-page .ant-card {
-  border-color: color-mix(in srgb, var(--ud-neutral) 16%, transparent);
-  border-radius: 8px;
-  box-shadow: none;
-}
-.takeover-page .ant-card-head {
-  min-height: 52px;
-  padding: 0 20px;
-  border-bottom-color: color-mix(in srgb, var(--ud-neutral) 16%, transparent);
-}
-.takeover-page .ant-card-body {
-  padding: 20px;
-}
-.takeover-page .ant-card-head-title {
-  font-size: 15px;
-  white-space: normal;
-}
+
 .takeover-page .ant-table-tbody > tr > td {
   border-bottom-color: color-mix(in srgb, var(--ud-neutral) 14%, transparent);
 }
-.takeover-page .ant-table-cell {
-  overflow-wrap: anywhere;
+
+.ud-takeover-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--ud-border);
 }
-.takeover-filters > .ant-space-item:first-child {
+
+.ud-takeover-selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--ud-bg-faint);
+  border: 1px solid var(--ud-border);
+  font-size: 12.5px;
+}
+
+.ud-takeover-selection-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ud-takeover-selection-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--ud-surface);
+  border: 1px solid var(--ud-border);
+  font-family: var(--ud-font-mono);
+  font-size: 12px;
+  color: var(--ud-text-primary);
+}
+
+.ud-takeover-selection-chip button {
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  cursor: pointer;
+  color: var(--ud-text-tertiary);
+  line-height: 1;
+  font-size: 13px;
+}
+
+.ud-takeover-selection-chip button:hover {
+  color: var(--ud-error);
+}
+
+/* 扫描前说明：会做什么 / 不会改什么 / 接管后 */
+.takeover-intro-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
   font-size: 12px;
 }
+
+.takeover-intro-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--ud-bg-faint);
+  border: 1px solid var(--ud-border);
+}
+
+.takeover-intro-cell b {
+  font-size: 12.5px;
+  color: var(--ud-text-primary);
+}
+
+.takeover-intro-cell span {
+  color: var(--ud-text-secondary);
+  line-height: 1.5;
+}
+
+/* Preview flat diff section (eliminates nested <Card type="inner"> double borders) */
+.ud-takeover-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--ud-border);
+}
+
+.ud-takeover-preview-diff {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ud-border);
+}
+
+.ud-takeover-preview-diff-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+/* Task detail */
 .takeover-task-id {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.takeover-stats {
-  width: 100%;
-  padding-top: 16px;
-  border-top: 1px solid color-mix(in srgb, var(--ud-neutral) 16%, transparent);
-}
-.takeover-stats .ant-statistic-title {
-  font-size: 13px;
-}
-.takeover-stats .ant-statistic-content {
-  font-size: 26px;
-}
-@media (max-width: 767.98px) {
-  .takeover-page {
-    padding: 12px;
-  }
-  .takeover-page .ant-card-body {
-    padding: 12px;
-  }
-  .takeover-page .ant-card-head {
-    padding: 0 12px;
-  }
-  .takeover-page .ant-card-head-wrapper {
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 12px 0;
-  }
-  .takeover-page .ant-card-extra {
-    margin-inline-start: 0;
-  }
-}
 
-/* Task detail: result, metadata, metrics and resources form four clear levels. */
-.takeover-task-detail {
-  background: transparent;
-  border: 0;
-  padding: 0;
-}
-.task-breadcrumb {
-  display: flex;
-  gap: 12px;
-  color: var(--ud-text-secondary);
-  font-size: 13px;
-}
-.task-breadcrumb .ant-typography {
-  color: var(--ud-text-secondary);
-}
 .task-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  padding: 12px 0 20px;
+  padding: 4px 0 8px;
 }
+
 .task-heading .ant-tag {
-  border: 0;
-  padding: 5px 12px;
-  border-radius: 16px;
+  margin-inline-end: 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-weight: 500;
 }
+
 .task-outcome {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding-bottom: 24px;
-  margin-bottom: 24px;
-  border-bottom: 1px solid color-mix(in srgb, var(--ud-neutral) 16%, transparent);
+  padding-bottom: 18px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--ud-border);
 }
+
 .task-outcome-icon {
-  font-size: 38px;
+  font-size: 34px;
   color: var(--ud-running);
+  flex-shrink: 0;
 }
+
 .task-outcome-icon.success {
   color: var(--ud-success);
 }
+
+.task-outcome-icon.warning {
+  color: var(--ud-warning);
+}
+
+.task-outcome-icon.running {
+  color: var(--ud-primary);
+}
+
 .task-outcome-icon.failure {
   color: var(--ud-error);
 }
-.takeover-task-detail .ant-card-body {
-  padding: 24px;
-}
+
 .takeover-task-detail .ant-descriptions-item-label {
   color: var(--ud-text-secondary);
   min-width: 88px;
 }
-.takeover-task-detail .task-metrics {
-  display: grid;
+
+.ud-statline.is-5col {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
-.task-metrics .ant-statistic {
-  text-align: center;
-  padding: 0 16px;
-  border-right: 1px solid color-mix(in srgb, var(--ud-neutral) 16%, transparent);
-}
-.task-metrics .ant-statistic:last-child {
-  border-right: 0;
-}
-.task-metrics .ant-statistic-title {
-  font-size: 13px;
-  color: var(--ud-text-tertiary);
-  margin-bottom: 12px;
-}
-.task-metrics .ant-statistic-content {
-  font-size: 32px;
-  font-weight: 600;
-}
+
 .task-row-actions .ant-btn {
   padding-inline: 0;
 }
-.takeover-task-detail .ant-table-tbody > tr > td {
-  padding-block: 22px;
+
+/* Dark mode contrast enhancements for Takeover badges, checkboxes & diff surfaces */
+:root[data-theme='dark'] .takeover-page .ant-tag-red,
+:root[data-theme='dark'] .takeover-page .ant-tag-error,
+:root[data-theme='dark'] .ud-takeover-preview-card .ant-tag-error {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(251, 113, 133, 0.38);
+  color: #FDA4AF;
 }
-@media (max-width: 767.98px) {
-  .takeover-task-detail .ant-card-body {
-    padding: 16px;
-  }
-  .takeover-task-detail .task-metrics {
+
+:root[data-theme='dark'] .takeover-page .ant-tag-orange,
+:root[data-theme='dark'] .takeover-page .ant-tag-gold,
+:root[data-theme='dark'] .takeover-page .ant-tag-warning,
+:root[data-theme='dark'] .ud-takeover-preview-card .ant-tag-warning {
+  background: rgba(245, 158, 11, 0.17);
+  border-color: rgba(251, 191, 36, 0.36);
+  color: #FCD34D;
+}
+
+:root[data-theme='dark'] .takeover-page .ant-tag-green,
+:root[data-theme='dark'] .takeover-page .ant-tag-success,
+:root[data-theme='dark'] .ud-takeover-preview-card .ant-tag-success {
+  background: rgba(16, 185, 129, 0.17);
+  border-color: rgba(52, 211, 153, 0.34);
+  color: #6EE7B7;
+}
+
+:root[data-theme='dark'] .takeover-page .ant-checkbox-inner {
+  border-color: rgba(148, 163, 184, 0.62);
+}
+
+:root[data-theme='dark'] .ud-takeover-selection-bar,
+:root[data-theme='dark'] .takeover-intro-cell {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: rgba(51, 65, 85, 0.78);
+}
+
+@media (max-width: 900px) {
+  .ud-statline.is-5col {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 20px;
   }
-  .task-metrics .ant-statistic {
-    border-right: 0;
-  }
-  .task-heading {
-    padding-bottom: 8px;
-  }
-}
-
-/* 扫描前说明：会做什么 / 不会改什么 / 接管后 */
-.takeover-intro .ant-card-body {
-  padding: 14px 20px;
-}
-
-.takeover-intro-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px 20px;
-  font-size: 12px;
-}
-
-.takeover-intro-grid > div {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.takeover-intro-grid b {
-  font-size: 12.5px;
-  color: var(--ud-text-primary);
-}
-
-.takeover-intro-grid span {
-  color: var(--ud-text-tertiary);
-  line-height: 1.5;
 }
 
 @media (max-width: 767.98px) {

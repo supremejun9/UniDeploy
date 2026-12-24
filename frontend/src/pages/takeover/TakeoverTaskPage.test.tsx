@@ -324,7 +324,7 @@ describe('毕业状态展示', () => {
     expect(okBtn).toBeDisabled()
   })
 
-  it('S13：顶部面包屑统一为「接管工作台 / 任务详情」，开启审批的环境展示人工同步引导并禁用直接同步', async () => {
+  it('去掉重复的正文面包屑，待同步态采用警告图标而非绿色对勾，开启审批的环境展示人工同步引导并禁用直接同步', async () => {
     vi.mocked(listEnvironments).mockResolvedValue([
       {
         id: 'env-1', name: 'prod', k8s_cluster_url: '', argocd_url: 'https://argocd.example.com',
@@ -339,8 +339,11 @@ describe('毕业状态展示', () => {
     renderPage()
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
 
-    expect(screen.getByText('接管工作台')).toBeInTheDocument()
-    expect(screen.getByText('任务详情')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '返回存量纳管' })).toBeInTheDocument()
+    expect(screen.getByText('接管任务详情')).toBeInTheDocument()
+    expect(screen.queryByText('接管工作台')).not.toBeInTheDocument()
+    expect(screen.getByTestId('outcome-icon-warning')).toBeInTheDocument()
+    expect(screen.queryByTestId('outcome-icon-success')).not.toBeInTheDocument()
     expect(screen.getByText(/目标环境「prod」已开启部署审批，暂不支持在任务页直接触发同步/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '同步' })).toBeDisabled()
   })

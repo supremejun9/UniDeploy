@@ -12,6 +12,9 @@ export interface Pipeline {
   auto_trigger: boolean
   /** 流水线级变量（触发时并入参数基底，后端 pipeline.variables） */
   variables: Record<string, unknown>
+  /** 套用 DAG 模板时的溯源信息（快照复制，不随模板升级自动覆盖） */
+  source_template_id?: string | null
+  source_template_version?: number | null
   created_at: string
   updated_at: string
   application?: { id: string; name: string } | null

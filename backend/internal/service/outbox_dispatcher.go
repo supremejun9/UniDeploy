@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/metrics"
@@ -38,6 +39,7 @@ type OutboxDispatcher struct {
 	cancel      context.CancelFunc
 	done        chan struct{}
 	batchWG     sync.WaitGroup
+	inFlight    atomic.Bool
 }
 
 func NewOutboxDispatcher(
@@ -75,9 +77,14 @@ func (d *OutboxDispatcher) Start(ctx context.Context) {
 		case <-runCtx.Done():
 			return
 		case <-ticker.C:
+			// 单批次防重入：上一轮尚在派发时跳过本次 tick，防止下游抖动时并发批次堆叠
+			if !d.inFlight.CompareAndSwap(false, true) {
+				continue
+			}
 			d.batchWG.Add(1)
 			batchCtx := runCtx
 			safego.Go("outbox.dispatch", func() {
+				defer d.inFlight.Store(false)
 				defer d.batchWG.Done()
 				d.ProcessOnce(batchCtx)
 			})

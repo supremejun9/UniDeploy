@@ -19,6 +19,9 @@ export interface StageNodeData extends Record<string, unknown> {
   name: string
   childCount: number
   height: number
+  /** 阶段序号（从 0 开始，用于展示 01/02 与左右移动） */
+  stageIndex?: number
+  stageTotal?: number
   /** 运行视图：阶段内失败节点数（阶段标题右上角展示） */
   failedCount?: number
 }

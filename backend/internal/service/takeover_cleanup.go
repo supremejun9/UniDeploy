@@ -171,10 +171,3 @@ func verifyGitTreeAbsence(ctx context.Context, git *gitlab.Client, project, head
 	}
 	return nil
 }
-
-func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) error {
-	if _, err := s.takeoverRepo.FindTaskByID(ctx, taskID); err != nil {
-		return err
-	}
-	return errx.Conflict("已暂停批量外部回滚；已有清理请在原任务明细中核验")
-}

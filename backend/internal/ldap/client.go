@@ -60,16 +60,6 @@ func (c *Config) Defaults() {
 	}
 }
 
-func (c *Config) validate() error {
-	if strings.TrimSpace(c.Host) == "" {
-		return fmt.Errorf("LDAP 服务器地址不能为空")
-	}
-	if strings.TrimSpace(c.BaseDN) == "" {
-		return fmt.Errorf("Base DN 不能为空")
-	}
-	return nil
-}
-
 // Client 单次操作的 LDAP 连接封装
 type Client struct {
 	cfg Config

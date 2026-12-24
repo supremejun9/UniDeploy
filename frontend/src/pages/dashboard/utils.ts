@@ -13,7 +13,15 @@ export interface QueueItem {
   sub: string
   count: number
   hot?: boolean
+  severity?: 'error' | 'warn'
+  badge?: string
   to: string
+}
+
+export function envRateTone(rate: number): 'ok' | 'warn' | 'bad' {
+  if (rate >= 90) return 'ok'
+  if (rate >= 60) return 'warn'
+  return 'bad'
 }
 
 export function gradeTone(grade: string): PillTone | undefined {
@@ -35,6 +43,12 @@ export function dimTone(v: number): 'ok' | 'warn' | 'bad' {
   if (v >= 90) return 'ok'
   if (v >= 70) return 'warn'
   return 'bad'
+}
+
+export function avatarBucket(name: string): number {
+  let h = 0
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0
+  return h % 5
 }
 
 export function buildQueue(
@@ -91,6 +105,8 @@ export function buildQueue(
       sub,
       count: totalApprovals,
       hot: !!earliest && new Date(earliest.created_at).getTime() + APPROVAL_SLA_MS - Date.now() < 3600_000,
+      severity: !!earliest && new Date(earliest.created_at).getTime() + APPROVAL_SLA_MS - Date.now() < 3600_000 ? 'error' : 'warn',
+      badge: '待审批',
       to: '/deployments/pending-approvals',
     })
   }
@@ -103,6 +119,8 @@ export function buildQueue(
       sub: badEnvs.map((e) => e.environment).join('、'),
       count: badEnvs.length,
       hot: true,
+      severity: 'error',
+      badge: '集群异常',
       to: '/environments',
     })
   }
@@ -117,6 +135,8 @@ export function buildQueue(
       title: 'GitOps 漂移',
       sub: `${envNames} · 与期望配置不一致${suffix}`,
       count: drift.drift_apps,
+      severity: 'warn',
+      badge: '配置漂移',
       to: 'drift-governance',
     })
   } else if (drift && unavailableEnvs.length > 0) {
@@ -125,6 +145,8 @@ export function buildQueue(
       title: 'GitOps 检测受限',
       sub: `${unavailableEnvs.join('、')} · 漂移检测不可达`,
       count: unavailableEnvs.length,
+      severity: 'warn',
+      badge: '检测受限',
       to: 'drift-governance',
     })
   }
@@ -135,6 +157,8 @@ export function buildQueue(
       title: '构建 / 部署失败',
       sub: failure.items[0] ? failure.items[0].reason : '近 24h 多次失败',
       count: failure.total,
+      severity: 'error',
+      badge: `近 ${failure.window_hours}h`,
       to: '/records',
     })
   }

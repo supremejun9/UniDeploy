@@ -17,7 +17,7 @@ import dayjs from 'dayjs'
 import { listAllApplications } from '../api/applications'
 import { listApplicationImages } from '../api/applications'
 import { listEnvironments } from '../api/environments'
-import { createDeployment, extractWorkloadChangeDetail, getDeploymentStatus, listDeployments } from '../api/deployments'
+import { createDeployment, extractWorkloadChangeDetail, listDeployments } from '../api/deployments'
 import { extractErrorMessage } from '../api/client'
 import DeploymentDetailPanel from '../components/deployment/DeploymentDetailPanel'
 import ProdDeployConfirmModal from '../components/deployment/ProdDeployConfirmModal'
@@ -227,26 +227,18 @@ export default function DeploymentConsolePage() {
     deployMutation.mutate({ ...lastDeployPayload.current, force: true })
   }
 
-  const { data: status } = useQuery({
-    queryKey: ['deployment-status', deploymentId],
-    queryFn: () => getDeploymentStatus(deploymentId!),
-    enabled: !!deploymentId,
-    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
-  })
-
-  // 仅记住正在跟踪的部署 id；不回填发起表单，避免打开详情后误点重复部署。
-  useEffect(() => {
-    const record = status?.record
-    if (!record || record.id !== deploymentId) return
-    setResumedDeploymentId(record.id)
+  // 由 DeploymentDetailPanel 单一查询回调记住正在跟踪的部署 id，避免控制台重复发 60s 轮询请求
+  const handleRecordLoaded = (loadedId: string) => {
+    if (!deploymentId || loadedId !== deploymentId) return
+    setResumedDeploymentId(loadedId)
     if (resumeKey) {
       try {
-        sessionStorage.setItem(resumeKey, record.id)
+        sessionStorage.setItem(resumeKey, loadedId)
       } catch {
         /* optional resume */
       }
     }
-  }, [status?.record, deploymentId, resumeKey])
+  }
 
   const appOptions = (apps ?? []).map((a) => ({ label: a.name, value: a.id }))
   const targetEnvironmentId = boundEnvironment ?? environmentId
@@ -376,7 +368,7 @@ export default function DeploymentConsolePage() {
               options={appOptions}
             />
           </Col>
-          <Col xs={24} md={8}>
+          <Col xs={24} md={6}>
             <div style={formLabelStyle}>目标环境 <span style={requiredStyle}>*</span></div>
             <Tooltip title={!selectedApp ? '请先选择应用' : undefined}>
               <Select
@@ -399,7 +391,7 @@ export default function DeploymentConsolePage() {
               />
             </Tooltip>
           </Col>
-          <Col xs={24} md={8}>
+          <Col xs={24} md={10}>
             <div style={formLabelStyle}>
               镜像版本 <span style={requiredStyle}>*</span>
               <Tooltip title="来自目标环境镜像仓库，按推送时间倒序">
@@ -513,11 +505,23 @@ export default function DeploymentConsolePage() {
           </Col>
         </Row>
         {canDeploy && (
-          <div className="ud-deploy-summary">
-            将 <b>{appName}</b> 的 <span className="mono">{imageTag}</span> 发布到{' '}
-            <b>{envName}</b>
-            {currentVersion ? `（当前 ${currentVersion}）` : ''} ·{' '}
-            {selectedEnv?.require_approval ? '提交后需审批，通过后自动执行' : '无需审批，提交后立即执行'}
+          <div className="ud-deploy-diff-strip">
+            <div>
+              版本变更对照：将 <b>{appName}</b> 发布到 <b>{envName}</b> ·{' '}
+              {currentVersion ? (
+                <>
+                  当前线上 <span className="mono">{currentVersion}</span> → 目标{' '}
+                  <b className="mono">{imageTag}</b>
+                </>
+              ) : (
+                <>
+                  目标镜像 <b className="mono">{imageTag}</b>（首次发布）
+                </>
+              )}
+            </div>
+            <span>
+              {selectedEnv?.require_approval ? '提交后需审批，通过后自动执行' : '无需审批，提交后立即执行'}
+            </span>
           </div>
         )}
         {tagsError && (
@@ -564,7 +568,14 @@ export default function DeploymentConsolePage() {
               <div className="ud-deploy-recent" key={r.id}>
                 <StatusTag status={r.status} />
                 <div className="grow">
-                  <div className="nm mono">{r.image_tag} → {r.environment?.name ?? envName}</div>
+                  <Tooltip title={`${r.image_tag} → ${r.environment?.name ?? envName}`}>
+                    <div className="nm mono" style={{ whiteSpace: 'normal', wordBreak: 'break-all' }}>
+                      {r.image_tag}{' '}
+                      <span style={{ color: ui.textTertiary, fontWeight: 400 }}>
+                        → {r.environment?.name ?? envName}
+                      </span>
+                    </div>
+                  </Tooltip>
                   <div className="meta">
                     {dayjs(r.created_at).format('MM-DD HH:mm')} · {r.operator || '—'}
                   </div>
@@ -590,7 +601,11 @@ export default function DeploymentConsolePage() {
       </div>
 
       {deploymentId && (
-        <DeploymentDetailPanel deploymentId={deploymentId} onClose={() => setDeploymentId(null)} />
+        <DeploymentDetailPanel
+          deploymentId={deploymentId}
+          onClose={() => setDeploymentId(null)}
+          onRecordLoaded={handleRecordLoaded}
+        />
       )}
 
       <ProdDeployConfirmModal

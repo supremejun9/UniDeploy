@@ -1,9 +1,11 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiOutlined, LinkOutlined, ReloadOutlined } from '@ant-design/icons'
-import { Alert, Button, Card, Form, Input, Space, Typography, message, Skeleton } from 'antd'
+import { Button, Form, Input, Skeleton, Space, Typography, message } from 'antd'
 import { getJenkinsConfig, testJenkinsConnection, updateJenkinsConfig } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import QueryState from '../../components/ui/QueryState'
+import SettingsSection from './SettingsSection'
 
 interface FormValues {
   url: string
@@ -41,7 +43,7 @@ export default function JenkinsSettingsPage() {
       }),
     onSuccess: () => {
       message.success('Jenkins 配置已保存并即时生效')
-      queryClient.invalidateQueries({ queryKey: ['jenkins-config'] })
+      void queryClient.invalidateQueries({ queryKey: ['jenkins-config'] })
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
@@ -62,32 +64,35 @@ export default function JenkinsSettingsPage() {
   const tokenSet = configQuery.data?.token_set ?? false
 
   return (
-    <Card
-      title={
-        <Space>
-          <ApiOutlined />
-          <span>Jenkins 配置</span>
-        </Space>
-      }
+    <SettingsSection
+      icon={<ApiOutlined />}
+      title="Jenkins 配置"
+      description="用于流水线构建（触发 Job、拉取日志、接收构建回调）。保存后立即生效（热更新），无需重启服务。"
       extra={
         <Button
           icon={<ReloadOutlined />}
-          onClick={() => configQuery.refetch()}
+          aria-label="刷新 Jenkins 配置"
+          onClick={() => void configQuery.refetch()}
           loading={configQuery.isFetching}
-        />
+        >
+          刷新
+        </Button>
       }
     >
-      {/* Form 始终挂载：useForm 实例须连接到已挂载 Form，Skeleton 门控会触发未连接告警 */}
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="用于流水线构建（触发 Job、拉取日志、接收构建回调）。保存后立即生效（热更新），无需重启服务"
-      />
+      {configQuery.isError ? (
+        <QueryState
+          isError
+          error={configQuery.error}
+          errorTitle="Jenkins 配置加载失败"
+          onRetry={() => void configQuery.refetch()}
+          retrying={configQuery.isFetching}
+          compact
+        />
+      ) : null}
+
       <Form
         form={form}
         layout="vertical"
-        style={{ maxWidth: 640 }}
         onFinish={(values) => saveMutation.mutate(values)}
       >
         {configQuery.isLoading ? (
@@ -142,6 +147,6 @@ export default function JenkinsSettingsPage() {
           </>
         )}
       </Form>
-    </Card>
+    </SettingsSection>
   )
 }

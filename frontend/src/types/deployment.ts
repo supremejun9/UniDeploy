@@ -55,6 +55,12 @@ export interface DeploymentRecord {
   rollback_from: string | null
   /** GitOps 提交的镜像引用（GitOps 形态，omitempty） */
   gitops_image?: string
+  /** 镜像不可变摘要（sha256:...，omitempty） */
+  image_digest?: string
+  /** 本次发布落库/命中的 GitOps values.yaml Commit SHA（omitempty） */
+  git_commit_sha?: string
+  /** 环境晋升来源部署记录 ID（omitempty） */
+  promoted_from_id?: string | null
   /** GitOps 提交目标 revision（ArgoCD 形态，可空） */
   target_revision?: string | null
   /** GitOps 仓库内应用路径（ArgoCD 形态，可空） */
@@ -111,6 +117,12 @@ export interface CreateDeploymentPayload {
   force?: boolean
 }
 
+export interface PromoteDeploymentPayload {
+  target_environment_id: string
+  description?: string
+  force?: boolean
+}
+
 /** 40901 detail.diff 单条差异：JSON 路径 + 集群现有值 / 渲染目标值 */
 export interface WorkloadDiffEntry {
   path: string
@@ -138,10 +150,74 @@ export interface ResourceNode {
   health: string
 }
 
+export interface DeploymentSnapshotResource {
+  group?: string
+  kind: string
+  namespace?: string
+  name: string
+  health?: string
+}
+
+export interface DeploymentSnapshotContainer {
+  name: string
+  image?: string
+  ready: boolean
+  restarts: number
+  state?: string
+  state_reason?: string
+}
+
+export interface DeploymentSnapshotPod {
+  name: string
+  status: string
+  restarts: number
+  start_time?: string | null
+  containers?: DeploymentSnapshotContainer[]
+}
+
+export interface DeploymentSnapshotEvent {
+  first_seen: string
+  last_seen: string
+  type: string
+  reason: string
+  message: string
+  count: number
+  object_name: string
+}
+
+export interface DeploymentSnapshotPodLog {
+  pod: string
+  container?: string
+  previous?: boolean
+  tail_lines?: number
+  truncated?: boolean
+  log: string
+}
+
+export interface DeploymentTerminalSnapshot {
+  captured_at: string
+  final_status: string
+  namespace?: string
+  argocd_health?: string
+  argocd_sync?: string
+  sync_revision?: string
+  desired_replicas?: number | null
+  ready_replicas?: number | null
+  available_replicas?: number | null
+  resources?: DeploymentSnapshotResource[]
+  pods?: DeploymentSnapshotPod[]
+  events?: DeploymentSnapshotEvent[]
+  pod_logs?: DeploymentSnapshotPodLog[]
+  logs_restricted?: boolean
+  capture_errors?: string[]
+}
+
 export interface DeploymentStatusResult {
   record: DeploymentRecord
   argocd?: ArgoCDLiveStatus | null
   resources?: ResourceNode[] | null
+  snapshot?: DeploymentTerminalSnapshot | null
+  approval?: DeploymentApproval | null
   error?: string
   applied_at?: string
   unconfirmed_write?: 'application_create' | 'rollback_sync'
