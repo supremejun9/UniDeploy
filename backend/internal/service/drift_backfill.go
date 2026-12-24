@@ -383,25 +383,59 @@ func (s *ApplicationService) fetchArgoDeploymentDiff(ctx context.Context, env *m
 			}
 		}
 	}
-	if chosen == nil {
-		return nil
+	out := make([]DriftFieldDiff, 0)
+	if chosen != nil {
+		liveRaw := strings.TrimSpace(chosen.NormalizedLiveState)
+		if liveRaw == "" {
+			liveRaw = strings.TrimSpace(chosen.LiveState)
+		}
+		// ArgoCD 实际按 NormalizedLiveState vs PredictedLiveState（3-way merge 结果）判定是否 Modified；
+		// 仅当 PredictedLiveState 为空时回退到 TargetState。
+		targetRaw := strings.TrimSpace(chosen.PredictedLiveState)
+		if targetRaw == "" {
+			targetRaw = strings.TrimSpace(chosen.TargetState)
+		}
+		if liveRaw != "" && targetRaw != "" {
+			var liveObj, targetObj map[string]any
+			if json.Unmarshal([]byte(liveRaw), &liveObj) == nil && json.Unmarshal([]byte(targetRaw), &targetObj) == nil {
+				out = append(out, diffArgoManagedObjects(liveObj, targetObj, 30)...)
+			}
+		}
 	}
-	liveRaw := strings.TrimSpace(chosen.NormalizedLiveState)
-	if liveRaw == "" {
-		liveRaw = strings.TrimSpace(chosen.LiveState)
+	// 若存在非 Deployment 受管资源（如 Service / Ingress / ConfigMap）本身处于 Modified/缺失态，
+	// 补充展示资源级摘要，避免 Deployment 已 0 差异时用户困惑「为何 ArgoCD 仍 OutOfSync」。
+	for i := range resources {
+		r := &resources[i]
+		if r.Kind == "Deployment" && (r.Group == "apps" || r.Group == "") {
+			continue
+		}
+		liveEmpty := strings.TrimSpace(r.LiveState) == "" || strings.TrimSpace(r.LiveState) == "null"
+		targetEmpty := strings.TrimSpace(r.TargetState) == "" || strings.TrimSpace(r.TargetState) == "null"
+		if !r.Modified && !(liveEmpty != targetEmpty) {
+			continue
+		}
+		if len(out) >= 30 {
+			break
+		}
+		label := r.Kind + "/" + r.Name
+		liveDesc := "与 Git 期望不一致"
+		targetDesc := "Git 模板已声明（非 Deployment 资源）"
+		switch {
+		case liveEmpty && !targetEmpty:
+			liveDesc = "集群未创建（Missing）"
+		case !liveEmpty && targetEmpty:
+			liveDesc = "仅集群存在（待清理或未纳管）"
+			targetDesc = "Git 模板未声明"
+		}
+		out = append(out, DriftFieldDiff{
+			Path:        label,
+			JSONPointer: "resource:" + label,
+			Live:        liveDesc,
+			Target:      targetDesc,
+			Ignorable:   false,
+		})
 	}
-	targetRaw := strings.TrimSpace(chosen.TargetState)
-	if liveRaw == "" || targetRaw == "" {
-		return nil
-	}
-	var liveObj, targetObj map[string]any
-	if err := json.Unmarshal([]byte(liveRaw), &liveObj); err != nil {
-		return nil
-	}
-	if err := json.Unmarshal([]byte(targetRaw), &targetObj); err != nil {
-		return nil
-	}
-	return diffArgoManagedObjects(liveObj, targetObj, 30)
+	return out
 }
 
 var driftJSONPointerEscape = strings.NewReplacer("~", "~0", "/", "~1")

@@ -39,11 +39,14 @@ export function TakeoverIgnoreFieldsModal({
 
   useEffect(() => {
     if (!open) return
-    setValue(fields ?? [])
-    setChecksumFields([])
-    if (!useGitOpsApi) return
+    if (!useGitOpsApi) {
+      setValue(fields ?? [])
+      setChecksumFields([])
+      return
+    }
     let active = true
     setLoading(true)
+    setChecksumFields([])
     getGitOpsIgnoreFields(appId, environmentId)
       .then((res) => {
         if (!active) return
@@ -51,7 +54,7 @@ export function TakeoverIgnoreFieldsModal({
         setChecksumFields(res.checksum_fields ?? [])
       })
       .catch(() => {
-        // 读取失败时回退初始值，不阻断编辑
+        if (active) setValue(fields ?? [])
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -59,7 +62,9 @@ export function TakeoverIgnoreFieldsModal({
     return () => {
       active = false
     }
-  }, [open, appId, environmentId, useGitOpsApi, fields])
+    // useGitOpsApi 模式由接口拉取权威列表，避免父组件内联 [] 触发重复重置
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, appId, environmentId, useGitOpsApi])
 
   const handleSave = async () => {
     setSaving(true)
@@ -110,7 +115,6 @@ export function TakeoverIgnoreFieldsModal({
               tokenSeparators={['\n']}
               open={false}
               style={{ width: '100%' }}
-              maxTagCount="responsive"
             />
           </Form.Item>
           {checksumFields.length > 0 && (
