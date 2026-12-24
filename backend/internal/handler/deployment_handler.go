@@ -317,7 +317,7 @@ func (h *DeploymentHandler) GetStatus(c *gin.Context) {
 	if !h.requireDeploymentVisible(c, c.Param("id")) {
 		return
 	}
-	result, err := h.svc.GetDeploymentStatus(c.Request.Context(), c.Param("id"))
+	result, err := h.svc.GetDeploymentStatusForUser(c.Request.Context(), c.Param("id"), middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)
 		return

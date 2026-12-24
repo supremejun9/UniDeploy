@@ -791,6 +791,41 @@ func StatusFromApplication(app map[string]any) *ApplicationStatus {
 	return out
 }
 
+// ResourcesFromApplication 直接从 Application.status.resources 提取托管资源清单与健康状态，
+// 避免在终态观测收敛瞬间额外发一次 /resource-tree 请求。
+func ResourcesFromApplication(app map[string]any) []ResourceNode {
+	status, _ := app["status"].(map[string]any)
+	raw, _ := status["resources"].([]any)
+	if len(raw) == 0 {
+		return nil
+	}
+	str := func(v any) string {
+		s, _ := v.(string)
+		return s
+	}
+	nodes := make([]ResourceNode, 0, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		node := ResourceNode{
+			Group:     str(m["group"]),
+			Kind:      str(m["kind"]),
+			Namespace: str(m["namespace"]),
+			Name:      str(m["name"]),
+		}
+		if health, ok := m["health"].(map[string]any); ok {
+			node.Health = str(health["status"])
+		}
+		if node.Kind == "" && node.Name == "" {
+			continue
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes
+}
+
 func (c *Client) GetApplicationStatus(ctx context.Context, name string) (*ApplicationStatus, error) {
 	app, err := c.GetApplication(ctx, name)
 	if err != nil {

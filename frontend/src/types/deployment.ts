@@ -150,10 +150,74 @@ export interface ResourceNode {
   health: string
 }
 
+export interface DeploymentSnapshotResource {
+  group?: string
+  kind: string
+  namespace?: string
+  name: string
+  health?: string
+}
+
+export interface DeploymentSnapshotContainer {
+  name: string
+  image?: string
+  ready: boolean
+  restarts: number
+  state?: string
+  state_reason?: string
+}
+
+export interface DeploymentSnapshotPod {
+  name: string
+  status: string
+  restarts: number
+  start_time?: string | null
+  containers?: DeploymentSnapshotContainer[]
+}
+
+export interface DeploymentSnapshotEvent {
+  first_seen: string
+  last_seen: string
+  type: string
+  reason: string
+  message: string
+  count: number
+  object_name: string
+}
+
+export interface DeploymentSnapshotPodLog {
+  pod: string
+  container?: string
+  previous?: boolean
+  tail_lines?: number
+  truncated?: boolean
+  log: string
+}
+
+export interface DeploymentTerminalSnapshot {
+  captured_at: string
+  final_status: string
+  namespace?: string
+  argocd_health?: string
+  argocd_sync?: string
+  sync_revision?: string
+  desired_replicas?: number | null
+  ready_replicas?: number | null
+  available_replicas?: number | null
+  resources?: DeploymentSnapshotResource[]
+  pods?: DeploymentSnapshotPod[]
+  events?: DeploymentSnapshotEvent[]
+  pod_logs?: DeploymentSnapshotPodLog[]
+  logs_restricted?: boolean
+  capture_errors?: string[]
+}
+
 export interface DeploymentStatusResult {
   record: DeploymentRecord
   argocd?: ArgoCDLiveStatus | null
   resources?: ResourceNode[] | null
+  snapshot?: DeploymentTerminalSnapshot | null
+  approval?: DeploymentApproval | null
   error?: string
   applied_at?: string
   unconfirmed_write?: 'application_create' | 'rollback_sync'

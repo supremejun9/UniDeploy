@@ -122,12 +122,14 @@ type ArgoCDLiveStatus struct {
 }
 
 type DeploymentStatusResult struct {
-	Record           *model.DeploymentRecord `json:"record"`
-	Argocd           *ArgoCDLiveStatus       `json:"argocd,omitempty"`
-	Resources        []argocd.ResourceNode   `json:"resources,omitempty"`
-	Error            string                  `json:"error,omitempty"`
-	AppliedAt        *time.Time              `json:"applied_at,omitempty"`
-	UnconfirmedWrite string                  `json:"unconfirmed_write,omitempty" enums:"application_create,rollback_sync"`
+	Record           *model.DeploymentRecord           `json:"record"`
+	Argocd           *ArgoCDLiveStatus                 `json:"argocd,omitempty"`
+	Resources        []argocd.ResourceNode             `json:"resources,omitempty"`
+	Snapshot         *model.DeploymentTerminalSnapshot `json:"snapshot,omitempty"`
+	Approval         *model.DeploymentApproval         `json:"approval,omitempty"`
+	Error            string                            `json:"error,omitempty"`
+	AppliedAt        *time.Time                        `json:"applied_at,omitempty"`
+	UnconfirmedWrite string                            `json:"unconfirmed_write,omitempty" enums:"application_create,rollback_sync"`
 }
 
 func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeploymentInput, user middleware.CurrentUser) (*model.DeploymentRecord, error) {

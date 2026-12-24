@@ -559,6 +559,17 @@ func (r *DeploymentRepository) MarkApplied(ctx context.Context, id string, now t
 	return res.RowsAffected == 1, res.Error
 }
 
+// SaveTerminalSnapshot 首次写入部署终态只读快照（write-once，避免后续回滚或补偿覆盖发布当时现场）
+func (r *DeploymentRepository) SaveTerminalSnapshot(ctx context.Context, id string, snap *model.DeploymentTerminalSnapshot) error {
+	if snap == nil {
+		return nil
+	}
+	return r.db.WithContext(ctx).
+		Model(&model.DeploymentRecord{}).
+		Where("id = ? AND terminal_snapshot IS NULL", id).
+		Update("terminal_snapshot", snap).Error
+}
+
 // UpdateGitCommitSHA 记录本次部署实际落库/命中的 GitOps values.yaml 提交 SHA（溯源与按 Commit 回滚用）
 func (r *DeploymentRepository) UpdateGitCommitSHA(ctx context.Context, id, commitSHA string) error {
 	sha := strings.TrimSpace(commitSHA)

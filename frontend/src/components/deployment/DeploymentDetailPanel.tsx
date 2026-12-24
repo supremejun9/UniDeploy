@@ -1,14 +1,22 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AuditOutlined, FileTextOutlined, ProfileOutlined } from '@ant-design/icons'
+import {
+  AuditOutlined,
+  CameraOutlined,
+  CloudServerOutlined,
+  FileTextOutlined,
+  PartitionOutlined,
+  ProfileOutlined,
+} from '@ant-design/icons'
 import {
   Alert,
   Button,
   Input,
   Modal,
   Popconfirm,
+  Segmented,
   Space,
   Spin,
   Steps,
@@ -34,15 +42,25 @@ import { deploymentActive, queuePositionText } from '../../types/deployment'
 import FailedDeploymentPanel from './FailedDeploymentPanel'
 import DeploymentDiagnosticsModal from './DeploymentDiagnosticsModal'
 import type { DiagnosticsMode } from './DeploymentDiagnosticsModal'
+import DeploymentSnapshotSection from './DeploymentSnapshotSection'
 import EmptyState from '../EmptyState'
 import StatusTag from '../StatusTag'
 import GlassCard from '../ui/GlassCard'
 import StatusPill from '../ui/StatusPill'
 import { argoTone } from '../ui/statusMeta'
 import { fontMono, ui } from '../../theme/tokens'
+import { formatDuration } from '../../utils/format'
 
 const DEPLOY_STEP_ITEMS = [
   { title: '发起部署' },
+  { title: '确认写入' },
+  { title: 'ArgoCD 同步' },
+  { title: 'Pod 就绪' },
+]
+
+const DEPLOY_APPROVAL_STEP_ITEMS = [
+  { title: '发起部署' },
+  { title: '审批放行' },
   { title: '确认写入' },
   { title: 'ArgoCD 同步' },
   { title: 'Pod 就绪' },
@@ -80,13 +98,15 @@ interface Props {
   deploymentId: string
   /** 传入后展示「收起详情」，用于控制台内嵌场景；独立页面不传 */
   onClose?: () => void
+  /** 查询成功后通知宿主记住在途部署 ID，避免宿主重复订阅同一 query */
+  onRecordLoaded?: (id: string) => void
 }
 
 /**
  * 部署状态详情：状态时间线、只读元信息、ArgoCD 实时状态与资源树。
  * 控制台内嵌与 /deployments/:id 独立页共用，避免两套口径。
  */
-export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) {
+export default function DeploymentDetailPanel({ deploymentId, onClose, onRecordLoaded }: Props) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
@@ -95,6 +115,11 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
   const canCancelDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const [writeEvidence, setWriteEvidence] = useState<{ id: string; reason: string } | null>(null)
   const [diagnosis, setDiagnosis] = useState<DiagnosticsMode | null>(null)
+  // 视图模式：存在发布终态快照时默认看「当时发布快照」，用户可一键切「当前集群实时状态」对照
+  const [viewModeOverride, setViewModeOverride] = useState<'snapshot' | 'live' | null>(null)
+  useEffect(() => {
+    setViewModeOverride(null)
+  }, [deploymentId])
 
   const {
     data: status,
@@ -127,12 +152,13 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
   })
 
   const awaitingApproval = status?.record.status === 'pending_approval'
-  const { data: approval } = useQuery({
+  const { data: polledApproval } = useQuery({
     queryKey: ['deployment-approval', deploymentId],
     queryFn: () => getDeploymentApproval(deploymentId),
-    enabled: !!deploymentId && awaitingApproval,
+    enabled: !!deploymentId && awaitingApproval && !status?.approval,
     refetchInterval: 60000,
   })
+  const approval = status?.approval ?? polledApproval
 
   const cancelMutation = useMutation({
     mutationFn: cancelDeployment,
@@ -182,6 +208,20 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
   ]
 
   const record = status?.record
+  const snapshot = status?.snapshot ?? null
+  const isTerminal =
+    !!record &&
+    (record.status === 'success' ||
+      record.status === 'failed' ||
+      record.status === 'rollback' ||
+      record.status === 'rejected')
+  const activeViewMode: 'snapshot' | 'live' =
+    viewModeOverride ?? (snapshot ? 'snapshot' : 'live')
+
+  useEffect(() => {
+    if (record?.id) onRecordLoaded?.(record.id)
+  }, [record?.id, onRecordLoaded])
+
   const unconfirmedWrite = status?.unconfirmed_write
   const verifyWriteOpen = !!(
     canVerifyWrite &&
@@ -195,10 +235,45 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
     !statusLoading &&
     writeReason.length > 0 &&
     new TextEncoder().encode(writeReason).length <= 1000
-  const stepIndex = !record ? 0 : record.status === 'success' ? 4 : status?.applied_at ? 2 : 1
+
+  // 区分含审批流与直接发布流，消除原先 pending_approval 误高亮「确认写入」及 success index=4 越界问题
+  const hasApprovalFlow =
+    record?.status === 'pending_approval' ||
+    record?.status === 'approved' ||
+    Boolean(approval)
+  const stepItems = hasApprovalFlow ? DEPLOY_APPROVAL_STEP_ITEMS : DEPLOY_STEP_ITEMS
+  const stepIndex = useMemo(() => {
+    if (!record) return 0
+    if (hasApprovalFlow) {
+      if (record.status === 'pending_approval' || record.status === 'rejected') return 1
+      if (record.status === 'success') return 4
+      if (status?.argocd?.sync === 'Synced' && status?.applied_at) return 4
+      if (status?.applied_at || (record.status === 'running' && !unconfirmedWrite)) return 3
+      return 2
+    }
+    if (record.status === 'rejected') return 0
+    if (record.status === 'success') return 3
+    if (status?.argocd?.sync === 'Synced' && status?.applied_at) return 3
+    if (status?.applied_at || (record.status === 'running' && !unconfirmedWrite)) return 2
+    return 1
+  }, [record, hasApprovalFlow, status?.argocd?.sync, status?.applied_at, unconfirmedWrite])
+
   const deployFailed =
     record?.status === 'failed' || record?.status === 'rejected' || record?.status === 'rollback'
-  const unhealthyResources = (status?.resources ?? []).filter(
+  const stepsStatus: 'error' | 'finish' | 'process' = deployFailed
+    ? 'error'
+    : record?.status === 'success'
+      ? 'finish'
+      : 'process'
+
+  const sortedResources = useMemo(() => {
+    const list = [...(status?.resources ?? [])]
+    const rank = (h?: string) =>
+      h === 'Degraded' || h === 'Missing' ? 0 : h === 'Progressing' || h === 'Suspended' ? 1 : 2
+    return list.sort((a, b) => rank(a.health) - rank(b.health))
+  }, [status?.resources])
+
+  const unhealthyResources = sortedResources.filter(
     (r) => r.health === 'Degraded' || r.health === 'Missing',
   )
   const inFlightAnomaly =
@@ -342,8 +417,8 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
             <Steps
               size="small"
               current={stepIndex}
-              status={deployFailed ? 'error' : 'process'}
-              items={DEPLOY_STEP_ITEMS}
+              status={stepsStatus}
+              items={stepItems}
               style={{ marginBottom: 20 }}
             />
             <div style={metaGridStyle}>
@@ -371,6 +446,19 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
               <MetaItem label="镜像版本" mono>
                 {record.image_tag}
               </MetaItem>
+              {record.gitops_image && record.gitops_image !== record.image_tag && (
+                <MetaItem label="完整镜像" mono>
+                  <Tooltip title={record.gitops_image}>
+                    <Typography.Text
+                      copyable={{ text: record.gitops_image }}
+                      ellipsis
+                      style={{ fontSize: 12, maxWidth: '100%' }}
+                    >
+                      {record.gitops_image}
+                    </Typography.Text>
+                  </Tooltip>
+                </MetaItem>
+              )}
               {record.image_digest && (
                 <MetaItem label="镜像 Digest" mono>
                   <Tooltip title={record.image_digest}>
@@ -389,6 +477,30 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
                       {record.git_commit_sha.slice(0, 8)}
                     </Typography.Text>
                   </Tooltip>
+                </MetaItem>
+              )}
+              {record.path && (
+                <MetaItem label="GitOps 路径" mono>
+                  <Tooltip title={`${record.target_revision ? `${record.target_revision} · ` : ''}${record.path}`}>
+                    <Typography.Text ellipsis style={{ fontSize: 12, maxWidth: '100%' }}>
+                      {record.path}
+                    </Typography.Text>
+                  </Tooltip>
+                </MetaItem>
+              )}
+              {record.pipeline_run_id && (
+                <MetaItem label="来源流水线" mono>
+                  <Link to={`/pipelines/dag-runs/${record.pipeline_run_id}`}>
+                    <PartitionOutlined style={{ marginRight: 4 }} />
+                    #{record.pipeline_run_id.slice(0, 8)}
+                  </Link>
+                </MetaItem>
+              )}
+              {record.rollback_from && (
+                <MetaItem label="回滚来源" mono>
+                  <Link to={`/deployments/${record.rollback_from}`}>
+                    #{record.rollback_from.slice(0, 8)}
+                  </Link>
                 </MetaItem>
               )}
               {record.promoted_from_id && (
@@ -415,61 +527,185 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
                   ? dayjs(record.finished_at).format('YYYY-MM-DD HH:mm:ss')
                   : '-'}
               </MetaItem>
+              {record.duration_seconds != null && (
+                <MetaItem label="耗时" mono>
+                  {formatDuration(record.duration_seconds)}
+                </MetaItem>
+              )}
               <MetaItem label="描述">{record.description || '-'}</MetaItem>
             </div>
-            {!unconfirmedWrite && status?.argocd && (
-              <Space style={{ margin: '16px 0 8px' }}>
-                <span>ArgoCD 实时状态：</span>
-                <StatusPill
-                  tone={
-                    status.argocd.health === 'Healthy'
-                      ? 'success'
-                      : status.argocd.health === 'Degraded'
-                        ? 'error'
-                        : 'running'
-                  }
-                >
-                  Health: {status.argocd.health}
-                </StatusPill>
-                <StatusPill
-                  tone={
-                    status.argocd.sync === 'Synced'
-                      ? 'success'
-                      : status.argocd.sync === 'Unknown'
-                        ? 'neutral'
-                        : 'warning'
-                  }
-                >
-                  Sync: {status.argocd.sync}
-                </StatusPill>
-              </Space>
+
+            {approval && !awaitingApproval && (
+              <div
+                data-testid="deployment-approval-audit"
+                style={{
+                  marginTop: 12,
+                  padding: '10px 14px',
+                  borderRadius: 10,
+                  background: ui.faintBg,
+                  border: ui.border,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  fontSize: 12.5,
+                }}
+              >
+                <Space wrap size={8}>
+                  <AuditOutlined style={{ color: ui.primaryText }} />
+                  <Typography.Text strong>审批审计</Typography.Text>
+                  <Tag
+                    color={
+                      approval.status === 'approved'
+                        ? 'success'
+                        : approval.status === 'rejected'
+                          ? 'error'
+                          : 'warning'
+                    }
+                    style={{ margin: 0 }}
+                  >
+                    {approval.status === 'approved'
+                      ? '已批准'
+                      : approval.status === 'rejected'
+                        ? '已拒绝'
+                        : approval.status === 'expired'
+                          ? '已超时'
+                          : '待审批'}
+                  </Tag>
+                  {(approval.approved_by || approval.rejected_by) && (
+                    <span style={{ color: ui.textSecondary }}>
+                      裁决人：<b>{approval.approved_by ?? approval.rejected_by}</b>
+                    </span>
+                  )}
+                  {approval.comment && (
+                    <span style={{ color: ui.textSecondary }}>意见：{approval.comment}</span>
+                  )}
+                </Space>
+                <span style={{ fontFamily: fontMono, fontSize: 12, color: ui.textTertiary }}>
+                  发起于 {dayjs(approval.created_at).format('YYYY-MM-DD HH:mm')}
+                </span>
+              </div>
             )}
-            {record.status === 'failed' ? (
-              <FailedDeploymentPanel
-                deploymentId={record.id}
-                errorMessage={record.error_message}
-                applicationId={record.application_id}
-                environmentId={record.environment_id}
-                onNavigate={(path) => navigate(path)}
-              />
-            ) : (
-              !unconfirmedWrite && (
-                <Table<ResourceNode>
-                  rowKey={(n) => `${n.kind}/${n.namespace}/${n.name}`}
-                  size="small"
-                  tableLayout="fixed"
-                  scroll={{ x: 700 }}
-                  columns={resourceColumns}
-                  dataSource={status?.resources ?? []}
-                  loading={statusLoading && !status}
-                  pagination={false}
-                  locale={{
-                    emptyText: (
-                      <EmptyState description="该部署暂无资源树，部署开始后自动出现" kind="detail" />
-                    ),
-                  }}
+
+            {isTerminal && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                  marginTop: 16,
+                  paddingTop: 14,
+                  borderTop: ui.border,
+                }}
+              >
+                <Segmented
+                  value={activeViewMode}
+                  onChange={(v) => setViewModeOverride(v as 'snapshot' | 'live')}
+                  options={[
+                    {
+                      value: 'snapshot',
+                      label: (
+                        <Space size={5}>
+                          <CameraOutlined />
+                          <span>当时发布快照</span>
+                        </Space>
+                      ),
+                      disabled: !snapshot,
+                    },
+                    {
+                      value: 'live',
+                      label: (
+                        <Space size={5}>
+                          <CloudServerOutlined />
+                          <span>当前集群实时状态</span>
+                        </Space>
+                      ),
+                    },
+                  ]}
                 />
-              )
+                {!snapshot ? (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    该历史记录早于发布快照上线，当前展示的是集群实时状态（可能已随后续发布变化）
+                  </Typography.Text>
+                ) : activeViewMode === 'live' ? (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    正在查看当前集群实时状态，点击左侧可随时切回「当时发布快照」
+                  </Typography.Text>
+                ) : null}
+              </div>
+            )}
+
+            {activeViewMode === 'snapshot' && snapshot ? (
+              <DeploymentSnapshotSection snapshot={snapshot} />
+            ) : (
+              <>
+                {!unconfirmedWrite && status?.argocd && (
+                  <Space style={{ margin: '16px 0 8px' }} wrap>
+                    <span>ArgoCD 实时状态：</span>
+                    <StatusPill tone={argoTone('health', status.argocd.health)}>
+                      Health: {status.argocd.health}
+                    </StatusPill>
+                    <StatusPill tone={argoTone('sync', status.argocd.sync)}>
+                      Sync: {status.argocd.sync}
+                    </StatusPill>
+                  </Space>
+                )}
+                {record.status === 'failed' && (
+                  <FailedDeploymentPanel
+                    deploymentId={record.id}
+                    errorMessage={record.error_message}
+                    applicationId={record.application_id}
+                    environmentId={record.environment_id}
+                    onNavigate={(path) => navigate(path)}
+                  />
+                )}
+                {!unconfirmedWrite && (record.status !== 'failed' || sortedResources.length > 0) && (
+                  <div style={record.status === 'failed' ? { marginTop: 14 } : { marginTop: 12 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        marginBottom: 8,
+                        flexWrap: 'wrap',
+                        gap: 8,
+                      }}
+                    >
+                      <Typography.Text strong style={{ fontSize: 13 }}>
+                        {record.status === 'failed'
+                          ? 'ArgoCD 实时资源树（异常资源已置顶）'
+                          : 'ArgoCD 实时资源树（当前集群）'}
+                      </Typography.Text>
+                      <Space size={6}>
+                        <Button size="small" icon={<FileTextOutlined />} onClick={() => setDiagnosis('logs')}>
+                          当前 Pod 日志
+                        </Button>
+                        <Button size="small" icon={<ProfileOutlined />} onClick={() => setDiagnosis('events')}>
+                          当前 K8s Events
+                        </Button>
+                      </Space>
+                    </div>
+                    <Table<ResourceNode>
+                      rowKey={(n) => `${n.kind}/${n.namespace}/${n.name}`}
+                      size="small"
+                      tableLayout="fixed"
+                      scroll={{ x: 700 }}
+                      columns={resourceColumns}
+                      dataSource={sortedResources}
+                      loading={statusLoading && !status}
+                      pagination={false}
+                      locale={{
+                        emptyText: (
+                          <EmptyState description="当前集群暂无 ArgoCD 资源树（可切回「当时发布快照」查看历史现场）" kind="detail" />
+                        ),
+                      }}
+                    />
+                  </div>
+                )}
+              </>
             )}
           </>
         )}

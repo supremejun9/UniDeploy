@@ -205,6 +205,9 @@ func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, use
 			return nil, errx.Conflict("部署状态已变更，请刷新后重试")
 		}
 		s.stopPolling(id)
+		if latest, lerr := s.deploys.FindByID(ctx, id); lerr == nil {
+			s.captureTerminalSnapshot(ctx, latest, time.Now(), nil)
+		}
 		s.publishTerminalEvent(id, model.DeploymentStatusFailed)
 		logger.L.Warn("部署已手动中止",
 			zap.String("deployment", id),
@@ -516,11 +519,11 @@ func (s *DeploymentService) HandleArgoCDStatusChange(ctx context.Context, appNam
 	}
 	s.statusCache.invalidateAppEnv(record.ApplicationID, record.EnvironmentID)
 	s.notifyDriftChanged(record.EnvironmentID)
-	terminal, err := s.observeDeployment(ctx, record)
+	terminal, liveApp, err := s.observeDeployment(ctx, record)
 	if err != nil {
 		return record, false, err
 	}
-	updated, err := s.recordDeploymentObservation(ctx, record, terminal, observedDeploymentFailureReason(record, terminal))
+	updated, err := s.recordDeploymentObservation(ctx, record, terminal, observedDeploymentFailureReason(record, terminal), liveApp)
 	return record, updated, err
 }
 
@@ -588,6 +591,15 @@ func newLiveCleanupAudit(ctx context.Context, user middleware.CurrentUser, actio
 }
 
 func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) (*DeploymentStatusResult, error) {
+	return s.getDeploymentStatus(ctx, id, nil)
+}
+
+// GetDeploymentStatusForUser 带调用方身份的部署状态查询（生产环境按 pods:logs 门禁决定是否返回快照内日志与事件）
+func (s *DeploymentService) GetDeploymentStatusForUser(ctx context.Context, id string, user middleware.CurrentUser) (*DeploymentStatusResult, error) {
+	return s.getDeploymentStatus(ctx, id, &user)
+}
+
+func (s *DeploymentService) getDeploymentStatus(ctx context.Context, id string, user *middleware.CurrentUser) (*DeploymentStatusResult, error) {
 	record, err := s.deploys.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, model.ErrDeploymentNotFound) {
@@ -596,7 +608,19 @@ func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) 
 		return nil, err
 	}
 	s.attachQueuePosition(ctx, record)
-	result := &DeploymentStatusResult{Record: record, AppliedAt: record.AppliedAt, UnconfirmedWrite: record.UnconfirmedArgoWrite()}
+	var approval *model.DeploymentApproval
+	if s.approvals != nil {
+		if found, aerr := s.approvals.FindByDeploymentID(ctx, record.ID); aerr == nil && found != nil {
+			approval = found
+		}
+	}
+	result := &DeploymentStatusResult{
+		Record:           record,
+		Snapshot:         s.sanitizeSnapshotForUser(ctx, record.Environment, user, record.TerminalSnapshot),
+		Approval:         approval,
+		AppliedAt:        record.AppliedAt,
+		UnconfirmedWrite: record.UnconfirmedArgoWrite(),
+	}
 	switch result.UnconfirmedWrite {
 	case model.DeploymentWriteRollbackSync:
 		result.Error = "回滚同步结果待确认；平台会回查 ArgoCD，不会自动重发"

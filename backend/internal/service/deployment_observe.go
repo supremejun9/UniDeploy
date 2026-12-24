@@ -14,20 +14,21 @@ import (
 	"go.uber.org/zap"
 )
 
-func (s *DeploymentService) observeDeployment(ctx context.Context, record *model.DeploymentRecord) (string, error) {
+func (s *DeploymentService) observeDeployment(ctx context.Context, record *model.DeploymentRecord) (string, map[string]any, error) {
 	binding, err := s.envBinding(ctx, record.Application, record.EnvironmentID)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	target, err := deploymentObservationTarget(record, binding)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	live, source, err := readDeploymentApplication(ctx, s.argo(record.Environment), record, target)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return observedDeploymentStatus(ctx, record, live, source)
+	terminal, err := observedDeploymentStatus(ctx, record, live, source)
+	return terminal, live, err
 }
 
 var errTrackedRollbackPending = errors.New("未读到本次回滚同步的终态")
@@ -140,7 +141,7 @@ func observedDeploymentFailureReason(record *model.DeploymentRecord, terminal st
 	return "ArgoCD 报告应用健康状态为 Degraded"
 }
 
-func (s *DeploymentService) recordDeploymentObservation(ctx context.Context, record *model.DeploymentRecord, terminal string, errorMessage string) (bool, error) {
+func (s *DeploymentService) recordDeploymentObservation(ctx context.Context, record *model.DeploymentRecord, terminal string, errorMessage string, liveApp map[string]any) (bool, error) {
 	if terminal == "" {
 		if record.Status != model.DeploymentStatusPending {
 			return false, nil
@@ -160,7 +161,7 @@ func (s *DeploymentService) recordDeploymentObservation(ctx context.Context, rec
 		s.stopPolling(record.ID)
 		record.Status, record.FinishedAt = terminal, &now
 		record.ErrorMessage = errorMessage
-		s.onDeploymentTerminal(record, now)
+		s.onDeploymentTerminalWithLive(record, now, liveApp)
 	}
 	return updated, err
 }
@@ -186,7 +187,7 @@ func (s *DeploymentService) ReconcileTimedOutDeployments(ctx context.Context) (i
 			continue
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		terminal, readErr := s.observeDeployment(readCtx, record)
+		terminal, liveApp, readErr := s.observeDeployment(readCtx, record)
 		cancel()
 		reason := ""
 		// 回滚同步终态读不出（ArgoCD 丢 operation / 并发写覆盖）时有限宽限：
@@ -220,7 +221,7 @@ func (s *DeploymentService) ReconcileTimedOutDeployments(ctx context.Context) (i
 				reason = observedDeploymentFailureReason(record, terminal)
 			}
 		}
-		updated, err := s.recordDeploymentObservation(ctx, record, terminal, reason)
+		updated, err := s.recordDeploymentObservation(ctx, record, terminal, reason, liveApp)
 		if err != nil {
 			return converged, err
 		}
@@ -342,8 +343,13 @@ func (s *DeploymentService) finish(recordID string, status string, message strin
 }
 
 func (s *DeploymentService) onDeploymentTerminal(record *model.DeploymentRecord, finishedAt time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	s.onDeploymentTerminalWithLive(record, finishedAt, nil)
+}
+
+func (s *DeploymentService) onDeploymentTerminalWithLive(record *model.DeploymentRecord, finishedAt time.Time, liveApp map[string]any) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
+	s.captureTerminalSnapshot(ctx, record, finishedAt, liveApp)
 	metrics.ObserveDeploymentDuration(record.StartedAt, finishedAt)
 	s.statusCache.invalidateAppEnv(record.ApplicationID, record.EnvironmentID)
 	s.notifyDriftChanged(record.EnvironmentID)

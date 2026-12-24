@@ -217,9 +217,9 @@ func (s *DeploymentService) startPolling(record *model.DeploymentRecord) {
 					logger.WithCtx(ctx).Warn("轮询加载部署记录失败", zap.Error(err))
 					continue
 				}
-				terminal, err := s.observeDeployment(ctx, current)
+				terminal, liveApp, err := s.observeDeployment(ctx, current)
 				if err == nil {
-					_, err = s.recordDeploymentObservation(ctx, current, terminal, observedDeploymentFailureReason(current, terminal))
+					_, err = s.recordDeploymentObservation(ctx, current, terminal, observedDeploymentFailureReason(current, terminal), liveApp)
 				}
 				if err != nil && !errors.Is(err, errTrackedRollbackPending) {
 					logger.WithCtx(ctx).Warn("轮询确认部署状态失败", zap.Error(err))
