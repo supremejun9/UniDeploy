@@ -430,13 +430,16 @@ func diffArgoManagedObjects(live, target map[string]any, maxItems int) []DriftFi
 				if isArgoSystemIgnoredField(dotPath, k, aok, bok) {
 					continue
 				}
+				if aok && !bok && isK8sLiveDefaultField(dotPath, k, av, aMap) {
+					continue
+				}
 				childDot := k
 				if dotPath != "" {
 					childDot = dotPath + "." + k
 				}
 				childPtr := ptrPath + "/" + driftJSONPointerEscape.Replace(k)
-				// annotations / labels 任一侧缺省时展开到子键，既能过滤系统注解，也能产出精确的单键 JSON Pointer
-				if k == "annotations" || k == "labels" {
+				// metadata / annotations / labels 任一侧缺省时展开到子键，既能过滤系统元数据/默认值，也能产出精确的单键 JSON Pointer
+				if k == "metadata" || k == "annotations" || k == "labels" {
 					am, aMapOK := av.(map[string]any)
 					bm, bMapOK := bv.(map[string]any)
 					if (!aok && bMapOK) || (!bok && aMapOK) {
@@ -520,6 +523,141 @@ func isArgoSystemIgnoredField(parentDot, key string, inLive, inTarget bool) bool
 		return true
 	}
 	return false
+}
+
+// isK8sLiveDefaultField 过滤仅存在于 live 且等于 K8s API Server Schema 默认填充值的字段；
+// ArgoCD 3-way diff 本身就会忽略这些默认值，避免将其误展示给用户或误写入 ignoreDifferences。
+// 若 target 显式声明了该字段或 live 为非默认值，绝不过滤。
+func isK8sLiveDefaultField(parentDot, key string, liveVal any, parentLive map[string]any) bool {
+	switch parentDot {
+	case "spec":
+		switch key {
+		case "revisionHistoryLimit":
+			return isJSONNumber(liveVal, 10)
+		case "progressDeadlineSeconds":
+			return isJSONNumber(liveVal, 600)
+		case "paused":
+			b, ok := liveVal.(bool)
+			return ok && !b
+		case "minReadySeconds":
+			return isJSONNumber(liveVal, 0)
+		case "strategy":
+			return isDefaultRollingUpdateStrategy(liveVal)
+		}
+	case "spec.strategy":
+		if key == "type" {
+			return liveVal == "RollingUpdate"
+		}
+	case "spec.strategy.rollingUpdate":
+		if key == "maxSurge" || key == "maxUnavailable" {
+			return liveVal == "25%"
+		}
+	case "spec.template.metadata":
+		if key == "creationTimestamp" {
+			return liveVal == nil
+		}
+	case "spec.template.spec":
+		switch key {
+		case "restartPolicy":
+			return liveVal == "Always"
+		case "dnsPolicy":
+			return liveVal == "ClusterFirst"
+		case "schedulerName":
+			return liveVal == "default-scheduler"
+		case "terminationGracePeriodSeconds":
+			return isJSONNumber(liveVal, 30)
+		case "securityContext":
+			return isEmptyJSONMap(liveVal)
+		case "serviceAccount":
+			sa, ok := liveVal.(string)
+			saName, _ := parentLive["serviceAccountName"].(string)
+			return ok && sa == saName
+		}
+	}
+	if isContainerDotPath(parentDot) {
+		switch key {
+		case "terminationMessagePath":
+			return liveVal == "/dev/termination-log"
+		case "terminationMessagePolicy":
+			return liveVal == "File"
+		case "resources", "securityContext":
+			return isEmptyJSONMap(liveVal)
+		}
+	}
+	if strings.HasSuffix(parentDot, "]") && strings.Contains(parentDot, ".ports[") && key == "protocol" {
+		return liveVal == "TCP"
+	}
+	if strings.HasPrefix(parentDot, "spec.template.spec.volumes[") {
+		if key == "defaultMode" && isJSONNumber(liveVal, 420) {
+			return true
+		}
+		if strings.HasSuffix(parentDot, ".hostPath") && key == "type" && liveVal == "" {
+			return true
+		}
+	}
+	if strings.HasSuffix(parentDot, ".fieldRef") && key == "apiVersion" && liveVal == "v1" {
+		return true
+	}
+	if strings.HasSuffix(parentDot, "Probe") {
+		switch key {
+		case "timeoutSeconds":
+			return isJSONNumber(liveVal, 1)
+		case "periodSeconds":
+			return isJSONNumber(liveVal, 10)
+		case "successThreshold":
+			return isJSONNumber(liveVal, 1)
+		case "failureThreshold":
+			return isJSONNumber(liveVal, 3)
+		case "initialDelaySeconds":
+			return isJSONNumber(liveVal, 0)
+		}
+	}
+	if strings.HasSuffix(parentDot, "Probe.httpGet") && key == "scheme" && liveVal == "HTTP" {
+		return true
+	}
+	return false
+}
+
+func isContainerDotPath(dot string) bool {
+	if !strings.HasSuffix(dot, "]") {
+		return false
+	}
+	for _, prefix := range []string{"spec.template.spec.containers[", "spec.template.spec.initContainers["} {
+		if strings.HasPrefix(dot, prefix) && !strings.Contains(dot[len(prefix):], ".") {
+			return true
+		}
+	}
+	return false
+}
+
+func isEmptyJSONMap(v any) bool {
+	m, ok := v.(map[string]any)
+	return ok && len(m) == 0
+}
+
+func isJSONNumber(v any, want float64) bool {
+	switch n := v.(type) {
+	case float64:
+		return n == want
+	case int:
+		return float64(n) == want
+	case int64:
+		return float64(n) == want
+	default:
+		return false
+	}
+}
+
+func isDefaultRollingUpdateStrategy(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok || m["type"] != "RollingUpdate" {
+		return false
+	}
+	ru, ok := m["rollingUpdate"].(map[string]any)
+	if !ok {
+		return len(m) == 1
+	}
+	return len(m) == 2 && len(ru) == 2 && ru["maxSurge"] == "25%" && ru["maxUnavailable"] == "25%"
 }
 
 func unionSortedKeys(a, b map[string]any) []string {

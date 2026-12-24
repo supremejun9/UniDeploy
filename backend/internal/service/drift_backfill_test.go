@@ -283,8 +283,48 @@ func TestDiffArgoManagedObjects(t *testing.T) {
 			},
 		},
 		"spec": map[string]any{
-			"replicas": float64(3),
-			"selector": map[string]any{"matchLabels": map[string]any{"app": "demo"}},
+			"replicas":                float64(3),
+			"revisionHistoryLimit":    float64(10),
+			"progressDeadlineSeconds": float64(600),
+			"selector":                map[string]any{"matchLabels": map[string]any{"app": "demo"}},
+			"template": map[string]any{
+				"metadata": map[string]any{
+					"creationTimestamp": nil,
+					"annotations": map[string]any{
+						"cattle.io/timestamp": "2026-07-03T10:15:24Z",
+					},
+				},
+				"spec": map[string]any{
+					"restartPolicy":                 "Always",
+					"dnsPolicy":                     "ClusterFirst",
+					"schedulerName":                 "default-scheduler",
+					"terminationGracePeriodSeconds": float64(30),
+					"securityContext":               map[string]any{},
+					"serviceAccountName":            "demo-sa",
+					"serviceAccount":                "demo-sa",
+					"containers": []any{
+						map[string]any{
+							"name":                     "app",
+							"image":                    "demo:v1",
+							"terminationMessagePath":   "/dev/termination-log",
+							"terminationMessagePolicy": "File",
+							"resources":                map[string]any{},
+							"ports": []any{
+								map[string]any{"containerPort": float64(8080), "protocol": "TCP"},
+							},
+						},
+					},
+					"initContainers": []any{
+						map[string]any{
+							"name":                     "init",
+							"image":                    "busybox:1",
+							"terminationMessagePath":   "/dev/termination-log",
+							"terminationMessagePolicy": "File",
+							"resources":                map[string]any{},
+						},
+					},
+				},
+			},
 		},
 		"status": map[string]any{"readyReplicas": float64(3)},
 	}
@@ -297,17 +337,40 @@ func TestDiffArgoManagedObjects(t *testing.T) {
 		"spec": map[string]any{
 			"replicas": float64(2),
 			"selector": map[string]any{"matchLabels": map[string]any{"app": "demo"}},
+			"template": map[string]any{
+				"spec": map[string]any{
+					"serviceAccountName": "demo-sa",
+					"containers": []any{
+						map[string]any{
+							"name":  "app",
+							"image": "demo:v1",
+							"ports": []any{
+								map[string]any{"containerPort": float64(8080)},
+							},
+						},
+					},
+					"initContainers": []any{
+						map[string]any{
+							"name":  "init",
+							"image": "busybox:1",
+						},
+					},
+				},
+			},
 		},
 	}
 	diffs := diffArgoManagedObjects(live, target, 20)
-	if len(diffs) != 2 {
-		t.Fatalf("期望仅保留 2 条真实差异（过滤 K8s 系统元数据），实际 %d: %+v", len(diffs), diffs)
+	if len(diffs) != 3 {
+		t.Fatalf("期望仅保留 3 条真实差异（过滤系统元数据与 K8s 默认值），实际 %d: %+v", len(diffs), diffs)
 	}
 	if diffs[0].JSONPointer != "/metadata/annotations/cattle.io~1timestamp" || !diffs[0].Ignorable {
 		t.Fatalf("注解路径转义错误: %+v", diffs[0])
 	}
 	if diffs[1].JSONPointer != "/spec/replicas" || !diffs[1].Ignorable {
 		t.Fatalf("副本数差异路径错误: %+v", diffs[1])
+	}
+	if diffs[2].JSONPointer != "/spec/template/metadata/annotations/cattle.io~1timestamp" || !diffs[2].Ignorable {
+		t.Fatalf("Pod 模板注解路径错误: %+v", diffs[2])
 	}
 	if isIgnorableDeploymentPointer("/spec/selector/matchLabels/app") || isIgnorableDeploymentPointer("/metadata/name") {
 		t.Fatal("selector 与 metadata.name 不应允许免管")
