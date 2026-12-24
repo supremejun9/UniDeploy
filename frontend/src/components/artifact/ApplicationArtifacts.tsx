@@ -42,19 +42,15 @@ export default function ApplicationArtifacts({ applicationId }: { applicationId:
           return { name: repo.name, items: res.items, total: res.total }
         }),
       )
-      // 单页 100 条保护上限：某仓库 items 少于 total 说明被截断，去重后一次性提示
+      // 单页 100 条保护上限：仅在返回结构中记录被截断仓库名，改为页面内联 Alert 呈现，避免后台自动重拉反复弹出 message.warning
       const truncated = new Set<string>()
       for (const repo of perRepo) {
         if (repo.items.length < repo.total) truncated.add(repo.name)
       }
-      if (truncated.size > 0) {
-        message.warning(
-          `仓库 ${[...truncated].join('、')} 关联制品超过 100 条，仅显示前 100 条`,
-        )
-      }
-      return perRepo
+      const items = perRepo
         .flatMap((repo) => repo.items)
         .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+      return { items, truncatedRepos: [...truncated] }
     },
     enabled: !!reposQuery.data,
   })
@@ -150,22 +146,33 @@ export default function ApplicationArtifacts({ applicationId }: { applicationId:
     )
   }
 
-  const artifacts = artifactsQueries.data ?? []
+  const artifacts = artifactsQueries.data?.items ?? []
+  const truncatedRepos = artifactsQueries.data?.truncatedRepos ?? []
 
   if (!artifactsQueries.isLoading && artifacts.length === 0) {
     return <EmptyState description="该应用暂无关联制品——上传制品时选择关联应用即可在此查看" kind="artifact" />
   }
 
   return (
-    <Table<Artifact>
-      rowKey="id"
-      size="middle"
-      scroll={{ x: 'max-content' }}
-      columns={columns}
-      dataSource={artifacts}
-      loading={reposQuery.isFetching || (artifactsQueries.isFetching && !artifactsQueries.data)}
-      pagination={{ pageSize: 10, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个制品` }}
-      locale={{ emptyText: '该应用暂无关联制品，可在「制品管理」上传时关联本应用' }}
-    />
+    <div>
+      {truncatedRepos.length > 0 && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`仓库 ${truncatedRepos.join('、')} 关联制品超过 100 条，当前仅展示最新 100 条`}
+        />
+      )}
+      <Table<Artifact>
+        rowKey="id"
+        size="middle"
+        scroll={{ x: 'max-content' }}
+        columns={columns}
+        dataSource={artifacts}
+        loading={reposQuery.isFetching || (artifactsQueries.isFetching && !artifactsQueries.data)}
+        pagination={{ pageSize: 10, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个制品` }}
+        locale={{ emptyText: '该应用暂无关联制品，可在「制品管理」上传时关联本应用' }}
+      />
+    </div>
   )
 }

@@ -51,7 +51,13 @@ export default function RecordsPage() {
     <div className="ud-records">
       <PageHeader title="发布记录" subtitle="追踪构建与部署，定位失败并继续处理。" />
       {activeKey ? (
-        <Tabs activeKey={activeKey} onChange={onTabChange} items={items} destroyOnHidden />
+        <Tabs
+          className="ud-records-tabs"
+          activeKey={activeKey}
+          onChange={onTabChange}
+          items={items}
+          destroyOnHidden
+        />
       ) : (
         <Alert type="info" showIcon message="当前账号没有查看构建或部署记录的权限。" />
       )}

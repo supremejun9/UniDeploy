@@ -39,6 +39,8 @@ interface PropertiesPanelProps {
   availableVars?: UpstreamVarItem[]
   /** 节点重命名回调（编辑器模式提供；返回是否成功）；缺省时隐藏改名输入框（如只读复用场景） */
   onRename?: (newName: string) => boolean
+  /** 底部上下分栏配置坞模式：隐藏冗余顶头并启用横向多列网格排布 */
+  dockMode?: boolean
 }
 
 /** 审批人候选中的可选项角色（与平台内置角色一致，value 即角色名） */
@@ -62,6 +64,7 @@ export default function PropertiesPanel({
   fixedEnvId,
   availableVars,
   onRename,
+  dockMode = false,
 }: PropertiesPanelProps) {
   const [testing, setTesting] = useState(false)
   const [nameDraft, setNameDraft] = useState(selected?.data.nodeName ?? '')
@@ -153,11 +156,13 @@ export default function PropertiesPanel({
 
   return (
     <aside className="ud-properties" aria-label="属性配置">
-      <div className="ud-dag-panel-head">
-        <h2><SettingOutlined aria-hidden="true" /> 属性配置</h2>
-        <span className="ud-dag-panel-hint">当前草稿</span>
-      </div>
-      <div className="ud-dag-node-heading">
+      {!dockMode && (
+        <div className="ud-dag-panel-head">
+          <h2><SettingOutlined aria-hidden="true" /> 属性配置</h2>
+          <span className="ud-dag-panel-hint">当前草稿</span>
+        </div>
+      )}
+      <div className="ud-dag-node-heading" style={dockMode ? { marginBottom: 10, paddingBottom: 8 } : undefined}>
         <span className="ud-palette-icon" style={{ background: `${meta.color}1A`, color: meta.color }} aria-hidden="true">
           <meta.icon />
         </span>
@@ -174,14 +179,15 @@ export default function PropertiesPanel({
       </div>
       {configIssues.length > 0 && (
         <div className="ud-prop-issues-strip" role="alert" data-testid="prop-config-issues">
-          <span className="ud-prop-issues-title">⚠ 待完善：</span>
+          <span className="ud-prop-issues-title">待完善：</span>
           <span className="ud-prop-issues-list">
             {configIssues.map((issue) => `${issue.label}：${issue.message}`).join('；')}
           </span>
         </div>
       )}
       <Form layout="vertical" size="small" component={false}>
-        <SectionTitle>基础信息</SectionTitle>
+        <div className="ud-props-form-grid">
+        {!dockMode && <SectionTitle>基础信息</SectionTitle>}
         {onRename && (
           <Form.Item label="节点名" style={{ marginBottom: 10 }}>
             <Input
@@ -206,7 +212,7 @@ export default function PropertiesPanel({
             />
           </Form.Item>
         )}
-        <SectionTitle>节点参数</SectionTitle>
+        {!dockMode && <SectionTitle>节点参数</SectionTitle>}
         {selected.data.nodeType === 'notify' && (
           <>
             <Form.Item label="Webhook URL" required style={{ marginBottom: 10 }}>
@@ -231,6 +237,7 @@ export default function PropertiesPanel({
               />
             </Form.Item>
             <Form.Item
+              className="ud-props-wide"
               label={
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                   <span>消息内容</span>
@@ -246,7 +253,7 @@ export default function PropertiesPanel({
             >
               <Input.TextArea
                 data-testid="prop-notify-message"
-                rows={5}
+                rows={dockMode ? 3 : 5}
                 placeholder={'部署完成：${APP} 已发布（镜像 ${IMAGE_REF}）'}
                 value={str('message')}
                 onChange={(e) => setConfig('message', e.target.value)}
@@ -357,6 +364,7 @@ export default function PropertiesPanel({
               />
             </Form.Item>
             <Form.Item
+              className="ud-props-wide"
               label={
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                   <span>消息内容</span>
@@ -372,7 +380,7 @@ export default function PropertiesPanel({
             >
               <Input.TextArea
                 data-testid="prop-notify-message"
-                rows={5}
+                rows={dockMode ? 3 : 5}
                 placeholder={'构建成功：${APP} 已发布'}
                 value={str('message')}
                 onChange={(e) => setNotify({ message: e.target.value })}
@@ -399,6 +407,7 @@ export default function PropertiesPanel({
               />
             </Form.Item>
             <Form.Item
+              className="ud-props-wide"
               label={
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                   <span>脚本（sh）</span>
@@ -414,7 +423,7 @@ export default function PropertiesPanel({
             >
               <Input.TextArea
                 data-testid="prop-shell-script"
-                rows={8}
+                rows={dockMode ? 4 : 8}
                 placeholder={'set -e\necho hello'}
                 value={str('script')}
                 onChange={(e) => setConfig('script', e.target.value)}
@@ -530,7 +539,7 @@ export default function PropertiesPanel({
             onPatchConfig={(patch) => onChange({ config: { ...config, ...patch } })}
           />
         )}
-        <SectionTitle>高级</SectionTitle>
+        {!dockMode && <SectionTitle>高级</SectionTitle>}
         <Form.Item label="超时（秒，留空按节点类型默认）" style={{ marginBottom: 0 }}>
           <InputNumber
             data-testid="prop-timeout"
@@ -540,8 +549,11 @@ export default function PropertiesPanel({
             onChange={(v) => onChange({ timeoutSeconds: typeof v === 'number' ? v : null })}
           />
         </Form.Item>
+        </div>
       </Form>
-      <div className="ud-dag-hintbox">参数修改会实时写入本地草稿；点击「保存编排」后才写回服务端。</div>
+      {!dockMode && (
+        <div className="ud-dag-hintbox">参数修改会实时写入本地草稿；点击「保存编排」后才写回服务端。</div>
+      )}
     </aside>
   )
 }

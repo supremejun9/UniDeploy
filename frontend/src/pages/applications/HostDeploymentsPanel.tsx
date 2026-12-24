@@ -7,7 +7,11 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { getApplicationPipeline, listPipelineRuns, triggerPipelineBuild } from '../../api/pipelines'
 import { extractErrorMessage } from '../../api/client'
+import { PERM, hasPerm } from '../../auth/permissions'
+import DisabledWithReason from '../../components/DisabledWithReason'
 import StatusPill from '../../components/ui/StatusPill'
+import { useAuthStore } from '../../stores/authStore'
+import { formatDuration } from '../../utils/format'
 import type { PipelineRun } from '../../types/pipeline'
 
 interface HostDeploymentsPanelProps {
@@ -22,6 +26,11 @@ export default function HostDeploymentsPanel({
   onOpenPipeline,
 }: HostDeploymentsPanelProps) {
   const navigate = useNavigate()
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canDeploy =
+    hasPerm(user, permissions, PERM.DeploymentsCreate) ||
+    hasPerm(user, permissions, PERM.PipelinesTrigger)
   const [page, setPage] = useState(1)
   const pageSize = 10
 
@@ -88,7 +97,7 @@ export default function HostDeploymentsPanel({
       title: '耗时',
       dataIndex: 'duration_seconds',
       width: 90,
-      render: (sec: number | null) => (sec == null ? '-' : `${sec}s`),
+      render: (sec: number | null) => formatDuration(sec),
     },
     {
       title: '触发时间',
@@ -100,12 +109,13 @@ export default function HostDeploymentsPanel({
       title: '操作',
       key: 'actions',
       width: 190,
+      fixed: 'right',
       render: (_, r) => (
         <Space>
           <Button size="small" type="link" onClick={() => navigate(`/pipelines/dag-runs/${r.id}`)}>
             查看详情
           </Button>
-          {r.status === 'success' && pipelineQuery.data?.id ? (
+          {canDeploy && r.status === 'success' && pipelineQuery.data?.id ? (
             <Popconfirm
               title="按本次触发参数重新发布 / 回滚？"
               description="将沿用该次运行的触发参数重新执行本环境主机部署流水线"
@@ -131,9 +141,17 @@ export default function HostDeploymentsPanel({
           <Button icon={<ReloadOutlined />} onClick={() => void runsQuery.refetch()} loading={runsQuery.isFetching}>
             刷新
           </Button>
-          <Button type="primary" icon={<PlayCircleOutlined />} onClick={onOpenPipeline}>
-            发起发布
-          </Button>
+          {canDeploy ? (
+            <Button type="primary" icon={<PlayCircleOutlined />} onClick={onOpenPipeline}>
+              发起发布
+            </Button>
+          ) : (
+            <DisabledWithReason reason="需要 deployments:create 或 pipelines:trigger 权限">
+              <Button type="primary" icon={<PlayCircleOutlined />} disabled>
+                发起发布
+              </Button>
+            </DisabledWithReason>
+          )}
         </Space>
       </div>
 
@@ -151,6 +169,7 @@ export default function HostDeploymentsPanel({
       ) : (
         <Table
           rowKey="id"
+          scroll={{ x: 'max-content' }}
           columns={columns}
           dataSource={runsQuery.data?.items ?? []}
           pagination={{

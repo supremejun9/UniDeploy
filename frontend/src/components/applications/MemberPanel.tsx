@@ -4,7 +4,6 @@ import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Card,
   Modal,
   Popconfirm,
   Select,
@@ -158,10 +157,26 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
   ]
 
   return (
-    <Card
-      title="成员管理"
-      extra={
-        canManage ? (
+    <div>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 12,
+          marginBottom: 14,
+        }}
+      >
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <Typography.Text strong style={{ fontSize: 14, display: 'block', marginBottom: 4 }}>
+            成员管理
+          </Typography.Text>
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 0, fontSize: 12.5 }}>
+            应用负责人（owner）可管理应用成员、编辑各环境部署配置（values.yaml）与副本配额，并操作接管应用毕业；普通成员（member）可查看应用、触发流水线与执行发布。
+          </Typography.Paragraph>
+        </div>
+        {canManage ? (
           <Button
             type="primary"
             icon={<PlusOutlined />}
@@ -175,12 +190,8 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
           >
             添加成员
           </Button>
-        ) : undefined
-      }
-    >
-      <Typography.Paragraph type="secondary" style={{ marginBottom: 12, fontSize: 13 }}>
-        应用负责人（owner）可管理应用成员、编辑各环境部署配置（values.yaml）与副本配额，并操作接管应用毕业；普通成员（member）可查看应用、触发流水线与执行发布。
-      </Typography.Paragraph>
+        ) : null}
+      </div>
       <Table<ApplicationMember>
         rowKey="user_id"
         size="middle"
@@ -205,7 +216,7 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
         okText="添加"
         cancelText="取消"
         destroyOnHidden
-        width={480}
+        width="min(480px, 92vw)"
       >
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           {usersQuery.isError && (
@@ -246,6 +257,6 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
           />
         </Space>
       </Modal>
-    </Card>
+    </div>
   )
 }

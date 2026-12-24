@@ -2,24 +2,15 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ContainerOutlined,
-  CopyOutlined,
-  DownloadOutlined,
-  DownOutlined,
   FileTextOutlined,
-  MenuOutlined,
-  NumberOutlined,
   ReloadOutlined,
-  SearchOutlined,
   SyncOutlined,
-  UpOutlined,
 } from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Input,
   Modal,
   Popconfirm,
-  Segmented,
   Select,
   Skeleton,
   Space,
@@ -38,9 +29,13 @@ import {
   type HostDockerContainer,
 } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
+import { PERM, hasPerm } from '../../auth/permissions'
+import DisabledWithReason from '../../components/DisabledWithReason'
+import LogModalToolbar from '../../components/LogModalToolbar'
 import LogViewer, { type LogLevelFilter, type LogViewerHandle } from '../../components/LogViewer'
 import StatusPill from '../../components/ui/StatusPill'
-import { fontMono, ui } from '../../theme/tokens'
+import { useAuthStore } from '../../stores/authStore'
+import { fontMono } from '../../theme/tokens'
 
 const DOCKER_LOG_ERROR_KEYWORDS = ['error', 'fatal', 'panic', 'exception', 'traceback', 'failed']
 
@@ -55,6 +50,11 @@ export default function HostDockerPanel({
   environmentId,
   environmentName,
 }: HostDockerPanelProps) {
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canRestart =
+    hasPerm(user, permissions, PERM.DeploymentsCreate) ||
+    hasPerm(user, permissions, PERM.ApplicationsEdit)
   const [logTarget, setLogTarget] = useState<HostDockerContainer | null>(null)
   const [tail, setTail] = useState<number>(500)
   const [autoRefresh, setAutoRefresh] = useState<boolean>(false)
@@ -256,6 +256,7 @@ export default function HostDockerPanel({
       title: '操作',
       key: 'actions',
       width: 144,
+      fixed: 'right',
       render: (_, record) => (
         <Space size={6}>
           <Button
@@ -270,21 +271,32 @@ export default function HostDockerPanel({
           >
             日志
           </Button>
-          <Popconfirm
-            title={`确认重启容器「${record.name}」？`}
-            description={`将在主机 ${record.host_name} 上执行 docker restart`}
-            okText="确认重启"
-            cancelText="取消"
-            onConfirm={() => restartMutation.mutate(record)}
-          >
-            <Button
-              size="small"
-              icon={<SyncOutlined />}
-              loading={restartMutation.isPending && restartMutation.variables?.container_id === record.container_id}
+          {canRestart ? (
+            <Popconfirm
+              title={`确认重启容器「${record.name}」？`}
+              description={`将在主机 ${record.host_name} 上执行 docker restart`}
+              okText="确认重启"
+              cancelText="取消"
+              onConfirm={() => restartMutation.mutate(record)}
             >
-              重启
-            </Button>
-          </Popconfirm>
+              <Button
+                size="small"
+                icon={<SyncOutlined />}
+                loading={
+                  restartMutation.isPending &&
+                  restartMutation.variables?.container_id === record.container_id
+                }
+              >
+                重启
+              </Button>
+            </Popconfirm>
+          ) : (
+            <DisabledWithReason reason="需要 deployments:create 或 applications:edit 权限">
+              <Button size="small" icon={<SyncOutlined />} disabled>
+                重启
+              </Button>
+            </DisabledWithReason>
+          )}
         </Space>
       ),
     },
@@ -364,135 +376,52 @@ export default function HostDockerPanel({
         }}
         centered
         footer={null}
-        width="84%"
+        width="min(1180px, 94vw)"
         destroyOnHidden
         styles={{ body: { padding: 0, height: '82vh', display: 'flex', flexDirection: 'column' } }}
       >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            flexWrap: 'wrap',
-            padding: '10px 16px',
-            borderBottom: '1px solid var(--ud-border)',
-            flexShrink: 0,
-          }}
-        >
-          <Select
-            size="small"
-            style={{ width: 116 }}
-            value={tail}
-            onChange={(v) => setTail(v)}
-            options={[
-              { value: 100, label: '最近 100 行' },
-              { value: 200, label: '最近 200 行' },
-              { value: 500, label: '最近 500 行' },
-              { value: 1000, label: '最近 1000 行' },
-              { value: 2000, label: '最近 2000 行' },
-            ]}
-          />
-          <Segmented
-            size="small"
-            value={levelFilter}
-            onChange={(v) => setLevelFilter(v as LogLevelFilter)}
-            options={[
-              { label: '全部', value: 'all' },
-              { label: '仅错误', value: 'error' },
-              { label: '告警+错误', value: 'warn_error' },
-            ]}
-          />
-          <Input
-            size="small"
-            allowClear
-            prefix={<SearchOutlined style={{ color: ui.textTertiary }} />}
-            placeholder="搜索日志，Enter 跳转"
-            style={{ width: 200 }}
-            value={searchKw}
-            onChange={(e) => setSearchKw(e.target.value)}
-            onPressEnter={() => viewerRef.current?.jumpToNextMatch()}
-          />
-          {searchKw.trim() !== '' && (
-            <Space size={4}>
-              <span style={{ fontSize: 12, color: ui.textTertiary, fontFamily: fontMono }}>
-                {matchInfo.count} 行匹配
-              </span>
-              {matchInfo.count > 0 && (
-                <Space.Compact size="small">
-                  <Tooltip title="上一处匹配">
-                    <Button size="small" icon={<UpOutlined />} onClick={() => viewerRef.current?.jumpToPrevMatch()} />
-                  </Tooltip>
-                  <Tooltip title="下一处匹配">
-                    <Button size="small" icon={<DownOutlined />} onClick={() => viewerRef.current?.jumpToNextMatch()} />
-                  </Tooltip>
-                </Space.Compact>
-              )}
-            </Space>
-          )}
-          {errorCount > 0 && levelFilter === 'all' && (
-            <Button size="small" danger onClick={() => viewerRef.current?.jumpToNextError()}>
-              错误 {errorCount}
-            </Button>
-          )}
-          <Typography.Text
-            type="secondary"
-            style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}
-          >
-            <Switch size="small" checked={autoRefresh} onChange={setAutoRefresh} />
-            10s 自动刷新
-          </Typography.Text>
-          <Typography.Text
-            type="secondary"
-            style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}
-          >
-            <Switch size="small" checked={follow} onChange={setFollow} />
-            自动滚动
-          </Typography.Text>
-          <Tooltip title="切换自动换行">
-            <Button
+        <LogModalToolbar
+          leading={
+            <Select
               size="small"
-              type={wrap ? 'primary' : 'default'}
-              icon={<MenuOutlined />}
-              onClick={() => setWrap((v) => !v)}
-            >
-              换行
-            </Button>
-          </Tooltip>
-          <Tooltip title="切换行号">
-            <Button
-              size="small"
-              type={showLineNumbers ? 'primary' : 'default'}
-              icon={<NumberOutlined />}
-              aria-label="切换行号"
-              onClick={() => setShowLineNumbers((v) => !v)}
+              style={{ width: 116 }}
+              value={tail}
+              onChange={(v) => setTail(v)}
+              options={[
+                { value: 100, label: '最近 100 行' },
+                { value: 200, label: '最近 200 行' },
+                { value: 500, label: '最近 500 行' },
+                { value: 1000, label: '最近 1000 行' },
+                { value: 2000, label: '最近 2000 行' },
+              ]}
             />
-          </Tooltip>
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            loading={logsQuery.isFetching}
-            onClick={() => void logsQuery.refetch()}
-          >
-            刷新
-          </Button>
-          <div style={{ flex: 1 }} />
-          <Button
-            size="small"
-            icon={<CopyOutlined />}
-            disabled={logLines.length === 0}
-            onClick={() => viewerRef.current?.copyAll()}
-          >
-            复制全部
-          </Button>
-          <Button
-            size="small"
-            icon={<DownloadOutlined />}
-            disabled={logLines.length === 0}
-            onClick={() => viewerRef.current?.download()}
-          >
-            下载日志
-          </Button>
-        </div>
+          }
+          extraSwitches={
+            <Typography.Text
+              type="secondary"
+              style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+            >
+              <Switch size="small" checked={autoRefresh} onChange={setAutoRefresh} />
+              10s 自动刷新
+            </Typography.Text>
+          }
+          levelFilter={levelFilter}
+          onLevelFilterChange={setLevelFilter}
+          searchKw={searchKw}
+          onSearchKwChange={setSearchKw}
+          matchInfo={matchInfo}
+          errorCount={errorCount}
+          follow={follow}
+          onFollowChange={setFollow}
+          wrap={wrap}
+          onWrapToggle={() => setWrap((v) => !v)}
+          showLineNumbers={showLineNumbers}
+          onShowLineNumbersToggle={() => setShowLineNumbers((v) => !v)}
+          reloading={logsQuery.isFetching}
+          onReload={() => void logsQuery.refetch()}
+          hasLines={logLines.length > 0}
+          viewerRef={viewerRef}
+        />
 
         {logsQuery.isError && (
           <Alert

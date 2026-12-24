@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CaretRightOutlined,
   EditOutlined,
+  MoreOutlined,
   PartitionOutlined,
   ReloadOutlined,
   RocketOutlined,
@@ -14,6 +15,7 @@ import {
 import {
   Alert,
   Button,
+  Dropdown,
   Form,
   Skeleton,
   Space,
@@ -503,7 +505,7 @@ export default function PipelinePanel({
     {
       title: '操作',
       key: 'actions',
-      width: 300,
+      width: 176,
       align: 'right',
       fixed: 'right' as const,
       render: (_, record) => (
@@ -512,22 +514,13 @@ export default function PipelinePanel({
           style={{ display: 'flex', justifyContent: 'flex-end', whiteSpace: 'nowrap' }}
         >
           {record.provider === 'dag' ? (
-            <>
-              <Button
-                size="small"
-                icon={<PartitionOutlined />}
-                onClick={() => navigate(`/pipelines/dag-runs/${record.id}`)}
-              >
-                查看 DAG
-              </Button>
-              <Button
-                size="small"
-                icon={<FileTextOutlined />}
-                onClick={() => navigate(`/builds/${record.id}`)}
-              >
-                聚合日志
-              </Button>
-            </>
+            <Button
+              size="small"
+              icon={<PartitionOutlined />}
+              onClick={() => navigate(`/pipelines/dag-runs/${record.id}`)}
+            >
+              查看 DAG
+            </Button>
           ) : (
             <Button
               size="small"
@@ -562,6 +555,23 @@ export default function PipelinePanel({
                 部署
               </Button>
             </Tooltip>
+          )}
+          {record.provider === 'dag' && (
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  {
+                    key: 'agg-logs',
+                    icon: <FileTextOutlined />,
+                    label: '聚合日志',
+                    onClick: () => navigate(`/builds/${record.id}`),
+                  },
+                ],
+              }}
+            >
+              <Button size="small" type="text" icon={<MoreOutlined />} aria-label="更多构建操作" />
+            </Dropdown>
           )}
         </Space>
       ),
@@ -686,7 +696,7 @@ export default function PipelinePanel({
               columns={columns}
               dataSource={runsQuery.data?.items ?? []}
               loading={runsQuery.isFetching && !runsQuery.data}
-              scroll={{ x: 760 }}
+              scroll={{ x: 920 }}
               rowClassName={(r) => (r.id === highlightRunId ? 'pipeline-row-highlight' : '')}
               pagination={{
                 current: runPage,

@@ -8,20 +8,18 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons'
 import {
-  Alert,
   Button,
-  Card,
   Divider,
   Form,
   Input,
   InputNumber,
+  Skeleton,
   Space,
   Switch,
   Table,
   Tag,
   Typography,
   message,
-  Skeleton,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
@@ -32,7 +30,9 @@ import {
   updateLDAPConfig,
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import QueryState from '../../components/ui/QueryState'
 import type { LDAPConfig, LDAPUser } from '../../types/setting'
+import SettingsSection from './SettingsSection'
 
 interface FormValues {
   enabled: boolean
@@ -113,39 +113,42 @@ export default function LDAPSettingsPage() {
       message.success(
         `同步完成：新建 ${result.created} 个账号，跳过 ${result.skipped} 个已存在用户`,
       )
-      usersQuery.refetch()
+      void usersQuery.refetch()
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
   return (
-    <Card
-      title={
-        <Space>
-          <ApiOutlined />
-          <span>LDAP 配置</span>
-          {enabled && <Tag color="success">已启用</Tag>}
-        </Space>
-      }
+    <SettingsSection
+      icon={<ApiOutlined />}
+      title="LDAP 配置"
+      badge={enabled ? <Tag color="success">已启用</Tag> : <Tag>未启用</Tag>}
+      description="启用后用户可使用 LDAP 账号登录，首次登录自动创建平台账号（默认 developer 角色）；也可在下方手动同步全部 LDAP 用户。"
       extra={
         <Button
           icon={<ReloadOutlined />}
-          onClick={() => configQuery.refetch()}
+          aria-label="刷新 LDAP 配置"
+          onClick={() => void configQuery.refetch()}
           loading={configQuery.isFetching}
-        />
+        >
+          刷新
+        </Button>
       }
     >
-      {/* Form 始终挂载：useWatch 的 form 实例须连接到已挂载 Form，Skeleton 门控会触发未连接告警 */}
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="启用后用户可使用 LDAP 账号登录，首次登录自动创建平台账号（默认 developer 角色）；也可在下方手动同步全部 LDAP 用户"
-      />
+      {configQuery.isError ? (
+        <QueryState
+          isError
+          error={configQuery.error}
+          errorTitle="LDAP 配置加载失败"
+          onRetry={() => void configQuery.refetch()}
+          retrying={configQuery.isFetching}
+          compact
+        />
+      ) : null}
+
       <Form
         form={form}
         layout="vertical"
-        style={{ maxWidth: 640 }}
         initialValues={{
           enabled: false,
           port: 389,
@@ -177,13 +180,13 @@ export default function LDAPSettingsPage() {
               <Switch checkedChildren="开" unCheckedChildren="关" />
             </Form.Item>
 
-            <Space style={{ display: 'flex' }} align="baseline">
+            <Space style={{ display: 'flex', flexWrap: 'wrap' }} align="baseline">
               <Form.Item
                 name="host"
                 label="服务器地址"
                 rules={[{ required: enabled, message: '服务器地址不能为空' }]}
               >
-                <Input placeholder="ldap.example.com" style={{ width: 300 }} />
+                <Input placeholder="ldap.example.com" style={{ width: 280 }} />
               </Form.Item>
               <Form.Item name="port" label="端口">
                 <InputNumber min={1} max={65535} style={{ width: 110 }} />
@@ -212,7 +215,7 @@ export default function LDAPSettingsPage() {
             <Form.Item name="sync_filter" label="同步搜索 Filter">
               <Input placeholder="(objectClass=person)" />
             </Form.Item>
-            <Space style={{ display: 'flex' }} align="baseline">
+            <Space style={{ display: 'flex', flexWrap: 'wrap' }} align="baseline">
               <Form.Item name="username_attr" label="用户名属性">
                 <Input placeholder="uid" style={{ width: 200 }} />
               </Form.Item>
@@ -228,13 +231,12 @@ export default function LDAPSettingsPage() {
               <InputNumber min={1} max={168} style={{ width: 200 }} addonAfter="小时" />
             </Form.Item>
 
-            <Space>
+            <Space wrap>
               <Button
                 type="primary"
                 icon={<ThunderboltOutlined />}
                 loading={saveMutation.isPending}
                 onClick={() => form.submit()}
-                disabled={!enabled}
               >
                 保存
               </Button>
@@ -259,14 +261,14 @@ export default function LDAPSettingsPage() {
       </Form>
 
       {!configQuery.isLoading && (
-        <>
+        <div>
           <Divider orientation="left" plain>
             <Space>
               <TeamOutlined />
               LDAP 用户列表
             </Space>
           </Divider>
-          <Space style={{ marginBottom: 12 }}>
+          <Space style={{ marginBottom: 12 }} wrap>
             <Button
               type={userSearchOpen ? 'default' : 'primary'}
               icon={<TeamOutlined />}
@@ -280,22 +282,30 @@ export default function LDAPSettingsPage() {
             </Typography.Text>
           </Space>
           {userSearchOpen && (
-            <Table<LDAPUser>
-              rowKey="dn"
-              size="middle"
-              scroll={{ x: 'max-content' }}
-              columns={userColumns}
-              dataSource={usersQuery.data ?? []}
-              loading={usersQuery.isFetching && !usersQuery.data}
-              pagination={{
-                pageSize: 10,
-                hideOnSinglePage: true,
-                showTotal: (t) => `共 ${t} 个用户`,
-              }}
-            />
+            <QueryState
+              isError={usersQuery.isError && !usersQuery.data}
+              error={usersQuery.error}
+              errorTitle="LDAP 用户加载失败"
+              onRetry={() => void usersQuery.refetch()}
+              retrying={usersQuery.isFetching}
+            >
+              <Table<LDAPUser>
+                rowKey="dn"
+                size="middle"
+                scroll={{ x: 'max-content' }}
+                columns={userColumns}
+                dataSource={usersQuery.data ?? []}
+                loading={usersQuery.isFetching && !usersQuery.data}
+                pagination={{
+                  pageSize: 10,
+                  hideOnSinglePage: true,
+                  showTotal: (t) => `共 ${t} 个用户`,
+                }}
+              />
+            </QueryState>
           )}
-        </>
+        </div>
       )}
-    </Card>
+    </SettingsSection>
   )
 }

@@ -1,10 +1,9 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { DeleteOutlined, ReloadOutlined, UserAddOutlined } from '@ant-design/icons'
+import { DeleteOutlined, ReloadOutlined, TeamOutlined, UserAddOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Card,
   Form,
   Input,
   Modal,
@@ -25,6 +24,7 @@ import { useAuthStore } from '../../stores/authStore'
 import EmptyState from '../../components/EmptyState'
 import type { User, UserRole } from '../../types/user'
 import type { Role } from '../../types/role'
+import SettingsSection from './SettingsSection'
 
 const roleMeta: Record<UserRole, { color: string; text: string }> = {
   admin: { color: 'red', text: '管理员' },
@@ -86,6 +86,7 @@ export default function UserManagementPage() {
   }
 
   const inviteMutation = useMutation({
+    mutationKey: ['settings-save'],
     mutationFn: (values: InviteFormValues) => inviteUser(values),
     onSuccess: async (result) => {
       message.success('用户创建成功')
@@ -97,6 +98,7 @@ export default function UserManagementPage() {
   })
 
   const roleMutation = useMutation({
+    mutationKey: ['settings-save'],
     mutationFn: ({ id, roles }: { id: string; roles: string[] }) => setUserRoles(id, roles),
     onSuccess: async () => {
       setRoleDraft(null)
@@ -222,12 +224,14 @@ export default function UserManagementPage() {
   const currentPage = Math.min(page, totalPages)
 
   return (
-    <Card
+    <SettingsSection
+      icon={<TeamOutlined />}
       title="用户管理"
+      description="管理系统成员账号、多角色授权与邀请入驻。"
       extra={
-        <Space wrap>
+        <Space wrap data-settings-filter="true">
           <Input.Search
-            style={{ width: 220 }}
+            style={{ width: 210 }}
             allowClear
             aria-label="搜索用户"
             placeholder="搜索用户名或邮箱"
@@ -242,10 +246,11 @@ export default function UserManagementPage() {
             }}
           />
           <Select
-            style={{ width: 140 }}
+            style={{ width: 136 }}
             allowClear
             aria-label="按角色筛选"
             placeholder="按角色筛选"
+            data-settings-filter="true"
             value={roleFilter}
             onChange={(v) => {
               setRoleFilter(v)
@@ -253,7 +258,12 @@ export default function UserManagementPage() {
             }}
             options={roleOptions.map((r) => ({ label: r.label.split('（')[0], value: r.value }))}
           />
-          <Button icon={<ReloadOutlined />} aria-label="刷新用户列表" onClick={() => refetch()} loading={isFetching} />
+          <Button
+            icon={<ReloadOutlined />}
+            aria-label="刷新用户列表"
+            onClick={() => void refetch()}
+            loading={isFetching}
+          />
           <Button type="primary" icon={<UserAddOutlined />} onClick={openInvite}>
             邀请用户
           </Button>
@@ -264,7 +274,6 @@ export default function UserManagementPage() {
         <Alert
           type="error"
           showIcon
-          style={{ marginBottom: 12 }}
           message="用户列表加载失败"
           description={extractErrorMessage(error)}
           action={
@@ -276,7 +285,7 @@ export default function UserManagementPage() {
       )}
       <Table<User>
         rowKey="id"
-        scroll={{ x: 744 }}
+        scroll={{ x: 'max-content' }}
         columns={columns}
         dataSource={filteredUsers}
         loading={isFetching && !data}
@@ -383,6 +392,7 @@ export default function UserManagementPage() {
       <Modal
         title="邀请成功"
         open={!!initialPassword}
+        maskClosable={false}
         onCancel={() => setInitialPassword(null)}
         footer={
           <Button type="primary" onClick={() => setInitialPassword(null)}>
@@ -408,6 +418,6 @@ export default function UserManagementPage() {
           </>
         )}
       </Modal>
-    </Card>
+    </SettingsSection>
   )
 }

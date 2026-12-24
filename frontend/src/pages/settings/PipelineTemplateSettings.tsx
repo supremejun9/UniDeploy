@@ -7,11 +7,11 @@ import {
   CopyOutlined,
   DeleteOutlined,
   EyeOutlined,
+  PartitionOutlined,
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
 import {
-  Alert,
   Button,
   Card,
   Divider,
@@ -25,6 +25,7 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -39,7 +40,9 @@ import {
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
+import QueryState from '../../components/ui/QueryState'
 import { NODE_TYPE_META } from '../../components/pipeline/dagMeta'
+import SettingsSection from './SettingsSection'
 import type { PipelineNodeType } from '../../types/pipeline'
 import type {
   PipelineTemplate,
@@ -359,19 +362,25 @@ export default function PipelineTemplateSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 210,
+      width: 156,
+      fixed: 'right',
       render: (_, record) => (
-        <Space>
-          <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewing(record)}>
-            预览
-          </Button>
+        <Space size={4}>
+          <Tooltip title="预览拓扑">
+            <Button
+              size="small"
+              icon={<EyeOutlined />}
+              aria-label="预览"
+              onClick={() => setPreviewing(record)}
+            />
+          </Tooltip>
           <Button
             size="small"
             icon={<CopyOutlined />}
             loading={cloneMutation.isPending}
             onClick={() => cloneMutation.mutate(record.id)}
           >
-            {record.is_builtin ? '复制并编辑' : '复制'}
+            {record.is_builtin ? '派生' : '复制'}
           </Button>
           {!record.is_builtin ? (
             <>
@@ -389,9 +398,15 @@ export default function PipelineTemplateSettingsPage() {
                 description="删除后不影响已套用该模板的存量流水线"
                 onConfirm={() => deleteMutation.mutate(record.id)}
               >
-                <Button size="small" danger loading={deleteMutation.isPending}>
-                  删除
-                </Button>
+                <Tooltip title="删除">
+                  <Button
+                    size="small"
+                    danger
+                    icon={<DeleteOutlined />}
+                    aria-label="删除"
+                    loading={deleteMutation.isPending}
+                  />
+                </Tooltip>
               </Popconfirm>
             </>
           ) : null}
@@ -410,35 +425,41 @@ export default function PipelineTemplateSettingsPage() {
     }))
 
   return (
-    <div>
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="DAG 流水线场景模板"
-        description="支持直接新建或编辑自定义模板（增删节点、编排依赖与预设参数）；内置模板可点击「复制并编辑」快速派生团队定制版，也可在任意应用的 DAG 编辑器调通画布后点击「另存为模板」。套用模板采用快照复制并自动回填 ${APP_NAME}/${ENV_NAME}，不影响存量流水线。"
-      />
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <Button icon={<ReloadOutlined />} onClick={() => void listQuery.refetch()} loading={listQuery.isFetching}>
-          刷新
-        </Button>
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          onClick={() => {
-            setEditing(null)
-            setModalOpen(true)
-          }}
-        >
-          新增模板
-        </Button>
-      </div>
-
+    <SettingsSection
+      icon={<PartitionOutlined />}
+      title="流水线模板"
+      description="支持直接新建或编辑自定义 DAG 模板；内置模板可点击「派生」快速创建团队定制版，套用模板采用快照复制并自动回填 ${APP_NAME}/${ENV_NAME}，不影响存量流水线。"
+      extra={
+        <Space>
+          <Button
+            icon={<ReloadOutlined />}
+            aria-label="刷新流水线模板"
+            onClick={() => void listQuery.refetch()}
+            loading={listQuery.isFetching}
+          />
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => {
+              setEditing(null)
+              setModalOpen(true)
+            }}
+          >
+            新增模板
+          </Button>
+        </Space>
+      }
+    >
       {listQuery.isLoading ? (
         <Skeleton active paragraph={{ rows: 5 }} />
       ) : listQuery.isError ? (
-        <Alert type="error" showIcon message={extractErrorMessage(listQuery.error)} />
+        <QueryState
+          isError
+          error={listQuery.error}
+          errorTitle="流水线模板加载失败"
+          onRetry={() => void listQuery.refetch()}
+          retrying={listQuery.isFetching}
+        />
       ) : (listQuery.data ?? []).length === 0 ? (
         <EmptyState
           kind="dag"
@@ -457,7 +478,7 @@ export default function PipelineTemplateSettingsPage() {
           columns={columns}
           dataSource={listQuery.data}
           pagination={{ pageSize: 10, showSizeChanger: false }}
-          scroll={{ x: 740 }}
+          scroll={{ x: 'max-content' }}
         />
       )}
 
@@ -575,7 +596,7 @@ export default function PipelineTemplateSettingsPage() {
           </Divider>
 
           {livePreviewNodes.length > 0 && (
-            <div style={{ marginBottom: 12, padding: '8px 12px', borderRadius: 6, background: 'var(--ud-surface-subtle, rgba(128,128,128,0.06))' }}>
+            <div style={{ marginBottom: 12, padding: '8px 12px', borderRadius: 8, background: 'var(--ud-bg-faint)', border: '1px solid var(--ud-border)' }}>
               <TemplateTopologyStrip nodes={livePreviewNodes} />
             </div>
           )}
@@ -702,6 +723,6 @@ export default function PipelineTemplateSettingsPage() {
           </Form.List>
         </Form>
       </Modal>
-    </div>
+    </SettingsSection>
   )
 }

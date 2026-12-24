@@ -1,8 +1,6 @@
 import { PlusOutlined } from '@ant-design/icons'
-import { Dropdown } from 'antd'
-import type { MenuProps } from 'antd'
 import DagOutline from '../DagOutline'
-import { PALETTE_GROUPS } from '../dagMeta'
+import { NodePickerPopover } from './nodePickerMenu'
 import { useStagedFlow } from './useStagedFlow'
 
 type StagedFlow = ReturnType<typeof useStagedFlow>
@@ -35,44 +33,9 @@ export default function EditorRail({
   sshDeployEnabled,
   lastLayerIndex,
 }: EditorRailProps) {
-  const menu: MenuProps = {
-    items: PALETTE_GROUPS.map((group) => ({
-      type: 'group' as const,
-      key: group.key,
-      label: group.title,
-      children: group.items
-        .filter((item) => sshDeployEnabled || item.type !== 'ssh_deploy')
-        .map((item) => {
-          const Icon = item.icon
-          return {
-            key: item.key,
-            label: (
-              <span className="ud-topo-pick-item">
-                <span
-                  className="ud-topo-pick-icon"
-                  style={{
-                    background: `color-mix(in srgb, ${item.color} 15%, transparent)`,
-                    color: item.color,
-                  }}
-                >
-                  <Icon aria-hidden="true" />
-                </span>
-                <span className="ud-topo-pick-text">
-                  <strong>{item.label}</strong>
-                  <small>{item.desc}</small>
-                </span>
-              </span>
-            ),
-            onClick: () => {
-              const id = flow.insertSerialAfterLayer(lastLayerIndex, {
-                type: item.type,
-                presetKey: item.key,
-              })
-              if (id) selectFromRail(id)
-            },
-          }
-        }),
-    })),
+  const handlePickTail = (spec: Parameters<typeof flow.insertSerialAfterLayer>[1]) => {
+    const id = flow.insertSerialAfterLayer(lastLayerIndex, spec)
+    if (id) selectFromRail(id)
   }
 
   return (
@@ -96,11 +59,11 @@ export default function EditorRail({
         emptyText="点击下方「追加节点」或在画布中从模板开始。"
         variant="editor"
       />
-      <Dropdown menu={menu} trigger={['click']}>
+      <NodePickerPopover sshDeployEnabled={sshDeployEnabled} title="追加下一步串行节点" onPick={handlePickTail}>
         <button type="button" className="ud-dag-add-stage" data-testid="add-node-tail">
           <PlusOutlined aria-hidden="true" /> 追加下一步节点
         </button>
-      </Dropdown>
+      </NodePickerPopover>
     </aside>
   )
 }

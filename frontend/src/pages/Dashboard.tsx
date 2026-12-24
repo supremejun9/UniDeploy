@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ReloadOutlined } from '@ant-design/icons'
 import { Button, Segmented, message } from 'antd'
 import {
@@ -62,6 +62,7 @@ function resolveInitialDashboardView(isOpsOrAdmin: boolean): DashboardViewMode {
 // ============================================================
 export default function DashboardPage() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const isOpsOrAdmin = isOpsOrAdminUser(user)
@@ -266,18 +267,25 @@ export default function DashboardPage() {
   const refreshAll = async () => {
     setManualRefreshing(true)
     try {
-      const tasks: Promise<unknown>[] = [
-        overviewQuery.refetch(),
-        trendsQuery.refetch(),
-        healthQuery.refetch(),
-        environmentsQuery.refetch(),
-        activityQuery.refetch(),
-        doraQuery.refetch(),
-        failureQuery.refetch(),
-        heatmapQuery.refetch(),
-        runningCountQuery.refetch(),
-      ]
-      if (driftEnabled) tasks.push(driftQuery.refetch())
+      const tasks: Promise<unknown>[] = [activityQuery.refetch()]
+      if (isOpsView) {
+        tasks.push(
+          overviewQuery.refetch(),
+          trendsQuery.refetch(),
+          healthQuery.refetch(),
+          environmentsQuery.refetch(),
+          doraQuery.refetch(),
+          failureQuery.refetch(),
+          heatmapQuery.refetch(),
+          runningCountQuery.refetch(),
+        )
+        if (driftEnabled) tasks.push(driftQuery.refetch())
+      } else {
+        tasks.push(
+          queryClient.invalidateQueries({ queryKey: ['workspace-my-apps'] }),
+          queryClient.invalidateQueries({ queryKey: ['workspace-running-deploys'] }),
+        )
+      }
       if (canViewApprovals) {
         tasks.push(pendingListQuery.refetch(), pendingPipelineApprovalsQuery.refetch())
       }
@@ -360,6 +368,8 @@ export default function DashboardPage() {
         <DeveloperWorkspace
           activityItems={activityQuery.data}
           activityLoading={activityQuery.isLoading}
+          activityError={activityQuery.isError}
+          onRetryActivity={() => void activityQuery.refetch()}
           pendingApprovalsCount={pendingApprovalsTotal}
           canViewApprovals={canViewApprovals}
         />
@@ -445,7 +455,7 @@ export default function DashboardPage() {
                 <HeatPanel query={heatmapQuery} />
               </GlassCard>
             </Reveal>
-            <Reveal delay={320} className="ud-dash-span4">
+            <Reveal delay={320} className="ud-dash-span4 ud-dash-dora">
               <GlassCard
                 title={
                   <PanelTitle>

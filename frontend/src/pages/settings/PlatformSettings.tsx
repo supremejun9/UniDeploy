@@ -1,10 +1,12 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DashboardOutlined, ReloadOutlined } from '@ant-design/icons'
-import { Alert, Button, Card, Form, InputNumber, Space, Typography, message, Skeleton } from 'antd'
+import { Alert, Button, Form, InputNumber, Skeleton, Space, Typography, message } from 'antd'
 import { getPlatformSettings, updatePlatformSettings } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import QueryState from '../../components/ui/QueryState'
 import type { PlatformSettings } from '../../types/setting'
+import SettingsSection from './SettingsSection'
 
 interface FormValues {
   max_inflight: number | null
@@ -59,7 +61,7 @@ export default function PlatformSettingsPage() {
     },
     onSuccess: () => {
       message.success('平台运行参数已保存并即时生效')
-      queryClient.invalidateQueries({ queryKey: ['platform-settings'] })
+      void queryClient.invalidateQueries({ queryKey: ['platform-settings'] })
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
@@ -83,40 +85,43 @@ export default function PlatformSettingsPage() {
   }
 
   return (
-    <Card
-      title={
-        <Space>
-          <DashboardOutlined />
-          <span>平台运行参数</span>
-        </Space>
-      }
+    <SettingsSection
+      icon={<DashboardOutlined />}
+      title="平台运行参数"
+      description="平台级运行参数，保存后立即生效（无需重启）。多副本部署下并发上限按副本各自生效。"
       extra={
         <Button
           icon={<ReloadOutlined />}
-          onClick={() => settingsQuery.refetch()}
+          aria-label="刷新平台运行参数"
+          onClick={() => void settingsQuery.refetch()}
           loading={settingsQuery.isFetching}
-        />
+        >
+          刷新
+        </Button>
       }
     >
-      {/* Form 始终挂载：useForm 实例须连接到已挂载 Form，Skeleton 门控会触发未连接告警 */}
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="平台级运行参数，保存后立即生效（无需重启）。多副本部署下并发上限按副本各自生效"
-      />
+      {settingsQuery.isError ? (
+        <QueryState
+          isError
+          error={settingsQuery.error}
+          errorTitle="平台运行参数加载失败"
+          onRetry={() => void settingsQuery.refetch()}
+          retrying={settingsQuery.isFetching}
+          compact
+        />
+      ) : null}
+
       {overridden && (
         <Alert
           type="warning"
           showIcon
-          style={{ marginBottom: 16 }}
           message="当前为页面覆盖配置（优先于环境变量）；恢复环境变量值请回填默认值后保存"
         />
       )}
+
       <Form
         form={form}
         layout="vertical"
-        style={{ maxWidth: 640 }}
         onFinish={(values) => saveMutation.mutate(values)}
       >
         {settingsQuery.isLoading ? (
@@ -205,6 +210,6 @@ export default function PlatformSettingsPage() {
           </>
         )}
       </Form>
-    </Card>
+    </SettingsSection>
   )
 }

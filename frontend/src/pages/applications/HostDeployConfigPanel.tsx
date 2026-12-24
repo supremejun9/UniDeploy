@@ -22,6 +22,9 @@ import {
 } from '../../api/pipelines'
 import { listDeployHostOptions } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import { PERM, hasPerm } from '../../auth/permissions'
+import DisabledWithReason from '../../components/DisabledWithReason'
+import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
 import { fontMono } from '../../theme/tokens'
 import type { PipelineNodeDef } from '../../types/pipeline'
@@ -73,6 +76,11 @@ export default function HostDeployConfigPanel({
   onOpenPipeline,
 }: HostDeployConfigPanelProps) {
   const queryClient = useQueryClient()
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canEdit =
+    hasPerm(user, permissions, PERM.ApplicationsEdit) ||
+    hasPerm(user, permissions, PERM.PipelinesConfigure)
   const [form] = Form.useForm<HostDeployFormValues>()
   const deployMode = Form.useWatch('deploy_mode', form) ?? 'docker_run'
   const composeSource = Form.useWatch('compose_source', form) ?? 'inline'
@@ -110,7 +118,7 @@ export default function HostDeployConfigPanel({
       deploy_mode: (strOf(cfg, 'deploy_mode') as 'docker_run' | 'docker_compose') || 'docker_run',
       image: strOf(cfg, 'image') || '${IMAGE_REF}',
       container_name: strOf(cfg, 'container_name') || app.name,
-      ports: strOf(cfg, 'ports') || '8080:80',
+      ports: strOf(cfg, 'ports') || '8080:8080',
       restart_policy: strOf(cfg, 'restart_policy') || 'unless-stopped',
       network: strOf(cfg, 'network'),
       volumes: strOf(cfg, 'volumes'),
@@ -123,6 +131,9 @@ export default function HostDeployConfigPanel({
     })
     onDirtyChange?.(false)
   }, [sshNode, app.name, form, onDirtyChange])
+
+  // 切换环境或卸载面板时清理父级未保存标记
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
 
   const saveMutation = useMutation({
     mutationFn: async (values: HostDeployFormValues) => {
@@ -262,8 +273,13 @@ export default function HostDeployConfigPanel({
       <Form
         form={form}
         layout="vertical"
-        onValuesChange={() => onDirtyChange?.(true)}
-        onFinish={(values) => saveMutation.mutate(values)}
+        disabled={!canEdit}
+        onValuesChange={() => {
+          if (canEdit) onDirtyChange?.(true)
+        }}
+        onFinish={(values) => {
+          if (canEdit) saveMutation.mutate(values)
+        }}
       >
         <Divider plain orientation="left" orientationMargin={0}>
           目标主机与执行通道
@@ -272,7 +288,7 @@ export default function HostDeployConfigPanel({
           name="host_ids"
           label="目标部署主机"
           rules={[{ required: true, message: '请至少选择一台目标部署主机' }]}
-          extra="仅展示当前环境允许标签范围内的主机（系统设置 → 部署资源 → 部署主机维护）"
+          extra="仅展示当前环境允许标签范围内的主机（环境管理 → 主机资源池维护）"
         >
           <Select
             mode="multiple"
@@ -283,8 +299,8 @@ export default function HostDeployConfigPanel({
             options={hostOptions}
           />
         </Form.Item>
-        <Space style={{ display: 'flex', width: '100%' }} align="start">
-          <Form.Item name="transport" label="执行通道" style={{ flex: 1 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16 }}>
+          <Form.Item name="transport" label="执行通道">
             <Radio.Group
               optionType="button"
               options={[
@@ -293,7 +309,7 @@ export default function HostDeployConfigPanel({
               ]}
             />
           </Form.Item>
-          <Form.Item name="deploy_mode" label="部署方式" style={{ flex: 1 }}>
+          <Form.Item name="deploy_mode" label="部署方式">
             <Radio.Group
               optionType="button"
               options={[
@@ -302,7 +318,7 @@ export default function HostDeployConfigPanel({
               ]}
             />
           </Form.Item>
-        </Space>
+        </div>
 
         <Divider plain orientation="left" orientationMargin={0}>
           容器运行参数
@@ -318,21 +334,20 @@ export default function HostDeployConfigPanel({
 
         {deployMode === 'docker_run' ? (
           <>
-            <Space style={{ display: 'flex', width: '100%' }} align="start">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16 }}>
               <Form.Item
                 name="container_name"
                 label="容器名称"
-                style={{ flex: 1 }}
                 rules={[{ required: true, message: '请输入容器名称' }]}
               >
                 <Input placeholder={app.name} />
               </Form.Item>
-              <Form.Item name="ports" label="端口映射（空格分隔多条）" style={{ flex: 1 }}>
-                <Input placeholder="8080:80 8443:443（后台服务可留空）" />
+              <Form.Item name="ports" label="端口映射（空格分隔多条）">
+                <Input placeholder="8080:8080 8443:8443（后台服务可留空）" />
               </Form.Item>
-            </Space>
-            <Space style={{ display: 'flex', width: '100%' }} align="start">
-              <Form.Item name="restart_policy" label="重启策略" style={{ flex: 1 }}>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16 }}>
+              <Form.Item name="restart_policy" label="重启策略">
                 <Select
                   allowClear
                   options={[
@@ -343,29 +358,28 @@ export default function HostDeployConfigPanel({
                   ]}
                 />
               </Form.Item>
-              <Form.Item name="network" label="Docker 网络（可选）" style={{ flex: 1 }}>
+              <Form.Item name="network" label="Docker 网络（可选）">
                 <Input placeholder="例如：app-net" />
               </Form.Item>
-            </Space>
+            </div>
             <Form.Item name="volumes" label="卷挂载（每行一条 /宿主路径:/容器路径[:ro]）">
               <Input.TextArea rows={2} placeholder={'/data/logs:/app/logs\n/etc/localtime:/etc/localtime:ro'} />
             </Form.Item>
           </>
         ) : (
           <>
-            <Space style={{ display: 'flex', width: '100%' }} align="start">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16 }}>
               <Form.Item
                 name="project_name"
                 label="Compose 项目名"
-                style={{ flex: 1 }}
                 rules={[{ required: true, message: '请输入 Compose 项目名' }]}
               >
                 <Input placeholder={app.name} />
               </Form.Item>
-              <Form.Item name="service_name" label="仅更新指定服务（可选）" style={{ flex: 1 }}>
+              <Form.Item name="service_name" label="仅更新指定服务（可选）">
                 <Input placeholder="留空更新全部服务" />
               </Form.Item>
-            </Space>
+            </div>
             <Form.Item name="compose_source" label="Compose 文件来源">
               <Radio.Group
                 options={[
@@ -391,7 +405,7 @@ export default function HostDeployConfigPanel({
                 <Input.TextArea
                   rows={6}
                   style={{ fontFamily: fontMono }}
-                  placeholder={'services:\n  app:\n    image: ${IMAGE_REF}\n    restart: unless-stopped\n    ports:\n      - "8080:80"'}
+                  placeholder={'services:\n  app:\n    image: ${IMAGE_REF}\n    restart: unless-stopped\n    ports:\n      - "8080:8080"'}
                 />
               </Form.Item>
             )}
@@ -402,11 +416,19 @@ export default function HostDeployConfigPanel({
           <Input.TextArea rows={3} placeholder={'SPRING_PROFILES_ACTIVE=prod\nTZ=Asia/Shanghai'} />
         </Form.Item>
 
-        <Space>
-          <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={saveMutation.isPending}>
-            保存部署配置
-          </Button>
-          {!sshNode && (
+        <Space wrap>
+          {canEdit ? (
+            <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={saveMutation.isPending}>
+              保存部署配置
+            </Button>
+          ) : (
+            <DisabledWithReason reason="需要 applications:edit 或 pipelines:configure 权限">
+              <Button type="primary" icon={<SaveOutlined />} disabled>
+                保存部署配置
+              </Button>
+            </DisabledWithReason>
+          )}
+          {!sshNode && canEdit && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               当前流水线尚无 ssh_deploy 节点，保存时将自动追加
             </Typography.Text>

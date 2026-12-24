@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { ConfigProvider, theme as antdTheme } from 'antd'
 import type { ThemeConfig } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { alpha, colors, fontMono, fontSans, radius, slate } from './tokens'
+import { alpha, colors, darkSemantic, fontMono, fontSans, radius, slate } from './tokens'
 import { resolveTheme, useThemeStore } from '../stores/themeStore'
 import type { Density } from '../stores/themeStore'
 
@@ -17,17 +17,17 @@ function buildTheme(isDark: boolean, density: Density = 'compact'): ThemeConfig 
     token: {
       colorPrimary: colors.primary,
       colorInfo: colors.primary,
-      // 语义色/链接在暗色换 400 档，与 motion.css 的 --ud-* 对齐，保证深底小字对比度
-      colorLink: isDark ? '#60a5fa' : colors.primary,
-      colorSuccess: isDark ? '#34d399' : colors.success,
-      colorWarning: isDark ? '#fbbf24' : colors.warning,
-      colorError: isDark ? '#fb7185' : colors.error,
+      // 语义色/链接在暗色换 400 档，与 tokens.ts darkSemantic 对齐，保证深底小字对比度
+      colorLink: isDark ? darkSemantic.primaryText : colors.primary,
+      colorSuccess: isDark ? darkSemantic.success : colors.success,
+      colorWarning: isDark ? darkSemantic.warning : colors.warning,
+      colorError: isDark ? darkSemantic.error : colors.error,
       borderRadius: radius.control,
       fontFamily: fontSans,
       fontFamilyCode: fontMono,
-      // 字号/控件高度随密度档位：紧凑 13px/28px（默认），舒适 14px/32px
+      // 密度档位仅调节字号与表格行距；控件基准高度统一升级至 32px（舒适档 34px），消除 28px 局促感
       fontSize: comfortable ? 14 : 13,
-      controlHeight: comfortable ? 32 : 28,
+      controlHeight: comfortable ? 34 : 32,
       wireframe: false,
       // 浅色：实色白容器（层次由卡片边框与中性阴影承担）+ 深色文字档；
       // 暗色：全部钉死中性灰（hue≈0）—— antd darkAlgorithm 默认从 slate-900(#0F172A)
@@ -87,6 +87,7 @@ function buildTheme(isDark: boolean, density: Density = 'compact'): ThemeConfig 
         colorInfoText: isDark ? '#a3a3a3' : '#475569',
       },
       Card: { bodyPadding: 20, paddingLG: 20 },
+      Checkbox: { borderRadiusSM: 4 },
     },
   }
 }

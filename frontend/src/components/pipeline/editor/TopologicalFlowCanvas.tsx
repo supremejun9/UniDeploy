@@ -6,10 +6,10 @@ import {
   ExclamationCircleFilled,
   PlusOutlined,
 } from '@ant-design/icons'
-import { Button, Dropdown, Tooltip } from 'antd'
-import type { MenuProps } from 'antd'
-import { PALETTE_GROUPS, metaOfNode, nodeSummary } from '../dagMeta'
-import { computeTopologicalLayers, type TopologicalNodeSpec } from './topologicalFlow'
+import { Button, Tooltip } from 'antd'
+import { metaOfNode, nodeSummary } from '../dagMeta'
+import { NodePickerPopover } from './nodePickerMenu'
+import { computeTopologicalLayers } from './topologicalFlow'
 import type { StagedFlowApi } from './useStagedFlow'
 
 interface TopologicalFlowCanvasProps {
@@ -18,54 +18,14 @@ interface TopologicalFlowCanvasProps {
   graphVisible: boolean
   railCollapsed: boolean
   setRailCollapsed: (v: boolean) => void
+  inspectorCollapsed?: boolean
+  onExpandInspector?: () => void
+  onRemoveNode?: (nodeId: string) => void
   sshDeployEnabled: boolean
   issuesByNode: Map<string, string[]>
   onCanvasKeyDown: (e: React.KeyboardEvent) => void
   onOpenTemplates: () => void
   revealProperties: () => void
-}
-
-/** 构造节点选择下拉菜单（按基础/构建/部署三组呈现，遵循 ssh_deploy 特性开关） */
-function buildNodePickerMenu(
-  sshDeployEnabled: boolean,
-  onPick: (spec: TopologicalNodeSpec) => void,
-): MenuProps {
-  const items: NonNullable<MenuProps['items']> = PALETTE_GROUPS.map((group) => ({
-    type: 'group' as const,
-    key: group.key,
-    label: group.title,
-    children: group.items
-      .filter((item) => sshDeployEnabled || item.type !== 'ssh_deploy')
-      .map((item) => {
-        const Icon = item.icon
-        return {
-          key: item.key,
-          label: (
-            <span className="ud-topo-pick-item">
-              <span
-                className="ud-topo-pick-icon"
-                style={{
-                  background: `color-mix(in srgb, ${item.color} 15%, transparent)`,
-                  color: item.color,
-                }}
-              >
-                <Icon aria-hidden="true" />
-              </span>
-              <span className="ud-topo-pick-text">
-                <strong>{item.label}</strong>
-                <small>{item.desc}</small>
-              </span>
-            </span>
-          ),
-          onClick: () =>
-            onPick({
-              type: item.type,
-              presetKey: item.key,
-            }),
-        }
-      }),
-  }))
-  return { items }
 }
 
 /**
@@ -80,6 +40,9 @@ export default function TopologicalFlowCanvas({
   graphVisible,
   railCollapsed,
   setRailCollapsed,
+  inspectorCollapsed,
+  onExpandInspector,
+  onRemoveNode,
   sshDeployEnabled,
   issuesByNode,
   onCanvasKeyDown,
@@ -89,6 +52,7 @@ export default function TopologicalFlowCanvas({
   const { nodes, edgePairs } = flow.model
   const layers = useMemo(() => computeTopologicalLayers(nodes, edgePairs), [nodes, edgePairs])
   const viewportRef = useRef<HTMLDivElement>(null)
+  const removeNode = onRemoveNode ?? ((id: string) => flow.removeNodeBridging(id))
 
   const scrollCanvasToEnd = () => {
     requestAnimationFrame(() => {
@@ -132,6 +96,15 @@ export default function TopologicalFlowCanvas({
               显示大纲
             </button>
           )}
+          {!isMobile && inspectorCollapsed && onExpandInspector && (
+            <button
+              type="button"
+              className="ud-dag-pill ud-dag-pill-button"
+              onClick={onExpandInspector}
+            >
+              检查器面板
+            </button>
+          )}
         </div>
       </div>
 
@@ -156,17 +129,18 @@ export default function TopologicalFlowCanvas({
               <Button type="primary" icon={<AppstoreOutlined />} onClick={onOpenTemplates}>
                 从模板开始
               </Button>
-              <Dropdown
-                trigger={['click']}
-                menu={buildNodePickerMenu(sshDeployEnabled, (spec) => {
+              <NodePickerPopover
+                sshDeployEnabled={sshDeployEnabled}
+                title="添加第一个节点"
+                onPick={(spec) => {
                   const id = flow.insertSerialAfterLayer(-1, spec)
                   if (id) handleSelect(id)
-                })}
+                }}
               >
                 <Button icon={<PlusOutlined />} data-testid="topo-add-first">
                   添加第一个节点
                 </Button>
-              </Dropdown>
+              </NodePickerPopover>
             </div>
           </div>
         ) : (
@@ -199,7 +173,7 @@ export default function TopologicalFlowCanvas({
                         const selected = flow.selectedId === node.id
                         const issues = issuesByNode.get(node.id)
                         const hasIssue = !!issues && issues.length > 0
-                        const accent = hasIssue ? '#F59E0B' : meta.color
+                        const accent = hasIssue ? 'var(--ud-warning)' : meta.color
                         const deps = upstreamMap.get(node.id) ?? []
 
                         return (
@@ -221,8 +195,8 @@ export default function TopologicalFlowCanvas({
                               boxShadow: selected
                                 ? `inset 3.5px 0 0 ${accent}, 0 0 0 3px color-mix(in srgb, var(--ud-primary) 16%, transparent), 0 8px 20px color-mix(in srgb, var(--ud-primary) 10%, transparent)`
                                 : hasIssue
-                                  ? `inset 3.5px 0 0 ${accent}, 0 0 0 2px rgba(245, 158, 11, 0.14)`
-                                  : `inset 3.5px 0 0 ${accent}, 0 1px 4px rgba(15, 23, 42, 0.05)`,
+                                  ? `inset 3.5px 0 0 ${accent}, 0 0 0 2px color-mix(in srgb, var(--ud-warning) 18%, transparent)`
+                                  : `inset 3.5px 0 0 ${accent}, var(--ud-shadow-sm, 0 1px 4px rgba(15, 23, 42, 0.05))`,
                             }}
                             onClick={(e) => {
                               e.stopPropagation()
@@ -234,7 +208,7 @@ export default function TopologicalFlowCanvas({
                                 handleSelect(node.id)
                               } else if (e.key === 'Delete' || e.key === 'Backspace') {
                                 e.preventDefault()
-                                flow.removeNodeBridging(node.id)
+                                removeNode(node.id)
                               }
                             }}
                           >
@@ -260,7 +234,7 @@ export default function TopologicalFlowCanvas({
                                   aria-label={`删除节点 ${node.id}`}
                                   onClick={(e) => {
                                     e.stopPropagation()
-                                    flow.removeNodeBridging(node.id)
+                                    removeNode(node.id)
                                   }}
                                 >
                                   <DeleteOutlined aria-hidden="true" />
@@ -304,12 +278,13 @@ export default function TopologicalFlowCanvas({
                       })}
                     </div>
 
-                    <Dropdown
-                      trigger={['click']}
-                      menu={buildNodePickerMenu(sshDeployEnabled, (spec) => {
+                    <NodePickerPopover
+                      sshDeployEnabled={sshDeployEnabled}
+                      title={`在第 ${colIdx + 1} 步添加并行任务`}
+                      onPick={(spec) => {
                         const id = flow.addParallelInLayer(colIdx, spec)
                         if (id) handleSelect(id)
-                      })}
+                      }}
                     >
                       <button
                         type="button"
@@ -319,17 +294,18 @@ export default function TopologicalFlowCanvas({
                       >
                         <PlusOutlined aria-hidden="true" /> 并行任务
                       </button>
-                    </Dropdown>
+                    </NodePickerPopover>
                   </div>
 
                   <div className="ud-topo-conn">
                     <span className="ud-topo-conn-line" aria-hidden="true" />
-                    <Dropdown
-                      trigger={['click']}
-                      menu={buildNodePickerMenu(sshDeployEnabled, (spec) => {
+                    <NodePickerPopover
+                      sshDeployEnabled={sshDeployEnabled}
+                      title={isLast ? '追加下一步串行节点' : `在第 ${colIdx + 1} 步后插入串行节点`}
+                      onPick={(spec) => {
                         const id = flow.insertSerialAfterLayer(colIdx, spec)
                         if (id) handleSelect(id)
-                      })}
+                      }}
                     >
                       <Tooltip title={isLast ? '追加下一步串行节点' : '在此处插入串行节点'}>
                         <button
@@ -341,7 +317,7 @@ export default function TopologicalFlowCanvas({
                           <PlusOutlined aria-hidden="true" />
                         </button>
                       </Tooltip>
-                    </Dropdown>
+                    </NodePickerPopover>
                     {!isLast && <span className="ud-topo-conn-arrow" aria-hidden="true" />}
                   </div>
                 </Fragment>
@@ -357,15 +333,16 @@ export default function TopologicalFlowCanvas({
         </div>
         <div className="ud-dag-footer-actions">
           {layers.length > 0 && (
-            <Dropdown
-              trigger={['click']}
-              menu={buildNodePickerMenu(sshDeployEnabled, (spec) => {
+            <NodePickerPopover
+              sshDeployEnabled={sshDeployEnabled}
+              title="追加下一步串行节点"
+              onPick={(spec) => {
                 const id = flow.insertSerialAfterLayer(layers.length - 1, spec)
                 if (id) {
                   handleSelect(id)
                   scrollCanvasToEnd()
                 }
-              })}
+              }}
             >
               <button
                 type="button"
@@ -374,7 +351,7 @@ export default function TopologicalFlowCanvas({
               >
                 <PlusOutlined aria-hidden="true" /> 追加下一步节点
               </button>
-            </Dropdown>
+            </NodePickerPopover>
           )}
           <span className="ud-dag-pill">100% 清晰视图</span>
         </div>

@@ -1,9 +1,11 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import axios from 'axios'
 import {
   ArrowRightOutlined,
+  CalendarOutlined,
+  EllipsisOutlined,
   FileTextOutlined,
   PartitionOutlined,
   ReloadOutlined,
@@ -12,6 +14,9 @@ import {
 import {
   Alert,
   Button,
+  DatePicker,
+  Dropdown,
+  Input,
   Modal,
   Pagination,
   Segmented,
@@ -33,7 +38,7 @@ import { isSSEHealthy } from '../api/sse'
 import { PERM, hasPerm } from '../auth/permissions'
 import EmptyState from '../components/EmptyState'
 import StatusTag from '../components/StatusTag'
-import { BUILD_STATUS_TEXT } from '../components/ui/statusMeta'
+import { BUILD_STATUS_TEXT, formatPipelineProvider } from '../components/ui/statusMeta'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
@@ -45,7 +50,7 @@ import type { RecordView } from '../utils/recordView'
 import { readRecordView, saveRecordView } from '../utils/recordView'
 import { pageParam, readRecordFilters, updateRecordFilters } from '../utils/params'
 
-const pageSize = 20
+const defaultPageSize = 20
 const statusOptions = Object.entries(BUILD_STATUS_TEXT).map(([value, label]) => ({ label, value }))
 const isActive = (r: PipelineRun) => r.status === 'pending' || r.status === 'running'
 
@@ -58,7 +63,7 @@ function shortenFailureSummary(text: string): string {
 }
 
 function BuildReference({ run }: { run: PipelineRun }) {
-  const provider = run.provider === 'native' ? 'Native' : run.provider === 'dag' ? 'DAG 编排' : 'Jenkins'
+  const provider = formatPipelineProvider(run.provider)
   return (
     <span className="ud-build-reference">
       <Tag>{provider}</Tag>
@@ -85,10 +90,20 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const [params, setParams] = useSearchParams()
   const filters = readRecordFilters(params, 'builds', embedded)
   const status = filters.get('status') || undefined
+  const search = filters.get('search') || undefined
   const createdAfter = filters.get('created_after') || undefined
+  const createdBefore = filters.get('created_before') || undefined
   const applicationId = filters.get('application_id') || undefined
   const environmentId = filters.get('environment_id') || undefined
   const page = pageParam(filters, 'page', 1)
+  const pageSize = pageParam(filters, 'page_size', defaultPageSize)
+  const [searchInput, setSearchInput] = useState(search ?? '')
+  const hasTime = Boolean(createdAfter || createdBefore)
+  const [timeOpen, setTimeOpen] = useState(hasTime)
+  useEffect(() => setSearchInput(search ?? ''), [search])
+  useEffect(() => {
+    if (hasTime) setTimeOpen(true)
+  }, [hasTime])
   const [reasonDetail, setReasonDetail] = useState<string | null>(null)
   // 失败原因可能很长：点击打开全文弹层，移动端也可读，并支持一键复制
   const copyReason = async () => {
@@ -104,15 +119,20 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     const next = updateRecordFilters(params, 'builds', patch, embedded)
     if (next.toString() !== params.toString()) setParams(next)
   }
-  const clearFilters = () =>
+  const clearFilters = () => {
+    setSearchInput('')
+    setTimeOpen(false)
     update({
       status: undefined,
+      search: undefined,
       created_after: undefined,
+      created_before: undefined,
       application_id: undefined,
       environment_id: undefined,
       page: undefined,
     })
-  const hasFilters = !!(status || createdAfter || applicationId || environmentId)
+  }
+  const hasFilters = !!(status || search || createdAfter || createdBefore || applicationId || environmentId)
   const { data: apps } = useQuery({
     queryKey: ['applications-for-pipeline'],
     queryFn: listApplicationOptions,
@@ -156,7 +176,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     refetchInterval: ({ state }) =>
       state.data?.items.some(isActive) ? (isSSEHealthy() ? 15000 : 3000) : false,
   })
-  const items = runs.data?.items ?? []
+  const rawItems = useMemo(() => runs.data?.items ?? [], [runs.data?.items])
   const getAppName = (run: PipelineRun) => {
     const id = run.pipeline?.application_id
     // 优先实时名称；应用已删除时回退到触发时的快照（后端 application_name）
@@ -165,6 +185,46 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     // 有 ID 但名称缺失：应用已被删除，给出可定位的短 ID，而不是笼统的「未知应用」
     return id ? `已删除应用 · ${id.slice(0, 8)}` : '未知应用'
   }
+  const items = useMemo(() => {
+    const q = search?.trim().toLowerCase()
+    const beforeMs = createdBefore && dayjs(createdBefore).isValid() ? dayjs(createdBefore).valueOf() : null
+    if (!q && beforeMs == null) return rawItems
+    return rawItems.filter((run) => {
+      if (beforeMs != null && dayjs(run.created_at).valueOf() > beforeMs) return false
+      if (!q) return true
+      const buildRef = run.jenkins_build_id > 0 ? `#${run.jenkins_build_id}` : run.id
+      const appLabel =
+        run.pipeline?.application?.name ||
+        run.application_name ||
+        (run.pipeline?.application_id && appNameById.get(run.pipeline.application_id)) ||
+        ''
+      const haystack = [
+        appLabel,
+        buildRef,
+        run.triggered_by,
+        run.parameters?.TAG,
+        run.parameters?.IMAGE_TAG,
+        run.failure_detail?.summary,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      return haystack.includes(q)
+    })
+  }, [rawItems, search, createdBefore, appNameById])
+
+  const statsSummary = useMemo(() => {
+    const successCnt = items.filter((r) => r.status === 'success').length
+    const failedCnt = items.filter((r) => r.status === 'failed').length
+    const activeCnt = items.filter(isActive).length
+    const durations = items
+      .map((r) => r.duration_seconds)
+      .filter((v): v is number => typeof v === 'number' && v > 0)
+    const avgSec = durations.length
+      ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length)
+      : null
+    return { successCnt, failedCnt, activeCnt, avgSec }
+  }, [items])
   const getEnvNames = (run: PipelineRun): string[] => {
     const ids: string[] = []
     if (run.pipeline?.environment_id) ids.push(run.pipeline.environment_id)
@@ -173,9 +233,71 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     }
     return ids.map((id) => envNameById.get(id) ?? id.slice(0, 8))
   }
-  const renderActions = (run: PipelineRun) => {
+  const navigateToDeploy = (run: PipelineRun) => {
     const appId = run.pipeline?.application_id
+    if (!appId) return
     const targetEnvId = run.pipeline?.environment_id || environmentId
+    const sp = new URLSearchParams({ application: appId })
+    const tag = (run.parameters?.TAG || run.parameters?.IMAGE_TAG || '').trim()
+    if (tag) sp.set('image', tag)
+    if (targetEnvId) sp.set('env', targetEnvId)
+    navigate(`/deployments?${sp.toString()}`)
+  }
+
+  const renderActions = (run: PipelineRun, slimTable = false) => {
+    const appId = run.pipeline?.application_id
+    const showDeploy = Boolean(canDeploy && run.status === 'success' && appId)
+    if (slimTable) {
+      return (
+        <Space size={4}>
+          {run.provider === 'dag' ? (
+            <>
+              <Button
+                size="small"
+                danger={run.status === 'failed'}
+                icon={<PartitionOutlined />}
+                onClick={() => navigate(`/pipelines/dag-runs/${run.id}`)}
+              >
+                DAG
+              </Button>
+              <Button
+                size="small"
+                icon={<FileTextOutlined />}
+                onClick={() => navigate(`/builds/${run.id}`)}
+              >
+                日志
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="small"
+              danger={run.status === 'failed'}
+              icon={<FileTextOutlined />}
+              onClick={() => navigate(`/builds/${run.id}`)}
+            >
+              {run.status === 'failed' ? '失败日志' : '日志'}
+            </Button>
+          )}
+          {showDeploy && (
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  {
+                    key: 'deploy',
+                    icon: <RocketOutlined />,
+                    label: '部署此构建',
+                    onClick: () => navigateToDeploy(run),
+                  },
+                ],
+              }}
+            >
+              <Button size="small" icon={<EllipsisOutlined />} aria-label="更多构建操作" />
+            </Dropdown>
+          )}
+        </Space>
+      )
+    }
     return (
       <div className="ud-build-actions">
         {run.provider === 'dag' ? (
@@ -206,17 +328,11 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
             {run.status === 'failed' ? '失败日志' : '阶段 / 日志'}
           </Button>
         )}
-        {canDeploy && run.status === 'success' && appId && (
+        {showDeploy && (
           <Button
             size={compact ? 'middle' : 'small'}
             icon={<RocketOutlined />}
-            onClick={() => {
-              const sp = new URLSearchParams({ application: appId })
-              const tag = (run.parameters?.TAG || run.parameters?.IMAGE_TAG || '').trim()
-              if (tag) sp.set('image', tag)
-              if (targetEnvId) sp.set('env', targetEnvId)
-              navigate(`/deployments?${sp.toString()}`)
-            }}
+            onClick={() => navigateToDeploy(run)}
           >
             部署此构建
           </Button>
@@ -292,8 +408,15 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
       render: (v) => <span className="ud-mono">{formatDuration(v)}</span>,
       sorter: (a, b) => (a.duration_seconds ?? 0) - (b.duration_seconds ?? 0),
     },
-    // 列宽按「阶段 / 日志 + DAG + 部署」三个按钮单行排布预留，按钮组靠右
-    { title: '操作', key: 'actions', width: 372, align: 'right', render: (_, run) => renderActions(run) },
+    // 操作列瘦身至 168px 粘性右固定，次要操作收纳进更多菜单，彻底消除 1123-1280px 视口遮挡
+    {
+      title: '操作',
+      key: 'actions',
+      width: 168,
+      align: 'right',
+      fixed: 'right',
+      render: (_, run) => renderActions(run, true),
+    },
   ]
   const retry = () => void runs.refetch()
   const loading = runs.isFetching && !runs.data
@@ -314,12 +437,49 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   return (
     <div className="ud-record-panel">
       {!embedded && <PageHeader title="构建记录" subtitle="追踪流水线构建、查看日志与交付产物。" />}
+      {runs.data && (
+        <div className="ud-statline" style={{ marginBottom: 12 }}>
+          <div className="ud-statline-cell">
+            <span className="ud-statline-label">构建记录总数</span>
+            <span className="ud-statline-val">{runs.data.total}</span>
+          </div>
+          <div className="ud-statline-cell">
+            <span className="ud-statline-label">本页成功 / 失败</span>
+            <span className="ud-statline-val">
+              {statsSummary.successCnt} / {statsSummary.failedCnt}
+            </span>
+          </div>
+          <div className="ud-statline-cell">
+            <span className="ud-statline-label">进行中</span>
+            <span className="ud-statline-val">{statsSummary.activeCnt}</span>
+          </div>
+          <div className="ud-statline-cell">
+            <span className="ud-statline-label">本页平均耗时</span>
+            <span className="ud-statline-val">
+              {statsSummary.avgSec != null ? formatDuration(statsSummary.avgSec) : '—'}
+            </span>
+          </div>
+        </div>
+      )}
       <GlassCard className="ud-record-surface" aria-label="构建记录">
         <div
-          className="ud-record-toolbar ud-record-toolbar-build"
+          className="ud-record-toolbar"
           role="group"
           aria-label="构建筛选"
         >
+          <Input.Search
+            aria-label="搜索构建记录"
+            allowClear
+            enterButton={<Button aria-label="提交构建搜索">搜索</Button>}
+            placeholder="构建号、应用名、Tag 或触发人"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            onSearch={(value) => {
+              setSearchInput(value.trim())
+              update({ search: value.trim() || undefined, page: undefined })
+            }}
+            className="ud-record-search"
+          />
           <Select
             aria-label="应用"
             showSearch
@@ -359,15 +519,75 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
               ]}
             />
           )}
-          {createdAfter && (
-            <Button
-              onClick={() => update({ created_after: undefined, page: undefined })}
-              aria-label="清除构建开始时间筛选"
-            >
-              {dayjs(createdAfter).format('YYYY-MM-DD')} 起 · 清除
-            </Button>
-          )}
+          <Button
+            icon={<CalendarOutlined />}
+            type={hasTime || timeOpen ? 'primary' : 'default'}
+            ghost={hasTime || timeOpen}
+            aria-expanded={timeOpen}
+            onClick={() => setTimeOpen(!timeOpen)}
+          >
+            时间范围
+          </Button>
         </div>
+        {timeOpen && (
+          <div className="ud-record-date-bar">
+            <DatePicker
+              showTime
+              aria-label="构建开始时间"
+              placeholder="开始时间"
+              value={createdAfter && dayjs(createdAfter).isValid() ? dayjs(createdAfter) : null}
+              onChange={(d) =>
+                update({ created_after: d ? d.toISOString() : undefined, page: undefined })
+              }
+            />
+            <span style={{ color: 'var(--ud-text-tertiary)', fontSize: 12 }}>→</span>
+            <DatePicker
+              showTime
+              aria-label="构建结束时间"
+              placeholder="结束时间"
+              value={createdBefore && dayjs(createdBefore).isValid() ? dayjs(createdBefore) : null}
+              onChange={(d) =>
+                update({ created_before: d ? d.toISOString() : undefined, page: undefined })
+              }
+            />
+            <Button
+              size="small"
+              onClick={() =>
+                update({
+                  created_after: dayjs().subtract(24, 'hour').toISOString(),
+                  created_before: undefined,
+                  page: undefined,
+                })
+              }
+            >
+              近 24 小时
+            </Button>
+            <Button
+              size="small"
+              onClick={() =>
+                update({
+                  created_after: dayjs().subtract(7, 'day').toISOString(),
+                  created_before: undefined,
+                  page: undefined,
+                })
+              }
+            >
+              近 7 天
+            </Button>
+            {hasTime && (
+              <Button
+                size="small"
+                type="link"
+                aria-label="清除构建开始时间筛选"
+                onClick={() =>
+                  update({ created_after: undefined, created_before: undefined, page: undefined })
+                }
+              >
+                清除时间
+              </Button>
+            )}
+          </div>
+        )}
         {applicationId && (
           <div
             className="ud-build-pipeline"
@@ -548,8 +768,13 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
             current={page}
             pageSize={pageSize}
             total={runs.data.total}
-            showSizeChanger={false}
-            onChange={(p) => update({ page: p === 1 ? undefined : String(p) })}
+            showSizeChanger
+            onChange={(p, ps) =>
+              update({
+                page: p === 1 ? undefined : String(p),
+                page_size: ps === defaultPageSize ? undefined : String(ps),
+              })
+            }
           />
         )}
       </GlassCard>

@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { Input, Modal } from 'antd'
 import type { InputRef } from 'antd'
 import {
+  AlertOutlined,
   AppstoreOutlined,
   AuditOutlined,
   BlockOutlined,
@@ -11,6 +12,7 @@ import {
   CloudOutlined,
   CloudServerOutlined,
   DashboardOutlined,
+  DeploymentUnitOutlined,
   EnvironmentOutlined,
   FileZipOutlined,
   HistoryOutlined,
@@ -28,7 +30,7 @@ import {
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useAuthStore } from '../stores/authStore'
-import { PERM, hasPerm } from '../auth/permissions'
+import { PERM, hasPerm, isOpsOrAdminUser } from '../auth/permissions'
 import { listApplicationOptions } from '../api/applications'
 import { listEnvironments } from '../api/environments'
 import { usePlatformFeatures } from '../api/features'
@@ -41,17 +43,19 @@ interface CommandItem {
   path: string
   /** 任一权限命中即展示；不填则始终展示 */
   permAny?: string[]
+  /** 仅运维/管理员或具备环境管理权限者可见（与侧边栏可见性严格对齐） */
+  opsOrEnvManageOnly?: boolean
 }
 
 const PAGE_ITEMS: CommandItem[] = [
   { key: 'nav-dashboard', group: '页面', icon: <DashboardOutlined />, label: '仪表盘', path: '/dashboard', permAny: [PERM.DeploymentsView] },
   { key: 'nav-apps', group: '页面', icon: <AppstoreOutlined />, label: '应用管理', path: '/applications', permAny: [PERM.ApplicationsView] },
-  { key: 'nav-deploy', group: '页面', icon: <RocketOutlined />, label: '部署控制台', path: '/deployments', permAny: [PERM.DeploymentsView] },
+  { key: 'nav-deploy', group: '页面', icon: <RocketOutlined />, label: '部署控制台', path: '/deployments', permAny: [PERM.DeploymentsView], opsOrEnvManageOnly: true },
   { key: 'nav-records', group: '页面', icon: <HistoryOutlined />, label: '发布记录', path: '/records', permAny: [PERM.PipelinesView, PERM.DeploymentsView] },
   { key: 'nav-approvals', group: '页面', icon: <AuditOutlined />, label: '待审批', path: '/deployments/pending-approvals', permAny: [PERM.ApprovalsView] },
   { key: 'nav-artifacts', group: '页面', icon: <FileZipOutlined />, label: '制品管理', path: '/artifacts', permAny: [PERM.ArtifactsView] },
-  { key: 'nav-takeover', group: '页面', icon: <ImportOutlined />, label: '接管工作台', path: '/takeover', permAny: [PERM.DeploymentsCreate] },
-  { key: 'nav-envs', group: '页面', icon: <CloudServerOutlined />, label: '环境管理', path: '/environments', permAny: [PERM.EnvironmentsView] },
+  { key: 'nav-takeover', group: '页面', icon: <ImportOutlined />, label: '接管工作台（存量纳管）', path: '/takeover', permAny: [PERM.DeploymentsCreate], opsOrEnvManageOnly: true },
+  { key: 'nav-envs', group: '页面', icon: <CloudServerOutlined />, label: '环境管理', path: '/environments', permAny: [PERM.EnvironmentsView], opsOrEnvManageOnly: true },
   {
     key: 'nav-settings',
     group: '页面',
@@ -74,6 +78,8 @@ const PAGE_ITEMS: CommandItem[] = [
   { key: 'set-build-cred', group: '设置', icon: <SafetyOutlined />, label: '构建凭证', path: '/settings?tab=build-credentials', permAny: [PERM.SettingsManage] },
   { key: 'set-base-images', group: '设置', icon: <BlockOutlined />, label: '基础镜像', path: '/settings?tab=base-images', permAny: [PERM.SettingsManage] },
   { key: 'set-build-templates', group: '设置', icon: <CaretRightOutlined />, label: '构建模板', path: '/settings?tab=build-templates', permAny: [PERM.SettingsManage] },
+  { key: 'set-pipeline-templates', group: '设置', icon: <DeploymentUnitOutlined />, label: '流水线模板', path: '/settings?tab=pipeline-templates', permAny: [PERM.SettingsManage] },
+  { key: 'set-alerts', group: '设置', icon: <AlertOutlined />, label: '告警事件', path: '/settings?tab=alerts', permAny: [PERM.SettingsView, PERM.SettingsManage] },
   { key: 'set-audit-logs', group: '设置', icon: <AuditOutlined />, label: '审计日志', path: '/settings?tab=audit-logs', permAny: [PERM.SettingsView] },
 ]
 
@@ -111,9 +117,11 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
 
   const items = useMemo<CommandItem[]>(() => {
     const ctx = { user, permissions }
+    const isOpsOrEnvMgr = isOpsOrAdminUser(ctx.user) || hasPerm(ctx.user, ctx.permissions, PERM.EnvironmentsManage)
     const visiblePages = PAGE_ITEMS.filter(
       (it) =>
         (it.key !== 'nav-artifacts' || features.artifacts_enabled) &&
+        (!it.opsOrEnvManageOnly || isOpsOrEnvMgr) &&
         (!it.permAny || it.permAny.some((p) => hasPerm(ctx.user, ctx.permissions, p))),
     )
     const appItems: CommandItem[] = canViewApps
@@ -193,7 +201,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       onCancel={onClose}
       footer={null}
       closable={false}
-      width={560}
+      width="min(560px, 92vw)"
       styles={{ body: { padding: 0 } }}
       style={{ top: 96 }}
     >

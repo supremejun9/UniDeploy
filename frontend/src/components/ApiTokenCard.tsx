@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
   Button,
-  Card,
   Empty,
   Form,
   Input,
@@ -45,7 +44,6 @@ export default function ApiTokenCard() {
   const queryClient = useQueryClient()
   const [form] = Form.useForm<CreateTokenForm>()
   const [createOpen, setCreateOpen] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
   // 当前一次性展示的明文 token；关闭弹窗即丢弃，组件内不再持有
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null)
 
@@ -76,15 +74,17 @@ export default function ApiTokenCard() {
 
   const handleCreate = async () => {
     const values = await form.validateFields()
-    setSubmitting(true)
     createMutation.mutate({ name: values.name.trim(), scopes: values.scopes })
-    setSubmitting(false)
   }
 
   const copySecret = async () => {
     if (!revealedSecret) return
-    await navigator.clipboard.writeText(revealedSecret)
-    message.success('已复制到剪贴板')
+    try {
+      await navigator.clipboard.writeText(revealedSecret)
+      message.success('已复制到剪贴板')
+    } catch {
+      message.error('复制失败，请手动全选复制')
+    }
   }
 
   const columns: ColumnsType<ApiToken> = [
@@ -164,27 +164,39 @@ export default function ApiTokenCard() {
       })
 
   return (
-    <Card
-      title={
-        <span>
-          <KeyOutlined /> API Token
-        </span>
-      }
-      extra={
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          gap: 16,
+          flexWrap: 'wrap',
+          padding: '12px 14px',
+          borderRadius: 12,
+          background: 'var(--ud-bg-faint)',
+          border: '1px solid var(--ud-border-soft)',
+        }}
+      >
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 600, color: 'var(--ud-text-primary)', marginBottom: 4 }}>
+            <KeyOutlined style={{ color: 'var(--ud-primary-text)' }} />
+            <span>API 访问令牌</span>
+          </div>
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 0 }}>
+            用 <Typography.Text code>Authorization: Bearer unid_...</Typography.Text> 调用平台 API。
+            明文仅在创建时展示一次，平台只保存哈希；删除即吊销。
+          </Typography.Paragraph>
+        </div>
         <Button
           type="primary"
-          size="small"
           icon={<PlusOutlined />}
           onClick={() => setCreateOpen(true)}
         >
           新建 Token
         </Button>
-      }
-    >
-      <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-        用 <Typography.Text code>Authorization: Bearer unid_...</Typography.Text> 调用平台 API。
-        明文仅在创建时展示一次，平台只保存哈希；删除即吊销。
-      </Typography.Paragraph>
+      </div>
+
       <Table
         rowKey="id"
         size="small"
@@ -194,7 +206,7 @@ export default function ApiTokenCard() {
         dataSource={tokens ?? []}
         loading={isLoading}
         pagination={false}
-        locale={{ emptyText: <Empty description="暂无 Token" /> }}
+        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无 Token" /> }}
       />
 
       <Modal
@@ -205,7 +217,7 @@ export default function ApiTokenCard() {
           form.resetFields()
           setCreateOpen(false)
         }}
-        confirmLoading={submitting}
+        confirmLoading={createMutation.isPending}
         destroyOnHidden
         okText="创建"
         cancelText="取消"
@@ -234,13 +246,16 @@ export default function ApiTokenCard() {
       <Modal
         title="Token 创建成功"
         open={revealedSecret !== null}
+        maskClosable={false}
+        closable={false}
+        keyboard={false}
         onCancel={() => setRevealedSecret(null)}
         footer={
           <Button type="primary" onClick={() => setRevealedSecret(null)}>
             我已保存，关闭
           </Button>
         }
-        width={560}
+        width="min(560px, 92vw)"
       >
         <Alert
           type="warning"
@@ -256,6 +271,6 @@ export default function ApiTokenCard() {
           </Button>
         </Space.Compact>
       </Modal>
-    </Card>
+    </div>
   )
 }

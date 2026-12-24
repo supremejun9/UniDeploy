@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Modal, Select, Space, Typography } from 'antd'
 import '@xterm/xterm/css/xterm.css'
 import { Terminal } from '@xterm/xterm'
@@ -45,6 +45,13 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
   const [status, setStatus] = useState<TerminalStatus>('connecting')
   const [reconnectAttempt, setReconnectAttempt] = useState(0)
 
+  // 为当前 pod 派生合法容器名：切 Pod 首帧立即落到新 Pod 容器，避免旧容器名发起无效握手竞态
+  const activeContainer = useMemo(() => {
+    if (!pod) return ''
+    if (container && pod.containers.some((c) => c.name === container)) return container
+    return pod.containers[0]?.name ?? ''
+  }, [pod, container])
+
   useEffect(() => {
     if (pod) {
       setContainer(pod.containers[0]?.name ?? '')
@@ -53,7 +60,7 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
   }, [pod])
 
   useEffect(() => {
-    if (!pod || !container) return
+    if (!pod || !activeContainer) return
     // disposed 表示本 effect 已清理（组件卸载 / 切换 Pod / 切换容器），
     // StrictMode 双挂载时第一次挂载被清理后不会残留定时器或旧连接
     let disposed = false
@@ -162,7 +169,7 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
 
     const openSocket = (ticket: string) => {
       const ws = new WebSocket(buildExecWebSocketUrl(applicationId, pod.namespace, pod.name, {
-        container: container || undefined,
+        container: activeContainer || undefined,
         environment: pod.environment,
         ticket,
       }))
@@ -255,36 +262,41 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
       }
     })
 
-    // 容器/窗口尺寸变化 → resize 指令
-    const sendResize = () => {
+    // 容器/窗口尺寸变化 → RAF 去抖 fit，仅在 cols/rows 真正变化时由 term.onResize 发送单帧 resize
+    let resizeRaf = 0
+    const resizeDisposable = term.onResize(({ cols, rows }) => {
       if (currentWs && currentWs.readyState === WebSocket.OPEN) {
+        currentWs.send(JSON.stringify({ type: 'resize', cols, rows }))
+      }
+    })
+    const scheduleFit = () => {
+      cancelAnimationFrame(resizeRaf)
+      resizeRaf = requestAnimationFrame(() => {
+        if (disposed) return
         try {
           fitAddon.fit()
         } catch {
-          return
+          // ignore
         }
-        currentWs.send(
-          JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }),
-        )
-      }
+      })
     }
-    const resizeDisposable = term.onResize(sendResize)
-    window.addEventListener('resize', sendResize)
-    const resizeObserver = host ? new ResizeObserver(sendResize) : null
+    window.addEventListener('resize', scheduleFit)
+    const resizeObserver = host ? new ResizeObserver(scheduleFit) : null
     if (host && resizeObserver) resizeObserver.observe(host)
 
     return () => {
       disposed = true
+      cancelAnimationFrame(resizeRaf)
       clearTimers()
       teardownSocket()
       inputDisposable.dispose()
       resizeDisposable.dispose()
-      window.removeEventListener('resize', sendResize)
+      window.removeEventListener('resize', scheduleFit)
       resizeObserver?.disconnect()
       term.dispose()
       termRef.current = null
     }
-  }, [pod, container, applicationId])
+  }, [pod, activeContainer, applicationId])
 
   const containerOptions = pod?.containers.map((c) => ({ value: c.name, label: c.name })) ?? []
 
@@ -325,7 +337,7 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
             <Select
               size="small"
               style={{ width: 180 }}
-              value={container}
+              value={activeContainer}
               onChange={setContainer}
               options={containerOptions}
               placeholder="选择容器"
@@ -336,7 +348,7 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
           </Typography.Text>
         </Space>
       }
-      width={860}
+      width="min(860px, 94vw)"
       destroyOnHidden
     >
       <div

@@ -11,6 +11,9 @@ export const STATUS_TONE: Record<string, PillTone> = {
   pending: 'running',
   pending_approval: 'warning',
   rollback: 'warning',
+  rolled_back: 'warning',
+  cancelled: 'neutral',
+  error: 'error',
   rejected: 'neutral',
   expired: 'neutral',
   approved: 'running',
@@ -26,6 +29,9 @@ export const STATUS_TEXT: Record<string, string> = {
   pending: '等待中',
   pending_approval: '等待审批',
   rollback: '已回滚',
+  rolled_back: '已回滚',
+  cancelled: '已取消',
+  error: '异常',
   rejected: '已拒绝',
   expired: '已过期',
   approved: '已批准',
@@ -48,6 +54,9 @@ export const ACTIVITY_STATUS_META: Record<string, { tone: PillTone; text: string
   failed: { tone: 'error', text: '失败' },
   aborted: { tone: 'warning', text: '中止' },
   rollback: { tone: 'warning', text: '回滚' },
+  rolled_back: { tone: 'warning', text: '已回滚' },
+  cancelled: { tone: 'neutral', text: '已取消' },
+  error: { tone: 'error', text: '异常' },
   running: { tone: 'running', text: '进行中' },
   pending: { tone: 'running', text: '排队中' },
   pending_approval: { tone: 'warning', text: '待审批' },
@@ -88,4 +97,35 @@ export function environmentTone(name: string, isProduction?: boolean): PillTone 
   if (n.includes('stag')) return 'warning'
   if (n.includes('dev')) return 'running'
   return 'neutral'
+}
+
+/** DAG / 构建失败类别中文映射（消灭线上裸露的 "server" / "exec" 等英文枚举） */
+export const FAILURE_CATEGORY_TEXT: Record<string, string> = {
+  server: '平台服务异常',
+  user: '配置或参数错误',
+  client: '请求或配置错误',
+  exec: '脚本或构建执行失败',
+  build: '构建编译失败',
+  deploy: '部署同步失败',
+  infra: '基础设施异常',
+  network: '网络或连接异常',
+  timeout: '执行超时',
+  auth: '凭证或鉴权失败',
+  permission: '权限不足',
+  quota: '资源配额不足',
+  cancelled: '人工取消',
+  aborted: '运行已中止',
+}
+
+export function translateFailureCategory(category?: string | null): string {
+  if (!category) return ''
+  const key = category.trim().toLowerCase()
+  return FAILURE_CATEGORY_TEXT[key] ?? category
+}
+
+/** 流水线执行引擎统一中文名（消除 Native vs 平台内建构建混用） */
+export function formatPipelineProvider(provider?: string | null): string {
+  if (provider === 'dag') return 'DAG 编排'
+  if (provider === 'native') return '平台内建构建'
+  return 'Jenkins'
 }

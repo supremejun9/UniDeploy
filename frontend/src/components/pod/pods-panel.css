@@ -24,9 +24,20 @@
   font-size: 13px;
 }
 
-.pods-panel__reason,
-.pods-panel__image-version {
+.pods-panel__reason {
   display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-inline-end: 0;
+  font-family: var(--ud-font-mono);
+  font-size: 12px;
+}
+
+.pods-panel__image-version {
+  display: inline-block;
+  vertical-align: middle;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;

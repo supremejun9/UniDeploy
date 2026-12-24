@@ -48,41 +48,72 @@ export default function OAuthCallbackPage() {
   if (error) {
     return (
       <div
+        className="ud-page-bg"
         style={{
           minHeight: '100vh',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
+          padding: 24,
         }}
       >
-        <Alert
-          type="error"
-          showIcon
-          message="SSO 登录失败"
-          description={error}
-          action={
-            <Button type="primary" size="small" onClick={() => navigate('/login')}>
-              返回登录
-            </Button>
-          }
-        />
+        <div
+          style={{
+            width: '100%',
+            maxWidth: 440,
+            padding: '24px 26px',
+            borderRadius: 16,
+            background: 'var(--ud-surface)',
+            border: '1px solid var(--ud-glass-border)',
+            boxShadow: 'var(--ud-shadow-card)',
+          }}
+        >
+          <Alert
+            type="error"
+            showIcon
+            message="SSO 登录失败"
+            description={error}
+            action={
+              <Button type="primary" size="small" onClick={() => navigate('/login')}>
+                返回登录
+              </Button>
+            }
+          />
+        </div>
       </div>
     )
   }
 
   return (
     <div
+      className="ud-page-bg"
       style={{
         minHeight: '100vh',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 16,
+        padding: 24,
       }}
     >
-      <Spin size="large" />
-      <span>正在完成 SSO 登录…</span>
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: 16,
+          padding: '32px 40px',
+          borderRadius: 16,
+          background: 'var(--ud-surface)',
+          border: '1px solid var(--ud-glass-border)',
+          boxShadow: 'var(--ud-shadow-card)',
+        }}
+      >
+        <Spin size="large" />
+        <span style={{ fontSize: 13.5, color: 'var(--ud-text-secondary)', fontWeight: 500 }}>
+          正在完成企业 SSO 登录验证…
+        </span>
+      </div>
     </div>
   )
 }

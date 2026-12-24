@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { DeleteOutlined, KeyOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import {
-  Alert,
   Button,
-  Card,
   Form,
   Input,
   Modal,
@@ -29,7 +27,9 @@ import {
 import { extractErrorMessage } from '../../api/client'
 import { invalidateCredentials } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
+import QueryState from '../../components/ui/QueryState'
 import type { CredentialType, RegistryCredential } from '../../types/setting'
+import SettingsSection from './SettingsSection'
 
 const typeLabels: Record<CredentialType, string> = {
   harbor: 'Harbor',
@@ -143,17 +143,23 @@ export default function CredentialSettingsPage() {
   }
 
   const columns: ColumnsType<RegistryCredential> = [
-    { title: '名称', dataIndex: 'name', width: 118, ellipsis: true },
+    {
+      title: '名称',
+      dataIndex: 'name',
+      width: 132,
+      ellipsis: true,
+      render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+    },
     {
       title: '类型',
       dataIndex: 'type',
-      width: 94,
+      width: 102,
       render: (t: CredentialType) => <Tag color="geekblue">{typeLabels[t] ?? t}</Tag>,
     },
     {
       title: '用户名 / AK',
       dataIndex: 'username',
-      width: 108,
+      width: 120,
       ellipsis: true,
       render: (v: string) => <Typography.Text code>{v}</Typography.Text>,
     },
@@ -187,7 +193,7 @@ export default function CredentialSettingsPage() {
     {
       title: '验证状态',
       key: 'status',
-      width: 88,
+      width: 96,
       render: (_, record) => {
         const res = testResults[record.id]
         if (!res) return <Tag color="default">未测试</Tag>
@@ -209,10 +215,10 @@ export default function CredentialSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 184,
+      width: 148,
       fixed: 'right',
       render: (_, record) => (
-        <Space>
+        <Space size={6}>
           <Button
             size="small"
             loading={testingId === record.id}
@@ -236,9 +242,15 @@ export default function CredentialSettingsPage() {
             okText="删除"
             cancelText="取消"
           >
-            <Button size="small" danger loading={deleteMutation.isPending}>
-              删除
-            </Button>
+            <Tooltip title="删除">
+              <Button
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                aria-label="删除"
+                loading={deleteMutation.isPending}
+              />
+            </Tooltip>
           </Popconfirm>
         </Space>
       ),
@@ -246,16 +258,18 @@ export default function CredentialSettingsPage() {
   ]
 
   return (
-    <Card
-      title={
-        <Space>
-          <KeyOutlined />
-          <span>镜像凭证</span>
-        </Space>
-      }
+    <SettingsSection
+      icon={<KeyOutlined />}
+      title="镜像凭证"
+      description="管理 Harbor / Docker Hub / 华为云 SWR 的拉取凭证，密码与 SecretKey 加密存储；应用可在创建/编辑时关联凭证。"
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} aria-label="刷新镜像凭证" onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
+          <Button
+            icon={<ReloadOutlined />}
+            aria-label="刷新镜像凭证"
+            onClick={() => void listQuery.refetch()}
+            loading={listQuery.isFetching}
+          />
           <Button
             type="primary"
             icon={<PlusOutlined />}
@@ -269,23 +283,24 @@ export default function CredentialSettingsPage() {
         </Space>
       }
     >
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="管理 Harbor / Docker Hub / 华为云 SWR 的拉取凭证，密码与 SecretKey 加密存储；应用可在创建/编辑时关联凭证"
-      />
-      <Table<RegistryCredential>
-        rowKey="id"
-        size="middle"
-        tableLayout="fixed"
-        scroll={{ x: 780 }}
-        columns={columns}
-        dataSource={listQuery.data ?? []}
-        loading={listQuery.isLoading}
-        pagination={false}
-        locale={{ emptyText: <EmptyState description="还没有镜像仓库凭证" /> }}
-      />
+      <QueryState
+        isError={listQuery.isError && !listQuery.data}
+        error={listQuery.error}
+        errorTitle="镜像凭证加载失败"
+        onRetry={() => void listQuery.refetch()}
+        retrying={listQuery.isFetching}
+      >
+        <Table<RegistryCredential>
+          rowKey="id"
+          size="middle"
+          scroll={{ x: 'max-content' }}
+          columns={columns}
+          dataSource={listQuery.data ?? []}
+          loading={listQuery.isLoading}
+          pagination={false}
+          locale={{ emptyText: <EmptyState description="还没有镜像仓库凭证" /> }}
+        />
+      </QueryState>
 
       <Modal
         title={editing ? '编辑凭证' : '新增凭证'}
@@ -329,7 +344,10 @@ export default function CredentialSettingsPage() {
             label={credType === 'huaweicloud_swr' ? 'Access Key（AK）' : '用户名'}
             rules={[{ required: true, message: '不能为空' }]}
           >
-            <Input placeholder={credType === 'huaweicloud_swr' ? '华为云 IAM Access Key' : 'robot@team'} autoComplete="off" />
+            <Input
+              placeholder={credType === 'huaweicloud_swr' ? '华为云 IAM Access Key' : 'robot@team'}
+              autoComplete="off"
+            />
           </Form.Item>
           <Form.Item
             name="secret"
@@ -358,6 +376,6 @@ export default function CredentialSettingsPage() {
           )}
         </Form>
       </Modal>
-    </Card>
+    </SettingsSection>
   )
 }

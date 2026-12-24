@@ -311,7 +311,22 @@ export function TrendCard({
       ...bldSeries.map((p) => p.date),
       ...[...failuresByDate.entries()].filter(([, cnt]) => cnt > 0).map(([d]) => d),
     ])
-    const dates = [...dateSet].sort((a, b) => (a < b ? -1 : 1))
+    const rawDates = [...dateSet].sort((a, b) => (a < b ? -1 : 1))
+    const dates: string[] = []
+    if (grain === 'daily' && rawDates.length >= 2) {
+      const start = dayjs(rawDates[0])
+      const end = dayjs(rawDates[rawDates.length - 1])
+      const diffDays = end.diff(start, 'day')
+      if (diffDays >= 1 && diffDays <= 60) {
+        for (let i = 0; i <= diffDays; i += 1) {
+          dates.push(start.add(i, 'day').format('YYYY-MM-DD'))
+        }
+      } else {
+        dates.push(...rawDates)
+      }
+    } else {
+      dates.push(...rawDates)
+    }
     const depByDate = new Map(depSeries.map((p) => [p.date, p.count]))
     const bldByDate = new Map(bldSeries.map((p) => [p.date, p.count]))
     const labels = dates.map((d) => dayjs(d).format('MM-DD'))
@@ -354,7 +369,7 @@ export function TrendCard({
         { offset: 1, color: hexToRgba(failHex, 0) },
       ],
     }
-    const barW = grain === 'weekly' ? 22 : 13
+    const barW = grain === 'weekly' ? 22 : dates.length > 14 ? 10 : 13
 
     chartIns.current.setOption({
       animationDuration: 420,
@@ -382,10 +397,11 @@ export function TrendCard({
         data: labels,
         axisLine: { lineStyle: { color: palette.axisLine } },
         axisTick: { show: false },
-        axisLabel: { color: palette.axisLabel, fontSize: 11, margin: 10 },
+        axisLabel: { color: palette.axisLabel, fontSize: 11, margin: 10, hideOverlap: true },
       },
       yAxis: {
         type: 'value',
+        min: 0,
         minInterval: 1,
         axisLabel: { color: palette.axisLabel, fontSize: 11 },
         splitLine: { lineStyle: { color: palette.splitLine, type: 'dashed' } },
@@ -413,6 +429,7 @@ export function TrendCard({
           type: 'line',
           data: failCounts,
           smooth: 0.35,
+          smoothMonotone: 'x',
           showAllSymbol: true,
           symbol: 'circle',
           symbolSize: (val: number) => (val > 0 ? 8 : 0),

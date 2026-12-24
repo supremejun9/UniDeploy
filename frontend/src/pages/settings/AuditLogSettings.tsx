@@ -1,9 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  Alert,
   Button,
-  Card,
   DatePicker,
   Descriptions,
   Input,
@@ -22,7 +20,9 @@ import dayjs, { type Dayjs } from 'dayjs'
 import { exportAuditLogsCsv, listAuditLogs, type AuditLogItem } from '../../api/audit'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
+import QueryState from '../../components/ui/QueryState'
 import { fontMono } from '../../theme/tokens'
+import SettingsSection from './SettingsSection'
 
 const RESOURCE_TYPE_OPTIONS = [
   { value: 'application', label: '应用 (application)' },
@@ -194,13 +194,10 @@ export default function AuditLogSettingsPage() {
   ]
 
   return (
-    <Card
-      title={
-        <Space>
-          <AuditOutlined />
-          <span>审计日志</span>
-        </Space>
-      }
+    <SettingsSection
+      icon={<AuditOutlined />}
+      title="审计日志"
+      description="记录平台所有写操作（应用/部署/审批/流水线/接管/权限/配置与登录），密码、Token 与 kubeconfig 等敏感字段已自动脱敏。"
       extra={
         <Space>
           <Button
@@ -215,19 +212,12 @@ export default function AuditLogSettingsPage() {
         </Space>
       }
     >
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 14 }}
-        message="记录平台所有写操作（应用/部署/审批/流水线/接管/权限/配置与登录），密码、Token 与 kubeconfig 等敏感字段已自动脱敏。"
-      />
-
-      <Space wrap style={{ marginBottom: 14 }}>
+      <Space wrap data-settings-filter="true">
         <Input
           allowClear
           placeholder="操作人用户名"
           aria-label="按操作人筛选"
-          style={{ width: 150 }}
+          style={{ width: 144 }}
           value={actor}
           onChange={(e) => {
             setActor(e.target.value)
@@ -238,7 +228,7 @@ export default function AuditLogSettingsPage() {
           allowClear
           placeholder="搜索动作（如 deployment.create）"
           aria-label="按动作筛选"
-          style={{ width: 240 }}
+          style={{ width: 224 }}
           value={action}
           onChange={(e) => {
             setAction(e.target.value)
@@ -249,7 +239,8 @@ export default function AuditLogSettingsPage() {
           allowClear
           placeholder="全部资源类型"
           aria-label="按资源类型筛选"
-          style={{ width: 190 }}
+          data-settings-filter="true"
+          style={{ width: 184 }}
           options={RESOURCE_TYPE_OPTIONS}
           value={resourceType}
           onChange={(val) => {
@@ -278,37 +269,35 @@ export default function AuditLogSettingsPage() {
         </Button>
       </Space>
 
-      {query.isError && (
-        <Alert
-          type="error"
-          showIcon
-          style={{ marginBottom: 12 }}
-          message={`审计日志加载失败：${extractErrorMessage(query.error)}`}
+      <QueryState
+        isError={query.isError && !query.data}
+        error={query.error}
+        errorTitle="审计日志加载失败"
+        onRetry={() => void query.refetch()}
+        retrying={query.isFetching}
+      >
+        <Table<AuditLogItem>
+          rowKey="id"
+          size="middle"
+          scroll={{ x: 'max-content' }}
+          columns={columns}
+          dataSource={query.data?.items ?? []}
+          loading={query.isLoading}
+          locale={{ emptyText: <EmptyState description="暂无符合条件的审计日志" /> }}
+          pagination={{
+            current: page,
+            pageSize,
+            total: query.data?.total ?? 0,
+            showSizeChanger: true,
+            pageSizeOptions: [20, 50, 100],
+            showTotal: (total) => `共 ${total} 条记录`,
+            onChange: (nextPage, nextSize) => {
+              setPage(nextPage)
+              setPageSize(nextSize)
+            },
+          }}
         />
-      )}
-
-      <Table<AuditLogItem>
-        rowKey="id"
-        size="middle"
-        tableLayout="fixed"
-        scroll={{ x: 734 }}
-        columns={columns}
-        dataSource={query.data?.items ?? []}
-        loading={query.isLoading}
-        locale={{ emptyText: <EmptyState description="暂无符合条件的审计日志" /> }}
-        pagination={{
-          current: page,
-          pageSize,
-          total: query.data?.total ?? 0,
-          showSizeChanger: true,
-          pageSizeOptions: [20, 50, 100],
-          showTotal: (total) => `共 ${total} 条记录`,
-          onChange: (nextPage, nextSize) => {
-            setPage(nextPage)
-            setPageSize(nextSize)
-          },
-        }}
-      />
+      </QueryState>
 
       <Modal
         title="审计日志详情"
@@ -374,6 +363,6 @@ export default function AuditLogSettingsPage() {
           </>
         )}
       </Modal>
-    </Card>
+    </SettingsSection>
   )
 }

@@ -4,7 +4,9 @@ import { CodeOutlined, FileTextOutlined, GlobalOutlined, ReloadOutlined } from '
 import {
   Button,
   Form,
+  Modal,
   Select,
+  Skeleton,
   Space,
   Table,
   Tag,
@@ -203,8 +205,9 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '操作',
       key: 'actions',
-      width: 238,
+      width: 224,
       align: 'right',
+      fixed: 'right' as const,
       render: (_, record) => {
         const isProd = prodEnvs.has(record.environment)
         const logsBlocked = isProd && !canLogs
@@ -340,7 +343,19 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         onClose={() => setTarget(null)}
       />
       {target?.kind === 'shell' && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <Modal
+              open
+              title="正在加载终端组件…"
+              footer={null}
+              onCancel={() => setTarget(null)}
+              width="min(860px, 94vw)"
+            >
+              <Skeleton active paragraph={{ rows: 6 }} />
+            </Modal>
+          }
+        >
           <PodTerminalModal
             applicationId={applicationId}
             pod={target.pod}

@@ -17,7 +17,6 @@ import CredentialSettingsPage from './CredentialSettings'
 import BuildCredentialSettingsPage from './BuildCredentialSettings'
 import BaseImageSettingsPage from './BaseImageSettings'
 import BuildTemplateSettingsPage from './BuildTemplateSettings'
-import DeployHostSettingsPage from './DeployHostSettings'
 import PipelineTemplateSettingsPage from './PipelineTemplateSettings'
 import GitLabRepoSettingsPage from './GitLabRepoSettings'
 import RoleManagementPage from './RoleManagement'
@@ -140,7 +139,6 @@ export default function SettingsPage() {
           { key: 'build-credentials', label: '构建凭证', group: '构建与制品', children: <BuildCredentialSettingsPage /> },
           { key: 'base-images', label: '基础镜像', group: '构建与制品', children: <BaseImageSettingsPage /> },
           { key: 'build-templates', label: '构建模板', group: '构建与制品', children: <BuildTemplateSettingsPage /> },
-          { key: 'deploy-hosts', label: '部署主机', group: '部署资源', children: <DeployHostSettingsPage /> },
           { key: 'pipeline-templates', label: '流水线模板', group: '部署资源', children: <PipelineTemplateSettingsPage /> },
         ]
       : []),
@@ -174,10 +172,11 @@ export default function SettingsPage() {
   const visibleKeys = tabs.map((t) => t.key)
   const activeKey: string = visibleKeys.includes(tabParam) ? tabParam : visibleKeys[0]
 
-  // 旧深链 ?tab=takeover：接管已迁出为独立运维工作台 /takeover
+  // 旧深链收敛：?tab=takeover 迁出至 /takeover，?tab=deploy-hosts 归并至 /environments?tab=hosts
   const navigate = useNavigate()
   useEffect(() => {
     if (tabParam === 'takeover') navigate('/takeover', { replace: true })
+    else if (tabParam === 'deploy-hosts') navigate('/environments?tab=hosts', { replace: true })
   }, [tabParam, navigate])
 
   const [guideDismissed, setGuideDismissed] = useState(() => {
@@ -284,13 +283,24 @@ export default function SettingsPage() {
               <span style={{ fontSize: 13, color: 'var(--ud-text-secondary)', flexShrink: 0 }}>
                 设置分区
               </span>
-              <Select
-                aria-label="设置分区"
-                style={{ flex: 1, minWidth: 0 }}
-                value={activeKey}
-                onChange={setTab}
-                options={tabs.map((t) => ({ label: t.label, value: t.key }))}
-              />
+                  <Select
+                    aria-label="设置分区"
+                    style={{ flex: 1, minWidth: 0 }}
+                    value={activeKey}
+                    onChange={(val) => {
+                      if (val === '__ext_deploy_hosts__') {
+                        navigate('/environments?tab=hosts')
+                        return
+                      }
+                      setTab(val)
+                    }}
+                    options={[
+                      ...tabs.map((t) => ({ label: t.label, value: t.key })),
+                      ...(canManage
+                        ? [{ label: '部署主机（跳转环境管理 ↗）', value: '__ext_deploy_hosts__' }]
+                        : []),
+                    ]}
+                  />
             </div>
             {tabs.find((t) => t.key === activeKey)?.children}
           </div>
@@ -329,6 +339,18 @@ export default function SettingsPage() {
                       {tab.label}
                     </button>
                   ))}
+                  {group.name === '部署资源' &&
+                    canManage &&
+                    (!keyword || '部署主机'.includes(keyword)) && (
+                      <button
+                        type="button"
+                        className="ud-settings-navlink"
+                        onClick={() => navigate('/environments?tab=hosts')}
+                      >
+                        <span>部署主机</span>
+                        <span className="ud-settings-navlink-badge">环境页 ↗</span>
+                      </button>
+                    )}
                 </div>
               ))}
             </div>

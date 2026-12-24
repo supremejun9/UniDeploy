@@ -390,23 +390,22 @@ export default function ApplicationDetailTabs({
 
   return (
     <>
-      <div role="tablist" aria-label="详情区块" className="ud-detail-tabbar">
-        <div role="presentation" className="ud-detail-tabgroup">
-          {topItems.map((t) => {
-            const active = topActiveKey === t.key
-            return (
-              <button
-                key={t.key}
-                role="tab"
-                aria-selected={active}
-                onClick={() => onSwitchTab(t.key === 'settings' ? 'buildconf' : t.key)}
-                className={active ? 'ud-detail-tab is-active' : 'ud-detail-tab'}
-              >
-                {t.label}
-              </button>
-            )
-          })}
-        </div>
+      <div role="tablist" aria-label="详情区块" className="ud-detail-primary-tabs">
+        {topItems.map((t) => {
+          const active = topActiveKey === t.key
+          return (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onSwitchTab(t.key === 'settings' ? 'buildconf' : t.key)}
+              className={active ? 'ud-detail-primary-tab is-active' : 'ud-detail-primary-tab'}
+            >
+              {t.label}
+            </button>
+          )
+        })}
       </div>
       {topItems.find((t) => t.key === topActiveKey)?.children}
     </>

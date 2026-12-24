@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DeleteOutlined, ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import {
   Button,
-  Card,
   Checkbox,
   Col,
   Form,
@@ -22,9 +21,11 @@ import dayjs from 'dayjs'
 import { createRole, deleteRole, listRoles, updateRole } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
+import QueryState from '../../components/ui/QueryState'
 import { ALL_PERMISSIONS, PERMISSION_GROUPS } from '../../types/role'
 import type { Role } from '../../types/role'
 import { ui } from '../../theme/tokens'
+import SettingsSection from './SettingsSection'
 
 interface RoleFormValues {
   name: string
@@ -141,7 +142,7 @@ export default function RoleManagementPage() {
   const [form] = Form.useForm<RoleFormValues>()
   const selectedPerms = Form.useWatch('permissions', form)
 
-  const { data, isFetching, refetch } = useQuery({
+  const { data, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['roles'],
     queryFn: listRoles,
   })
@@ -222,13 +223,15 @@ export default function RoleManagementPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 160,
+      width: 136,
       fixed: 'right',
       render: (_, record) =>
         record.is_system ? (
-          <Typography.Text type="secondary">内置角色不可修改</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            内置只读
+          </Typography.Text>
         ) : (
-          <Space>
+          <Space size={6}>
             <Button size="small" onClick={() => openEdit(record)}>
               编辑
             </Button>
@@ -251,33 +254,43 @@ export default function RoleManagementPage() {
   const roles = useMemo(() => data ?? [], [data])
 
   return (
-    <Card
-      title={
-        <Space>
-          <SafetyCertificateOutlined />
-          <span>角色管理</span>
-        </Space>
-      }
+    <SettingsSection
+      icon={<SafetyCertificateOutlined />}
+      title="角色管理"
+      description="基于 RBAC 权限矩阵精细化管控模块读写与生产审批授权。"
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} aria-label="刷新角色列表" onClick={() => refetch()} loading={isFetching} />
+          <Button
+            icon={<ReloadOutlined />}
+            aria-label="刷新角色列表"
+            onClick={() => void refetch()}
+            loading={isFetching}
+          />
           <Button type="primary" onClick={openCreate}>
             新建角色
           </Button>
         </Space>
       }
     >
-      <Table<Role>
-        rowKey="id"
-        scroll={{ x: 640 }}
-        columns={columns}
-        dataSource={roles}
-        loading={isFetching && !data}
-        pagination={false}
-        locale={{
-          emptyText: <EmptyState description="还没有自定义角色，系统角色已覆盖常用场景" />,
-        }}
-      />
+      <QueryState
+        isError={isError && !data}
+        error={error}
+        errorTitle="角色列表加载失败"
+        onRetry={() => void refetch()}
+        retrying={isFetching}
+      >
+        <Table<Role>
+          rowKey="id"
+          scroll={{ x: 'max-content' }}
+          columns={columns}
+          dataSource={roles}
+          loading={isFetching && !data}
+          pagination={false}
+          locale={{
+            emptyText: <EmptyState description="还没有自定义角色，系统角色已覆盖常用场景" />,
+          }}
+        />
+      </QueryState>
 
       <Modal
         title={
@@ -329,6 +342,6 @@ export default function RoleManagementPage() {
           </Form.Item>
         </Form>
       </Modal>
-    </Card>
+    </SettingsSection>
   )
 }

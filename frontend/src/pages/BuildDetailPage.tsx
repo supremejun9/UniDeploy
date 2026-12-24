@@ -12,17 +12,17 @@ import { extractErrorMessage } from '../api/client'
 import LogViewer from '../components/LogViewer'
 import PipelineStages from '../components/pipeline/PipelineStages'
 import StatusTag from '../components/StatusTag'
-import { BUILD_STATUS_TEXT } from '../components/ui/statusMeta'
+import {
+  BUILD_STATUS_TEXT,
+  formatPipelineProvider,
+  translateFailureCategory,
+} from '../components/ui/statusMeta'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import { fontMono, ui } from '../theme/tokens'
-import type { PipelineRun } from '../types/pipeline'
 import { formatDuration } from '../utils/format'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
-
-const providerText = (provider?: PipelineRun['provider']) =>
-  provider === 'dag' ? 'DAG 编排' : provider === 'native' ? '平台内建构建' : 'Jenkins'
 
 /** 构建详情独立页：/builds/:id，替代日志弹窗，日志与阶段在页面内展开 */
 export default function BuildDetailPage() {
@@ -78,7 +78,7 @@ export default function BuildDetailPage() {
   const subtitle = run
     ? [
         run.jenkins_build_id > 0 ? `#${run.jenkins_build_id}` : `#${run.id.slice(0, 8)}`,
-        providerText(run.provider),
+        formatPipelineProvider(run.provider),
         `触发人 ${run.triggered_by}`,
         dayjs(run.created_at).format('YYYY-MM-DD HH:mm'),
         run.duration_seconds != null ? `耗时 ${formatDuration(run.duration_seconds)}` : '',
@@ -153,6 +153,7 @@ export default function BuildDetailPage() {
             </div>
             <div className="ud-build-failure-meta">
               {detail.stage && <span>失败阶段：{detail.stage}</span>}
+              {detail.category && <span>错误归因：{translateFailureCategory(detail.category)}</span>}
               <span>
                 来源：{detail.source === 'jenkins' ? 'Jenkins 原文' : '平台推断'}
                 {detail.upstream_status ? `（HTTP ${detail.upstream_status}）` : ''}
@@ -195,7 +196,7 @@ export default function BuildDetailPage() {
                 )}
               </span>
             }
-            style={{ marginTop: 12 }}
+            style={run?.provider !== 'dag' ? { marginTop: 12 } : undefined}
           >
             {logsQuery.isError && (
               <Alert
@@ -246,7 +247,7 @@ export default function BuildDetailPage() {
                 )}
               </dd>
               <dt>来源</dt>
-              <dd>{providerText(run?.provider)}</dd>
+              <dd>{formatPipelineProvider(run?.provider)}</dd>
               <dt>触发人</dt>
               <dd>{run?.triggered_by ?? '—'}</dd>
               <dt>开始时间</dt>
@@ -279,7 +280,13 @@ export default function BuildDetailPage() {
                 </div>
                 <Button
                   size="small"
-                  onClick={() => navigate('/records?tab=deploys')}
+                  onClick={() =>
+                    navigate(
+                      appId
+                        ? `/records?tab=deploys&application_id=${encodeURIComponent(appId)}`
+                        : '/records?tab=deploys',
+                    )
+                  }
                 >
                   查看部署记录
                 </Button>

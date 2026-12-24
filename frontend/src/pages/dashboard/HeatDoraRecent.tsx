@@ -7,6 +7,7 @@ import RelativeTime from '../../components/ui/RelativeTime'
 import StatusPill from '../../components/ui/StatusPill'
 import { ACTIVITY_STATUS_META } from '../../components/ui/statusMeta'
 import type { DashboardActivity, DashboardOverview, DoraSummary, HeatCell, HeatmapResult } from '../../types/dashboard'
+import { avatarBucket } from './utils'
 
 const FAILURE_RATE_ALERT = 0.15
 
@@ -312,12 +313,6 @@ export function DoraCard({
 // ============================================================
 export type ActivityFilter = 'all' | 'deployment' | 'build' | 'failed'
 
-function avatarBucket(name: string): number {
-  let h = 0
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0
-  return h % 5
-}
-
 export function RecentTable({
   items,
   loading,
@@ -394,7 +389,11 @@ export function RecentTable({
                   <StatusPill tone={meta?.tone}>{meta?.text ?? a.status}</StatusPill>
                 </td>
                 <td>
-                  <code className="ud-recent-ref">{refText}</code>
+                  {refText === '—' ? (
+                    <span className="ud-panel-note">—</span>
+                  ) : (
+                    <code className="ud-recent-ref">{refText}</code>
+                  )}
                 </td>
                 <td className="ud-recent-num">
                   {a.duration_seconds != null ? formatDuration(a.duration_seconds) : '—'}

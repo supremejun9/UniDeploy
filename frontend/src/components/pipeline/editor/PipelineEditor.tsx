@@ -3,21 +3,28 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   AppstoreOutlined,
   ArrowLeftOutlined,
+  CloseCircleFilled,
+  CompressOutlined,
+  DownOutlined,
+  ExpandAltOutlined,
   HistoryOutlined,
   HomeOutlined,
+  LockOutlined,
   NodeIndexOutlined,
   OrderedListOutlined,
+  QuestionCircleOutlined,
   RedoOutlined,
   SaveOutlined,
   UndoOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Result, Spin, Tooltip, message } from 'antd'
+import { Alert, Button, Dropdown, Result, Spin, Tooltip, message } from 'antd'
 import { useAuthStore } from '../../../stores/authStore'
 import { PERM, hasPerm } from '../../../auth/permissions'
 import { listPipelineNodes, savePipelineNodes } from '../../../api/pipelines'
 import { listEnvironments } from '../../../api/environments'
 import { usePlatformFeatures } from '../../../api/features'
 import { extractErrorMessage } from '../../../api/client'
+import { formatDuration } from '../../../utils/format'
 import StatusPill from '../../ui/StatusPill'
 import {
   loadStageModel,
@@ -103,6 +110,9 @@ function EditorInner({
   const [saveWarnings, setSaveWarnings] = useState<string[]>([])
   const [ready, setReady] = useState(false)
   const [railCollapsed, setRailCollapsed] = useState(false)
+  const [inspectorPinned, setInspectorPinned] = useState(false)
+  const [dockTall, setDockTall] = useState(false)
+  const [deletedNodeNotice, setDeletedNodeNotice] = useState<string | null>(null)
   const [keyword, setKeyword] = useState('')
   const [surface, setSurface] = useState<'nodes' | 'graph'>('nodes')
   const isMobile = useIsMobile()
@@ -142,7 +152,7 @@ function EditorInner({
       fixedAppName,
       lockedEnvName,
     )
-    flow.load(loaded.model, loaded.corrected > 0)
+    flow.load(loaded.model, loaded.corrected > 0, { autoSelectFirst: false })
     normalizedTargetsRef.current = `${fixedAppName ?? ''}|${lockedEnvName ?? ''}`
     setReady(true)
     if (loaded.corrected > 0) {
@@ -180,6 +190,20 @@ function EditorInner({
     () => flow.flowNodes.find((n) => n.id === flow.selectedId && n.type === 'dagNode') as DagFlowNode | undefined,
     [flow.flowNodes, flow.selectedId],
   )
+  const inspectorOpen = Boolean(selected) || inspectorPinned
+
+  const handleRemoveNode = useCallback(
+    (nodeId: string) => {
+      flow.removeNodeBridging(nodeId)
+      setDeletedNodeNotice(nodeId)
+    },
+    [flow],
+  )
+
+  const handleUndo = useCallback(() => {
+    flow.undo()
+    setDeletedNodeNotice(null)
+  }, [flow])
 
   const { nodes, edgePairs } = flow.model
   const topoLayers = useMemo(
@@ -239,9 +263,9 @@ function EditorInner({
       if (key !== 'z' && key !== 'y') return
       e.preventDefault()
       if (key === 'y' || e.shiftKey) flow.redo()
-      else flow.undo()
+      else handleUndo()
     },
-    [flow],
+    [flow, handleUndo],
   )
 
   const focusNode = useCallback(
@@ -318,10 +342,27 @@ function EditorInner({
     openLastRun,
   } = useEditorRuns({ pipelineId, messageApi, inspectorTab, onTriggered, onOpenRun })
 
-  // 选中节点时回到「节点」Tab；运行/编排 Tab 不打断画布选择
+  // 选中节点时回到「节点」Tab，并在底部配置坞展开后自动把该任务卡滚入上方画布可视中心（不遮挡卡片）
   useEffect(() => {
-    if (selected?.id) setInspectorTab('node')
-  }, [selected?.id])
+    if (!selected?.id) return
+    setInspectorTab('node')
+    const id = selected.id
+    const raf = requestAnimationFrame(() => scrollNodeIntoView(id))
+    return () => cancelAnimationFrame(raf)
+  }, [selected?.id, scrollNodeIntoView])
+
+  // ESC 键快速收起底部配置坞
+  useEffect(() => {
+    if (!inspectorOpen) return
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (e.target instanceof Element && e.target.closest('.ant-select-open, .ant-modal-root, .ant-popover')) return
+      flow.select(null)
+      setInspectorPinned(false)
+    }
+    window.addEventListener('keydown', onEsc)
+    return () => window.removeEventListener('keydown', onEsc)
+  }, [inspectorOpen, flow])
 
   const revealProperties = () => {
     requestAnimationFrame(() => inspectorRef.current?.scrollIntoView?.({ block: 'start' }))
@@ -338,6 +379,7 @@ function EditorInner({
 
   const propertiesPanel = (
     <PropertiesPanel
+      dockMode
       selected={selected ?? null}
       pipelineId={pipelineId}
       fixedAppName={fixedAppName}
@@ -366,7 +408,7 @@ function EditorInner({
       <dl className="ud-dag-kv">
         <div><dt>最近运行</dt><dd>{latestRun ? RUN_STATUS_LABEL[latestRun.status] ?? latestRun.status : '暂无记录'}</dd></div>
         {latestRun && <div><dt>开始时间</dt><dd>{formatRunTime(latestRun.started_at)}</dd></div>}
-        {latestRun && <div><dt>运行耗时</dt><dd>{latestRun.duration_seconds == null ? '—' : `${latestRun.duration_seconds} 秒`}</dd></div>}
+        {latestRun && <div><dt>运行耗时</dt><dd>{latestRun.duration_seconds == null ? '—' : formatDuration(latestRun.duration_seconds)}</dd></div>}
         <div><dt>节点 / 步骤</dt><dd>{nodes.length} / {topoLayers.length}</dd></div>
       </dl>
       {latestRunLoading && <div className="ud-dag-empty">读取最近运行…</div>}
@@ -434,8 +476,18 @@ function EditorInner({
       <header className="ud-dag-topbar">
         <div className="ud-dag-topbar-main">
           {onBack && (
-            <Button type="text" data-testid="editor-back" icon={<ArrowLeftOutlined />} onClick={onBack} aria-label="返回" />
+            <Button type="text" size="small" data-testid="editor-back" icon={<ArrowLeftOutlined />} onClick={onBack} aria-label="返回" />
           )}
+          <Tooltip title="返回仪表盘首页">
+            <Button
+              type="text"
+              size="small"
+              data-testid="editor-home"
+              aria-label="返回首页"
+              icon={<HomeOutlined />}
+              onClick={() => onGoHome?.()}
+            />
+          </Tooltip>
           <nav className="ud-dag-breadcrumb" aria-label="面包屑">
             {onOpenApps ? (
               <Button
@@ -475,73 +527,87 @@ function EditorInner({
               ? defsQuery.isError ? '加载失败' : '加载中'
               : flow.dirty ? '有未保存的修改' : `已保存 · ${topoLayers.length} 步 · ${nodes.length} 节点`}
           </span>
-          <span
+          <button
+            type="button"
+            className="ud-dag-pill-trigger"
+            disabled={issuesByNode.size === 0}
             onClick={() => {
               const first = issuesByNode.keys().next().value
               if (first) focusNode(first)
             }}
-            style={issuesByNode.size > 0 ? { cursor: 'pointer' } : undefined}
             title={issuesByNode.size > 0 ? '点击定位首个待完善节点' : undefined}
           >
             <StatusPill tone={validation.tone} dot={false}>{validation.text}</StatusPill>
-          </span>
+          </button>
           {/* S8：将部署目标锁定提示收敛为顶栏单行胶囊，释放画布纵向空间 */}
           {lockedEnvName && !fixedEnvUnavailable && (
             <Tooltip title="部署节点只能发布到进入时的应用与环境；如需发布其他目标，请返回对应环境页签重新进入。">
               <span className="ud-dag-lock-pill" data-testid="dag-context">
-                🔒 来源：{fixedAppName ?? '当前应用'} / {lockedEnvName} · 目标已锁定
+                <LockOutlined aria-hidden="true" /> 来源：{fixedAppName ?? '当前应用'} / {lockedEnvName}
               </span>
             </Tooltip>
           )}
         </div>
         <div className="ud-dag-actions">
-          <Button
-            type="text"
-            size="small"
-            data-testid="undo"
-            aria-label="撤销"
-            title="撤销（Ctrl/Cmd+Z）"
-            icon={<UndoOutlined />}
-            disabled={!flow.canUndo}
-            onClick={flow.undo}
-          />
-          <Button
-            type="text"
-            size="small"
-            data-testid="redo"
-            aria-label="重做"
-            title="重做（Ctrl/Cmd+Shift+Z / Ctrl+Y）"
-            icon={<RedoOutlined />}
-            disabled={!flow.canRedo}
-            onClick={flow.redo}
-          />
-          <Button type="text" size="small" data-testid="editor-home" icon={<HomeOutlined />} onClick={() => onGoHome?.()}>
-            返回首页
-          </Button>
-          <Button
-            type="text"
-            size="small"
-            data-testid="open-template-picker"
-            icon={<AppstoreOutlined />}
-            disabled={!ready || fixedEnvUnavailable}
-            onClick={() => setTemplatePickerOpen(true)}
-          >
-            从模板开始
-          </Button>
-          {canManageTemplates && nodes.length > 0 && (
+          <span className="ud-dag-undo-group">
             <Button
               type="text"
               size="small"
-              data-testid="save-as-template"
-              icon={<SaveOutlined />}
-              disabled={!ready || flow.dirty}
-              title={flow.dirty ? '请先保存编排再另存为模板' : '将当前编排脱敏后另存为可复用模板'}
-              onClick={() => setSaveAsTemplateOpen(true)}
-            >
-              另存为模板
+              data-testid="undo"
+              aria-label="撤销"
+              title="撤销（Ctrl/Cmd+Z）"
+              icon={<UndoOutlined />}
+              disabled={!flow.canUndo}
+              onClick={handleUndo}
+            />
+            <Button
+              type="text"
+              size="small"
+              data-testid="redo"
+              aria-label="重做"
+              title="重做（Ctrl/Cmd+Shift+Z / Ctrl+Y）"
+              icon={<RedoOutlined />}
+              disabled={!flow.canRedo}
+              onClick={flow.redo}
+            />
+          </span>
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                {
+                  key: 'template-pick',
+                  icon: <AppstoreOutlined />,
+                  label: '从模板开始…',
+                  disabled: !ready || fixedEnvUnavailable,
+                  onClick: () => setTemplatePickerOpen(true),
+                },
+                ...(canManageTemplates && nodes.length > 0
+                  ? [
+                      {
+                        key: 'template-save',
+                        icon: <SaveOutlined />,
+                        label: flow.dirty ? '另存为模板（需先保存草稿）' : '另存为模板…',
+                        disabled: !ready || flow.dirty,
+                        onClick: () => setSaveAsTemplateOpen(true),
+                      },
+                    ]
+                  : []),
+                { type: 'divider' as const },
+                {
+                  key: 'shortcuts',
+                  icon: <QuestionCircleOutlined />,
+                  label: '快捷键速查（?）',
+                  onClick: () => setShortcutsOpen(true),
+                },
+              ],
+            }}
+          >
+            <Button size="small" data-testid="open-template-picker">
+              模板与更多 <DownOutlined style={{ fontSize: 10 }} />
             </Button>
-          )}
-          <Button type="text" data-testid="open-last-run" loading={lastRunLoading} onClick={() => void openLastRun()}>
+          </Dropdown>
+          <Button size="small" data-testid="open-last-run" loading={lastRunLoading} onClick={() => void openLastRun()}>
             最近运行
           </Button>
           <Button
@@ -574,9 +640,37 @@ function EditorInner({
         </div>
       </header>
 
+      {deletedNodeNotice && flow.canUndo && (
+        <div className="ud-dag-slim-bar is-undo" role="status" data-testid="node-undo-banner">
+          <span className="ud-dag-slim-title">
+            <UndoOutlined aria-hidden="true" /> 已移除节点「{deletedNodeNotice}」，上下游依赖已自动桥接
+          </span>
+          <div className="ud-dag-slim-items">
+            <button
+              type="button"
+              className="ud-dag-slim-locate"
+              onClick={handleUndo}
+            >
+              撤销删除
+            </button>
+            <button
+              type="button"
+              className="ud-dag-slim-close"
+              aria-label="关闭移除提示"
+              onClick={() => setDeletedNodeNotice(null)}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
       {ready && nodeIssues.length > 0 && (
         <div className="ud-dag-slim-bar is-warning" role="alert" data-testid="node-config-issues">
-          <span className="ud-dag-slim-title">⚠ 待完善（{nodeIssues.length}）</span>
+          <span className="ud-dag-slim-title">
+            <i className="ud-dag-issue-dot" aria-hidden="true" />
+            <span>待完善（{nodeIssues.length}）</span>
+          </span>
           <div className="ud-dag-slim-items">
             {Array.from(issuesByNode.entries()).map(([nodeName, issues]) => (
               <span key={nodeName} className="ud-dag-slim-chip">
@@ -588,7 +682,7 @@ function EditorInner({
                   data-testid={`issue-locate-${nodeName}`}
                   onClick={() => focusNode(nodeName)}
                 >
-                  定位
+                  定位 →
                 </button>
               </span>
             ))}
@@ -598,7 +692,10 @@ function EditorInner({
 
       {saveWarnings.length > 0 && (
         <div className="ud-dag-slim-bar is-warning" role="alert" data-testid="save-warnings">
-          <span className="ud-dag-slim-title">⚠ 变量引用警告（{saveWarnings.length}）</span>
+          <span className="ud-dag-slim-title">
+            <i className="ud-dag-issue-dot" aria-hidden="true" />
+            <span>变量引用警告（{saveWarnings.length}）</span>
+          </span>
           <div className="ud-dag-slim-items">
             {saveWarnings.map((w, i) => {
               const nodeName = extractNodeFromWarning(w)
@@ -632,7 +729,7 @@ function EditorInner({
 
       {triggerError && (
         <div className="ud-dag-slim-bar is-error" role="alert" data-testid="trigger-error">
-          <span className="ud-dag-slim-title">✕ 触发失败</span>
+          <span className="ud-dag-slim-title"><CloseCircleFilled aria-hidden="true" /> 触发失败</span>
           <div className="ud-dag-slim-items">
             <span className="ud-dag-slim-desc">{triggerError}</span>
             <button
@@ -648,7 +745,7 @@ function EditorInner({
       )}
       {lastRunError && (
         <div className="ud-dag-slim-bar is-error" role="alert" data-testid="last-run-error">
-          <span className="ud-dag-slim-title">✕ 最近运行加载失败</span>
+          <span className="ud-dag-slim-title"><CloseCircleFilled aria-hidden="true" /> 最近运行加载失败</span>
           <div className="ud-dag-slim-items">
             <span className="ud-dag-slim-desc">{lastRunError}</span>
             <button
@@ -664,7 +761,7 @@ function EditorInner({
       )}
       {fixedEnvUnavailable && (
         <div className="ud-dag-slim-bar is-error" role="alert" data-testid="fixed-env-error">
-          <span className="ud-dag-slim-title">✕ 无法确认进入时的环境，已禁用保存与触发</span>
+          <span className="ud-dag-slim-title"><CloseCircleFilled aria-hidden="true" /> 无法确认进入时的环境，已禁用保存与触发</span>
           <span className="ud-dag-slim-desc">该环境可能已停用、删除或加载失败，请返回环境页签后重试。</span>
         </div>
       )}
@@ -685,7 +782,10 @@ function EditorInner({
             <button type="button" aria-pressed={surface === 'graph'} onClick={() => setSurface('graph')}><NodeIndexOutlined aria-hidden="true" /> 依赖画布</button>
           </div>
         )}
-        <div className="ud-dag-workbench" data-rail-collapsed={!isMobile && railCollapsed ? 'true' : undefined}>
+        <div
+          className="ud-dag-workbench"
+          data-rail-collapsed={!isMobile && railCollapsed ? 'true' : undefined}
+        >
           <EditorRail
             flow={flow}
             outlineGroups={outlineGroups}
@@ -699,45 +799,101 @@ function EditorInner({
             sshDeployEnabled={features.ssh_deploy_enabled}
             lastLayerIndex={topoLayers.length - 1}
           />
-          <TopologicalFlowCanvas
-            flow={flow}
-            isMobile={isMobile}
-            graphVisible={graphVisible}
-            railCollapsed={railCollapsed}
-            setRailCollapsed={setRailCollapsed}
-            sshDeployEnabled={features.ssh_deploy_enabled}
-            issuesByNode={issuesByNode}
-            onCanvasKeyDown={onCanvasKeyDown}
-            onOpenTemplates={() => setTemplatePickerOpen(true)}
-            revealProperties={revealProperties}
-          />
-          <div className="ud-dag-inspector ud-dag-inspector-with-tabs" ref={inspectorRef}>
-            <div className="ud-dag-inspector-tabbar" role="tablist" aria-label="检查器">
-              {([['node', '节点'], ['run', '运行'], ['pipeline', '编排']] as const).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={inspectorTab === key}
-                  data-testid={`inspector-tab-${key}`}
-                  className={inspectorTab === key ? 'ud-dag-inspector-tab is-active' : 'ud-dag-inspector-tab'}
-                  onClick={() => setInspectorTab(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="ud-dag-inspector-body">
-              {inspectorTab === 'node' && propertiesPanel}
-              {inspectorTab === 'run' && runPanel}
-              {inspectorTab === 'pipeline' && pipelinePanel}
-            </div>
-            {inspectorTab === 'node' && selected && (
-              <div className="ud-dag-inspector-foot">
-                <Button danger onClick={() => flow.removeNodeBridging(selected.id)}>删除节点</Button>
-                <Button onClick={() => scrollNodeIntoView(selected.id)}>在画布中定位</Button>
+          <div className="ud-dag-editor-stage">
+            <TopologicalFlowCanvas
+              flow={flow}
+              isMobile={isMobile}
+              graphVisible={graphVisible}
+              railCollapsed={railCollapsed}
+              setRailCollapsed={setRailCollapsed}
+              inspectorCollapsed={!inspectorOpen}
+              onExpandInspector={() => {
+                setInspectorPinned(true)
+                if (!selected) setInspectorTab('run')
+              }}
+              onRemoveNode={handleRemoveNode}
+              sshDeployEnabled={features.ssh_deploy_enabled}
+              issuesByNode={issuesByNode}
+              onCanvasKeyDown={onCanvasKeyDown}
+              onOpenTemplates={() => setTemplatePickerOpen(true)}
+              revealProperties={revealProperties}
+            />
+            <section
+              className="ud-dag-bottom-dock"
+              aria-label="节点参数与运行面板"
+              data-testid="dag-bottom-dock"
+              data-open={inspectorOpen ? 'true' : 'false'}
+              data-tall={dockTall ? 'true' : undefined}
+              ref={inspectorRef}
+            >
+              <div className="ud-dag-bottom-dock-bar">
+                <div className="ud-dag-bottom-dock-left">
+                  {selected && (
+                    <span className="ud-dag-bottom-node-chip">
+                      {selected.id}
+                    </span>
+                  )}
+                  <div className="ud-dag-inspector-tabbar" role="tablist" aria-label="检查器" style={{ borderBottom: 0 }}>
+                    {([['node', '节点参数'], ['run', '最近运行'], ['pipeline', '编排概览']] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={inspectorTab === key}
+                        data-testid={`inspector-tab-${key}`}
+                        className={inspectorTab === key ? 'ud-dag-inspector-tab is-active' : 'ud-dag-inspector-tab'}
+                        onClick={() => {
+                          setInspectorPinned(true)
+                          setInspectorTab(key)
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="ud-dag-bottom-dock-right">
+                  {inspectorTab === 'node' && selected && (
+                    <>
+                      <Button size="small" onClick={() => scrollNodeIntoView(selected.id)}>
+                        在画布中定位
+                      </Button>
+                      <Button size="small" danger onClick={() => handleRemoveNode(selected.id)}>
+                        删除节点
+                      </Button>
+                    </>
+                  )}
+                  {!isMobile && (
+                    <Tooltip title={dockTall ? '还原标准面板高度' : '拉高配置面板'}>
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={dockTall ? <CompressOutlined /> : <ExpandAltOutlined />}
+                        aria-label={dockTall ? '还原高度' : '拉高面板'}
+                        onClick={() => setDockTall((v) => !v)}
+                      />
+                    </Tooltip>
+                  )}
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<DownOutlined />}
+                    data-testid="close-bottom-dock"
+                    onClick={() => {
+                      flow.select(null)
+                      setInspectorPinned(false)
+                    }}
+                  >
+                    收起
+                  </Button>
+                </div>
               </div>
-            )}
+              <div className="ud-dag-bottom-dock-body">
+                {inspectorTab === 'node' && propertiesPanel}
+                {inspectorTab === 'run' && runPanel}
+                {inspectorTab === 'pipeline' && pipelinePanel}
+              </div>
+            </section>
           </div>
         </div>
       </>
@@ -758,7 +914,7 @@ function EditorInner({
             fixedAppName,
             lockedEnvName,
           )
-          flow.load(loaded.model, false)
+          flow.load(loaded.model, false, { autoSelectFirst: false })
         }}
       />
       <SaveAsTemplateModal

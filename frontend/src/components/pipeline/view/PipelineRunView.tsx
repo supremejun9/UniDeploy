@@ -3,10 +3,12 @@ import type { Node } from '@xyflow/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftOutlined, BranchesOutlined, CheckCircleOutlined, ClockCircleOutlined, EditOutlined,
-  ExclamationCircleOutlined, FileTextOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
+  ExclamationCircleOutlined, FileTextOutlined, HomeOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
 } from '@ant-design/icons'
 import { Button, Popconfirm, Result, Spin, message } from 'antd'
 import dayjs from 'dayjs'
+import { useNavigate } from 'react-router-dom'
+import { formatDuration } from '../../../utils/format'
 import {
   cancelPipelineRun,
   getPipelineRunNodes,
@@ -18,7 +20,6 @@ import { subscribeEvents } from '../../../api/sse'
 import { useSSEStatus } from '../../../api/useSSEStatus'
 import { loadStageModel, localXOfCol, localYOfRow, stageHeight, stageLayout } from '../editor/stageModel'
 import { makeDagEdge, RUN_NODE_HEIGHT, RUN_NODE_WIDTH } from '../dagMeta'
-import type { RunNodeData } from './RunNode'
 import RunLaneCanvas, { type RunLane } from './RunLaneCanvas'
 import RunTimeline from './RunTimeline'
 import NodeLogDrawer from './NodeLogDrawer'
@@ -27,10 +28,26 @@ import RunInspector from './RunInspector'
 import DagOutline from '../DagOutline'
 import ErrorBoundary from '../../ErrorBoundary'
 import type { DagFlowEdge, StageFlowNode } from '../editor/types'
-import type { PipelineNodeRunStatus, PipelineRunNodeView, PipelineRunStatus } from '../../../types/pipeline'
+import type {
+  PipelineFailureDetail,
+  PipelineNodeRunStatus,
+  PipelineNodeType,
+  PipelineRunNodeView,
+  PipelineRunStatus,
+} from '../../../types/pipeline'
 import { useIsMobile } from '../../../theme/hooks'
 import { useAuthStore } from '../../../stores/authStore'
 import { PERM, hasPerm } from '../../../auth/permissions'
+
+export interface RunNodeData extends Record<string, unknown> {
+  nodeName: string
+  nodeType: PipelineNodeType
+  status: PipelineNodeRunStatus
+  runId?: string
+  durationSeconds?: number | null
+  config?: Record<string, unknown>
+  failureDetail?: PipelineFailureDetail | null
+}
 
 const runLabels: Record<PipelineRunStatus, string> = {
   pending: '等待执行', running: '运行中', success: '运行成功', failed: '运行失败', aborted: '运行已中止',
@@ -300,7 +317,8 @@ export function ElapsedTicker({ startedAt, finishedAt }: { startedAt?: string; f
   return <>{secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`}</>
 }
 
-function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp, onOpenRecords }: PipelineRunViewProps) {
+function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp, onOpenRecords, onGoHome }: PipelineRunViewProps) {
+  const navigate = useNavigate()
   const [logNodeId, setLogNodeId] = useState<string | null>(null)
   const [logExpanded, setLogExpanded] = useState(false)
   const [selection, setSelection] = useState<string | null>()
@@ -438,12 +456,24 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
   const revealInspector = () => requestAnimationFrame(() => inspectorRef.current?.scrollIntoView?.({ block: 'start' }))
   const selectAndReveal = (id: string) => {
     selectNode(id)
+    // 从左侧大纲或上下游芯片显式切节点时同步已打开的日志 Dock；画布空白/卡片点击仅切右侧详情不误断 WS
+    if (logNodeId !== null) setLogNodeId(id)
     if (isMobile) revealInspector()
   }
+  const scrollRunNodeIntoView = useCallback((nodeName?: string) => {
+    if (!nodeName) return
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(nodeName) : nodeName
+    const el = document.querySelector(`[data-testid="dag-run-node"][data-node-id="${escaped}"]`)
+    if (el && 'scrollIntoView' in el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
+    }
+  }, [])
   const locateFailure = () => {
     if (!firstFailedId) return
     setKeyword('')
+    setFailedOnly(false)
     selectNode(firstFailedId)
+    scrollRunNodeIntoView(firstFailedNode?.node_name)
     if (isMobile) revealInspector()
   }
   const openLogDrawer = useCallback((id: string) => {
@@ -458,11 +488,7 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
     return idx >= 0 ? idx + 1 : null
   }, [lanes, selectedId])
 
-  // 日志抽屉打开时跟随选中节点，并支持 ESC 键快捷关闭
-  useEffect(() => {
-    if (logNodeId !== null && selectedId) setLogNodeId(selectedId)
-  }, [logNodeId, selectedId])
-
+  // 支持 ESC 键快捷关闭日志抽屉
   useEffect(() => {
     if (!logNodeId) return
     const onKeyDown = (e: KeyboardEvent) => {
@@ -579,12 +605,17 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
             {commitSha && <span data-testid="run-commit" title={commitSha}><BranchesOutlined aria-hidden="true" /> <span className="ud-mono">{commitSha.slice(0, 8)}</span></span>}
             {run?.started_at && (runActive || run.finished_at || run.duration_seconds != null) && (
               <span data-testid="run-elapsed" title="运行总耗时"><ClockCircleOutlined aria-hidden="true" />
-                {run.finished_at || runActive ? <ElapsedTicker startedAt={run.started_at} finishedAt={run.finished_at} /> : `${run.duration_seconds} 秒`}
+                {run.finished_at || runActive ? <ElapsedTicker startedAt={run.started_at} finishedAt={run.finished_at} /> : formatDuration(run.duration_seconds)}
               </span>
             )}
           </div>
         </div>
         <div className="ud-dag-actions">
+          {onGoHome && (
+            <Button type="text" size="small" icon={<HomeOutlined />} data-testid="run-home" onClick={onGoHome}>
+              返回首页
+            </Button>
+          )}
           {views.length > 0 && (
             <div className="ud-dag-progress" data-testid="run-progress">
               <span>{counts.success}/{views.length} 成功{progressStates.slice(1).map(([status, label]) => counts[status] > 0 && ` · ${counts[status]} ${label}`)}</span>
@@ -668,10 +699,7 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
                 type="button"
                 className="ud-dag-slim-locate"
                 data-testid="run-locate-failure"
-                onClick={() => {
-                  setFailedOnly(true)
-                  locateFailure()
-                }}
+                onClick={locateFailure}
               >
                 定位失败
               </button>
@@ -784,6 +812,11 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
               <div className="ud-log-drawer-sheet" data-expanded={logExpanded ? 'true' : undefined}>
                 <NodeLogDrawer
                   node={logNode}
+                  pendingSwitchNode={
+                    selectedNode && selectedNode.id !== logNode.id ? selectedNode : null
+                  }
+                  onSwitchNode={(id) => setLogNodeId(id)}
+                  onOpenDeployment={(deployId) => navigate(`/deployments/${deployId}`)}
                   onClose={() => {
                     setLogNodeId(null)
                     setLogExpanded(false)

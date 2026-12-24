@@ -1,4 +1,6 @@
-import { ArrowRightOutlined, CheckCircleOutlined } from '@ant-design/icons'
+import { ArrowRightOutlined, CheckCircleOutlined, LockOutlined } from '@ant-design/icons'
+import { PERM, hasPerm } from '../../auth/permissions'
+import { useAuthStore } from '../../stores/authStore'
 
 const ONBOARD_STEPS = [
   {
@@ -7,6 +9,7 @@ const ONBOARD_STEPS = [
     desc: '配置 K8s 集群访问，为后续部署提供目标环境',
     cta: '环境管理',
     to: '/environments',
+    perm: PERM.EnvironmentsView,
   },
   {
     key: 'app',
@@ -14,6 +17,7 @@ const ONBOARD_STEPS = [
     desc: '接入 Git 仓库与构建配置，纳管应用全生命周期',
     cta: '创建应用',
     to: '/applications',
+    perm: PERM.ApplicationsView,
   },
   {
     key: 'deploy',
@@ -21,6 +25,7 @@ const ONBOARD_STEPS = [
     desc: '选择镜像与目标环境，跑通从代码到集群的发布闭环',
     cta: '部署控制台',
     to: '/deployments',
+    perm: PERM.DeploymentsCreate,
   },
 ] as const
 
@@ -31,6 +36,8 @@ export function OnboardingGuide({
   hasEnv: boolean
   onNavigate: (to: string) => void
 }) {
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
   const doneMap: Record<string, boolean> = { env: hasEnv, app: false, deploy: false }
   const doneCount = Object.values(doneMap).filter(Boolean).length
   return (
@@ -45,12 +52,15 @@ export function OnboardingGuide({
       <div className="ud-onboard-steps">
         {ONBOARD_STEPS.map((s, i) => {
           const done = doneMap[s.key]
+          const permitted = !user || hasPerm(user, permissions, s.perm)
           return (
             <button
               key={s.key}
               type="button"
-              className={`ud-onboard-step${done ? ' is-done' : ''}`}
-              onClick={() => onNavigate(s.to)}
+              disabled={!permitted}
+              title={!permitted ? '当前账号暂无此操作权限，请联系管理员完成配置' : undefined}
+              className={`ud-onboard-step${done ? ' is-done' : ''}${!permitted ? ' is-disabled' : ''}`}
+              onClick={() => permitted && onNavigate(s.to)}
             >
               <span className="ud-onboard-index" aria-hidden="true">
                 {done ? <CheckCircleOutlined /> : i + 1}
@@ -60,8 +70,17 @@ export function OnboardingGuide({
                 <small>{s.desc}</small>
               </span>
               <span className="ud-onboard-cta">
-                {s.cta}
-                <ArrowRightOutlined />
+                {permitted ? (
+                  <>
+                    {s.cta}
+                    <ArrowRightOutlined />
+                  </>
+                ) : (
+                  <>
+                    <LockOutlined />
+                    需权限
+                  </>
+                )}
               </span>
             </button>
           )

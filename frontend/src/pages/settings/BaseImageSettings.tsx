@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusOutlined, ReloadOutlined, BlockOutlined } from '@ant-design/icons'
+import { BlockOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import {
-  Alert,
   Button,
-  Card,
   Form,
   Input,
   Modal,
@@ -27,7 +25,9 @@ import {
 import { extractErrorMessage } from '../../api/client'
 import { invalidateBaseImages } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
+import QueryState from '../../components/ui/QueryState'
 import type { BaseImage } from '../../types/setting'
+import SettingsSection from './SettingsSection'
 
 interface BaseImageFormValues {
   name: string
@@ -95,7 +95,7 @@ export default function BaseImageSettingsPage() {
     {
       title: '名称',
       dataIndex: 'name',
-      width: 190,
+      width: 180,
       render: (name: string, record) => (
         <div style={{ minWidth: 0 }}>
           <Typography.Text strong style={{ display: 'block', wordBreak: 'break-word' }}>
@@ -144,10 +144,10 @@ export default function BaseImageSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 128,
+      width: 124,
       fixed: 'right',
       render: (_, record) => (
-        <Space>
+        <Space size={6}>
           <Button
             size="small"
             onClick={() => {
@@ -174,16 +174,18 @@ export default function BaseImageSettingsPage() {
   ]
 
   return (
-    <Card
-      title={
-        <Space>
-          <BlockOutlined />
-          <span>基础镜像</span>
-        </Space>
-      }
+    <SettingsSection
+      icon={<BlockOutlined />}
+      title="基础镜像"
+      description="管理 DAG 构建（buildkit）使用的基础镜像库（如 JDK 21、JDK 17、Node 20 等），编排时下拉选择；镜像地址以快照写入流水线，后续修改此处不影响已配置的应用。"
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} aria-label="刷新基础镜像" onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
+          <Button
+            icon={<ReloadOutlined />}
+            aria-label="刷新基础镜像"
+            onClick={() => void listQuery.refetch()}
+            loading={listQuery.isFetching}
+          />
           <Button
             type="primary"
             icon={<PlusOutlined />}
@@ -197,23 +199,24 @@ export default function BaseImageSettingsPage() {
         </Space>
       }
     >
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="管理 DAG 构建（buildkit）使用的基础镜像库（如 JDK 21、JDK 17、Node 20 等），编排时下拉选择；镜像地址以快照写入流水线，后续修改此处不影响已配置的应用"
-      />
-      <Table<BaseImage>
-        rowKey="id"
-        size="middle"
-        tableLayout="fixed"
-        scroll={{ x: 760 }}
-        columns={columns}
-        dataSource={listQuery.data ?? []}
-        loading={listQuery.isLoading}
-        pagination={false}
-        locale={{ emptyText: <EmptyState description="还没有基础镜像" /> }}
-      />
+      <QueryState
+        isError={listQuery.isError && !listQuery.data}
+        error={listQuery.error}
+        errorTitle="基础镜像加载失败"
+        onRetry={() => void listQuery.refetch()}
+        retrying={listQuery.isFetching}
+      >
+        <Table<BaseImage>
+          rowKey="id"
+          size="middle"
+          scroll={{ x: 'max-content' }}
+          columns={columns}
+          dataSource={listQuery.data ?? []}
+          loading={listQuery.isLoading}
+          pagination={false}
+          locale={{ emptyText: <EmptyState description="还没有基础镜像" /> }}
+        />
+      </QueryState>
 
       <Modal
         title={editing ? '编辑基础镜像' : '新增基础镜像'}
@@ -272,6 +275,6 @@ export default function BaseImageSettingsPage() {
           </Typography.Text>
         </Form>
       </Modal>
-    </Card>
+    </SettingsSection>
   )
 }

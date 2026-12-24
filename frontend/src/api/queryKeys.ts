@@ -21,6 +21,7 @@ export const queryKeys = {
     options: ['applications-options'] as const,
     palette: ['palette-applications'] as const,
     deploymentLocations: ['application-deployment-locations'] as const,
+    workspaceMyApps: ['workspace-my-apps'] as const,
   },
   deployments: {
     all: ['deployments'] as const,
@@ -28,6 +29,7 @@ export const queryKeys = {
     runtimeConfig: ['application-runtime-config'] as const,
     argocdStatus: ['application-argocd-status'] as const,
     detailPods: ['application-detail-pods'] as const,
+    workspaceRunning: ['workspace-running-deploys'] as const,
   },
   baseImages: {
     all: ['base-images'] as const,
@@ -63,6 +65,7 @@ export function invalidateApplications(queryClient: QueryClient): Promise<void[]
     queryClient.invalidateQueries({ queryKey: queryKeys.applications.options }),
     queryClient.invalidateQueries({ queryKey: queryKeys.applications.palette }),
     queryClient.invalidateQueries({ queryKey: queryKeys.applications.deploymentLocations }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.applications.workspaceMyApps }),
     queryClient.invalidateQueries({ queryKey: queryKeys.environments.all }),
   ])
 }
@@ -72,6 +75,7 @@ export function invalidateDeployments(queryClient: QueryClient): Promise<void[]>
     queryClient.invalidateQueries({ queryKey: queryKeys.deployments.all }),
     queryClient.invalidateQueries({ queryKey: queryKeys.deployments.detailForApp }),
     queryClient.invalidateQueries({ queryKey: queryKeys.deployments.runtimeConfig }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.deployments.workspaceRunning }),
   ])
 }
 

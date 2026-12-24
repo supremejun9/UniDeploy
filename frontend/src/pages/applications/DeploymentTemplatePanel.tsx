@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
 import { Alert, Button, Collapse, Descriptions, Input, Modal, Space, Tag, Typography, Skeleton } from 'antd'
@@ -10,9 +10,44 @@ import {
 import type { ApplicationValues } from '../../api/applications'
 import type { Application } from '../../types/application'
 import { extractErrorMessage } from '../../api/client'
+import DiffView from '../../components/takeover/DiffView'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
 import { fontMono } from '../../theme/tokens'
+
+/** 生成带 2 行上下文的轻量 unified diff，供提交前 DiffView 行级高亮核对 */
+function buildValuesUnifiedDiff(filePath: string, beforeText: string, afterText: string): string {
+  if (beforeText === afterText) return ''
+  const oldLines = beforeText.split('\n')
+  const newLines = afterText.split('\n')
+  let prefix = 0
+  while (
+    prefix < oldLines.length &&
+    prefix < newLines.length &&
+    oldLines[prefix] === newLines[prefix]
+  ) {
+    prefix++
+  }
+  let oldEnd = oldLines.length - 1
+  let newEnd = newLines.length - 1
+  while (oldEnd >= prefix && newEnd >= prefix && oldLines[oldEnd] === newLines[newEnd]) {
+    oldEnd--
+    newEnd--
+  }
+  const ctxStart = Math.max(0, prefix - 2)
+  const oldCtxEnd = Math.min(oldLines.length - 1, oldEnd + 2)
+  const newCtxEnd = Math.min(newLines.length - 1, newEnd + 2)
+  const out: string[] = [
+    `--- a/${filePath}`,
+    `+++ b/${filePath}`,
+    `@@ -${ctxStart + 1},${oldCtxEnd - ctxStart + 1} +${ctxStart + 1},${newCtxEnd - ctxStart + 1} @@`,
+  ]
+  for (let i = ctxStart; i < prefix; i++) out.push(` ${oldLines[i]}`)
+  for (let i = prefix; i <= oldEnd; i++) out.push(`-${oldLines[i]}`)
+  for (let i = prefix; i <= newEnd; i++) out.push(`+${newLines[i]}`)
+  for (let i = oldEnd + 1; i <= oldCtxEnd; i++) out.push(` ${oldLines[i]}`)
+  return out.join('\n')
+}
 
 export default function DeploymentTemplatePanel({
   app,
@@ -68,6 +103,13 @@ export default function DeploymentTemplatePanel({
     }
   }, [query.data, snapshot, editing, content])
   const dirty = !!snapshot && content !== snapshot.content
+  const unifiedDiff = useMemo(
+    () =>
+      snapshot && dirty
+        ? buildValuesUnifiedDiff(snapshot.file_path || 'values.yaml', snapshot.content, content)
+        : '',
+    [snapshot, dirty, content],
+  )
   useEffect(() => {
     onDirtyChange?.(dirty)
   }, [dirty, onDirtyChange])
@@ -299,7 +341,7 @@ export default function DeploymentTemplatePanel({
         </Button>
         {dirty ? <Tag color="orange">未提交修改</Tag> : <Tag>与已加载版本一致</Tag>}
       </Space>
-      {/* 原型：暗色主题 YAML 代码块，预览与编辑共用同一视觉 */}
+      {/* 原型：暗色主题 YAML 代码块，预览与编辑共用同一视觉，编辑态支持 Tab 2 空格缩进 */}
       <Input.TextArea
         aria-label="values YAML"
         className="ud-yaml-dark"
@@ -307,13 +349,26 @@ export default function DeploymentTemplatePanel({
         readOnly={!editing || mutation.isPending}
         spellCheck={false}
         onChange={(e) => setContent(e.target.value)}
+        onKeyDown={(e) => {
+          if (!editing || mutation.isPending || e.key !== 'Tab') return
+          e.preventDefault()
+          const target = e.currentTarget
+          const start = target.selectionStart ?? content.length
+          const end = target.selectionEnd ?? content.length
+          const next = `${content.slice(0, start)}  ${content.slice(end)}`
+          setContent(next)
+          window.requestAnimationFrame(() => {
+            target.selectionStart = start + 2
+            target.selectionEnd = start + 2
+          })
+        }}
         autoSize={{ minRows: 22, maxRows: 40 }}
         style={{ tabSize: 2 }}
       />
       <Modal
         title="确认同步 GitLab"
         open={review}
-        width={1000}
+        width="min(1000px, 94vw)"
         okText="确认提交"
         cancelText="返回编辑"
         confirmLoading={mutation.isPending}
@@ -323,7 +378,7 @@ export default function DeploymentTemplatePanel({
         onCancel={() => setReview(false)}
         onOk={() => mutation.mutate()}
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={16}>
+        <Space direction="vertical" style={{ width: '100%' }} size={14}>
           <Alert
             type="warning"
             showIcon
@@ -338,25 +393,33 @@ export default function DeploymentTemplatePanel({
             onChange={(e) => setCommitMessage(e.target.value)}
             disabled={mutation.isPending}
           />
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 12 }}>
+          {unifiedDiff && (
             <div>
-              <Typography.Text strong>修改前</Typography.Text>
+              <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+                变更差异预览（Diff）
+              </Typography.Text>
+              <DiffView diff={unifiedDiff} details={[]} />
+            </div>
+          )}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
+            <div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>修改前全文</Typography.Text>
               <Input.TextArea
                 aria-label="修改前"
                 readOnly
                 value={snapshot.content}
-                rows={14}
-                style={{ fontFamily: fontMono }}
+                rows={6}
+                style={{ fontFamily: fontMono, fontSize: 12, marginTop: 4 }}
               />
             </div>
             <div>
-              <Typography.Text strong>修改后</Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>修改后全文</Typography.Text>
               <Input.TextArea
                 aria-label="修改后"
                 readOnly
                 value={content}
-                rows={14}
-                style={{ fontFamily: fontMono }}
+                rows={6}
+                style={{ fontFamily: fontMono, fontSize: 12, marginTop: 4 }}
               />
             </div>
           </div>

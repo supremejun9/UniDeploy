@@ -1,20 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import {
-  CopyOutlined,
-  DownloadOutlined,
-  DownOutlined,
-  MenuOutlined,
-  NumberOutlined,
-  ReloadOutlined,
-  SearchOutlined,
-  UpOutlined,
-  WarningOutlined,
-} from '@ant-design/icons'
-import { Button, Input, Modal, Segmented, Select, Space, Switch, Tooltip, Typography } from 'antd'
+import { WarningOutlined } from '@ant-design/icons'
+import { Modal, Select, Typography } from 'antd'
 import { getPodEvents, getPodLogs } from '../../api/pods'
 import { subscribeEvents } from '../../api/sse'
 import { extractErrorMessage } from '../../api/client'
+import LogModalToolbar from '../LogModalToolbar'
 import LogViewer, { type LogLevelFilter, type LogViewerHandle } from '../LogViewer'
 import StatusPill from '../ui/StatusPill'
 import { colors, fontMono, hexToRgba, ui } from '../../theme/tokens'
@@ -198,154 +189,52 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
       open={!!pod}
       onCancel={onClose}
       centered
-      width="80%"
+      width="min(1180px, 94vw)"
       footer={null}
       destroyOnHidden
       styles={{ body: { padding: 0, height: '85vh', display: 'flex', flexDirection: 'column' } }}
     >
       {pod && (
         <>
-          {/* 统一工具栏：全部日志操作收敛于此，终端区不再叠放第二行控件 */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              flexWrap: 'wrap',
-              padding: '10px 16px',
-              borderBottom: '1px solid var(--ud-border)',
-              flexShrink: 0,
-            }}
-          >
-            {containerOptions.length > 1 && (
-              <Select
-                size="small"
-                style={{ width: 160 }}
-                value={activeContainer}
-                onChange={setContainer}
-                options={containerOptions}
-                placeholder="选择容器"
-              />
-            )}
-            <Select
-              size="small"
-              style={{ width: 126 }}
-              value={logRange}
-              onChange={setLogRange}
-              options={LOG_RANGE_OPTIONS}
-              aria-label="日志范围"
-            />
-            <Segmented
-              size="small"
-              value={levelFilter}
-              onChange={(v) => setLevelFilter(v as LogLevelFilter)}
-              options={[
-                { label: '全部', value: 'all' },
-                { label: '仅错误', value: 'error' },
-                { label: '告警+错误', value: 'warn_error' },
-              ]}
-            />
-            <Input
-              size="small"
-              allowClear
-              prefix={<SearchOutlined style={{ color: ui.textTertiary }} />}
-              placeholder="搜索日志，Enter 跳转"
-              style={{ width: 200 }}
-              value={searchKw}
-              onChange={(e) => setSearchKw(e.target.value)}
-              onPressEnter={() => viewerRef.current?.jumpToNextMatch()}
-            />
-            {searchKw.trim() !== '' && (
-              <Space size={4}>
-                <span
-                  style={{
-                    fontSize: 12,
-                    color: ui.textTertiary,
-                    fontFamily: fontMono,
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {matchInfo.count} 行匹配{matchInfo.capped ? '（前 50000 行）' : ''}
-                </span>
-                {matchInfo.count > 0 && (
-                  <Space.Compact size="small">
-                    <Tooltip title="上一处匹配">
-                      <Button
-                        size="small"
-                        aria-label="上一处匹配"
-                        icon={<UpOutlined />}
-                        onClick={() => viewerRef.current?.jumpToPrevMatch()}
-                      />
-                    </Tooltip>
-                    <Tooltip title="下一处匹配">
-                      <Button
-                        size="small"
-                        aria-label="下一处匹配"
-                        icon={<DownOutlined />}
-                        onClick={() => viewerRef.current?.jumpToNextMatch()}
-                      />
-                    </Tooltip>
-                  </Space.Compact>
+          <LogModalToolbar
+            leading={
+              <>
+                {containerOptions.length > 1 && (
+                  <Select
+                    size="small"
+                    style={{ width: 160 }}
+                    value={activeContainer}
+                    onChange={setContainer}
+                    options={containerOptions}
+                    placeholder="选择容器"
+                  />
                 )}
-              </Space>
-            )}
-            {errorCount > 0 && levelFilter === 'all' && (
-              <Button
-                size="small"
-                danger
-                onClick={() => viewerRef.current?.jumpToNextError()}
-                title="跳到下一条错误日志"
-              >
-                错误 {errorCount}
-              </Button>
-            )}
-            <Typography.Text
-              type="secondary"
-              style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6 }}
-            >
-              <Switch size="small" checked={follow} onChange={setFollow} />
-              自动滚动
-            </Typography.Text>
-            <Tooltip title="切换自动换行">
-              <Button
-                size="small"
-                type={wrap ? 'primary' : 'default'}
-                icon={<MenuOutlined />}
-                onClick={() => setWrap((v) => !v)}
-              >
-                换行
-              </Button>
-            </Tooltip>
-            <Tooltip title="切换行号">
-              <Button
-                size="small"
-                type={showLineNumbers ? 'primary' : 'default'}
-                icon={<NumberOutlined />}
-                aria-label="切换行号"
-                onClick={() => setShowLineNumbers((v) => !v)}
-              />
-            </Tooltip>
-            <Button size="small" icon={<ReloadOutlined />} onClick={() => setReloadKey((k) => k + 1)}>
-              刷新
-            </Button>
-            <div style={{ flex: 1 }} />
-            <Button
-              size="small"
-              icon={<CopyOutlined />}
-              disabled={lines.length === 0}
-              onClick={() => viewerRef.current?.copyAll()}
-            >
-              复制全部
-            </Button>
-            <Button
-              size="small"
-              icon={<DownloadOutlined />}
-              disabled={lines.length === 0}
-              onClick={() => viewerRef.current?.download()}
-            >
-              下载日志
-            </Button>
-          </div>
+                <Select
+                  size="small"
+                  style={{ width: 126 }}
+                  value={logRange}
+                  onChange={setLogRange}
+                  options={LOG_RANGE_OPTIONS}
+                  aria-label="日志范围"
+                />
+              </>
+            }
+            levelFilter={levelFilter}
+            onLevelFilterChange={setLevelFilter}
+            searchKw={searchKw}
+            onSearchKwChange={setSearchKw}
+            matchInfo={matchInfo}
+            errorCount={errorCount}
+            follow={follow}
+            onFollowChange={setFollow}
+            wrap={wrap}
+            onWrapToggle={() => setWrap((v) => !v)}
+            showLineNumbers={showLineNumbers}
+            onShowLineNumbersToggle={() => setShowLineNumbers((v) => !v)}
+            onReload={() => setReloadKey((k) => k + 1)}
+            hasLines={lines.length > 0}
+            viewerRef={viewerRef}
+          />
 
           {showDiagnostics && (
             <div

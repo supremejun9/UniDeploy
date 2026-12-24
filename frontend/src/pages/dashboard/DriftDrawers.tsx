@@ -63,6 +63,12 @@ export function DriftDrawer({
     }))]
   }, [items])
 
+  useEffect(() => {
+    if (envFilter !== 'all' && !items.some((i) => i.environment === envFilter)) {
+      setEnvFilter('all')
+    }
+  }, [items, envFilter])
+
   const filteredItems = useMemo(() => {
     const q = keyword.trim().toLowerCase()
     return items.filter((it) => {
@@ -79,17 +85,20 @@ export function DriftDrawer({
       title: '应用',
       dataIndex: 'application',
       width: '32%',
+      ellipsis: true,
       render: (name: string) => (
         <Button
           type="link"
           size="small"
-          style={{ padding: 0, height: 'auto' }}
+          style={{ padding: 0, height: 'auto', maxWidth: '100%' }}
           onClick={() => {
             onClose()
             navigate(`/applications?q=${encodeURIComponent(name)}`)
           }}
         >
-          {name}
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block', maxWidth: '100%' }}>
+            {name}
+          </span>
         </Button>
       ),
     },
@@ -136,7 +145,7 @@ export function DriftDrawer({
     <Drawer
       open={open}
       onClose={onClose}
-      width={820}
+      width="min(820px, 94vw)"
       title={`GitOps 漂移（${filteredItems.length}/${items.length}）`}
       extra={
         onRefresh ? (
@@ -192,6 +201,7 @@ export function DriftDrawer({
           <Table<DriftItem>
             rowKey={(r) => `${r.environment}|${r.application}`}
             size="small"
+            scroll={{ x: 640 }}
             pagination={filteredItems.length > 15 ? { pageSize: 15, showSizeChanger: false } : false}
             columns={columns}
             dataSource={filteredItems}
@@ -230,7 +240,7 @@ export function DriftAttributionModal({
       open={open}
       onCancel={onClose}
       footer={<Button onClick={onClose}>关闭</Button>}
-      width={720}
+      width="min(720px, 94vw)"
       title={result ? `漂移归因 · ${result.application}` : '漂移归因'}
     >
       {loading ? (
@@ -294,7 +304,9 @@ export function DriftAttributionModal({
                     <div>
                       <Space size={6} wrap>
                         <Tag color={meta.color}>{meta.label}</Tag>
-                        <code>{e.manager}</code>
+                        <Typography.Text code style={{ fontSize: 12, fontFamily: fontMono }}>
+                          {e.manager}
+                        </Typography.Text>
                         {e.stale && <Tag color="default">早于纳管/最近同步</Tag>}
                         <span className="ud-panel-note">
                           {e.operation === 'Apply' ? '服务端 Apply' : '更新'}
@@ -433,7 +445,7 @@ export function DriftBackfillDrawer({
     <Drawer
       open={open}
       onClose={onClose}
-      width={900}
+      width="min(900px, 94vw)"
       title={preview ? `回填预览 · ${preview.application}` : '回填预览'}
       footer={
         <Space style={{ justifyContent: 'flex-end', width: '100%' }}>
@@ -465,15 +477,6 @@ export function DriftBackfillDrawer({
           <Alert type={alert.type} showIcon message={alert.title} description={preview.message} />
           {preview.status === 'no_change' && preview.platform_app_id && (
             <Space>
-              {preview.can_ignore_fields && canCommit && onIgnoreFields && selectedPointers.length > 0 && (
-                <Button
-                  type="primary"
-                  loading={ignoring}
-                  onClick={() => onIgnoreFields(selectedPointers)}
-                >
-                  一键将勾选字段加入免管（{selectedPointers.length}）
-                </Button>
-              )}
               <Button
                 type="primary"
                 ghost
@@ -519,6 +522,7 @@ export function DriftBackfillDrawer({
               <Table<DriftFieldDiff>
                 rowKey="json_pointer"
                 size="small"
+                tableLayout="fixed"
                 pagination={false}
                 columns={argoDiffColumns}
                 dataSource={argoDiffs}

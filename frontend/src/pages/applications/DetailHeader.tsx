@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom'
 import {
   ArrowRightOutlined,
   BranchesOutlined,
-  CloudOutlined,
   DownOutlined,
   ReloadOutlined,
   RocketOutlined,
@@ -106,20 +105,18 @@ export default function DetailHeader({
   const locations = app.deployment_locations ?? []
   // 当前环境的绑定优先：跨环境场景下避免毕业环境展示接管环境的分支/命名空间
   const binding = resolveEnvironmentBinding(app, environmentId)
-  // 环境胶囊：展示全部部署环境，并凸显当前选中环境；仅绑定无位置时回退绑定环境（优先查环境字典名称，避免裸露 UUID）
-  const envNames = new Map((environments ?? []).map((e) => [e.id, e.name]))
-  const envPills = (() => {
-    const map = new Map<string, string>()
-    for (const l of locations) {
-      if (l.environment_id && !map.has(l.environment_id)) {
-        map.set(l.environment_id, l.environment_name || envNames.get(l.environment_id) || l.environment_id)
-      }
-    }
-    if (binding?.environment_id && !map.has(binding.environment_id)) {
-      map.set(binding.environment_id, envNames.get(binding.environment_id) || binding.environment_id)
-    }
-    return [...map].map(([id, name]) => ({ id, name, active: id === environmentId }))
-  })()
+  // 页头仅展示「当前上下文单一环境胶囊」（生产标记以 environments 字典为准，且绝不回退展示原始 UUID），
+  // 多环境完整列表与健康圆点由下方紧邻的 EnvTabBar 承载，不再在头部重复平铺全部环境胶囊
+  const envDict = useMemo(
+    () => new Map((environments ?? []).map((e) => [e.id, e])),
+    [environments],
+  )
+  const activeEnvId = environmentId ?? binding?.environment_id ?? locations[0]?.environment_id
+  const activeEnvMeta = activeEnvId ? envDict.get(activeEnvId) : undefined
+  const activeLocationName = activeEnvId
+    ? locations.find((l) => l.environment_id === activeEnvId)?.environment_name
+    : undefined
+  const activeEnvLabel = environmentName || activeEnvMeta?.name || activeLocationName || undefined
   // 命名空间只展示当前环境，避免跨环境命名空间混排
   const scopedLocations = environmentId
     ? locations.filter((l) => l.environment_id === environmentId)
@@ -135,8 +132,6 @@ export default function DetailHeader({
     ),
   ]
   const branch = binding?.revision
-  // 环境 ID → is_production：胶囊生产色以显式标记为准
-  const envProduction = new Map((environments ?? []).map((e) => [e.id, e.is_production]))
 
   const commitUrl = latestDeployment?.target_revision
     ? gitCommitUrl(app.git_repo, latestDeployment.target_revision)
@@ -348,17 +343,11 @@ export default function DetailHeader({
           <Typography.Title level={3} className="ud-page-title" style={{ margin: 0, fontWeight: 700, fontSize: 18, lineHeight: '26px' }}>
             {app.name}
           </Typography.Title>
-          {envPills.map((e) => (
-            <StatusPill
-              key={e.id}
-              tone={environmentTone(e.name, envProduction.get(e.id))}
-              icon={<CloudOutlined />}
-              active={e.active}
-              title={e.active ? '当前环境' : undefined}
-            >
-              {e.name}
+          {activeEnvLabel ? (
+            <StatusPill tone={environmentTone(activeEnvLabel, activeEnvMeta?.is_production)} dot={false}>
+              {activeEnvLabel}
             </StatusPill>
-          ))}
+          ) : null}
           {isHostEnv ? (
             <StatusPill tone="neutral" dot={false}>
               Docker 主机

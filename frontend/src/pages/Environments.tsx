@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -29,6 +29,7 @@ import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import RelativeTime from '../components/ui/RelativeTime'
 import StatusPill from '../components/ui/StatusPill'
+import { envRateTone } from './dashboard/utils'
 import type { ConnectionTestResult, Environment } from '../types/environment'
 
 type ConnState = { status: 'ok' | 'failed'; result: ConnectionTestResult }
@@ -128,8 +129,38 @@ export default function EnvironmentsPage() {
     queryFn: getDashboardEnvironments,
     staleTime: 60_000,
     refetchInterval: 120_000,
+    refetchIntervalInBackground: false,
   })
-  const healthByName = new Map((healthQuery.data ?? []).map((h) => [h.environment, h]))
+  const healthByName = useMemo(
+    () => new Map((healthQuery.data ?? []).map((h) => [h.environment, h])),
+    [healthQuery.data],
+  )
+
+  const envSummary = useMemo(() => {
+    const list = data ?? []
+    const hostCount = list.filter((e) => e.env_type === 'host').length
+    const k8sCount = list.length - hostCount
+    const healthyCount = list.filter((e) => {
+      const conn = connStates[e.id]
+      if (conn) return conn.status === 'ok'
+      return healthByName.get(e.name)?.cluster_status === 'healthy'
+    }).length
+    const totalPods = (healthQuery.data ?? []).reduce((sum, h) => sum + (h.total_pods ?? 0), 0)
+    const gatedCount = list.filter((e) => e.require_approval || e.rollback_require_approval).length
+    const prodEnvs = list.filter((e) => e.is_production)
+    const prodGated = prodEnvs.filter((e) => e.require_approval).length
+    return {
+      total: list.length,
+      k8sCount,
+      hostCount,
+      healthyCount,
+      totalPods,
+      hasPodMetrics: !!healthQuery.data,
+      gatedCount,
+      prodCount: prodEnvs.length,
+      prodGated,
+    }
+  }, [data, connStates, healthByName, healthQuery.data])
 
   const deleteMutation = useMutation({
     mutationFn: deleteEnvironment,
@@ -162,7 +193,7 @@ export default function EnvironmentsPage() {
       )
       Modal.info({
         title: `连通性测试 - ${env.name}`,
-        width: 520,
+        width: 'min(520px, 92vw)',
         content: isHostEnv ? (
           <div style={{ lineHeight: 2 }}>
             <div>
@@ -265,13 +296,17 @@ export default function EnvironmentsPage() {
     {
       title: '连接',
       key: 'conn',
-      width: 88,
+      width: 92,
       render: (_, record) => {
         const conn = connStates[record.id]
         if (conn) {
           if (conn.status === 'ok') return <StatusPill tone="success">正常</StatusPill>
+          const failTip =
+            record.env_type === 'host'
+              ? conn.result.hosts?.message || '主机池连接异常'
+              : [conn.result.k8s.message, conn.result.argocd.message].filter(Boolean).join(' / ')
           return (
-            <Tooltip title={`${conn.result.k8s.message} / ${conn.result.argocd.message}`}>
+            <Tooltip title={failTip}>
               <StatusPill tone="error">异常</StatusPill>
             </Tooltip>
           )
@@ -285,13 +320,67 @@ export default function EnvironmentsPage() {
       },
     },
     {
+      title: '实例 / 24h 成功率',
+      key: 'runtime_rate',
+      width: 176,
+      responsive: ['lg'],
+      render: (_, record) => {
+        if (record.env_type === 'host') {
+          return (
+            <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary)' }}>
+              SSH 容器池
+            </span>
+          )
+        }
+        const h = healthByName.get(record.name)
+        if (!h) {
+          return <span style={{ color: 'var(--ud-text-tertiary)' }}>—</span>
+        }
+        const rawRate = h.deployment_success_rate
+        const pct =
+          rawRate != null ? Math.round(Math.min(100, Math.max(0, rawRate))) : null
+        const tone = pct != null ? envRateTone(pct) : 'ok'
+        const filled = pct != null ? Math.round(pct / 10) : 0
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span className="ud-envmat-num">
+              {h.total_pods ?? 0} <small>Pods</small>
+            </span>
+            {pct != null ? (
+              <div className="ud-envmat-rate">
+                <Tooltip title={`近 24h 部署成功率 ${pct}%`}>
+                  <div className="ud-envmat-rate-inline">
+                    <span className="ud-envmat-segs" aria-hidden="true">
+                      {Array.from({ length: 10 }, (_, idx) => (
+                        <i
+                          key={idx}
+                          className={`ud-envmat-seg${idx < filled ? ` is-on is-${tone}` : ''}`}
+                        />
+                      ))}
+                    </span>
+                    <em className={`is-${tone}`}>{pct}%</em>
+                  </div>
+                </Tooltip>
+              </div>
+            ) : (
+              <span style={{ fontSize: 11, color: 'var(--ud-text-tertiary)' }}>近 24h 无样本</span>
+            )}
+          </div>
+        )
+      },
+    },
+    {
       title: '应用 / 部署',
       dataIndex: 'counts',
-      width: 118,
+      width: 146,
       render: (_, record) => {
         const c = record.counts
         if (!c) return '-'
-        return <span className="ud-mono">{`${c.applications} 应用 · ${c.deployments} 部署`}</span>
+        return (
+          <span className="ud-mono" style={{ whiteSpace: 'nowrap' }}>
+            {`${c.applications} 应用 · ${c.deployments} 部署`}
+          </span>
+        )
       },
     },
     {
@@ -336,6 +425,7 @@ export default function EnvironmentsPage() {
       title: '操作',
       key: 'action',
       width: 176,
+      fixed: (data?.length ?? 0) > 0 ? ('right' as const) : undefined,
       render: (_, record) => (
         <Space size={4}>
           {canManage ? (
@@ -421,7 +511,6 @@ export default function EnvironmentsPage() {
           <Space wrap>
             {canManageHosts && (
               <Segmented
-                size="small"
                 aria-label="环境管理视图切换"
                 value={activeSection}
                 onChange={(v) => setActiveSection(v as 'envs' | 'hosts')}
@@ -467,6 +556,48 @@ export default function EnvironmentsPage() {
         </GlassCard>
       ) : (
         <>
+          {envSummary.total > 0 && (
+            <div className="ud-statline">
+              <div className="ud-stat-item">
+                <span className="ud-stat-label">纳管环境</span>
+                <div className="ud-stat-row">
+                  <b>{envSummary.total}</b>
+                  <span className="ud-stat-sub">
+                    {envSummary.hostCount > 0
+                      ? `${envSummary.k8sCount} K8s · ${envSummary.hostCount} 主机`
+                      : `${envSummary.k8sCount} 个 K8s 集群`}
+                  </span>
+                </div>
+              </div>
+              <div className="ud-stat-item">
+                <span className="ud-stat-label">连通健康</span>
+                <div className="ud-stat-row">
+                  <b className={envSummary.healthyCount === envSummary.total ? 'is-ok' : undefined}>
+                    {envSummary.healthyCount} / {envSummary.total}
+                  </b>
+                  <span className="ud-stat-sub">已探活正常</span>
+                </div>
+              </div>
+              <div className="ud-stat-item">
+                <span className="ud-stat-label">集群实时 Pods</span>
+                <div className="ud-stat-row">
+                  <b>{envSummary.hasPodMetrics ? envSummary.totalPods : '--'}</b>
+                  <span className="ud-stat-sub">跨集群工作负载</span>
+                </div>
+              </div>
+              <div className="ud-stat-item">
+                <span className="ud-stat-label">发布门禁</span>
+                <div className="ud-stat-row">
+                  <b>{envSummary.gatedCount}</b>
+                  <span className="ud-stat-sub">
+                    {envSummary.prodCount > 0
+                      ? `生产门禁 ${envSummary.prodGated}/${envSummary.prodCount}`
+                      : '已启用审批环境'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
           {isError && (
         <Alert
           type="error"
@@ -488,7 +619,7 @@ export default function EnvironmentsPage() {
           dataSource={data ?? []}
           loading={isFetching}
           pagination={false}
-          scroll={{ x: 760 }}
+          scroll={{ x: (data?.length ?? 0) > 0 ? 940 : undefined }}
           rowClassName={(record) => (record.id === highlightId ? 'deployment-row-highlight' : '')}
           locale={{
             emptyText: isError ? (

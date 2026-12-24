@@ -1,11 +1,19 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiOutlined, CloudUploadOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import {
+  ApiOutlined,
+  CloudUploadOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  MoreOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+} from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Card,
+  Dropdown,
   Form,
   Input,
   Modal,
@@ -30,7 +38,9 @@ import {
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
+import QueryState from '../../components/ui/QueryState'
 import type { GitLabRepo } from '../../types/setting'
+import SettingsSection from './SettingsSection'
 
 const purposeLabels: Record<string, string> = {
   template: '应用模板仓',
@@ -124,6 +134,7 @@ export default function GitLabRepoSettingsPage() {
 
   const [testingId, setTestingId] = useState<string | null>(null)
   const [syncingId, setSyncingId] = useState<string | null>(null)
+
   const handleSyncTemplates = async (record: GitLabRepo) => {
     setSyncingId(record.id)
     try {
@@ -142,6 +153,7 @@ export default function GitLabRepoSettingsPage() {
       setSyncingId(null)
     }
   }
+
   const handleTest = async (record: GitLabRepo) => {
     setTestingId(record.id)
     try {
@@ -158,8 +170,28 @@ export default function GitLabRepoSettingsPage() {
     }
   }
 
+  const confirmDeleteRepo = (record: GitLabRepo) => {
+    Modal.confirm({
+      title: '确认删除该仓库？',
+      content:
+        record.purpose === 'clone'
+          ? '删除后流水线构建将无法克隆该 GitLab 实例的项目代码'
+          : '删除后存量接管功能将无法访问该仓库',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => deleteMutation.mutateAsync(record.id),
+    })
+  }
+
   const columns: ColumnsType<GitLabRepo> = [
-    { title: '名称', dataIndex: 'name', width: 124, ellipsis: true },
+    {
+      title: '名称',
+      dataIndex: 'name',
+      width: 136,
+      ellipsis: true,
+      render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+    },
     {
       title: '地址',
       dataIndex: 'url',
@@ -172,19 +204,22 @@ export default function GitLabRepoSettingsPage() {
         </Tooltip>
       ),
     },
-    { title: '分支', dataIndex: 'default_branch', width: 110, responsive: ['xxl'] },
+    { title: '分支', dataIndex: 'default_branch', width: 96, responsive: ['xxl'] },
     {
       title: '用途',
       dataIndex: 'purpose',
-      width: 138,
-      // 1440 桌面宽度（xl）即展示：用途是区分 template/clone 两类凭证的关键信息
+      width: 132,
       responsive: ['xl'],
-      render: (p: string) => <Tag color="purple" style={{ marginInlineEnd: 0 }}>{purposeLabels[p] ?? p}</Tag>,
+      render: (p: string) => (
+        <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+          {purposeLabels[p] ?? p}
+        </Tag>
+      ),
     },
     {
       title: '连通状态',
       key: 'status',
-      width: 108,
+      width: 102,
       render: (_, record) => {
         const res = testResults[record.id]
         if (!res) return <Tag color="default">未测试</Tag>
@@ -199,17 +234,18 @@ export default function GitLabRepoSettingsPage() {
     {
       title: '更新时间',
       dataIndex: 'updated_at',
-      width: 165,
+      width: 160,
       responsive: ['xxl'],
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 268,
+      width: 196,
+      fixed: 'right',
       render: (_, record) => (
-        <Space>
-          {record.purpose === 'template' && (
+        <Space size={6}>
+          {record.purpose === 'template' ? (
             <Popconfirm
               title="同步内置 Helm 模板到该仓库？"
               description="将平台内置的 4 套通用 Chart（java-springboot / go-generic / node-generic / generic）原子提交到 templates/ 并立即刷新本地渲染缓存。"
@@ -227,6 +263,16 @@ export default function GitLabRepoSettingsPage() {
                 同步模板
               </Button>
             </Popconfirm>
+          ) : (
+            <Button
+              size="small"
+              onClick={() => {
+                setEditing(record)
+                setModalOpen(true)
+              }}
+            >
+              编辑
+            </Button>
           )}
           <Button
             size="small"
@@ -235,48 +281,51 @@ export default function GitLabRepoSettingsPage() {
           >
             测试连接
           </Button>
-          <Button
-            size="small"
-            onClick={() => {
-              setEditing(record)
-              setModalOpen(true)
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                ...(record.purpose === 'template'
+                  ? [
+                      {
+                        key: 'edit',
+                        icon: <EditOutlined />,
+                        label: '编辑仓库',
+                        onClick: () => {
+                          setEditing(record)
+                          setModalOpen(true)
+                        },
+                      },
+                    ]
+                  : []),
+                {
+                  key: 'delete',
+                  icon: <DeleteOutlined />,
+                  danger: true,
+                  label: '删除仓库',
+                  onClick: () => confirmDeleteRepo(record),
+                },
+              ],
             }}
           >
-            编辑
-          </Button>
-          <Popconfirm
-            title="确认删除该仓库？"
-            description={
-              record.purpose === 'clone'
-                ? '删除后流水线构建将无法克隆该 GitLab 实例的项目代码'
-                : '删除后存量接管功能将无法访问该仓库'
-            }
-            onConfirm={() => deleteMutation.mutate(record.id)}
-            okText="删除"
-            cancelText="取消"
-          >
-            <Button size="small" danger loading={deleteMutation.isPending}>
-              删除
-            </Button>
-          </Popconfirm>
+            <Button size="small" icon={<MoreOutlined />} aria-label="更多操作" />
+          </Dropdown>
         </Space>
       ),
     },
   ]
 
   return (
-    <Card
-      title={
-        <Space>
-          <ApiOutlined />
-          <span>GitOps 模板仓库</span>
-        </Space>
-      }
+    <SettingsSection
+      icon={<ApiOutlined />}
+      title="GitOps 模板仓库"
+      description="配置应用模板仓库（purpose=template）：存量纳管与新建应用统一从此处读取 templates/ 通用模板并写入 apps/<环境>/<应用>/ 配置。"
       extra={
         <Space>
           <Button
             icon={<ReloadOutlined />}
-            onClick={() => listQuery.refetch()}
+            aria-label="刷新模板仓库"
+            onClick={() => void listQuery.refetch()}
             loading={listQuery.isFetching}
           />
           <Button
@@ -295,8 +344,7 @@ export default function GitLabRepoSettingsPage() {
       <Alert
         type="info"
         showIcon
-        style={{ marginBottom: 16 }}
-        message="配置 GitOps 模板仓库（purpose=template）：存量接管与平台新建应用从这里读取 templates/ 通用模板并写入 apps/<环境>/<应用>/ 配置。代码克隆与分支/Tag 拉取凭证已统一收敛至「构建凭证 → Git Token」（存量代码克隆凭证仍兼容生效，可择机迁移后删除）"
+        message="代码克隆与分支/Tag 拉取凭证已统一收敛至「构建凭证 → Git Token」（存量代码克隆凭证仍兼容生效，可择机迁移后删除）"
         action={
           <Button
             size="small"
@@ -307,16 +355,25 @@ export default function GitLabRepoSettingsPage() {
           </Button>
         }
       />
-      <Table<GitLabRepo>
-        rowKey="id"
-        size="middle"
-        scroll={{ x: 720 }}
-        columns={columns}
-        dataSource={listQuery.data ?? []}
-        loading={listQuery.isLoading}
-        pagination={false}
-        locale={{ emptyText: <EmptyState description="还没有配置 GitOps 模板仓库" /> }}
-      />
+
+      <QueryState
+        isError={listQuery.isError && !listQuery.data}
+        error={listQuery.error}
+        errorTitle="GitOps 模板仓库加载失败"
+        onRetry={() => void listQuery.refetch()}
+        retrying={listQuery.isFetching}
+      >
+        <Table<GitLabRepo>
+          rowKey="id"
+          size="middle"
+          scroll={{ x: 'max-content' }}
+          columns={columns}
+          dataSource={listQuery.data ?? []}
+          loading={listQuery.isLoading}
+          pagination={false}
+          locale={{ emptyText: <EmptyState description="还没有配置 GitOps 模板仓库" /> }}
+        />
+      </QueryState>
 
       <Modal
         title={editing ? '编辑仓库' : '新增仓库'}
@@ -380,12 +437,19 @@ export default function GitLabRepoSettingsPage() {
             name="purpose"
             label="用途"
             rules={[{ required: true, message: '请选择用途' }]}
-            extra={editing?.purpose === 'clone' ? '代码克隆凭证已收敛至「构建凭证 → Git Token」，建议迁移后删除本条历史记录' : undefined}
+            extra={
+              editing?.purpose === 'clone'
+                ? '代码克隆凭证已收敛至「构建凭证 → Git Token」，建议迁移后删除本条历史记录'
+                : undefined
+            }
           >
-            <Select options={editing?.purpose === 'clone' ? editPurposeOptions : createPurposeOptions} disabled={!editing || editing.purpose === 'clone'} />
+            <Select
+              options={editing?.purpose === 'clone' ? editPurposeOptions : createPurposeOptions}
+              disabled={!editing || editing.purpose === 'clone'}
+            />
           </Form.Item>
         </Form>
       </Modal>
-    </Card>
+    </SettingsSection>
   )
 }

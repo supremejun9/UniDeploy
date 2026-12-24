@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ApiOutlined,
+  DeleteOutlined,
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
 import {
-  Alert,
   Button,
   Form,
   Input,
@@ -19,6 +19,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -33,8 +34,10 @@ import {
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
+import QueryState from '../../components/ui/QueryState'
 import StatusPill from '../../components/ui/StatusPill'
 import type { DeployHost, SSHAuthType } from '../../types/setting'
+import SettingsSection from './SettingsSection'
 
 interface HostFormValues {
   name: string
@@ -250,9 +253,10 @@ export default function DeployHostSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 186,
+      width: 152,
+      fixed: 'right',
       render: (_, record) => (
-        <Space>
+        <Space size={6}>
           <Button
             size="small"
             icon={<ApiOutlined />}
@@ -275,9 +279,15 @@ export default function DeployHostSettingsPage() {
             description="若仍被流水线 SSH 节点引用将拒绝删除"
             onConfirm={() => deleteMutation.mutate(record.id)}
           >
-            <Button size="small" danger loading={deleteMutation.isPending}>
-              删除
-            </Button>
+            <Tooltip title="删除">
+              <Button
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                aria-label="删除"
+                loading={deleteMutation.isPending}
+              />
+            </Tooltip>
           </Popconfirm>
         </Space>
       ),
@@ -285,46 +295,50 @@ export default function DeployHostSettingsPage() {
   ]
 
   return (
-    <div>
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="全局 Docker 部署主机池"
-        description="在此集中维护非 K8s 目标主机的 SSH 连接与标签分组（凭证采用 AES-256-GCM 加密落库，永不回显明文）。在「环境管理」创建 Docker 主机环境时通过标签划定安全范围，研发在 DAG 编辑器中按环境安全边界勾选目标机。"
-      />
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, gap: 12, flexWrap: 'wrap' }}>
-        <Space>
+    <SettingsSection
+      icon={<ApiOutlined />}
+      title="全局 Docker 部署主机池"
+      description="集中维护非 K8s 目标主机的 SSH 连接与标签分组（凭证采用 AES-256-GCM 加密落库，永不回显明文）。在「环境管理」创建 Docker 主机环境时通过标签划定安全范围。"
+      extra={
+        <Space wrap data-settings-filter="true">
           <Select
             allowClear
-            style={{ width: 200 }}
+            style={{ width: 180 }}
             placeholder="按标签筛选主机"
             data-settings-filter="true"
             value={tagFilter}
             onChange={(v) => setTagFilter(v)}
             options={allTags.map((t) => ({ value: t, label: t }))}
           />
-          <Button icon={<ReloadOutlined />} onClick={() => void listQuery.refetch()} loading={listQuery.isFetching}>
-            刷新
+          <Button
+            icon={<ReloadOutlined />}
+            aria-label="刷新主机列表"
+            onClick={() => void listQuery.refetch()}
+            loading={listQuery.isFetching}
+          />
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => {
+              setEditing(null)
+              setModalOpen(true)
+            }}
+          >
+            新增部署主机
           </Button>
         </Space>
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          onClick={() => {
-            setEditing(null)
-            setModalOpen(true)
-          }}
-        >
-          新增部署主机
-        </Button>
-      </div>
-
+      }
+    >
       {listQuery.isLoading ? (
         <Skeleton active paragraph={{ rows: 5 }} />
       ) : listQuery.isError ? (
-        <Alert type="error" showIcon message={extractErrorMessage(listQuery.error)} />
+        <QueryState
+          isError
+          error={listQuery.error}
+          errorTitle="部署主机列表加载失败"
+          onRetry={() => void listQuery.refetch()}
+          retrying={listQuery.isFetching}
+        />
       ) : filteredHosts.length === 0 ? (
         <EmptyState
           description="暂无部署主机。新增目标 Linux/Docker 主机后，即可在 Docker 主机环境与 DAG 流水线中引用。"
@@ -342,7 +356,7 @@ export default function DeployHostSettingsPage() {
           columns={columns}
           dataSource={filteredHosts}
           pagination={{ pageSize: 10, showSizeChanger: false }}
-          scroll={{ x: 740 }}
+          scroll={{ x: 'max-content' }}
         />
       )}
 
@@ -350,7 +364,7 @@ export default function DeployHostSettingsPage() {
         title={editing ? `编辑部署主机：${editing.name}` : '新增部署主机'}
         open={modalOpen}
         destroyOnHidden
-        width={580}
+        width="min(580px, 94vw)"
         onCancel={() => {
           setModalOpen(false)
           setEditing(null)
@@ -441,6 +455,6 @@ export default function DeployHostSettingsPage() {
           </Form.Item>
         </Form>
       </Modal>
-    </div>
+    </SettingsSection>
   )
 }

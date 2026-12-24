@@ -1,20 +1,17 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DeleteOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, RightOutlined, TagOutlined } from '@ant-design/icons'
-import { Alert, Button, Checkbox, Dropdown, Input, Modal, Popover, Select, Space, Table, Tooltip, message } from 'antd'
+import { Alert, Button, Dropdown, Input, Popover, Select, Skeleton, Space, Table, Tooltip } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import {
-  deleteApplication,
   listApplications,
   listDeploymentLocationOptions,
-  listManagedArgoApps,
-  listLiveCleanupTargets,
 } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import { invalidateApplications } from '../../api/queryKeys'
 import { useAuthStore } from '../../stores/authStore'
-import { PERM, hasPerm, isAdminUser, isOpsOrAdminUser } from '../../auth/permissions'
+import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import EmptyState from '../../components/EmptyState'
 import PrimaryButton from '../../components/ui/PrimaryButton'
 import GlassCard from '../../components/ui/GlassCard'
@@ -24,6 +21,7 @@ import { ui } from '../../theme/tokens'
 import { pageParam } from '../../utils/params'
 import type { Application } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
+import DeleteApplicationModal from './DeleteApplicationModal'
 
 const MAX_VISIBLE_ENV_PILLS = 3
 
@@ -151,7 +149,6 @@ export default function ApplicationListPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canDelete = hasPerm(user, permissions, PERM.ApplicationsDelete)
   const canCreate = hasPerm(user, permissions, PERM.ApplicationsCreate)
-  const canLiveCleanup = isOpsOrAdminUser(user)
 
   // 筛选状态 URL 化：q/environment_id/namespace/status/page/page_size 写入地址栏，刷新/分享可还原
   const [searchParams, setSearchParams] = useSearchParams()
@@ -183,17 +180,22 @@ export default function ApplicationListPage() {
   const [searchText, setSearchText] = useState(() => searchParams.get('q') ?? '')
   const [createOpen, setCreateOpen] = useState(false)
   const [deleting, setDeleting] = useState<Application | null>(null)
-  const [cleanupEvidence, setCleanupEvidence] = useState<{ confirmation: string; reason: string } | null>(null)
-  const [historicalSeen, setHistoricalSeen] = useState<string | null>(null)
-  // 实时可选清理（自建应用）：勾选环境 + 输入应用名确认；切换应用时重置
-  const [cleanupArgoChecked, setCleanupArgoChecked] = useState<string[]>([])
-  const [cleanupGitChecked, setCleanupGitChecked] = useState<string[]>([])
-  const [cleanupConfirmName, setCleanupConfirmName] = useState('')
+
+  // 地址栏外部更新（如从漂移治理抽屉带 ?q= 跳转）时同步搜索输入框
   useEffect(() => {
-    setCleanupArgoChecked([])
-    setCleanupGitChecked([])
-    setCleanupConfirmName('')
-  }, [deleting?.id])
+    setSearchText(params.q)
+  }, [params.q])
+
+  // 搜索输入 300ms 防抖：输入即过滤，同时保留回车立即搜索能力
+  useEffect(() => {
+    const trimmed = searchText.trim()
+    if (trimmed === params.q) return
+    const timer = window.setTimeout(() => {
+      setParams((p) => ({ ...p, q: trimmed, page: 1 }))
+    }, 300)
+    return () => window.clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchText])
 
   const { data, isFetching, error: listError, refetch } = useQuery({
     // queryKey 展开为原始值，避免 params 每次渲染生成新对象导致无谓 refetch
@@ -226,69 +228,19 @@ export default function ApplicationListPage() {
     staleTime: 60_000,
   })
 
-  const {
-    data: deletionPreview,
-    isFetching: managedLoading,
-    error: managedError,
-    refetch: refetchDeletionPreview,
-  } = useQuery({
-    queryKey: ['managed-argo-apps', deleting?.id],
-    queryFn: () => listManagedArgoApps(deleting!.id),
-    enabled: !!deleting,
-    retry: false,
-  })
-  const cleanupInProgress = deletionPreview?.in_progress ?? false
-  const hasHistoricalPlan = cleanupInProgress || !!deletionPreview?.confirmation || !!deletionPreview?.items.length
-  const needsVerification = hasHistoricalPlan || (!!deleting && historicalSeen === deleting.id)
-  // 实时清理目标：仅在无历史清单路径时读取（接管应用走核验收尾；控制项对管理员与运维开放）
-  const {
-    data: liveCleanupPreview,
-    isFetching: liveCleanupLoading,
-    error: liveCleanupError,
-  } = useQuery({
-    queryKey: ['live-cleanup-targets', deleting?.id],
-    queryFn: () => listLiveCleanupTargets(deleting!.id),
-    enabled: !!deleting && !needsVerification,
-    retry: false,
-  })
-  const liveTargets = liveCleanupPreview?.targets ?? []
-  const anyCleanupChecked = cleanupArgoChecked.length > 0 || cleanupGitChecked.length > 0
-  const cleanupNameValid = !!deleting && cleanupConfirmName.trim() === deleting.name
-  useEffect(() => {
-    if (deleting && hasHistoricalPlan) setHistoricalSeen(deleting.id)
-  }, [deleting, hasHistoricalPlan])
-  useEffect(() => {
-    if (!managedLoading && !managedError) {
-      setCleanupEvidence((prior) => prior?.confirmation === deletionPreview?.confirmation ? prior : null)
-    }
-  }, [deletionPreview?.confirmation, managedLoading, managedError])
-  const reason = cleanupEvidence?.confirmation === deletionPreview?.confirmation ? cleanupEvidence?.reason.trim() ?? '' : ''
-  const validReason = reason.length > 0 && new TextEncoder().encode(reason).length <= 1000
-  const cleanupReady = anyCleanupChecked && cleanupNameValid && validReason && !liveCleanupLoading && !liveCleanupError
-  const deleteDisabled = !canDelete || managedLoading || !!managedError || !deletionPreview ||
-    (needsVerification && (!cleanupInProgress || deletionPreview.cleanup_git_files || !isAdminUser(user) || !deletionPreview.confirmation || !validReason))
-
-  const deleteMutation = useMutation({
-    mutationFn: ({ id, historical, liveCleanup }: { id: string; historical?: { confirmation: string; reason: string }; liveCleanup?: { argoEnvIds: string[]; gitEnvIds: string[]; confirmed: string; reason: string } }) =>
-      deleteApplication(id, historical, liveCleanup),
-    retry: false,
-    onSuccess: async () => {
-      message.success(anyCleanupChecked ? '应用记录与外部清理已完成' : '平台应用记录已删除')
-      setDeleting(null)
-      await invalidateApplications(queryClient)
-    },
-    onError: async (error, { id }) => {
-      message.error(extractErrorMessage(error))
-      setCleanupEvidence((prior) => prior && { ...prior, reason: '' })
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['managed-argo-apps', id] }),
-        queryClient.invalidateQueries({ queryKey: ['live-cleanup-targets', id] }),
-      ])
-    },
-  })
-
   const counts = data?.status_counts
   const filtered = !!(params.status || params.q || params.environment_id || params.namespace)
+  const resetAllFilters = () => {
+    setSearchText('')
+    setParams((p) => ({
+      ...p,
+      q: '',
+      environment_id: undefined,
+      namespace: undefined,
+      status: '',
+      page: 1,
+    }))
+  }
 
   const columns: ColumnsType<Application> = [
     {
@@ -338,7 +290,7 @@ export default function ApplicationListPage() {
     {
       title: '部署环境',
       dataIndex: 'deployment_locations',
-      width: 170,
+      width: 210,
       responsive: ['md'],
       render: (_, record) => {
         const envItems = buildEnvItems(record)
@@ -358,9 +310,10 @@ export default function ApplicationListPage() {
               >
                 <Link
                   to={`/applications/${record.id}${item.environment_id ? `?env=${encodeURIComponent(item.environment_id)}` : ''}`}
-                  className={`ud-env-pill${item.is_production ? ' is-prod' : ''}${item.is_host ? ' is-host' : ''}`}
+                  className={`ud-env-pill${item.is_production ? ' is-prod' : ''}${item.is_host ? ' is-host' : ''}${item.state === 'err' ? ' is-err' : ''}`}
                   data-production={item.is_production ? 'true' : undefined}
                 >
+                  <span className={`ud-env-pill-dot is-${item.state}`} aria-hidden="true" />
                   <span>{item.environment_name}</span>
                 </Link>
               </Popover>
@@ -419,7 +372,7 @@ export default function ApplicationListPage() {
     {
       title: '当前版本',
       key: 'latest_version',
-      width: 210,
+      width: 196,
       responsive: ['md'],
       render: (_, record) => {
         const ld = record.latest_deployment
@@ -448,7 +401,7 @@ export default function ApplicationListPage() {
     {
       title: '运行状态',
       key: 'runtime_summary',
-      width: 108,
+      width: 118,
       responsive: ['md'],
       render: (_, record) => {
         const rs = record.runtime_status
@@ -516,11 +469,11 @@ export default function ApplicationListPage() {
     {
       title: '操作',
       key: 'action',
-      width: canDelete ? 98 : 68,
+      width: canDelete ? 110 : 78,
       align: 'right' as const,
       fixed: 'right' as const,
       render: (_: unknown, record: Application) => (
-        <Space size={2}>
+        <Space size={4}>
           <Link to={`/applications/${record.id}`}>
             <Button type="text" size="small" className="ud-applist-enter-btn" icon={<RightOutlined />} iconPosition="end">
               详情
@@ -538,11 +491,7 @@ export default function ApplicationListPage() {
                     label: '删除应用',
                   },
                 ],
-                onClick: () => {
-                  setCleanupEvidence(null)
-                  setHistoricalSeen(null)
-                  setDeleting(record)
-                },
+                onClick: () => setDeleting(record),
               }}
             >
               <Button type="text" size="small" className="ud-applist-more-btn" icon={<MoreOutlined />} aria-label="更多操作" />
@@ -650,6 +599,11 @@ export default function ApplicationListPage() {
               onChange={(v) => setParams((p) => ({ ...p, namespace: v, page: 1 }))}
               options={(locationOptions?.namespaces ?? []).map((n) => ({ label: n, value: n }))}
             />
+            {filtered && (
+              <Button type="link" size="small" onClick={resetAllFilters} style={{ paddingInline: 6 }}>
+                重置筛选
+              </Button>
+            )}
             <Button icon={<ReloadOutlined />} aria-label="刷新应用列表" onClick={() => refetch()} />
           </div>
         </div>
@@ -658,17 +612,19 @@ export default function ApplicationListPage() {
           tableLayout="fixed"
           columns={columns}
           dataSource={data?.items ?? []}
-          loading={isFetching}
+          loading={isFetching && !!data}
           pagination={pagination}
-          scroll={{ x: 960 }}
+          scroll={{ x: 1020 }}
           rowClassName={(record) =>
             record.runtime_status?.status === 'unhealthy' ? 'ud-row-bad' : ''
           }
           locale={{
             emptyText:
               isFetching && !data ? (
-                // 首次加载中不闪现「还没有应用」空态
-                <div style={{ minHeight: 160 }} />
+                // 首次加载展示对齐表格密度的骨架屏，不闪现「还没有应用」空态
+                <div style={{ padding: '20px 24px', textAlign: 'left' }}>
+                  <Skeleton active paragraph={{ rows: 5 }} title={false} />
+                </div>
               ) : listError ? (
                 // 接口失败不能落成「还没有应用」空态，否则用户会误以为数据被清空
                 <EmptyState description="应用列表暂时无法加载，请点击上方重新加载" />
@@ -710,168 +666,11 @@ export default function ApplicationListPage() {
           await invalidateApplications(queryClient)
         }}
       />
-      <Modal
-        title={`删除应用「${deleting?.name ?? ''}」`}
-        open={!!deleting}
-        onCancel={() => { if (!deleteMutation.isPending) setDeleting(null) }}
-        closable={!deleteMutation.isPending}
-        maskClosable={!deleteMutation.isPending}
-        cancelButtonProps={{ disabled: deleteMutation.isPending }}
-        okText={needsVerification ? '核验并收尾' : anyCleanupChecked ? '清理并删除记录' : '仅删除平台记录'}
-        okButtonProps={{
-          danger: true,
-          loading: deleteMutation.isPending,
-          disabled: deleteDisabled || (anyCleanupChecked && !cleanupReady),
-        }}
-        onOk={() => {
-          if (!deleting || !deletionPreview || deleteDisabled || deleteMutation.isPending) return
-          if (anyCleanupChecked && !cleanupReady) return
-          deleteMutation.mutate({
-            id: deleting.id,
-            historical: cleanupInProgress ? { confirmation: deletionPreview.confirmation, reason } : undefined,
-            liveCleanup: !cleanupInProgress && anyCleanupChecked
-              ? { argoEnvIds: cleanupArgoChecked, gitEnvIds: cleanupGitChecked, confirmed: cleanupConfirmName.trim(), reason }
-              : undefined,
-          })
-        }}
-      >
-        <p>
-          {anyCleanupChecked
-            ? '历史部署数据将保留用于审计。当前已勾选实时清理项，确认后将同步清理所选环境的 ArgoCD 应用（级联删除集群工作负载）或 GitOps 目录，清理操作不可恢复。'
-            : '历史部署数据将保留用于审计。未勾选实时清理项时，仅删除平台应用记录，不会删除 ArgoCD 应用、Git 文件或集群工作负载。'}
-        </p>
-        {needsVerification && (
-          <Alert
-            type="warning"
-            showIcon
-            style={{ marginBottom: 12 }}
-            message={cleanupInProgress ? '有未完成的历史清理' : '原清单状态已变化'}
-            description={cleanupInProgress
-              ? '管理员只能按原清单只读核验；证据不足时保留清单，不能改为仅删除平台记录。'
-              : '请关闭弹窗并重新读取原清单，不会自动改为仅删除平台记录。'}
-          />
-        )}
-        {deletionPreview?.cleanup_git_files && (
-          <Alert
-            type="info"
-            showIcon
-            style={{ marginBottom: 12 }}
-            message="请先在原接管任务明细核验 ArgoCD 和 Git 清理结果。"
-          />
-        )}
-        {!!deletionPreview?.items.length && (
-          <Table
-            rowKey={(r) => `${r.environment_id}/${r.name}`}
-            size="small"
-            loading={managedLoading}
-            pagination={false}
-            dataSource={deletionPreview.items}
-            columns={[
-              { title: 'ArgoCD Application', dataIndex: 'name' },
-              { title: '环境 / 项目', render: (_, r) => `${r.environment_name || r.environment_id} / ${r.project}` },
-              { title: '清理状态', render: (_, r) => r.state === 'done' ? '已完成' : r.state === 'acknowledged' ? '待核对' : r.state === 'sent' ? '回执未知' : '待清理' },
-            ]}
-          />
-        )}
-        {managedError && (
-          <Alert
-            type="error"
-            showIcon
-            message={`ArgoCD 应用清单加载失败：${extractErrorMessage(managedError)}`}
-            action={(
-              <Button
-                size="small"
-                loading={managedLoading}
-                disabled={deleteMutation.isPending}
-                onClick={() => void refetchDeletionPreview()}
-              >
-                重新读取清单
-              </Button>
-            )}
-          />
-        )}
-        {!needsVerification && canLiveCleanup && !!liveTargets.length && (
-          <div style={{ marginBottom: 12 }}>
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginBottom: 8 }}
-              message="可选实时清理：按环境分别勾选删除 ArgoCD 应用（级联删除集群工作负载）与 GitOps values 目录，勾选项不可恢复；保留 GitOps 文件可在重建同名应用时直接复用。"
-            />
-            <Table
-              rowKey="environment_id"
-              size="small"
-              loading={liveCleanupLoading}
-              pagination={false}
-              dataSource={liveTargets}
-              columns={[
-                { title: '环境', dataIndex: 'environment_name' },
-                {
-                  title: '删 ArgoCD 应用',
-                  render: (_, r) => (
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <Checkbox
-                        aria-label={`删ArgoCD-${r.environment_name}`}
-                        checked={cleanupArgoChecked.includes(r.environment_id)}
-                        onChange={(e) => setCleanupArgoChecked((prev) => e.target.checked ? [...prev, r.environment_id] : prev.filter((v) => v !== r.environment_id))}
-                      />
-                      {r.argo_app}
-                    </label>
-                  ),
-                },
-                {
-                  title: '删 GitOps 目录',
-                  render: (_, r) => (
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <Checkbox
-                        aria-label={`删GitOps-${r.environment_name}`}
-                        checked={cleanupGitChecked.includes(r.environment_id)}
-                        onChange={(e) => setCleanupGitChecked((prev) => e.target.checked ? [...prev, r.environment_id] : prev.filter((v) => v !== r.environment_id))}
-                      />
-                      {r.values_dir}
-                    </label>
-                  ),
-                },
-              ]}
-            />
-            <Input
-              aria-label="输入应用名确认清理"
-              placeholder={`输入应用名「${deleting?.name ?? ''}」确认清理`}
-              value={cleanupConfirmName}
-              onChange={(e) => setCleanupConfirmName(e.target.value)}
-              disabled={deleteMutation.isPending || liveCleanupLoading}
-              style={{ marginTop: 8 }}
-            />
-            <Input.TextArea
-              aria-label="清理依据或工单编号"
-              placeholder="清理依据或工单编号（勾选清理时必填，请勿填写凭据）"
-              value={cleanupEvidence?.confirmation === '' ? cleanupEvidence.reason : ''}
-              onChange={(e) => setCleanupEvidence({ confirmation: '', reason: e.target.value })}
-              disabled={deleteMutation.isPending}
-              status={anyCleanupChecked && !validReason ? 'error' : undefined}
-              rows={2}
-              style={{ marginTop: 8 }}
-            />
-          </div>
-        )}
-        {!needsVerification && !canLiveCleanup && !!liveTargets.length && (
-          <p style={{ color: 'var(--ud-text-tertiary, #94a3b8)' }}>实时清理仅管理员或运维可用，可仅删除平台记录。</p>
-        )}
-        {cleanupInProgress && (!isAdminUser(user) ? (
-          <p>请联系管理员核验历史清理。</p>
-        ) : deletionPreview?.confirmation ? (
-          <Input.TextArea
-            aria-label="核验依据或工单编号"
-            placeholder="核验依据或工单编号（请勿填写凭据）"
-            value={cleanupEvidence?.confirmation === deletionPreview.confirmation ? cleanupEvidence.reason : ''}
-            onChange={(e) => setCleanupEvidence({ confirmation: deletionPreview.confirmation, reason: e.target.value })}
-            disabled={managedLoading || !!managedError || deleteMutation.isPending}
-            status={reason && !validReason ? 'error' : undefined}
-            rows={2}
-            style={{ marginTop: 12 }}
-          />
-        ) : <p>原清单不可核验，未删除应用。</p>)}
-      </Modal>
+      <DeleteApplicationModal
+        deleting={deleting}
+        canDelete={canDelete}
+        onClose={() => setDeleting(null)}
+      />
     </div>
   )
 }

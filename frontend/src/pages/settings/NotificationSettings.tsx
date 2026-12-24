@@ -8,22 +8,22 @@ import {
   WechatOutlined,
 } from '@ant-design/icons'
 import {
-  Alert,
   Button,
-  Card,
   Form,
   Input,
+  Skeleton,
   Space,
   Switch,
   Tag,
   Typography,
   message,
-  Skeleton,
 } from 'antd'
 import { getNotificationSettings, updateNotificationSettings } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import QueryState from '../../components/ui/QueryState'
 import { ui } from '../../theme/tokens'
 import type { NotificationSettings } from '../../types/setting'
+import SettingsSection from './SettingsSection'
 
 interface FormValues {
   enabled: boolean
@@ -37,11 +37,14 @@ interface FormValues {
 export default function NotificationSettingsPage() {
   const [form] = Form.useForm<FormValues>()
   const enabled = Form.useWatch('enabled', form) ?? false
-  // 渠道用 useWatch 派生：渲染期直接 getFieldsValue 会在 Form 挂接前排进 setTimeout 触发未连接告警
   const dingtalkUrl = Form.useWatch('dingtalk_webhook_url', form)
   const feishuUrl = Form.useWatch('feishu_webhook_url', form)
   const wecomUrl = Form.useWatch('wecom_webhook_url', form)
-  const configuredChannel = dingtalkUrl ? '钉钉' : feishuUrl ? '飞书' : wecomUrl ? '企业微信' : null
+  const configuredChannels = [
+    dingtalkUrl ? '钉钉' : null,
+    feishuUrl ? '飞书' : null,
+    wecomUrl ? '企业微信' : null,
+  ].filter(Boolean)
 
   const settingsQuery = useQuery({
     queryKey: ['notification-settings'],
@@ -55,7 +58,6 @@ export default function NotificationSettingsPage() {
   }, [settingsQuery.data, form])
 
   const saveMutation = useMutation({
-    // 设置页「未保存改动静止」依赖此 key 识别保存成功
     mutationKey: ['settings-save'],
     mutationFn: (values: NotificationSettings) => updateNotificationSettings(values),
     onSuccess: () => message.success('通知配置已保存并即时生效'),
@@ -63,33 +65,44 @@ export default function NotificationSettingsPage() {
   })
 
   return (
-    <Card
-      title={
-        <Space>
-          <BellOutlined />
-          <span>通知配置</span>
-          {enabled && configuredChannel && <Tag color="success">已启用 · {configuredChannel}</Tag>}
-        </Space>
+    <SettingsSection
+      icon={<BellOutlined />}
+      title="通知配置"
+      badge={
+        enabled && configuredChannels.length > 0 ? (
+          <Tag color="success">已启用 · {configuredChannels.join(' + ')}</Tag>
+        ) : (
+          <Tag>{enabled ? '待配置渠道' : '未启用'}</Tag>
+        )
       }
+      description="配置保存后立即生效（热更新），无需重启服务；用于审批申请、审批结果与部署状态推送到 IM 群机器人。"
       extra={
         <Button
           icon={<ReloadOutlined />}
-          onClick={() => settingsQuery.refetch()}
+          aria-label="刷新通知配置"
+          onClick={() => void settingsQuery.refetch()}
           loading={settingsQuery.isFetching}
-        />
+        >
+          刷新
+        </Button>
       }
     >
-      {/* Form 始终挂载：useWatch 的 form 实例须连接到已挂载 Form，Skeleton 门控会导致 useForm 未连接告警 */}
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="配置保存后立即生效（热更新），无需重启服务；用于审批申请、审批结果与部署状态推送到 IM 群机器人"
-      />
+      {settingsQuery.isError ? (
+        <div style={{ marginBottom: 14 }}>
+          <QueryState
+            isError
+            error={settingsQuery.error}
+            errorTitle="通知配置加载失败"
+            onRetry={() => void settingsQuery.refetch()}
+            retrying={settingsQuery.isFetching}
+            compact
+          />
+        </div>
+      ) : null}
+
       <Form
         form={form}
         layout="vertical"
-        style={{ maxWidth: 660 }}
         initialValues={{ enabled: false }}
         onFinish={(values) =>
           saveMutation.mutate({
@@ -111,20 +124,21 @@ export default function NotificationSettingsPage() {
               <Form.Item name="enabled" noStyle valuePropName="checked">
                 <Switch checkedChildren="开" unCheckedChildren="关" />
               </Form.Item>
-              <span className="ud-notify-hint">关闭后所有渠道都不推送</span>
+              <span className="ud-notify-hint">
+                关闭并保存后所有渠道暂停推送，已填写的 Webhook 与密钥仍保留
+              </span>
             </div>
 
-            <Card
-              size="small"
-              className="ud-notify-card"
-              title={
-                <Space>
+            <div className="ud-settings-subpanel">
+              <div className="ud-settings-subpanel-head">
+                <Space className="ud-settings-subpanel-title">
                   <DingdingOutlined style={{ color: ui.primaryText }} />
-                  钉钉机器人
+                  <span>钉钉机器人</span>
                 </Space>
-              }
-              extra={<Tag color={dingtalkUrl ? 'success' : undefined}>{dingtalkUrl ? '已配置' : '未配置'}</Tag>}
-            >
+                <Tag color={dingtalkUrl ? 'success' : undefined}>
+                  {dingtalkUrl ? '已配置' : '未配置'}
+                </Tag>
+              </div>
               <Form.Item
                 name="dingtalk_webhook_url"
                 label="Webhook URL"
@@ -139,25 +153,29 @@ export default function NotificationSettingsPage() {
               >
                 <Input placeholder="https://oapi.dingtalk.com/robot/send?access_token=xxx" />
               </Form.Item>
-              <Form.Item name="dingtalk_secret" label="加签密钥（可选）" extra="Webhook URL 清空保存即移除该渠道（掩码值原样提交=保持不变）" style={{ marginBottom: 0 }}>
+              <Form.Item
+                name="dingtalk_secret"
+                label="加签密钥（可选）"
+                extra="Webhook URL 清空保存即移除该渠道（掩码值原样提交=保持不变）"
+                style={{ marginBottom: 0 }}
+              >
                 <Input.Password
                   placeholder="安全设置选择「加签」时的密钥"
                   autoComplete="new-password"
                 />
               </Form.Item>
-            </Card>
+            </div>
 
-            <Card
-              size="small"
-              className="ud-notify-card"
-              title={
-                <Space>
+            <div className="ud-settings-subpanel">
+              <div className="ud-settings-subpanel-head">
+                <Space className="ud-settings-subpanel-title">
                   <SendOutlined style={{ color: ui.primaryText }} />
-                  飞书机器人
+                  <span>飞书机器人</span>
                 </Space>
-              }
-              extra={<Tag color={feishuUrl ? 'success' : undefined}>{feishuUrl ? '已配置' : '未配置'}</Tag>}
-            >
+                <Tag color={feishuUrl ? 'success' : undefined}>
+                  {feishuUrl ? '已配置' : '未配置'}
+                </Tag>
+              </div>
               <Form.Item
                 name="feishu_webhook_url"
                 label="Webhook URL"
@@ -172,22 +190,26 @@ export default function NotificationSettingsPage() {
               >
                 <Input placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxx" />
               </Form.Item>
-              <Form.Item name="feishu_secret" label="签名校验密钥（可选）" extra="Webhook URL 清空保存即移除该渠道（掩码值原样提交=保持不变）" style={{ marginBottom: 0 }}>
+              <Form.Item
+                name="feishu_secret"
+                label="签名校验密钥（可选）"
+                extra="Webhook URL 清空保存即移除该渠道（掩码值原样提交=保持不变）"
+                style={{ marginBottom: 0 }}
+              >
                 <Input.Password placeholder="开启签名校验时的密钥" autoComplete="new-password" />
               </Form.Item>
-            </Card>
+            </div>
 
-            <Card
-              size="small"
-              className="ud-notify-card"
-              title={
-                <Space>
+            <div className="ud-settings-subpanel" style={{ marginBlockEnd: 16 }}>
+              <div className="ud-settings-subpanel-head">
+                <Space className="ud-settings-subpanel-title">
                   <WechatOutlined style={{ color: '#00b578' }} />
-                  企业微信群机器人
+                  <span>企业微信群机器人</span>
                 </Space>
-              }
-              extra={<Tag color={wecomUrl ? 'success' : undefined}>{wecomUrl ? '已配置' : '未配置'}</Tag>}
-            >
+                <Tag color={wecomUrl ? 'success' : undefined}>
+                  {wecomUrl ? '已配置' : '未配置'}
+                </Tag>
+              </div>
               <Form.Item
                 name="wecom_webhook_url"
                 label="Webhook URL"
@@ -204,9 +226,9 @@ export default function NotificationSettingsPage() {
               </Form.Item>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 Webhook URL 清空保存即移除该渠道（掩码值原样提交=保持不变）；企业微信渠道使用
-                Markdown 消息推送，审批申请会自动 @ 审批人（用户名需与企微 userid 一致）
+                Markdown 消息推送，审批申请会自动 @ 审批人（用户名需与企微 userid 一致）。
               </Typography.Text>
-            </Card>
+            </div>
 
             <Space>
               <Button
@@ -214,17 +236,18 @@ export default function NotificationSettingsPage() {
                 icon={<SendOutlined />}
                 loading={saveMutation.isPending}
                 onClick={() => form.submit()}
-                disabled={!enabled}
               >
                 保存
               </Button>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {enabled ? '启用时至少填写一个渠道的 Webhook URL' : '开启「启用通知」后可保存配置'}
+                {enabled
+                  ? '启用时请至少填写一个渠道的 Webhook URL'
+                  : '当前为停用状态，点击保存即可使停用生效'}
               </Typography.Text>
             </Space>
           </>
         )}
       </Form>
-    </Card>
+    </SettingsSection>
   )
 }

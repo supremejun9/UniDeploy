@@ -7,7 +7,16 @@ export function pageParam(sp: URLSearchParams, key: string, fallback: number): n
 export type RecordsTab = 'builds' | 'deploys'
 
 const recordKeys = {
-  builds: ['status', 'application_id', 'environment_id', 'created_after', 'page'],
+  builds: [
+    'status',
+    'application_id',
+    'environment_id',
+    'search',
+    'created_after',
+    'created_before',
+    'page',
+    'page_size',
+  ],
   deploys: [
     'status',
     'application_id',

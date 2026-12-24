@@ -32,7 +32,7 @@ function makePendingRecord(): DeploymentRecord {
     image_tag: 'v2.0.0',
     status: 'pending_approval',
     description: '发版申请',
-    operator: 'dev',
+    operator: 'alice',
     started_at: null,
     finished_at: null,
     duration_seconds: null,
@@ -104,6 +104,20 @@ describe('审批写操作按钮权限显隐', () => {
     await waitFor(() =>
       expect(drawer().getByRole('button', { name: /拒\s*绝|拒绝/ })).not.toBeDisabled(),
     )
+  })
+
+  it('职责分离（SoD）：申请人本人不能批准自己发起的部署，但可拒绝', async () => {
+    vi.mocked(listDeployments).mockResolvedValue({
+      items: [{ ...makePendingRecord(), operator: 'dev' }],
+      total: 1,
+    } as never)
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore
+      .getState()
+      .setPermissions(['deployments:view', 'approvals:view', 'approvals:approve', 'approvals:reject'])
+    await openApprovalDrawer()
+    expect(drawer().getByRole('button', { name: /批\s*准/ })).toBeDisabled()
+    expect(drawer().getByRole('button', { name: /拒\s*绝|拒绝/ })).not.toBeDisabled()
   })
 })
 

@@ -447,7 +447,7 @@ function EnvironmentDefaultFields({ enabled, isHost }: { enabled: boolean; isHos
   )
 }
 
-interface CreateEnvironmentFormValues extends ApprovalFormValues {
+interface EnvironmentFormValues extends ApprovalFormValues {
   name: string
   env_type: EnvironmentType
   host_tags?: string[]
@@ -464,6 +464,148 @@ interface CreateEnvironmentFormValues extends ApprovalFormValues {
   default_pipeline_template_id?: string
 }
 
+function EnvironmentFormBody({
+  mode,
+  isHost,
+  active,
+  requireApproval,
+}: {
+  mode: 'create' | 'edit'
+  isHost: boolean
+  active: boolean
+  requireApproval: boolean
+}) {
+  const isCreate = mode === 'create'
+  return (
+    <>
+      <Divider plain orientation="left">
+        {isCreate ? '基本信息与部署目标' : '基本信息'}
+      </Divider>
+      {isCreate ? (
+        <Form.Item name="env_type" label="环境类型" rules={[{ required: true }]}>
+          <Radio.Group
+            optionType="button"
+            buttonStyle="solid"
+            options={[
+              { value: 'gitops', label: 'K8s / GitOps 环境' },
+              { value: 'host', label: 'Docker 主机环境' },
+            ]}
+          />
+        </Form.Item>
+      ) : (
+        <Form.Item label="环境类型">
+          <Tag color={isHost ? 'purple' : 'blue'}>
+            {isHost ? 'Docker 主机环境' : 'K8s / GitOps 环境'}
+          </Tag>
+        </Form.Item>
+      )}
+      <Form.Item
+        name="name"
+        label="环境名称"
+        rules={
+          isCreate
+            ? [
+                { required: true, message: '环境名称不能为空' },
+                {
+                  pattern: /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/,
+                  message: '仅支持小写字母、数字与中划线（如 dev/test/staging/prod）',
+                },
+              ]
+            : [{ required: true, message: '环境名称不能为空' }]
+        }
+      >
+        {isCreate ? (
+          <Input placeholder={isHost ? 'host-test / host-prod' : 'dev / test / staging / prod'} />
+        ) : (
+          <Input disabled />
+        )}
+      </Form.Item>
+      <ProductionField />
+      <Form.Item name="is_active" label="启用环境" valuePropName="checked">
+        <Switch />
+      </Form.Item>
+
+      {isHost ? (
+        <>
+          <Divider plain orientation="left">
+            主机池与构建集群
+          </Divider>
+          <HostEnvFields enabled={active && isHost} />
+        </>
+      ) : (
+        <>
+          <Divider plain orientation="left">
+            集群连接
+          </Divider>
+          <Form.Item
+            name="k8s_cluster_url"
+            label="K8s 集群地址"
+            rules={[
+              { required: true, message: 'K8s 集群地址不能为空' },
+              { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
+            ]}
+          >
+            <Input placeholder="https://k8s-dev.example.com:6443" />
+          </Form.Item>
+          <Form.Item
+            name="kubeconfig"
+            label={isCreate ? 'kubeconfig（base64 或直接粘贴 YAML）' : 'kubeconfig'}
+            rules={isCreate ? [{ required: true, message: 'kubeconfig 不能为空' }] : undefined}
+            extra={
+              isCreate
+                ? '将以 AES-256-GCM 加密存储，不会在任何接口中回显'
+                : '留空则不修改，填写新值将覆盖旧值（支持 base64 或直接粘贴 YAML，加密存储）'
+            }
+          >
+            <Input.TextArea
+              rows={5}
+              placeholder={
+                isCreate
+                  ? 'base64 编码的 kubeconfig 内容'
+                  : '已配置，留空则不修改；填写新值请粘贴 base64 或 YAML'
+              }
+            />
+          </Form.Item>
+          <Divider plain orientation="left">
+            ArgoCD
+          </Divider>
+          <Form.Item
+            name="argocd_url"
+            label="ArgoCD 地址"
+            rules={[
+              { required: true, message: 'ArgoCD 地址不能为空' },
+              { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
+            ]}
+          >
+            <Input placeholder="https://argocd-dev.example.com" />
+          </Form.Item>
+          <Form.Item
+            name="argocd_token"
+            label="ArgoCD API Token"
+            rules={isCreate ? [{ required: true, message: 'ArgoCD Token 不能为空' }] : undefined}
+            extra={isCreate ? undefined : '留空则不修改，填写新值将覆盖旧值（加密存储）'}
+          >
+            <Input.TextArea
+              rows={2}
+              placeholder={
+                isCreate ? 'ArgoCD 项目/账户 Token' : '已配置，留空则不修改；粘贴新 Token 将覆盖旧值'
+              }
+            />
+          </Form.Item>
+        </>
+      )}
+      <Divider plain orientation="left">
+        应用接入默认配置（可选）
+      </Divider>
+      <EnvironmentDefaultFields enabled={active} isHost={isHost} />
+      <Divider plain orientation="left">
+        审批策略
+      </Divider>
+      <ApprovalFields requireApproval={requireApproval} />
+    </>
+  )
+}
+
 export function CreateEnvironmentModal({
   open,
   onClose,
@@ -473,7 +615,7 @@ export function CreateEnvironmentModal({
   onClose: () => void
   onSuccess: () => void | Promise<void>
 }) {
-  const [form] = Form.useForm<CreateEnvironmentFormValues>()
+  const [form] = Form.useForm<EnvironmentFormValues>()
   const requireApproval = Form.useWatch('require_approval', form) ?? false
   const envType = Form.useWatch('env_type', form) ?? 'gitops'
   const isHost = envType === 'host'
@@ -483,7 +625,7 @@ export function CreateEnvironmentModal({
   }, [open, form])
 
   const createMutation = useMutation({
-    mutationFn: (values: CreateEnvironmentFormValues) =>
+    mutationFn: (values: EnvironmentFormValues) =>
       createEnvironment({
         ...values,
         env_type: values.env_type || 'gitops',
@@ -509,7 +651,7 @@ export function CreateEnvironmentModal({
       cancelText="取消"
       destroyOnHidden
       centered
-      width={640}
+      width="min(640px, 94vw)"
       styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto', paddingRight: 8 } }}
     >
       <Form
@@ -529,7 +671,7 @@ export function CreateEnvironmentModal({
           approval_steps_config: [],
         }}
         onFinish={(values) => createMutation.mutate(values)}
-        onValuesChange={(changed: Partial<CreateEnvironmentFormValues>) => {
+        onValuesChange={(changed: Partial<EnvironmentFormValues>) => {
           // 名称含 prod 时预填生产开关；用户手动拨过开关后不再覆盖
           if (changed.name !== undefined && !form.isFieldTouched('is_production')) {
             form.setFieldValue('is_production', changed.name.toLowerCase().includes('prod'))
@@ -543,123 +685,18 @@ export function CreateEnvironmentModal({
           if (errorFields[0]) form.scrollToField(errorFields[0].name)
         }}
       >
-        <Divider plain orientation="left">
-          基本信息与部署目标
-        </Divider>
-        <Form.Item name="env_type" label="环境类型" rules={[{ required: true }]}>
-          <Radio.Group
-            optionType="button"
-            buttonStyle="solid"
-            options={[
-              { value: 'gitops', label: 'K8s / GitOps 环境' },
-              { value: 'host', label: 'Docker 主机环境' },
-            ]}
-          />
-        </Form.Item>
-        <Form.Item
-          name="name"
-          label="环境名称"
-          rules={[
-            { required: true, message: '环境名称不能为空' },
-            {
-              pattern: /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/,
-              message: '仅支持小写字母、数字与中划线（如 dev/test/staging/prod）',
-            },
-          ]}
-        >
-          <Input placeholder={isHost ? 'host-test / host-prod' : 'dev / test / staging / prod'} />
-        </Form.Item>
-        <ProductionField />
-        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
-          <Switch />
-        </Form.Item>
-
-        {isHost ? (
-          <>
-            <Divider plain orientation="left">
-              主机池与构建集群
-            </Divider>
-            <HostEnvFields enabled={open && isHost} />
-          </>
-        ) : (
-          <>
-            <Divider plain orientation="left">
-              集群连接
-            </Divider>
-            <Form.Item
-              name="k8s_cluster_url"
-              label="K8s 集群地址"
-              rules={[
-                { required: true, message: 'K8s 集群地址不能为空' },
-                {
-                  pattern: /^https?:\/\//,
-                  message: '必须以 http:// 或 https:// 开头',
-                },
-              ]}
-            >
-              <Input placeholder="https://k8s-dev.example.com:6443" />
-            </Form.Item>
-            <Form.Item
-              name="kubeconfig"
-              label="kubeconfig（base64 或直接粘贴 YAML）"
-              rules={[{ required: true, message: 'kubeconfig 不能为空' }]}
-              extra="将以 AES-256-GCM 加密存储，不会在任何接口中回显"
-            >
-              <Input.TextArea rows={5} placeholder="base64 编码的 kubeconfig 内容" />
-            </Form.Item>
-            <Divider plain orientation="left">
-              ArgoCD
-            </Divider>
-            <Form.Item
-              name="argocd_url"
-              label="ArgoCD 地址"
-              rules={[
-                { required: true, message: 'ArgoCD 地址不能为空' },
-                { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
-              ]}
-            >
-              <Input placeholder="https://argocd-dev.example.com" />
-            </Form.Item>
-            <Form.Item
-              name="argocd_token"
-              label="ArgoCD API Token"
-              rules={[{ required: true, message: 'ArgoCD Token 不能为空' }]}
-            >
-              <Input.TextArea rows={2} placeholder="ArgoCD 项目/账户 Token" />
-            </Form.Item>
-          </>
-        )}
-        <Divider plain orientation="left">
-          应用接入默认配置（可选）
-        </Divider>
-        <EnvironmentDefaultFields enabled={open} isHost={isHost} />
-        <Divider plain orientation="left">
-          审批策略
-        </Divider>
-        <ApprovalFields requireApproval={requireApproval} />
+        <EnvironmentFormBody
+          mode="create"
+          isHost={isHost}
+          active={open}
+          requireApproval={requireApproval}
+        />
       </Form>
     </Modal>
   )
 }
 
-interface EditEnvironmentFormValues extends ApprovalFormValues {
-  name: string
-  env_type: EnvironmentType
-  host_tags?: string[]
-  build_env_id?: string
-  k8s_cluster_url?: string
-  kubeconfig?: string
-  argocd_url?: string
-  argocd_token?: string
-  is_active: boolean
-  is_production: boolean
-  default_registry_credential_id?: string
-  default_registry_project?: string
-  default_namespace?: string
-  default_pipeline_template_id?: string
-}
-
-function envToFormValues(env: Environment): EditEnvironmentFormValues {
+function envToFormValues(env: Environment): EnvironmentFormValues {
   return {
     name: env.name,
     env_type: env.env_type ?? 'gitops',
@@ -688,7 +725,7 @@ export function EditEnvironmentModal({
   onClose: () => void
   onSuccess: () => void | Promise<void>
 }) {
-  const [form] = Form.useForm<EditEnvironmentFormValues>()
+  const [form] = Form.useForm<EnvironmentFormValues>()
   const requireApproval = Form.useWatch('require_approval', form) ?? false
   const isHost = (env?.env_type ?? 'gitops') === 'host'
 
@@ -700,7 +737,7 @@ export function EditEnvironmentModal({
   }, [env, form])
 
   const updateMutation = useMutation({
-    mutationFn: (values: EditEnvironmentFormValues) =>
+    mutationFn: (values: EnvironmentFormValues) =>
       updateEnvironment(env!.id, {
         name: values.name,
         host_tags: isHost ? (values.host_tags ?? []) : undefined,
@@ -738,7 +775,7 @@ export function EditEnvironmentModal({
       cancelText="取消"
       destroyOnHidden
       centered
-      width={640}
+      width="min(640px, 94vw)"
       styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto', paddingRight: 8 } }}
     >
       <Form
@@ -752,88 +789,12 @@ export function EditEnvironmentModal({
           if (errorFields[0]) form.scrollToField(errorFields[0].name)
         }}
       >
-        <Divider plain orientation="left">
-          基本信息
-        </Divider>
-        <Form.Item label="环境类型">
-          <Tag color={isHost ? 'purple' : 'blue'}>
-            {isHost ? 'Docker 主机环境' : 'K8s / GitOps 环境'}
-          </Tag>
-        </Form.Item>
-        <Form.Item
-          name="name"
-          label="环境名称"
-          rules={[{ required: true, message: '环境名称不能为空' }]}
-        >
-          <Input disabled />
-        </Form.Item>
-        <ProductionField />
-        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
-          <Switch />
-        </Form.Item>
-
-        {isHost ? (
-          <>
-            <Divider plain orientation="left">
-              主机池与构建集群
-            </Divider>
-            <HostEnvFields enabled={!!env && isHost} />
-          </>
-        ) : (
-          <>
-            <Divider plain orientation="left">
-              集群连接
-            </Divider>
-            <Form.Item
-              name="k8s_cluster_url"
-              label="K8s 集群地址"
-              rules={[
-                { required: true, message: 'K8s 集群地址不能为空' },
-                { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
-              ]}
-            >
-              <Input placeholder="https://k8s-dev.example.com:6443" />
-            </Form.Item>
-            <Form.Item
-              name="kubeconfig"
-              label="kubeconfig"
-              extra="留空则不修改，填写新值将覆盖旧值（支持 base64 或直接粘贴 YAML，加密存储）"
-            >
-              <Input.TextArea
-                rows={5}
-                placeholder="已配置，留空则不修改；填写新值请粘贴 base64 或 YAML"
-              />
-            </Form.Item>
-            <Divider plain orientation="left">
-              ArgoCD
-            </Divider>
-            <Form.Item
-              name="argocd_url"
-              label="ArgoCD 地址"
-              rules={[
-                { required: true, message: 'ArgoCD 地址不能为空' },
-                { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
-              ]}
-            >
-              <Input placeholder="https://argocd-dev.example.com" />
-            </Form.Item>
-            <Form.Item
-              name="argocd_token"
-              label="ArgoCD API Token"
-              extra="留空则不修改，填写新值将覆盖旧值（加密存储）"
-            >
-              <Input.TextArea rows={2} placeholder="已配置，留空则不修改；粘贴新 Token 将覆盖旧值" />
-            </Form.Item>
-          </>
-        )}
-        <Divider plain orientation="left">
-          应用接入默认配置（可选）
-        </Divider>
-        <EnvironmentDefaultFields enabled={!!env} isHost={isHost} />
-        <Divider plain orientation="left">
-          审批策略
-        </Divider>
-        <ApprovalFields requireApproval={requireApproval} />
+        <EnvironmentFormBody
+          mode="edit"
+          isHost={isHost}
+          active={!!env}
+          requireApproval={requireApproval}
+        />
       </Form>
     </Modal>
   )

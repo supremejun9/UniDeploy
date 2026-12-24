@@ -50,30 +50,32 @@ export default function ChangePasswordModal({ open, onClose, onSuccess }: Change
         </span>
       }
       open={open}
-      onOk={handleOk}
+      onOk={() => form.submit()}
       onCancel={() => {
         form.resetFields()
         onClose()
       }}
       confirmLoading={submitting}
       destroyOnHidden
+      width="min(460px, 92vw)"
       okText="确认修改"
       cancelText="取消"
     >
       <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
         8-64 位，须同时包含字母和数字。修改成功后其他已登录会话将被全部吊销。
       </Typography.Paragraph>
-      <Form form={form} layout="vertical" autoComplete="off">
+      <Form form={form} layout="vertical" onFinish={handleOk}>
         <Form.Item
           name="old_password"
           label="当前密码"
           rules={[{ required: true, message: '请输入当前密码' }]}
         >
-          <Input.Password placeholder="当前密码" />
+          <Input.Password placeholder="当前密码" autoComplete="current-password" />
         </Form.Item>
         <Form.Item
           name="new_password"
           label="新密码"
+          dependencies={['old_password']}
           rules={[
             { required: true, message: '请输入新密码' },
             { min: 8, max: 64, message: '长度须为 8-64 位' },
@@ -85,9 +87,17 @@ export default function ChangePasswordModal({ open, onClose, onSuccess }: Change
                 return Promise.reject(new Error('须同时包含字母和数字'))
               },
             },
+            ({ getFieldValue }) => ({
+              validator(_, value: string) {
+                if (!value || value !== getFieldValue('old_password')) {
+                  return Promise.resolve()
+                }
+                return Promise.reject(new Error('新密码不能与当前密码相同'))
+              },
+            }),
           ]}
         >
-          <Input.Password placeholder="新密码" />
+          <Input.Password placeholder="新密码" autoComplete="new-password" />
         </Form.Item>
         <Form.Item
           name="confirm"
@@ -105,7 +115,7 @@ export default function ChangePasswordModal({ open, onClose, onSuccess }: Change
             }),
           ]}
         >
-          <Input.Password placeholder="再次输入新密码" />
+          <Input.Password placeholder="再次输入新密码" autoComplete="new-password" />
         </Form.Item>
       </Form>
     </Modal>

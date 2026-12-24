@@ -87,25 +87,33 @@ function buildMenuItems(
   pendingApprovalCount?: number,
   artifactsEnabled = false,
 ): MenuProps['items'] {
-  const items: MenuProps['items'] = []
   const isOpsOrAdmin = isOpsOrAdminUser(ctx.user)
+  const deliveryChildren: NonNullable<MenuProps['items']> = []
+  const govChildren: NonNullable<MenuProps['items']> = []
+  const infraChildren: NonNullable<MenuProps['items']> = []
+
   if (can(ctx, PERM.DeploymentsView)) {
-    items.push({ key: '/dashboard', icon: <DashboardOutlined />, label: isOpsOrAdmin ? '仪表盘' : '工作台' })
+    deliveryChildren.push({
+      key: '/dashboard',
+      icon: <DashboardOutlined />,
+      label: isOpsOrAdmin ? '仪表盘' : '工作台',
+    })
   }
   if (can(ctx, PERM.ApplicationsView)) {
-    items.push({ key: '/applications', icon: <AppstoreOutlined />, label: '应用管理' })
+    deliveryChildren.push({ key: '/applications', icon: <AppstoreOutlined />, label: '应用管理' })
   }
   // 角色视图减法：普通研发直接从「工作台」或「应用详情 → 发布」发起部署，隐藏多余的独立部署控制台入口；
   // 运维/管理员保留部署控制台用于跨应用批量操作（/deployments 路由仍保持直达兼容）
   if (isOpsOrAdmin && can(ctx, PERM.DeploymentsView)) {
-    items.push({ key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' })
+    deliveryChildren.push({ key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' })
   }
   if (can(ctx, PERM.PipelinesView) || can(ctx, PERM.DeploymentsView)) {
-    items.push({ key: '/records', icon: <HistoryOutlined />, label: '发布记录' })
+    deliveryChildren.push({ key: '/records', icon: <HistoryOutlined />, label: '发布记录' })
   }
+
   if (can(ctx, PERM.ApprovalsView)) {
     const count = pendingApprovalCount ?? 0
-    items.push({
+    govChildren.push({
       key: '/deployments/pending-approvals',
       icon: <AuditOutlined />,
       // 折叠态 tooltip 用 string title 显示纯文本，避免浮层渲染整个 Badge 节点
@@ -140,24 +148,56 @@ function buildMenuItems(
     })
   }
   if (artifactsEnabled && can(ctx, PERM.ArtifactsView)) {
-    items.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
+    govChildren.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
   }
   // 存量纳管（接管工作台）属运维操作，仅运维/管理员或具备环境管理权限者可见，不对普通研发暴露
   if ((isOpsOrAdmin || can(ctx, PERM.EnvironmentsManage)) && can(ctx, PERM.DeploymentsCreate)) {
-    items.push({ key: '/takeover', icon: <ImportOutlined />, label: '存量纳管' })
+    govChildren.push({ key: '/takeover', icon: <ImportOutlined />, label: '存量纳管' })
   }
+
   if ((isOpsOrAdmin || can(ctx, PERM.EnvironmentsManage)) && can(ctx, PERM.EnvironmentsView)) {
-    items.push({ key: '/environments', icon: <CloudServerOutlined />, label: '环境管理' })
+    infraChildren.push({ key: '/environments', icon: <CloudServerOutlined />, label: '环境管理' })
   }
   // 系统设置聚合入口：所有设置分区收敛到 /settings 单页（按权限显隐分区，含 settings:view 审计日志）
   if (can(ctx, PERM.SettingsManage) || can(ctx, PERM.UsersManage) || can(ctx, PERM.SettingsView)) {
-    items.push({
+    infraChildren.push({
       key: '/settings',
       icon: <SettingOutlined />,
       label: '系统设置',
     })
   }
-  return items
+
+  const groups: NonNullable<MenuProps['items']> = []
+  if (deliveryChildren.length > 0) {
+    groups.push({ type: 'group', key: 'grp-delivery', label: '总览与交付', children: deliveryChildren })
+  }
+  if (govChildren.length > 0) {
+    groups.push({ type: 'group', key: 'grp-gov', label: '治理与制品', children: govChildren })
+  }
+  if (infraChildren.length > 0) {
+    groups.push({ type: 'group', key: 'grp-infra', label: '基础设施与系统', children: infraChildren })
+  }
+  return groups
+}
+
+const ROUTE_GROUP_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ['/deployments/pending-approvals', '治理与制品'],
+  ['/artifacts', '治理与制品'],
+  ['/takeover', '治理与制品'],
+  ['/environments', '基础设施与系统'],
+  ['/settings', '基础设施与系统'],
+  ['/dashboard', '总览与交付'],
+  ['/applications', '总览与交付'],
+  ['/deployments', '总览与交付'],
+  ['/records', '总览与交付'],
+]
+
+function resolveRouteGroup(pathname: string): string | null {
+  const normalized = pathname === '/' ? '/dashboard' : pathname
+  const hit = ROUTE_GROUP_PREFIXES.find(
+    ([prefix]) => normalized === prefix || normalized.startsWith(`${prefix}/`),
+  )
+  return hit ? hit[1] : null
 }
 
 const SIDER_COLLAPSE_KEY = 'ud.sider-collapsed'
@@ -228,6 +268,7 @@ function ControlPlaneStatus() {
     queryKey: ['dashboard-resources'],
     queryFn: getDashboardResources,
     refetchInterval: 15000,
+    refetchIntervalInBackground: false,
     staleTime: 10000,
   })
   const data: ResourceUsage | undefined = query.data
@@ -363,10 +404,15 @@ export default function MainLayout() {
     },
     enabled: canApprove,
     refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
   })
   const features = usePlatformFeatures(!!user)
   const menuItems = buildMenuItems(menuCtx, pendingApprovalCount.data, features.artifacts_enabled)
-  const menuKeys = (menuItems ?? []).map((it) => String(it?.key ?? ''))
+  const menuKeys = (menuItems ?? []).flatMap((it) =>
+    it && 'children' in it && Array.isArray(it.children)
+      ? it.children.map((child) => String(child?.key ?? ''))
+      : [String(it?.key ?? '')],
+  )
   // 子页（如应用详情）按最长前缀归入列表页菜单选中态；
   // 部署详情（/deployments/:id）归属「发布记录」，避免误高亮「部署控制台」
   const resolveMenuKey = (pathname: string): string => {
@@ -406,6 +452,9 @@ export default function MainLayout() {
   const [pwdOpen, setPwdOpen] = useState(false)
   const [tokensOpen, setTokensOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [userMenuOpen, setUserMenuOpen] = useState(false)
+  const showControlPlane = can(menuCtx, PERM.SettingsView) || can(menuCtx, PERM.EnvironmentsManage)
+  const topLevelGroup = resolveRouteGroup(location.pathname)
 
   // ⌘K / Ctrl+K 全局 toggle（spec 4.6）：open 状态源唯一在此，再按一次关闭
   useEffect(() => {
@@ -517,6 +566,11 @@ export default function MainLayout() {
         >
           {brandBlock(false)}
           {menuBlock(false)}
+          {showControlPlane && (
+            <div className="ud-sider-foot">
+              <ControlPlaneStatus />
+            </div>
+          )}
         </Drawer>
       ) : hideSider ? null : (
         <Sider
@@ -536,7 +590,7 @@ export default function MainLayout() {
           {menuBlock(collapsedView)}
           {/* 折叠控制贴在侧栏底部：靠近导航、位置固定，比顶栏图标更易发现 */}
           {!focusMode && <div className={`ud-sider-foot${collapsed ? ' is-collapsed' : ''}`}>
-            {(can(menuCtx, PERM.SettingsView) || can(menuCtx, PERM.EnvironmentsManage)) && !collapsed && (
+            {showControlPlane && !collapsed && (
               <ControlPlaneStatus />
             )}
             <Button
@@ -646,13 +700,35 @@ export default function MainLayout() {
                 </Typography.Text>
               </nav>
             ) : (
-              <Typography.Text strong data-testid="page-title">
-                {pageTitle}
-              </Typography.Text>
+              <div className="ud-topbar-trail">
+                {topLevelGroup && (
+                  <>
+                    <span className="ud-topbar-group">{topLevelGroup}</span>
+                    <span className="ud-topbar-sep" aria-hidden="true">
+                      /
+                    </span>
+                  </>
+                )}
+                <Typography.Text strong data-testid="page-title">
+                  {pageTitle}
+                </Typography.Text>
+              </div>
             )}
           </div>
           {/* Header 默认继承 56px 行高，会把纯文本按钮撑高溢出；此处收回正常行高 */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, lineHeight: 'normal' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, lineHeight: 'normal' }}>
+            <button
+              type="button"
+              className="ud-cmd-trigger"
+              data-testid="command-palette-trigger"
+              onClick={() => setPaletteOpen(true)}
+              title={`搜索（${PALETTE_KBD}）`}
+              aria-label={`打开全局搜索（${PALETTE_KBD}）`}
+            >
+              <SearchOutlined />
+              <span className="ud-cmd-trigger-text">搜索或跳转…</span>
+              <kbd className="ud-cmd-trigger-kbd">{PALETTE_KBD}</kbd>
+            </button>
             {/* 全局上下文：实时通道状态，窄屏只保留圆点 */}
             <span
               className="ud-conn-status"
@@ -662,6 +738,7 @@ export default function MainLayout() {
               <span className="ud-conn-dot" aria-hidden="true" />
               <span className="ud-conn-label">{sseMeta.label}</span>
             </span>
+            <span className="ud-header-divider" aria-hidden="true" />
             <Button
               type="text"
               data-testid="density-toggle"
@@ -690,54 +767,31 @@ export default function MainLayout() {
                 style={{ color: 'var(--ud-text-tertiary)' }}
               />
             </Dropdown>
-            <Button
-              type="text"
-              data-testid="command-palette-trigger"
-              onClick={() => setPaletteOpen(true)}
-              title={`搜索（${PALETTE_KBD}）`}
-              style={{ color: 'var(--ud-text-tertiary)' }}
-              icon={
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <SearchOutlined />
-                  <kbd
-                    style={{
-                      fontFamily: 'inherit',
-                      fontSize: 11,
-                      padding: '0 5px',
-                      borderRadius: 5,
-                      border: '1px solid var(--ud-glass-border)',
-                      background: 'var(--ud-bg-faint)',
-                      color: 'var(--ud-text-tertiary)',
-                      lineHeight: '16px',
-                    }}
-                  >
-                    {PALETTE_KBD}
-                  </kbd>
-                </span>
-              }
-            />
+            <span className="ud-header-divider" aria-hidden="true" />
             <Dropdown
-            trigger={['hover', 'click']}
-            placement="bottomRight"
-            overlayStyle={{ zIndex: 1100 }}
-            menu={{
-              items: userMenuItems,
-              onClick: ({ key }) => {
-                if (key === 'logout') {
-                  // 先清服务端会话 Cookie（失败不阻塞本地登出）
-                  void apiLogout().catch(() => undefined)
-                  logout()
-                  navigate('/login', { replace: true })
-                }
-                if (key === 'change-password') {
-                  setPwdOpen(true)
-                }
-                if (key === 'api-tokens') {
-                  setTokensOpen(true)
-                }
-              },
-            }}
-          >
+              open={userMenuOpen}
+              onOpenChange={(open) => setUserMenuOpen(open && !tokensOpen && !pwdOpen)}
+              trigger={['click']}
+              placement="bottomRight"
+              menu={{
+                items: userMenuItems,
+                onClick: ({ key }) => {
+                  setUserMenuOpen(false)
+                  if (key === 'logout') {
+                    // 先清服务端会话 Cookie（失败不阻塞本地登出）
+                    void apiLogout().catch(() => undefined)
+                    logout()
+                    navigate('/login', { replace: true })
+                  }
+                  if (key === 'change-password') {
+                    setPwdOpen(true)
+                  }
+                  if (key === 'api-tokens') {
+                    setTokensOpen(true)
+                  }
+                },
+              }}
+            >
             <button
               type="button"
               aria-haspopup="menu"
@@ -770,7 +824,7 @@ export default function MainLayout() {
           tabIndex={-1}
           className={`ud-main-content${isFullBleedPath(location.pathname) ? ' ud-main-content-bleed' : ''}${focusMode ? ' ud-main-content-focus' : ''}`}
         >
-          <div className="ud-page-enter" key={location.pathname}>
+          <div className="ud-page-enter">
             <ErrorBoundary>
               <Outlet />
             </ErrorBoundary>
@@ -805,7 +859,7 @@ export default function MainLayout() {
         title="个人中心 · API Token"
         open={tokensOpen}
         onClose={() => setTokensOpen(false)}
-        width={isMobile ? '100%' : 880}
+        width={isMobile ? '100%' : 'min(880px, 94vw)'}
         destroyOnHidden
       >
         <ApiTokenCard />

@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { Alert, Button, Skeleton, Space, Typography, message } from 'antd'
+import { Alert, Button, Skeleton, Space, message } from 'antd'
 import dayjs from 'dayjs'
+import GlassCard from '../../components/ui/GlassCard'
+import QueryState from '../../components/ui/QueryState'
 import { extractExpectedImageTag } from '../../utils/applicationBinding'
 import ApplicationDetailTabs from './ApplicationDetailTabs'
 import DetailHeader from './DetailHeader'
@@ -69,7 +71,16 @@ export default function ApplicationDetailPage() {
     )
   }
   if (!app) {
-    return <Typography.Text type="danger">应用不存在或已删除</Typography.Text>
+    return (
+      <GlassCard>
+        <QueryState
+          isEmpty
+          emptyKind="detail"
+          emptyDescription="应用不存在或已删除"
+          emptyAction={{ label: '返回应用列表', onClick: () => navigate('/applications') }}
+        />
+      </GlassCard>
+    )
   }
 
   const graduationAttempt =
@@ -97,6 +108,18 @@ export default function ApplicationDetailPage() {
         syncing={detail.syncMutation.isPending}
         syncDisabled={detail.syncDisabled}
         onOpenLogs={detail.onOpenLogs}
+      />
+
+      <EnvTabBar
+        app={app}
+        envTabs={detail.envTabs}
+        activeEnvId={detail.activeEnvId}
+        runtimeRows={runtimeQuery.data ?? []}
+        environments={environmentsQuery.data ?? []}
+        availableEnvsToAdd={detail.availableEnvsToAdd}
+        canEdit={detail.canEdit}
+        onSwitchEnv={detail.onSwitchEnv}
+        onSelectOnboardEnv={(env) => detail.confirmDiscardDrafts(() => detail.setOnboardTargetEnv(env))}
       />
 
       <TakeoverStatusBanner
@@ -149,18 +172,6 @@ export default function ApplicationDetailPage() {
           syncDisabled={detail.syncDisabled}
         />
       )}
-
-      <EnvTabBar
-        app={app}
-        envTabs={detail.envTabs}
-        activeEnvId={detail.activeEnvId}
-        runtimeRows={runtimeQuery.data ?? []}
-        environments={environmentsQuery.data ?? []}
-        availableEnvsToAdd={detail.availableEnvsToAdd}
-        canEdit={detail.canEdit}
-        onSwitchEnv={detail.onSwitchEnv}
-        onSelectOnboardEnv={(env) => detail.confirmDiscardDrafts(() => detail.setOnboardTargetEnv(env))}
-      />
 
       <ApplicationDetailTabs
         app={app}
@@ -219,6 +230,7 @@ export default function ApplicationDetailPage() {
           open={k8sPublishOpen}
           app={app}
           env={activeEnv}
+          currentImageTag={detail.deploymentsStale ? undefined : detail.envLatestDeployment?.image_tag}
           onClose={() => setK8sPublishOpen(false)}
           onOpenPipeline={detail.onOpenPipeline}
         />

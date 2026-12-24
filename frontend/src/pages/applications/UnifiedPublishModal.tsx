@@ -4,7 +4,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BranchesOutlined,
   CloudUploadOutlined,
-  ExclamationCircleOutlined,
   RocketOutlined,
   TagOutlined,
 } from '@ant-design/icons'
@@ -28,7 +27,9 @@ import { listApplicationImages } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import { createDeployment, extractWorkloadChangeDetail } from '../../api/deployments'
 import { getApplicationPipeline, triggerPipelineBuild } from '../../api/pipelines'
+import WorkloadChangeConfirmModal from '../../components/deployment/WorkloadChangeConfirmModal'
 import type { Application } from '../../types/application'
+import type { WorkloadChangeDetail } from '../../types/deployment'
 import type { Environment } from '../../types/environment'
 
 type PublishMode = 'image' | 'build'
@@ -37,6 +38,7 @@ interface UnifiedPublishModalProps {
   open: boolean
   app: Application
   env?: Environment
+  currentImageTag?: string
   onClose: () => void
   onOpenPipeline: () => void
 }
@@ -59,6 +61,7 @@ export default function UnifiedPublishModal({
   open,
   app,
   env,
+  currentImageTag,
   onClose,
   onOpenPipeline,
 }: UnifiedPublishModalProps) {
@@ -66,6 +69,8 @@ export default function UnifiedPublishModal({
   const queryClient = useQueryClient()
   const [mode, setMode] = useState<PublishMode>('image')
   const [prodConfirmed, setProdConfirmed] = useState(false)
+  const [workloadDetail, setWorkloadDetail] = useState<WorkloadChangeDetail | null>(null)
+  const [pendingValues, setPendingValues] = useState<ImagePublishFormValues | null>(null)
   const [imageForm] = Form.useForm<ImagePublishFormValues>()
   const [buildForm] = Form.useForm<BuildPublishFormValues>()
 
@@ -90,6 +95,8 @@ export default function UnifiedPublishModal({
   useEffect(() => {
     if (!open) return
     setProdConfirmed(false)
+    setWorkloadDetail(null)
+    setPendingValues(null)
     imageForm.resetFields()
     buildForm.setFieldsValue({
       git_ref: '',
@@ -121,29 +128,13 @@ export default function UnifiedPublishModal({
   }
 
   const imageDeployMutation = useMutation({
-    mutationFn: (values: ImagePublishFormValues) => submitImageDeploy(values, false),
-    onError: (err, values) => {
+    mutationFn: ({ values, force = false }: { values: ImagePublishFormValues; force?: boolean }) =>
+      submitImageDeploy(values, force),
+    onError: (err, vars) => {
       const detail = extractWorkloadChangeDetail(err)
       if (detail) {
-        Modal.confirm({
-          title: '检测到工作负载配置差异，是否确认覆盖发布？',
-          icon: <ExclamationCircleOutlined />,
-          content: (
-            <Space direction="vertical" size={6} style={{ width: '100%' }}>
-              <Typography.Text type="secondary">
-                本次发布将调整以下字段（共 {detail.diff.length} 项）：
-              </Typography.Text>
-              {detail.diff.slice(0, 5).map((d) => (
-                <Typography.Text key={d.path} code style={{ fontSize: 12 }}>
-                  {d.path}: {String(d.existing ?? '(空)')} → {String(d.rendered ?? '(空)')}
-                </Typography.Text>
-              ))}
-            </Space>
-          ),
-          okText: '确认并继续发布',
-          cancelText: '取消',
-          onOk: () => submitImageDeploy(values, true),
-        })
+        setPendingValues(vars.values)
+        setWorkloadDetail(detail)
         return
       }
       message.error(extractErrorMessage(err))
@@ -182,18 +173,19 @@ export default function UnifiedPublishModal({
 
   const handleOk = () => {
     if (mode === 'image') {
-      void imageForm.validateFields().then((vals) => imageDeployMutation.mutate(vals))
+      void imageForm.validateFields().then((vals) => imageDeployMutation.mutate({ values: vals }))
     } else {
       void buildForm.validateFields().then((vals) => buildPublishMutation.mutate(vals))
     }
   }
 
   return (
+    <>
     <Modal
       open={open}
       title={
         <Space>
-          <RocketOutlined style={{ color: '#1677ff' }} />
+          <RocketOutlined style={{ color: 'var(--ud-primary)' }} />
           <span>
             发布 {app.name}
             {env ? ` → ${env.name}` : ''}
@@ -209,14 +201,17 @@ export default function UnifiedPublishModal({
       cancelText="取消"
       confirmLoading={isSubmitting}
       okButtonProps={{ disabled: !canSubmit }}
-      width={560}
+      width="min(560px, 94vw)"
       destroyOnHidden
     >
       <Space direction="vertical" size={14} style={{ width: '100%' }}>
         <Segmented
           block
           value={mode}
-          onChange={(v) => setMode(v as PublishMode)}
+          onChange={(v) => {
+            setMode(v as PublishMode)
+            setProdConfirmed(false)
+          }}
           options={[
             {
               value: 'image',
@@ -238,6 +233,25 @@ export default function UnifiedPublishModal({
             },
           ]}
         />
+
+        {currentImageTag && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '8px 12px',
+              borderRadius: 8,
+              background: 'var(--ud-bg-faint)',
+              border: '1px solid var(--ud-border-soft)',
+              fontSize: 12,
+            }}
+          >
+            <Typography.Text type="secondary">当前环境线上版本</Typography.Text>
+            <Typography.Text code style={{ fontSize: 12 }}>{currentImageTag}</Typography.Text>
+          </div>
+        )}
 
         {!env?.id && (
           <Alert
@@ -367,5 +381,27 @@ export default function UnifiedPublishModal({
         </div>
       </Space>
     </Modal>
+    <WorkloadChangeConfirmModal
+      open={!!workloadDetail}
+      detail={workloadDetail}
+      loading={imageDeployMutation.isPending}
+      onCancel={() => {
+        setWorkloadDetail(null)
+        setPendingValues(null)
+      }}
+      onConfirm={() => {
+        if (!pendingValues) return
+        imageDeployMutation.mutate(
+          { values: pendingValues, force: true },
+          {
+            onSettled: () => {
+              setWorkloadDetail(null)
+              setPendingValues(null)
+            },
+          },
+        )
+      }}
+    />
+    </>
   )
 }

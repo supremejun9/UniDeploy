@@ -35,8 +35,7 @@ function LegacyRecordsRedirect({ tab }: { tab: RecordsTab }) {
   const params = new URLSearchParams(search)
   const deploymentId = tab === 'deploys' ? params.get('id') : null
   if (deploymentId) {
-    const query = new URLSearchParams({ deployment: deploymentId })
-    return <Navigate to={`/deployments?${query}#deployment-details`} replace />
+    return <Navigate to={`/deployments/${encodeURIComponent(deploymentId)}`} replace />
   }
   params.set('tab', tab)
   return <Navigate to={`/records?${params}`} replace />

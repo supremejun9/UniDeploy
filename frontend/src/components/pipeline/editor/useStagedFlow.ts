@@ -36,7 +36,7 @@ export interface StagedFlowApi {
   readonly canUndo: boolean
   readonly canRedo: boolean
   select: (id: string | null) => void
-  load: (m: StageModel, dirty?: boolean) => void
+  load: (m: StageModel, dirty?: boolean, options?: { autoSelectFirst?: boolean }) => void
   clearDirty: () => void
   undo: () => void
   redo: () => void
@@ -465,15 +465,19 @@ export function useStagedFlow() {
     apply((m) => ({ ...m, nodes: reorderRowsByDepth(m.nodes, m.edgePairs) }))
   }
 
-  /** 加载（反序列化结果）：整体重置画布，同时清空撤销栈；dirty 用于加载时已纠正目标的情况 */
-  const load = (m: StageModel, dirty = false): void => {
+  /** 加载（反序列化结果）：整体重置画布，同时清空撤销栈；编辑器可通过 autoSelectFirst: false 默认不自动展开面板 */
+  const load = (
+    m: StageModel,
+    dirty = false,
+    options?: { autoSelectFirst?: boolean },
+  ): void => {
     dragPositions.current.clear()
     undoStack.current = []
     redoStack.current = []
     setModel(m)
     setDirty(dirty)
-    // 检查器常驻：加载完成即选中首个节点，右侧「节点」Tab 直接有内容
-    setSelectedId(m.nodes[0]?.id ?? null)
+    const shouldSelect = options?.autoSelectFirst ?? true
+    setSelectedId(shouldSelect ? (m.nodes[0]?.id ?? null) : null)
   }
 
   /** 保存成功后由外层调用：清除 dirty 标记（当前模型已是已保存状态） */

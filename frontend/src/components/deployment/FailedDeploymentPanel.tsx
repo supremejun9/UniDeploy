@@ -159,7 +159,7 @@ export default function FailedDeploymentPanel({
       return `/applications/${applicationId}?tab=deployconf${envQuery}`
     }
     if (diagnosis.actionKind === 'settings_hosts') {
-      return '/settings?tab=deploy-hosts'
+      return '/environments?tab=hosts'
     }
     return null
   }, [diagnosis, applicationId, environmentId])
@@ -310,7 +310,7 @@ export default function FailedDeploymentPanel({
                   )}
                 </Space>
                 {!selectedPod ? (
-                  <Alert type="info" showIcon message="选择 Pod 后拉取其容器尾部日志（tail 500 行）" />
+                  <Alert type="info" showIcon message="选择 Pod 后拉取其容器尾部日志（最近 1,000 行）" />
                 ) : logQuery.isLoading ? (
                   <Spin style={{ display: 'block', margin: '24px auto' }} />
                 ) : (

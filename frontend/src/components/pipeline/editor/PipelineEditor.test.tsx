@@ -511,10 +511,29 @@ describe('PipelineEditor 草稿与编排导航', () => {
     fireEvent.click(screen.getByRole('button', { name: '删除节点 tail-pipe-1' }))
     await waitFor(() => expect(screen.queryByTestId('dag-outline-tail-pipe-1')).not.toBeInTheDocument())
     changePipeline('pipe-2')
-    expect(await screen.findByTestId('dag-outline-node-pipe-2')).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByTestId('dag-outline-node-pipe-2')).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByTestId('dag-bottom-dock')).toHaveAttribute('data-open', 'false')
     expect(screen.queryByTestId('dag-outline-node-pipe-1')).not.toBeInTheDocument()
     expect(screen.getByTestId('undo')).toBeDisabled()
     expect(screen.getByTestId('editor-draft-status')).toHaveTextContent('已保存')
+  })
+
+  it('进入编排页默认不自动选中节点、底部配置坞收起；点击节点后从底部推开，点收起或按 ESC 关闭', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([
+      def({ node_name: 'clone-1', node_type: 'git_clone' }),
+      def({ node_name: 'test-1', node_type: 'shell', depends_on: ['clone-1'] }),
+    ])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    expect(screen.getByTestId('dag-bottom-dock')).toHaveAttribute('data-open', 'false')
+    expect(screen.getByTestId('dag-outline-clone-1')).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(nodeCard('clone-1'))
+    expect(screen.getByTestId('dag-bottom-dock')).toHaveAttribute('data-open', 'true')
+    expect(screen.getByTestId('prop-node-name')).toHaveValue('clone-1')
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.getByTestId('dag-bottom-dock')).toHaveAttribute('data-open', 'false')
   })
 })
 

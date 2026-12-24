@@ -82,43 +82,52 @@ export default function NetworkTestModal({ applicationId, pod, onClose }: Networ
           关闭
         </Button>
       }
-      width={620}
+      width="min(620px, 94vw)"
       destroyOnHidden
     >
-      <Form form={form} layout="vertical">
-        <Space align="baseline" style={{ display: 'flex' }}>
+      <Form form={form} layout="vertical" onFinish={() => void handleRun()}>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns:
+              containerOptions.length > 1
+                ? 'repeat(auto-fit, minmax(150px, 1fr))'
+                : 'minmax(200px, 1fr) 120px',
+            gap: 12,
+          }}
+        >
           <Form.Item
             name="host"
             label="目标地址"
             rules={[
               { required: true, message: '目标地址不能为空' },
               {
-                pattern: /^[A-Za-z0-9._-]+$/,
-                message: '仅支持 IP / 域名',
+                pattern: /^(?:[A-Za-z0-9._-]+|\[?[0-9a-fA-F:]+\]?)$/,
+                message: '仅支持 IPv4 / IPv6 / 域名',
               },
             ]}
           >
-            <Input placeholder="如 db.internal 或 10.0.0.5" style={{ width: 260 }} />
+            <Input placeholder="如 db.internal、10.0.0.5 或 fd00::1" />
           </Form.Item>
           <Form.Item
             name="port"
             label="端口"
             rules={[{ required: true, message: '端口不能为空' }]}
           >
-            <InputNumber min={1} max={65535} style={{ width: 110 }} />
+            <InputNumber min={1} max={65535} style={{ width: '100%' }} />
           </Form.Item>
           {containerOptions.length > 1 && (
             <Form.Item name="container" label="容器">
-              <Select options={containerOptions} style={{ width: 160 }} />
+              <Select options={containerOptions} style={{ width: '100%' }} />
             </Form.Item>
           )}
-        </Space>
+        </div>
         <Form.Item>
           <Button
             type="primary"
+            htmlType="submit"
             icon={<ThunderboltOutlined />}
             loading={running}
-            onClick={() => void handleRun()}
           >
             开始测试
           </Button>
