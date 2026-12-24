@@ -102,4 +102,8 @@ tag 为空（digest 形态 repo@sha256:...）时不追加 :tag */}}
   {{- with $c.restartPolicy }}
   restartPolicy: {{ . }}
   {{- end }}
+  {{- with $c.resizePolicy }}
+  resizePolicy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 {{- end -}}

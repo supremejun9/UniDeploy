@@ -94,6 +94,10 @@ func (s *TakeoverService) runItemSync(ctx context.Context, item model.TakeoverIt
 		defer persistCancel()
 		if err := s.takeoverRepo.FinishItemSync(persistCtx, item.ID, item.SyncRequestID, model.TakeoverSyncRunning, status, message, at); err != nil {
 			logger.L.Error("保存接管同步状态失败", zap.String("item_id", item.ID), zap.Error(err))
+			return
+		}
+		if status == model.TakeoverSyncDone {
+			s.notifyTakeoverChanged(item.ApplicationID, item.EnvironmentID)
 		}
 	}
 	env, client, err := s.takeoverOperationEnvironment(ctx, &item)
@@ -230,6 +234,10 @@ func (s *TakeoverService) probeItemSync(ctx context.Context, item *model.Takeove
 	if status, message, at := takeoverSyncResult(live, item.SyncRequestID); status != "" {
 		if err := s.takeoverRepo.FinishItemSync(ctx, item.ID, item.SyncRequestID, model.TakeoverSyncUnknown, status, message, at); err != nil {
 			logger.L.Error("保存接管同步回查结果失败", zap.String("item_id", item.ID), zap.Error(err))
+			return
+		}
+		if status == model.TakeoverSyncDone {
+			s.notifyTakeoverChanged(item.ApplicationID, item.EnvironmentID)
 		}
 	}
 }

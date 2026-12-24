@@ -497,6 +497,60 @@ func TestTemplateCustomAppLabelPreserved(t *testing.T) {
 	}
 }
 
+// TestTemplateReadinessGatesAndResizePolicy 验证云厂商/Kruise readinessGates、默认 NotRequired resizePolicy 归一化
+// 以及显式 RestartContainer resizePolicy 原样保留渲染。
+func TestTemplateReadinessGatesAndResizePolicy(t *testing.T) {
+	// 1. 默认 NotRequired resizePolicy + readinessGates：不污染 values，且校验 0 差异
+	d1 := newDeployment("alb-app", "prod", "harbor.example.com/prod/alb-app:v1", func(dep *appsv1.Deployment) {
+		dep.Labels = map[string]string{"app": "alb-app"}
+		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "alb-app"}}
+		dep.Spec.Template.Labels = map[string]string{"app": "alb-app"}
+		dep.Spec.Template.Spec.ReadinessGates = []corev1.PodReadinessGate{
+			{ConditionType: "target-health.alb.k8s.alicloud"},
+		}
+		dep.Spec.Template.Spec.Containers[0].ImagePullPolicy = corev1.PullIfNotPresent
+		dep.Spec.Template.Spec.Containers[0].ResizePolicy = []corev1.ContainerResizePolicy{
+			{ResourceName: corev1.ResourceCPU, RestartPolicy: corev1.NotRequired},
+			{ResourceName: corev1.ResourceMemory, RestartPolicy: corev1.NotRequired},
+		}
+	})
+	v1, err := ReverseDeployment(d1)
+	if err != nil {
+		t.Fatalf("反推失败: %v", err)
+	}
+	if len(v1.Containers[0].ResizePolicy) != 0 {
+		t.Fatalf("默认 NotRequired resizePolicy 不应写入 values: %+v", v1.Containers[0].ResizePolicy)
+	}
+	m1, _ := ValuesToMap(v1)
+	res1, err := ValidateFromFiles(seedDir("generic"), m1, d1)
+	if err != nil || !res1.Consistent {
+		t.Fatalf("readinessGates + 默认 resizePolicy 应渲染一致: err=%v diff=\n%s", err, res1.Diff)
+	}
+
+	// 2. 显式 RestartContainer resizePolicy：必须写回 values 并渲染一致
+	d2 := newDeployment("jvm-resize", "prod", "harbor.example.com/prod/jvm-resize:v1", func(dep *appsv1.Deployment) {
+		dep.Labels = map[string]string{"app": "jvm-resize"}
+		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "jvm-resize"}}
+		dep.Spec.Template.Labels = map[string]string{"app": "jvm-resize"}
+		dep.Spec.Template.Spec.Containers[0].ImagePullPolicy = corev1.PullIfNotPresent
+		dep.Spec.Template.Spec.Containers[0].ResizePolicy = []corev1.ContainerResizePolicy{
+			{ResourceName: corev1.ResourceMemory, RestartPolicy: corev1.RestartContainer},
+		}
+	})
+	v2, err := ReverseDeployment(d2)
+	if err != nil {
+		t.Fatalf("反推失败: %v", err)
+	}
+	if len(v2.Containers[0].ResizePolicy) != 1 {
+		t.Fatalf("显式 RestartContainer resizePolicy 应写入 values")
+	}
+	m2, _ := ValuesToMap(v2)
+	res2, err := ValidateFromFiles(seedDir("java-springboot"), m2, d2)
+	if err != nil || !res2.Consistent {
+		t.Fatalf("显式 resizePolicy 应渲染一致: err=%v diff=\n%s", err, res2.Diff)
+	}
+}
+
 // anyMap any → map[string]any（测试辅助，非 map 返回 nil）
 func anyMap(v any) map[string]any {
 	m, _ := v.(map[string]any)

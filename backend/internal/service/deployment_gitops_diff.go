@@ -413,7 +413,17 @@ func (s *DeploymentService) dryRunWorkloadDiff(ctx context.Context, app *model.A
 	}
 	if envHasPullCredential {
 		list, _ := values["imagePullSecrets"].([]any)
-		values["imagePullSecrets"] = append(list, map[string]any{"name": registryPullSecretName(app.Name)})
+		secretName := registryPullSecretName(app.Name)
+		alreadyPresent := false
+		for _, item := range list {
+			if m, ok := item.(map[string]any); ok && m["name"] == secretName {
+				alreadyPresent = true
+				break
+			}
+		}
+		if !alreadyPresent {
+			values["imagePullSecrets"] = append(list, map[string]any{"name": secretName})
+		}
 	}
 
 	source, err := takeover.NewRemoteChartSource(&gitlabChartFetcher{client: c, projectID: project, branch: b.Revision})

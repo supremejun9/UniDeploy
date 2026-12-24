@@ -40,11 +40,28 @@ type TakeoverService struct {
 
 	// gitOpsLocker GitOps 并发锁（可选装配，SetGitOpsLocker）：接管三件套写入
 	// 与部署 patch 同仓库互斥；未装配时仅靠 last_commit_id 乐观锁兜底
-	gitOpsLocker gitops.Locker
+	gitOpsLocker    gitops.Locker
+	onDriftChanged  func(envID string)
+	onStatusChanged func(appID, envID string)
 }
 
 // SetGitOpsLocker 装配 GitOps 并发锁（main 装配点，多副本必须 Redis 锁）
 func (s *TakeoverService) SetGitOpsLocker(l gitops.Locker) { s.gitOpsLocker = l }
+
+// SetOnDriftChanged 装配漂移缓存失效回调（接管登记或手动同步完成时立即刷新仪表盘漂移统计）
+func (s *TakeoverService) SetOnDriftChanged(f func(envID string)) { s.onDriftChanged = f }
+
+// SetOnStatusChanged 装配应用×环境状态缓存失效回调
+func (s *TakeoverService) SetOnStatusChanged(f func(appID, envID string)) { s.onStatusChanged = f }
+
+func (s *TakeoverService) notifyTakeoverChanged(appID, envID string) {
+	if s.onStatusChanged != nil && appID != "" && envID != "" {
+		s.onStatusChanged(appID, envID)
+	}
+	if s.onDriftChanged != nil && envID != "" {
+		s.onDriftChanged(envID)
+	}
+}
 
 func NewTakeoverService(envRepo *repository.EnvironmentRepository, gitlabRepoRepo *repository.GitLabRepoRepository, takeoverRepo *repository.TakeoverRepository) *TakeoverService {
 	return &TakeoverService{

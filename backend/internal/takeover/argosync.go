@@ -114,6 +114,72 @@ func ChecksumIgnoreDifferences(d *appsv1.Deployment) []map[string]any {
 	}}
 }
 
+// DefaultTakeoverUserIgnoreFields 提取现网 live Deployment 中预览校验已剥离但 ArgoCD 默认会报漂移的
+// 用户可见免管指针（不含 checksum/*，供落库到 TakeoverBinding.IgnoreFields 与 ArgoCD 对齐）：
+//   - Rancher 2.x 写入的 spec.template.metadata.namespace 与 cattle.io/* 注解
+//   - kubectl rollout restart 写入的 kubectl.kubernetes.io/restartedAt 注解
+func DefaultTakeoverUserIgnoreFields(d *appsv1.Deployment) []string {
+	if d == nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	add := func(ptr string) {
+		seen[ptr] = struct{}{}
+	}
+	if strings.TrimSpace(d.Spec.Template.Namespace) != "" {
+		add("/spec/template/metadata/namespace")
+	}
+	for k := range d.Spec.Template.Annotations {
+		if strings.HasPrefix(k, "cattle.io/") || k == "kubectl.kubernetes.io/restartedAt" {
+			add("/spec/template/metadata/annotations/" + strings.ReplaceAll(k, "/", "~1"))
+		}
+	}
+	for k := range d.Annotations {
+		if strings.HasPrefix(k, "cattle.io/") || k == "kubectl.kubernetes.io/restartedAt" {
+			add("/metadata/annotations/" + strings.ReplaceAll(k, "/", "~1"))
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for ptr := range seen {
+		out = append(out, ptr)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// DefaultTakeoverIgnoreDifferences 合并 checksum/* 与 Rancher/kubectl live-only 元数据免管规则：
+// 对齐预览校验器（validate.go）与 ArgoCD 的漂移口径，确保「预览渲染一致 = 接管进 ArgoCD 后零假漂移」。
+func DefaultTakeoverIgnoreDifferences(d *appsv1.Deployment) []map[string]any {
+	if d == nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	for k := range d.Spec.Template.Annotations {
+		if strings.HasPrefix(k, "checksum/") {
+			seen["/spec/template/metadata/annotations/"+strings.ReplaceAll(k, "/", "~1")] = struct{}{}
+		}
+	}
+	for _, ptr := range DefaultTakeoverUserIgnoreFields(d) {
+		seen[ptr] = struct{}{}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	pointers := make([]string, 0, len(seen))
+	for ptr := range seen {
+		pointers = append(pointers, ptr)
+	}
+	sort.Strings(pointers)
+	return []map[string]any{{
+		"group":        "apps",
+		"kind":         "Deployment",
+		"jsonPointers": pointers,
+	}}
+}
+
 // ArgoAppManager 接管所需 ArgoCD 能力抽象（argocd.Client 适配，测试用替身）
 type ArgoAppManager interface {
 	// Has Application 是否存在（project 用于 ArgoCD 项目级存在性判定）

@@ -190,7 +190,7 @@ export default function DashboardPage() {
     setBackfillPreview(null)
   }
 
-  const commitBackfill = async () => {
+  const commitBackfill = async (ignoreFields?: string[]) => {
     if (!backfillPreview || backfillPreview.status !== 'ready' || !backfillPreview.target_content) return
     setBackfillCommitting(true)
     try {
@@ -198,8 +198,10 @@ export default function DashboardPage() {
         environment: backfillPreview.environment,
         application: backfillPreview.application,
         target_content: backfillPreview.target_content,
+        ignore_fields: ignoreFields && ignoreFields.length > 0 ? ignoreFields : undefined,
       })
-      message.success(`已提交回填 commit ${res.commit_id}，已触发 ArgoCD 刷新收敛`)
+      const extraNote = ignoreFields && ignoreFields.length > 0 ? `，并同步免管 ${ignoreFields.length} 个元数据字段` : ''
+      message.success(`已提交回填 commit ${res.commit_id}${extraNote}，已触发 ArgoCD 刷新收敛`)
       closeBackfillDrawer()
       // 保持漂移列表抽屉打开并立即刷新，便于连续处置多项漂移
       if (driftEnabled) void driftQuery.refetch()

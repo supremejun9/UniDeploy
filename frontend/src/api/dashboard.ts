@@ -88,6 +88,7 @@ export async function commitDriftBackfill(payload: {
   environment: string
   application: string
   target_content: string
+  ignore_fields?: string[]
 }): Promise<{ commit_id: string }> {
   const res = await apiPost<{ commit_id: string }>(
     '/v1/dashboard/drift/backfill',

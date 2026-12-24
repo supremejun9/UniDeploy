@@ -54,12 +54,13 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 	if terminal == "" {
 		return "", nil
 	}
-	// 瞬态防误判：ArgoCD 仍有在途 Sync 操作时不因中途 Degraded 提前判死刑；
+	// 瞬态防误判：ArgoCD 仍有在途 Sync 操作（operation 非空或 Running/Terminating）时，
+	// 无论当前残留状态是 Healthy+Synced 还是 Degraded，均不提前落终态，等待在途操作完成。
+	if takeoverArgoOperationActive(live) {
+		return "", nil
+	}
 	// Degraded + OutOfSync 且刚应用不久（2 分钟宽限内）说明新清单尚未完成同步，继续等待收敛。
 	if terminal == model.DeploymentStatusFailed {
-		if takeoverArgoOperationActive(live) {
-			return "", nil
-		}
 		if status.Sync != model.ArgoSyncSynced && record.AppliedAt != nil && time.Since(*record.AppliedAt) < 2*time.Minute {
 			return "", nil
 		}
@@ -84,11 +85,13 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 			return "", nil
 		}
 		// 纯 GitOps 提交了明确 GitCommitSHA 时，若 ArgoCD 尚未同步到该 commit 且上次调谐时间
-		// 早于本次部署应用时间，说明看到的仍是旧 commit 的 Healthy+Synced，不得提前误判成功
-		// （单仓并发提交导致 HEAD 推进到更新 commit 时 reconciledAt >= AppliedAt 会正常放行）。
+		// 早于 AppliedAt+2s（覆盖 Git 提交前已启动但在提交后刚落盘的在途旧 revision 调谐），
+		// 说明看到的仍是旧 commit 的 Healthy+Synced，不得提前误判成功
+		// （单仓并发提交导致 HEAD 推进到更新 commit 时 reconciledAt > AppliedAt+2s 会正常放行）。
 		if terminal == model.DeploymentStatusSuccess && record.GitCommitSHA != "" &&
 			status.SyncRevision != "" && status.SyncRevision != record.GitCommitSHA &&
-			!status.ReconciledAt.IsZero() && record.AppliedAt != nil && status.ReconciledAt.Before(*record.AppliedAt) {
+			!status.ReconciledAt.IsZero() && record.AppliedAt != nil &&
+			status.ReconciledAt.Before(record.AppliedAt.Add(2*time.Second)) {
 			return "", nil
 		}
 	} else if paramTag != record.ImageTag {

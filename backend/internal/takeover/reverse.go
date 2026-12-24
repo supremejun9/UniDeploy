@@ -110,6 +110,7 @@ type ValuesContainer struct {
 	TerminationMessagePath   string                          `json:"terminationMessagePath,omitempty"`
 	TerminationMessagePolicy string                          `json:"terminationMessagePolicy,omitempty"`
 	RestartPolicy            *corev1.ContainerRestartPolicy  `json:"restartPolicy,omitempty"`
+	ResizePolicy             []corev1.ContainerResizePolicy  `json:"resizePolicy,omitempty"`
 }
 
 // ReversedValues 反推出的应用 values（apps/<name>/values.yaml 内容）
@@ -219,6 +220,12 @@ func convertContainer(c corev1.Container) ValuesContainer {
 	if c.TerminationMessagePolicy != "" && c.TerminationMessagePolicy != corev1.TerminationMessageReadFile {
 		vc.TerminationMessagePolicy = string(c.TerminationMessagePolicy)
 	}
+	for _, rp := range c.ResizePolicy {
+		if rp.RestartPolicy != "" && rp.RestartPolicy != corev1.NotRequired {
+			vc.ResizePolicy = c.ResizePolicy
+			break
+		}
+	}
 	return vc
 }
 
@@ -294,10 +301,14 @@ func collectExtraSpec(spec corev1.PodSpec) map[string]any {
 	add("hostname", spec.Hostname, spec.Hostname == "")
 	add("nodeName", spec.NodeName, spec.NodeName == "")
 	add("os", spec.OS, spec.OS == nil)
+	add("overhead", spec.Overhead, len(spec.Overhead) == 0)
 	add("preemptionPolicy", spec.PreemptionPolicy, spec.PreemptionPolicy == nil || *spec.PreemptionPolicy == corev1.PreemptLowerPriority)
 	add("priorityClassName", spec.PriorityClassName, spec.PriorityClassName == "")
+	add("readinessGates", spec.ReadinessGates, len(spec.ReadinessGates) == 0)
+	add("resourceClaims", spec.ResourceClaims, len(spec.ResourceClaims) == 0)
 	add("runtimeClassName", spec.RuntimeClassName, spec.RuntimeClassName == nil)
 	add("schedulerName", spec.SchedulerName, spec.SchedulerName == "")
+	add("schedulingGates", spec.SchedulingGates, len(spec.SchedulingGates) == 0)
 	add("securityContext", spec.SecurityContext, spec.SecurityContext == nil)
 	// 若旧工作负载仅填写了废弃的 serviceAccount 而未填 serviceAccountName，兜底归并到 serviceAccountName
 	saName := spec.ServiceAccountName

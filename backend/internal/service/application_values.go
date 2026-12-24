@@ -551,6 +551,16 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	if requireApproval {
 		return "", errx.Forbidden("该环境要求审批，不能通过直接提交绕过部署审批")
 	}
+	checkEnvID := envID
+	if checkEnvID == "" && b != nil && b.EnvironmentID != "" {
+		checkEnvID = b.EnvironmentID
+	}
+	if b != nil && b.EnvironmentID == "" {
+		checkEnvID = ""
+	}
+	if err := s.ensureNoActiveDeployment(ctx, app.ID, checkEnvID, "直接保存部署配置"); err != nil {
+		return "", err
+	}
 	commit, err := saveValuesTarget(ctx, app, b, c, project, in, operator, s.gitOpsLocker)
 	if err != nil {
 		return "", err
@@ -747,27 +757,60 @@ func (s *ApplicationService) CommitValuesFromCommit(ctx context.Context, appID s
 		return false, "", err
 	}
 
-	curFile, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
-	if err != nil {
-		return false, "", valuesGitError(err)
-	}
-	curContent, err := curFile.DecodedContent()
-	if err != nil {
-		return false, "", errx.Validation("当前 values 文件无法解码")
-	}
-	if strings.TrimSpace(curContent) == strings.TrimSpace(restored) {
-		return false, strings.TrimSpace(curFile.LastCommitID), nil
-	}
 	shortSHA := strings.TrimSpace(sourceCommitSHA)
 	if len(shortSHA) > 8 {
 		shortSHA = shortSHA[:8]
 	}
 	msg := "rollback " + app.Name + ": restore values from " + shortSHA + " (tag " + imageTag + ")\n\nRestored via UniDeploy deployment " + deploymentID + " by " + operator
-	sha, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: restored, LastCommitID: curFile.LastCommitID}})
-	if err != nil {
-		return false, "", valuesGitError(err)
+	const maxRestoreRetries = 3
+	var lastErr error
+	for attempt := 0; attempt < maxRestoreRetries; attempt++ {
+		curFile, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
+		if err != nil {
+			return false, "", valuesGitError(err)
+		}
+		curContent, err := curFile.DecodedContent()
+		if err != nil {
+			return false, "", errx.Validation("当前 values 文件无法解码")
+		}
+		if strings.TrimSpace(curContent) == strings.TrimSpace(restored) {
+			return false, strings.TrimSpace(curFile.LastCommitID), nil
+		}
+		sha, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: restored, LastCommitID: curFile.LastCommitID}})
+		if err == nil {
+			return true, strings.TrimSpace(sha), nil
+		}
+		lastErr = err
+		if !errors.Is(err, gitlab.ErrBadRequest) {
+			return false, "", valuesGitError(err)
+		}
 	}
-	return true, strings.TrimSpace(sha), nil
+	return false, "", valuesGitError(lastErr)
+}
+
+// ensureNoActiveDeployment 校验目标应用（或应用×环境）无在途发布（pending/running/approved），
+// 防止发版滚动窗口内在线改 values 或漂移回填把尚未滚动完的旧镜像写回 Git 顶掉新发布。
+func (s *ApplicationService) ensureNoActiveDeployment(ctx context.Context, appID, envID, actionLabel string) error {
+	if s.deploys == nil || appID == "" {
+		return nil
+	}
+	var active *model.DeploymentRecord
+	var err error
+	if strings.TrimSpace(envID) != "" {
+		active, err = s.deploys.FindActiveByAppAndEnv(ctx, appID, strings.TrimSpace(envID))
+	} else {
+		active, err = s.deploys.FindActiveByApplication(ctx, appID)
+	}
+	if err != nil {
+		return err
+	}
+	if active != nil {
+		return errx.Conflict(fmt.Sprintf(
+			"该应用当前有进行中的发布任务（状态：%s），为防止覆盖正在滚动的新版本配置，暂不允许%s；请等待发布收敛或先中止该发布",
+			active.Status, actionLabel,
+		))
+	}
+	return nil
 }
 
 // ResolveImageDigest 尽力查询指定应用+环境中目标 Tag 对应的镜像 Digest（sha256:...）。
@@ -1016,15 +1059,29 @@ func applyImageTag(content, name, namespace, tag string) (string, bool, error) {
 				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: tag})
 		}
 	} else {
-		// 整串镜像：node 是主容器映射，image 为标量
+		// 整串镜像：node 是主容器映射，image 为标量；若顶层同时存在同源 image.repository/tag，同步更新顶层 tag 防止双处漂移
 		img := yamlField(node, "image")
 		repo := imageRepository(current)
 		if repo == "" {
 			return "", false, errx.Validation("values 镜像地址无效")
 		}
-		if updated := repo + ":" + tag; img.Value != updated {
+		updated := repo + ":" + tag
+		containerChanged := img.Value != updated
+		if containerChanged {
 			img.Value = updated
-		} else {
+		}
+		topChanged := false
+		if len(doc.Content) > 0 {
+			if topImg := yamlField(doc.Content[0], "image"); topImg != nil && topImg.Kind == yaml.MappingNode {
+				if topRepo := yamlField(topImg, "repository"); topRepo != nil && topRepo.Value != "" && sameImageRepository(topRepo.Value, repo) {
+					if topTag := yamlField(topImg, "tag"); topTag != nil && topTag.Kind == yaml.ScalarNode && topTag.Value != tag {
+						topTag.Value = tag
+						topChanged = true
+					}
+				}
+			}
+		}
+		if !containerChanged && !topChanged {
 			return content, false, nil
 		}
 	}

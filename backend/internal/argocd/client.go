@@ -991,7 +991,20 @@ func syncRequestMatches(raw any, requestID string) bool {
 }
 
 func (c *Client) SyncApplicationTracked(ctx context.Context, name, project, requestID string) error {
-	body, err := json.Marshal(map[string]any{"project": project, "infos": []map[string]string{{"name": SyncRequestInfo, "value": requestID}}})
+	return c.SyncApplicationTrackedWithRevision(ctx, name, project, requestID, "")
+}
+
+// SyncApplicationTrackedWithRevision 发送带幂等请求标识与可选目标 Git Revision 的 ArgoCD 同步请求，
+// 防止 repo-server 缓存滞后时将刚提交前的旧 Git SHA 同步下发。
+func (c *Client) SyncApplicationTrackedWithRevision(ctx context.Context, name, project, requestID, revision string) error {
+	payload := map[string]any{
+		"project": project,
+		"infos":   []map[string]string{{"name": SyncRequestInfo, "value": requestID}},
+	}
+	if rev := strings.TrimSpace(revision); rev != "" {
+		payload["revision"] = rev
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}

@@ -153,8 +153,15 @@ func mapKeySegment(raw string) string {
 }
 
 // analyzeManagedFields 汇总写入者时间线并选出旁路嫌疑：
-// argocd/系统控制器的记录只进时间线；kubectl/rancher/其他中取时间最近者
+// argocd/系统控制器的记录只进时间线；kubectl/rancher/其他中取时间最近者。
 func analyzeManagedFields(d *appsv1.Deployment) []DriftAttributionEntry {
+	return analyzeManagedFieldsWithBaseline(d, time.Time{})
+}
+
+// analyzeManagedFieldsWithBaseline 支持传入平台纳管/绑定创建时间作为额外基准：
+// 任何早于 max(最近一次 ArgoCD 调谐时间, 平台纳管时间) 的非系统写入均标记为 Stale=true，
+// 避免从未执行过首次 Sync 的接管应用把半年前的陈年 kubectl 记录误报为活跃旁路告警。
+func analyzeManagedFieldsWithBaseline(d *appsv1.Deployment, baseline time.Time) []DriftAttributionEntry {
 	entries := make([]DriftAttributionEntry, 0, len(d.ManagedFields))
 	for _, mf := range d.ManagedFields {
 		entry := DriftAttributionEntry{
@@ -173,20 +180,20 @@ func analyzeManagedFields(d *appsv1.Deployment) []DriftAttributionEntry {
 		tj, _ := time.Parse(time.RFC3339, entries[j].Time)
 		return ti.After(tj)
 	})
-	var latestArgo time.Time
+	cutoff := baseline.UTC()
 	for i := range entries {
 		if entries[i].Classification == DriftManagerArgoCD && entries[i].Time != "" {
-			if t, err := time.Parse(time.RFC3339, entries[i].Time); err == nil && t.After(latestArgo) {
-				latestArgo = t
+			if t, err := time.Parse(time.RFC3339, entries[i].Time); err == nil && t.After(cutoff) {
+				cutoff = t
 			}
 		}
 	}
-	if !latestArgo.IsZero() {
+	if !cutoff.IsZero() {
 		for i := range entries {
 			if entries[i].Classification == DriftManagerArgoCD || entries[i].Classification == DriftManagerSystem || entries[i].Time == "" {
 				continue
 			}
-			if t, err := time.Parse(time.RFC3339, entries[i].Time); err == nil && t.Before(latestArgo) {
+			if t, err := time.Parse(time.RFC3339, entries[i].Time); err == nil && t.Before(cutoff) {
 				entries[i].Stale = true
 			}
 		}
@@ -301,7 +308,11 @@ func (s *ApplicationService) driftAttribution(ctx context.Context, env *model.En
 		}
 		return nil, errx.ServiceUnavailableDetail("无法读取集群工作负载: ", err)
 	}
-	out.Entries = analyzeManagedFields(live)
+	var baseline time.Time
+	if app != nil && !app.CreatedAt.IsZero() {
+		baseline = app.CreatedAt
+	}
+	out.Entries = analyzeManagedFieldsWithBaseline(live, baseline)
 	if len(out.Entries) == 0 {
 		out.Status = DriftAttributionUnknown
 		out.Message = "集群未返回 managedFields 字段所有权信息，无法归因写入来源"
@@ -311,7 +322,7 @@ func (s *ApplicationService) driftAttribution(ctx context.Context, env *model.En
 		out.Status = DriftAttributionBypass
 		out.Suspect = suspect
 		if suspect.Stale {
-			out.Message = fmt.Sprintf("发现历史旁路写入来自 %s（%s），该写入早于 ArgoCD 最近一次同步，可能是接管前遗留或 live-only 元数据写入（若与业务无关可配置免管）",
+			out.Message = fmt.Sprintf("发现历史遗留写入来自 %s（%s），该写入早于平台纳管或 ArgoCD 最近一次同步（不会触发旁路告警；若属 live-only 元数据可配置免管）",
 				suspect.Manager, driftOperationLabel(suspect.Operation))
 		} else {
 			out.Message = fmt.Sprintf("检测到旁路写入：最近一次非平台写入来自 %s（%s），平台期望配置被绕过",
@@ -416,7 +427,7 @@ func (w *DriftAttributionWatcher) ScanOnce(ctx context.Context) (int, error) {
 				zap.String("environment", item.Environment), zap.Error(err))
 			continue
 		}
-		if result.Status != DriftAttributionBypass || result.Suspect == nil || result.Signature == "" {
+		if result.Status != DriftAttributionBypass || result.Suspect == nil || result.Suspect.Stale || result.Signature == "" {
 			continue
 		}
 		aggregate := "drift:" + item.Environment + ":" + item.Application

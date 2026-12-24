@@ -259,6 +259,8 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	takeoverSvc.SetApplicationRepository(appRepo)
 	takeoverSvc.SetGitOpsBindingRepository(gitopsBindingRepo)
 	takeoverSvc.SetGitOpsLocker(gitOpsLocker)
+	takeoverSvc.SetOnDriftChanged(dashboardSvc.InvalidateDriftCache)
+	takeoverSvc.SetOnStatusChanged(deploySvc.InvalidateAppEnvStatus)
 
 	var staleDays atomic.Int32
 	staleDays.Store(int32(cfg.Deployment.StaleActiveDays))

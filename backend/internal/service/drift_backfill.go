@@ -23,6 +23,8 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
 )
 
 // 漂移回填状态
@@ -46,9 +48,10 @@ const (
 // TargetContent 仅提交时使用——预览返回的目标 values 原文，提交时重算比对，
 // 不一致即拒绝（集群在预览后再次被直发的护栏）
 type DriftBackfillRequest struct {
-	Environment   string `json:"environment" binding:"required"`
-	Application   string `json:"application" binding:"required"`
-	TargetContent string `json:"target_content,omitempty"`
+	Environment   string   `json:"environment" binding:"required"`
+	Application   string   `json:"application" binding:"required"`
+	TargetContent string   `json:"target_content,omitempty"`
+	IgnoreFields  []string `json:"ignore_fields,omitempty"`
 }
 
 // DriftFieldDiff ArgoCD managed-resources 返回的 Deployment 字段级实时差异（含可直接写入 ignoreDifferences 的 RFC 6901 JSON Pointer）
@@ -92,6 +95,8 @@ type DriftBackfillPreview struct {
 	ArgoDiffDetails []DriftFieldDiff `json:"argo_diff_details,omitempty"`
 	// CanIgnoreFields 是否支持对当前平台应用（接管或已毕业 GitOps）一键写入免管字段
 	CanIgnoreFields bool `json:"can_ignore_fields,omitempty"`
+	// PendingInitialSync 为 true 表示应用处于「接管待首同步」观察态（尚未开启自动同步或完成首次 ArgoCD 同步打标）
+	PendingInitialSync bool `json:"pending_initial_sync,omitempty"`
 }
 
 // driftBackfillPlan 预览/提交共用的完整推导产物
@@ -310,14 +315,23 @@ func (s *ApplicationService) DriftBackfillPreview(ctx context.Context, in DriftB
 		out.RenderSeverity = plan.render.Severity
 		out.RenderDetails = plan.render.Details
 	}
-	// 尽力拉取 ArgoCD managed-resources 的精确字段级差异（失败静默降级，不阻断回填预览）
+	// 尽力拉取 ArgoCD managed-resources 与 status.resources 的精确字段/资源级差异（失败静默降级，不阻断回填预览）
 	if plan.env != nil {
 		project := plan.env.Name
 		if plan.t != nil && plan.t.binding != nil && strings.TrimSpace(plan.t.binding.Project) != "" {
 			project = strings.TrimSpace(plan.t.binding.Project)
 		}
-		if diffs := s.fetchArgoDeploymentDiff(ctx, plan.env, in.Application, project); len(diffs) > 0 {
+		diffs, pendingSync := s.fetchArgoDriftInspect(ctx, plan.env, in.Application, project)
+		if len(diffs) > 0 {
 			out.ArgoDiffDetails = diffs
+		}
+		out.PendingInitialSync = pendingSync
+		if out.Status == DriftBackfillNoChange && len(diffs) == 0 {
+			if pendingSync {
+				out.Message = "Git 配置与集群现值已 100% 对齐（0 业务差异、0 待免管元数据差异）。当前 OutOfSync 仅因应用处于「接管待首同步」观察态、尚未执行首次 ArgoCD 同步握手打标；前往应用详情执行一次同步即可收敛为 Synced（Pod 模板一致，不会重启 Pod）"
+			} else {
+				out.Message = "以集群反推的 Deployment 配置与仓库 values 语义一致，且当前未检出待免管的 Deployment 字段差异；请前往应用详情核对 ArgoCD 同步状态或触发刷新"
+			}
 		}
 	}
 	return out, nil
@@ -355,21 +369,30 @@ func (s *ApplicationService) AppendDriftIgnoreFields(ctx context.Context, in Dri
 	return s.UpdateGitOpsIgnoreFields(ctx, app.ID, env.ID, in.Fields, true)
 }
 
-// fetchArgoDeploymentDiff 从 ArgoCD managed-resources 读取 Deployment 的实时 normalizedLiveState vs targetState 差异，
-// 输出带 RFC 6901 JSON Pointer 的字段明细，供前端展示「ArgoCD 眼中的真实漂移字段」并支持一键加入免管。
-func (s *ApplicationService) fetchArgoDeploymentDiff(ctx context.Context, env *model.Environment, argoAppName, project string) []DriftFieldDiff {
+// fetchArgoDriftInspect 从 ArgoCD managed-resources 与 Application.status.resources 读取实时差异明细，
+// 并识别应用是否处于「接管待首同步」观察态。
+func (s *ApplicationService) fetchArgoDriftInspect(ctx context.Context, env *model.Environment, argoAppName, project string) ([]DriftFieldDiff, bool) {
 	if env == nil || strings.TrimSpace(env.ArgoCDURL) == "" || strings.TrimSpace(argoAppName) == "" {
-		return nil
+		return nil, false
 	}
 	client, err := s.driftArgoClient(env)
 	if err != nil || client == nil {
-		return nil
+		return nil, false
 	}
-	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	qctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
+
+	var manifest map[string]any
+	if project != "" {
+		manifest, _ = client.GetApplicationInProject(qctx, argoAppName, project)
+	} else {
+		manifest, _ = client.GetApplication(qctx, argoAppName)
+	}
+	pendingInitialSync := isArgoPendingInitialSync(manifest)
+
 	resources, err := client.GetManagedResources(qctx, argoAppName, project)
-	if err != nil || len(resources) == 0 {
-		return nil
+	if err != nil {
+		resources = nil
 	}
 	var chosen *argocd.ManagedResource
 	for i := range resources {
@@ -402,6 +425,7 @@ func (s *ApplicationService) fetchArgoDeploymentDiff(ctx context.Context, env *m
 			}
 		}
 	}
+	seenResources := map[string]bool{}
 	// 若存在非 Deployment 受管资源（如 Service / Ingress / ConfigMap）本身处于 Modified/缺失态，
 	// 补充展示资源级摘要，避免 Deployment 已 0 差异时用户困惑「为何 ArgoCD 仍 OutOfSync」。
 	for i := range resources {
@@ -418,6 +442,7 @@ func (s *ApplicationService) fetchArgoDeploymentDiff(ctx context.Context, env *m
 			break
 		}
 		label := r.Kind + "/" + r.Name
+		seenResources[label] = true
 		liveDesc := "与 Git 期望不一致"
 		targetDesc := "Git 模板已声明（非 Deployment 资源）"
 		switch {
@@ -435,7 +460,56 @@ func (s *ApplicationService) fetchArgoDeploymentDiff(ctx context.Context, env *m
 			Ignorable:   false,
 		})
 	}
-	return out
+	// 兜底检查 Application.status.resources 中仍标记 OutOfSync 的非 Deployment 资源
+	if statusMap, ok := manifest["status"].(map[string]any); ok {
+		if resList, ok := statusMap["resources"].([]any); ok {
+			for _, raw := range resList {
+				if len(out) >= 30 {
+					break
+				}
+				rm, ok := raw.(map[string]any)
+				if !ok || rm["status"] != "OutOfSync" {
+					continue
+				}
+				kind, _ := rm["kind"].(string)
+				group, _ := rm["group"].(string)
+				name, _ := rm["name"].(string)
+				if kind == "" || name == "" || (kind == "Deployment" && (group == "apps" || group == "")) {
+					continue
+				}
+				label := kind + "/" + name
+				if seenResources[label] {
+					continue
+				}
+				seenResources[label] = true
+				out = append(out, DriftFieldDiff{
+					Path:        label,
+					JSONPointer: "resource:" + label,
+					Live:        "ArgoCD 标记为 OutOfSync",
+					Target:      "非 Deployment 附属资源待同步",
+					Ignorable:   false,
+				})
+			}
+		}
+	}
+	return out, pendingInitialSync
+}
+
+func isArgoPendingInitialSync(manifest map[string]any) bool {
+	if manifest == nil || liveHasAutomatedSync(manifest) {
+		return false
+	}
+	if meta, ok := manifest["metadata"].(map[string]any); ok {
+		if labels, ok := meta["labels"].(map[string]any); ok && labels["unideploy.io/takeover"] == "true" {
+			return true
+		}
+	}
+	if statusMap, ok := manifest["status"].(map[string]any); ok {
+		if _, hasOp := statusMap["operationState"]; !hasOp {
+			return true
+		}
+	}
+	return false
 }
 
 var driftJSONPointerEscape = strings.NewReplacer("~", "~0", "/", "~1")
@@ -616,6 +690,8 @@ func isK8sLiveDefaultField(parentDot, key string, liveVal any, parentLive map[st
 			return liveVal == "File"
 		case "resources", "securityContext":
 			return isEmptyJSONMap(liveVal)
+		case "resizePolicy":
+			return isDefaultContainerResizePolicy(liveVal)
 		}
 	}
 	if strings.HasSuffix(parentDot, "]") && strings.Contains(parentDot, ".ports[") && key == "protocol" {
@@ -667,6 +743,23 @@ func isContainerDotPath(dot string) bool {
 func isEmptyJSONMap(v any) bool {
 	m, ok := v.(map[string]any)
 	return ok && len(m) == 0
+}
+
+func isDefaultContainerResizePolicy(v any) bool {
+	list, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		if rp, _ := m["restartPolicy"].(string); rp != "" && rp != "NotRequired" {
+			return false
+		}
+	}
+	return true
 }
 
 func isJSONNumber(v any, want float64) bool {
@@ -767,6 +860,22 @@ func (s *ApplicationService) DriftBackfillCommit(ctx context.Context, in DriftBa
 	if plan.t.env != nil && plan.t.env.RequireApproval {
 		return "", errx.Forbidden("该环境要求部署审批，漂移回填不能绕过审批；请通过部署流程变更，或联系管理员调整环境的审批设置")
 	}
+	ignoreFields := normalizeIgnoreFields(in.IgnoreFields)
+	if len(ignoreFields) > 0 {
+		if err := takeover.ValidateIgnoreFields(ignoreFields); err != nil {
+			return "", errx.Validation(err.Error())
+		}
+	}
+	checkEnvID := ""
+	if plan.env != nil {
+		checkEnvID = plan.env.ID
+	}
+	if plan.t.binding != nil && plan.t.binding.EnvironmentID == "" {
+		checkEnvID = ""
+	}
+	if err := s.ensureNoActiveDeployment(ctx, plan.app.ID, checkEnvID, "提交漂移回填"); err != nil {
+		return "", err
+	}
 
 	operator = strings.TrimSpace(operator)
 	if operator == "" {
@@ -777,12 +886,22 @@ func (s *ApplicationService) DriftBackfillCommit(ctx context.Context, in DriftBa
 	if err != nil {
 		return "", err
 	}
-	defer release()
+	released := false
+	defer func() {
+		if !released {
+			release()
+		}
+	}()
 	lockCtx, releaseRepo, err := lockGitOpsRepo(ctx, s.gitOpsLocker, plan.t.binding.RepoURL)
 	if err != nil {
 		return "", err
 	}
-	defer releaseRepo()
+	repoReleased := false
+	defer func() {
+		if !repoReleased {
+			releaseRepo()
+		}
+	}()
 	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
 	defer cancel()
 	if _, err := plan.t.client.GetBranch(opCtx, plan.t.project, plan.t.binding.Revision); err != nil {
@@ -799,9 +918,21 @@ func (s *ApplicationService) DriftBackfillCommit(ctx context.Context, in DriftBa
 	if err != nil {
 		return "", valuesGitError(err)
 	}
-	// 提交成功后即时刷新部署配置快照，并触发 ArgoCD 硬刷新 + 失效漂移缓存，
-	// 避免用户回填后仍需干等 3 分钟 ArgoCD 轮询与 60s 仪表盘缓存。
+	repoReleased = true
+	releaseRepo()
+	// 提交成功后即时刷新部署配置快照；若请求同时携带勾选的 live-only 免管字段，
+	// 释放本次应用写租约后一并追加到 ArgoCD ignoreDifferences 并统一触发硬刷新，实现一步彻底清零。
 	s.storeDeploymentConfigSnapshot(ctx, plan.app, plan.t.binding.Namespace, plan.target)
+	released = true
+	release()
+	if len(ignoreFields) > 0 && plan.env != nil {
+		if _, ierr := s.UpdateGitOpsIgnoreFields(ctx, plan.app.ID, plan.env.ID, ignoreFields, true); ierr != nil {
+			logger.WithCtx(ctx).Warn("漂移回填已提交 Git，但顺带追加免管字段失败",
+				zap.String("app", plan.app.Name), zap.String("env", plan.env.Name), zap.Error(ierr))
+			s.refreshArgoAppForBinding(ctx, plan.env, plan.app, plan.t.binding)
+		}
+		return commit, nil
+	}
 	s.refreshArgoAppForBinding(ctx, plan.env, plan.app, plan.t.binding)
 	return commit, nil
 }

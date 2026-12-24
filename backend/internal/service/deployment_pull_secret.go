@@ -128,6 +128,12 @@ func (s *DeploymentService) pullSecretParamIndex(ctx context.Context, app *model
 		return 0, errx.Validation("values YAML 无效，无法确定拉取凭证注入位置")
 	}
 	list, _ := values["imagePullSecrets"].([]any)
+	wantName := registryPullSecretName(app.Name)
+	for i, item := range list {
+		if m, ok := item.(map[string]any); ok && m["name"] == wantName {
+			return i, nil
+		}
+	}
 	return len(list), nil
 }
 

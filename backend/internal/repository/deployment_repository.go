@@ -385,6 +385,22 @@ func (r *DeploymentRepository) FindActiveByAppAndEnv(ctx context.Context, applic
 	return &record, nil
 }
 
+// FindActiveByApplication 查询该应用在任意环境的在途部署（用于存量跨环境共享单文件 values.yaml 的写互斥）。
+func (r *DeploymentRepository) FindActiveByApplication(ctx context.Context, applicationID string) (*model.DeploymentRecord, error) {
+	var record model.DeploymentRecord
+	err := r.db.WithContext(ctx).
+		Where("application_id = ? AND status IN ?", applicationID, ActiveDeploymentStatuses()).
+		Order("created_at DESC").
+		First(&record).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &record, nil
+}
+
 // IsDuplicateActiveDeployment 判断建表错误是否由在途部署唯一索引（并发兜底）触发
 func IsDuplicateActiveDeployment(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "idx_deployments_active_app_env")

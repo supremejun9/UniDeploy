@@ -68,6 +68,14 @@ func (c *argoStatusCache) invalidateAppEnv(appID, envID string) {
 	c.mu.Unlock()
 }
 
+// InvalidateAppEnvStatus 主动清理指定应用×环境的 ArgoCD 状态快照缓存（供接管同步/回填等外部写链路联动）。
+func (s *DeploymentService) InvalidateAppEnvStatus(appID, envID string) {
+	if s == nil || s.statusCache == nil {
+		return
+	}
+	s.statusCache.invalidateAppEnv(appID, envID)
+}
+
 // 只有暂时不可达可复用旧值；对象失配、不可见和权限错误必须清除旧值。
 func (c *argoStatusCache) get(key string, fetch func() (*argoStatusSnapshot, error)) (*argoStatusSnapshot, error) {
 	if c == nil {

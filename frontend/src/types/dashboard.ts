@@ -132,6 +132,8 @@ export interface DriftBackfillPreview {
   argo_diff_details?: DriftFieldDiff[]
   /** 是否支持一键追加免管字段（覆盖接管中与已毕业 GitOps 应用） */
   can_ignore_fields?: boolean
+  /** 是否处于「接管待首同步」观察态（尚未执行首次 ArgoCD 同步打标） */
+  pending_initial_sync?: boolean
 }
 
 /** 漂移归因结论：bypass_suspected=命中旁路写入；argocd_only=全部来自 ArgoCD 调谐；unknown=无法归因 */

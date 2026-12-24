@@ -61,6 +61,25 @@ func primaryImageNode(content, name, namespace string) (*yaml.Node, *yaml.Node, 
 			}
 		}
 	}
+	// 兜底 2：多容器且自定义了容器名、但用户在在线编辑中给主容器显式填了 image 时，
+	// 若顶层存在 image.repository 且仅唯一一个容器的 image 与顶层仓库同源（或首容器同源且无其他同源容器），无歧义识别为主容器。
+	if primary == nil && len(containers.Content) > 1 {
+		if topImg := yamlField(root, "image"); topImg != nil && topImg.Kind == yaml.MappingNode {
+			if topRepo := yamlField(topImg, "repository"); topRepo != nil && topRepo.Kind == yaml.ScalarNode && topRepo.Value != "" {
+				var matched []*yaml.Node
+				for _, c := range containers.Content {
+					if cImg := yamlField(c, "image"); cImg != nil && cImg.Kind == yaml.ScalarNode && cImg.Value != "" {
+						if sameImageRepository(cImg.Value, topRepo.Value) {
+							matched = append(matched, c)
+						}
+					}
+				}
+				if len(matched) == 1 {
+					primary = matched[0]
+				}
+			}
+		}
+	}
 	if primary == nil || primary.Kind != yaml.MappingNode || primary.Anchor != "" || yamlField(primary, "<<") != nil {
 		return nil, nil, "", errx.Validation("无法确定主容器，请在部署模板中配置容器名称")
 	}

@@ -294,6 +294,9 @@ func normalizePodSpec(podSpec map[string]any) {
 			if sc, ok := cm["securityContext"].(map[string]any); ok && len(sc) == 0 {
 				delete(cm, "securityContext")
 			}
+			if isDefaultResizePolicy(cm["resizePolicy"]) {
+				delete(cm, "resizePolicy")
+			}
 			normalizeResources(cm)
 			normalizeContainerPorts(cm)
 			normalizeContainerEnv(cm)
@@ -322,10 +325,32 @@ func normalizePodSpec(podSpec map[string]any) {
 						delete(httpGet, "scheme")
 					}
 				}
+				if grpc, _ := probe["grpc"].(map[string]any); grpc != nil {
+					if grpc["service"] == "" {
+						delete(grpc, "service")
+					}
+				}
 			}
 		}
 	}
 	normalizeVolumes(podSpec)
+}
+
+func isDefaultResizePolicy(v any) bool {
+	list, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		if rp, _ := m["restartPolicy"].(string); rp != "" && rp != "NotRequired" {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeResources(cm map[string]any) {

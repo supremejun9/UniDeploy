@@ -239,15 +239,16 @@ export function DriftAttributionModal({
         <Space direction="vertical" size={12} style={{ width: '100%' }}>
           {result.status === 'bypass_suspected' && (
             <Alert
-              type="warning"
+              type={result.suspect?.stale ? 'info' : 'warning'}
               showIcon
-              message="检测到旁路写入"
+              message={result.suspect?.stale ? '仅见历史遗留写入（早于纳管或最近同步）' : '检测到旁路写入'}
               description={
                 <>
                   {result.message}
                   {result.suspect && (
                     <div className="ud-panel-note" style={{ marginTop: 4 }}>
-                      最近旁路写入：{result.suspect.manager}
+                      {result.suspect.stale ? '历史写入记录：' : '最近旁路写入：'}
+                      {result.suspect.manager}
                       {result.suspect.time ? ` · ${dayjs(result.suspect.time).format('YYYY-MM-DD HH:mm')}` : ''}
                       {result.suspect.fields?.length ? ` · 改动字段 ${result.suspect.fields.join('、')}` : ''}
                     </div>
@@ -283,13 +284,18 @@ export function DriftAttributionModal({
               items={result.entries.map((e: DriftAttributionEntry) => {
                 const meta = DRIFT_MANAGER_META[e.classification] ?? DRIFT_MANAGER_META.other
                 return {
-                  color: e.classification === 'argocd' ? 'green' : e.classification === 'system' ? 'gray' : 'red',
+                  color:
+                    e.classification === 'argocd'
+                      ? 'green'
+                      : e.classification === 'system' || e.stale
+                        ? 'gray'
+                        : 'red',
                   children: (
                     <div>
                       <Space size={6} wrap>
                         <Tag color={meta.color}>{meta.label}</Tag>
                         <code>{e.manager}</code>
-                        {e.stale && <Tag color="default">早于最近同步</Tag>}
+                        {e.stale && <Tag color="default">早于纳管/最近同步</Tag>}
                         <span className="ud-panel-note">
                           {e.operation === 'Apply' ? '服务端 Apply' : '更新'}
                           {e.time ? ` · ${dayjs(e.time).format('YYYY-MM-DD HH:mm')}` : ''}
@@ -318,8 +324,19 @@ interface DriftBackfillDrawerProps {
   ignoring?: boolean
   canCommit: boolean
   onClose: () => void
-  onCommit: () => void
+  onCommit: (ignoreFields?: string[]) => void
   onIgnoreFields?: (fields: string[]) => void
+}
+
+function isAutoIgnorableLiveOnlyDiff(d: DriftFieldDiff): boolean {
+  if (!d.ignorable || (d.target !== null && d.target !== undefined)) {
+    return false
+  }
+  return (
+    d.json_pointer.startsWith('/metadata/annotations/') ||
+    d.json_pointer.startsWith('/spec/template/metadata/annotations/') ||
+    d.json_pointer === '/spec/template/metadata/namespace'
+  )
 }
 
 export function DriftBackfillDrawer({
@@ -338,9 +355,13 @@ export function DriftBackfillDrawer({
 
   useEffect(() => {
     const argoDiffs = preview?.argo_diff_details ?? []
-    // no_change 时默认勾选所有可免管的元数据/注解漂移字段，方便一键消除假漂移
     if (preview?.status === 'no_change') {
+      // no_change 时默认勾选所有可免管字段，方便一键消除假漂移
       setSelectedPointers(argoDiffs.filter((d) => d.ignorable).map((d) => d.json_pointer))
+    } else if (preview?.status === 'ready') {
+      // ready 时仅自动预选回填无法覆盖的 live-only 元数据（Rancher/kubectl 注解、Pod 模板 namespace），
+      // 业务字段（镜像/环境变量/副本等）已由 values 合并接住，绝不误选免管；支持单次点击「回填+免管」一步清零
+      setSelectedPointers(argoDiffs.filter(isAutoIgnorableLiveOnlyDiff).map((d) => d.json_pointer))
     } else {
       setSelectedPointers([])
     }
@@ -376,7 +397,7 @@ export function DriftBackfillDrawer({
           </Typography.Text>
           {!rec.ignorable && (
             <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-              不可免管（身份/选择器字段）
+              {ptr.startsWith('resource:') ? '附属资源差异（非 Deployment 字段）' : '不可免管（身份/选择器字段）'}
             </Typography.Text>
           )}
         </div>
@@ -422,16 +443,18 @@ export function DriftBackfillDrawer({
               loading={ignoring}
               onClick={() => onIgnoreFields(selectedPointers)}
             >
-              加入免管字段（{selectedPointers.length}）
+              {preview.status === 'ready' ? `仅免管勾选字段（${selectedPointers.length}）` : `加入免管字段（${selectedPointers.length}）`}
             </Button>
           )}
           <Button
             type="primary"
             loading={committing}
             disabled={!preview || preview.status !== 'ready' || !canCommit}
-            onClick={onCommit}
+            onClick={() => onCommit(preview?.can_ignore_fields ? selectedPointers : undefined)}
           >
-            提交回填
+            {preview?.status === 'ready' && preview?.can_ignore_fields && selectedPointers.length > 0
+              ? `提交回填并免管（${selectedPointers.length}）`
+              : '提交回填'}
           </Button>
         </Space>
       }
@@ -462,7 +485,11 @@ export function DriftBackfillDrawer({
                   navigate(`/applications/${preview.platform_app_id}${envQuery}`)
                 }}
               >
-                前往应用配置免管字段
+                {argoDiffs.length === 0
+                  ? preview.pending_initial_sync
+                    ? '前往应用完成首次同步'
+                    : '前往应用查看同步状态'
+                  : '前往应用配置免管字段'}
               </Button>
             </Space>
           )}

@@ -133,3 +133,19 @@ func TestBuildDriftSignature(t *testing.T) {
 		t.Fatal("new write time must produce a new signature")
 	}
 }
+
+func TestAnalyzeManagedFieldsWithPreTakeoverBaseline(t *testing.T) {
+	// 模拟「接管待首同步」应用：尚无 argocd-controller 记录，但存在半年前接管前的 kubectl-patch 记录
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		ManagedFields: []metav1.ManagedFieldsEntry{
+			{Manager: "kube-controller-manager", Operation: "Update", Time: ts("2026-12-08T10:10:00Z")},
+			{Manager: "kubectl-patch", Operation: "Update", Time: ts("2026-06-08T10:09:00Z")},
+		},
+	}}
+	takeoverAt, _ := time.Parse(time.RFC3339, "2026-12-20T00:00:00Z")
+	entries := analyzeManagedFieldsWithBaseline(d, takeoverAt)
+	suspect := suspectOf(entries)
+	if suspect == nil || !suspect.Stale {
+		t.Fatalf("纳管前的陈年 kubectl 记录应标记为 Stale=true，实际: %+v", suspect)
+	}
+}
