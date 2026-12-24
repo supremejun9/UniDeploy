@@ -425,7 +425,9 @@ func diffArgoManagedObjects(live, target map[string]any, maxItems int) []DriftFi
 				if len(out) >= maxItems {
 					return
 				}
-				if dotPath == "" && (k == "status" || k == "apiVersion" || k == "kind") {
+				av, aok := aMap[k]
+				bv, bok := bMap[k]
+				if isArgoSystemIgnoredField(dotPath, k, aok, bok) {
 					continue
 				}
 				childDot := k
@@ -433,8 +435,21 @@ func diffArgoManagedObjects(live, target map[string]any, maxItems int) []DriftFi
 					childDot = dotPath + "." + k
 				}
 				childPtr := ptrPath + "/" + driftJSONPointerEscape.Replace(k)
-				av, aok := aMap[k]
-				bv, bok := bMap[k]
+				// annotations / labels 任一侧缺省时展开到子键，既能过滤系统注解，也能产出精确的单键 JSON Pointer
+				if k == "annotations" || k == "labels" {
+					am, aMapOK := av.(map[string]any)
+					bm, bMapOK := bv.(map[string]any)
+					if (!aok && bMapOK) || (!bok && aMapOK) {
+						if !aok {
+							am = map[string]any{}
+						}
+						if !bok {
+							bm = map[string]any{}
+						}
+						walk(childDot, childPtr, am, bm)
+						continue
+					}
+				}
 				if !aok {
 					out = append(out, DriftFieldDiff{Path: childDot, JSONPointer: childPtr, Live: nil, Target: bv, Ignorable: isIgnorableDeploymentPointer(childPtr)})
 					continue
@@ -479,6 +494,32 @@ func diffArgoManagedObjects(live, target map[string]any, maxItems int) []DriftFi
 	}
 	walk("", "", live, target)
 	return out
+}
+
+// isArgoSystemIgnoredField 过滤 K8s API Server 只读系统元数据与 ArgoCD 自身跟踪标记，
+// 避免在「ArgoCD 实时漂移字段」中展示 managedFields/uid/last-applied-configuration 等噪音项。
+func isArgoSystemIgnoredField(parentDot, key string, inLive, inTarget bool) bool {
+	if parentDot == "" {
+		return key == "status" || key == "apiVersion" || key == "kind"
+	}
+	if parentDot == "metadata" {
+		switch key {
+		case "managedFields", "uid", "resourceVersion", "generation",
+			"creationTimestamp", "selfLink", "deletionTimestamp", "deletionGracePeriodSeconds":
+			return true
+		}
+	}
+	if parentDot == "metadata.annotations" {
+		if key == "deployment.kubernetes.io/revision" ||
+			key == "kubectl.kubernetes.io/last-applied-configuration" ||
+			strings.HasPrefix(key, "argocd.argoproj.io/") {
+			return true
+		}
+	}
+	if parentDot == "metadata.labels" && key == "app.kubernetes.io/instance" && inLive && !inTarget {
+		return true
+	}
+	return false
 }
 
 func unionSortedKeys(a, b map[string]any) []string {

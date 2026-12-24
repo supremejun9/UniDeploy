@@ -117,7 +117,10 @@ var auditRoutes = map[string]struct {
 	"DELETE /api/v1/tokens/:id": {"token.delete", "api_token"},
 	// 存量接管：execute/retry/rollback 直写 GitOps 仓库（preview 为只读预览，不审计）
 	"POST /api/v1/takeover/execute":                   {"takeover.execute", "takeover_task"},
-	"POST /api/v1/dashboard/drift/backfill":           {"drift.backfill", "drift_item"},
+	"POST /api/v1/dashboard/drift/backfill":                 {"drift.backfill", "drift_item"},
+	"POST /api/v1/dashboard/drift/ignore-fields":            {"drift.ignore_fields", "drift_item"},
+	"PUT /api/v1/applications/:id/gitops/ignore-fields":     {"application.update_ignore_fields", "application"},
+	"POST /api/v1/settings/gitlab/repos/:id/sync-templates": {"gitlab_repo.sync_templates", "gitlab_repo"},
 	"POST /api/v1/takeover/tasks/:id/retry":           {"takeover.task_retry", "takeover_task"},
 	"POST /api/v1/takeover/tasks/:id/register-failed": {"takeover.register_failed", "takeover_task"},
 	"POST /api/v1/takeover/items/:itemID/register":    {"takeover.register", "takeover_item"},

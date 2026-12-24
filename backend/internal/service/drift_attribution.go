@@ -288,6 +288,10 @@ func (s *ApplicationService) driftAttribution(ctx context.Context, env *model.En
 	}
 	out.Namespace = namespace
 	live, err := k8s.FindDeploymentByInstance(ctx, []byte(env.K8sKubeconfig), namespace, application)
+	if err != nil && apierrors.IsNotFound(err) && app != nil && app.Name != "" && app.Name != application {
+		// 接管待首同步阶段工作负载尚未打上 app.kubernetes.io/instance 标签，且集群名称常为平台应用名而非 ArgoCD 应用名
+		live, err = k8s.GetDeployment(ctx, []byte(env.K8sKubeconfig), namespace, app.Name)
+	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			// 工作负载不在/已删除：漂移形态超出归因语义，优雅降级而非报错

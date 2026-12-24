@@ -266,9 +266,20 @@ func TestDiffArgoManagedObjects(t *testing.T) {
 		"apiVersion": "apps/v1",
 		"kind":       "Deployment",
 		"metadata": map[string]any{
-			"name": "demo",
+			"name":              "demo",
+			"uid":               "1111-2222",
+			"resourceVersion":   "99999",
+			"generation":        float64(5),
+			"creationTimestamp": "2026-12-23T00:00:00Z",
+			"managedFields":     []any{map[string]any{"manager": "argocd-controller"}},
+			"labels": map[string]any{
+				"app.kubernetes.io/instance": "demo-dev",
+			},
 			"annotations": map[string]any{
-				"cattle.io/timestamp": "2026-12-23T01:00:00Z",
+				"deployment.kubernetes.io/revision":                "12",
+				"kubectl.kubernetes.io/last-applied-configuration": `{"apiVersion":"apps/v1"}`,
+				"argocd.argoproj.io/tracking-id":                   "demo-dev:apps/Deployment:default/demo",
+				"cattle.io/timestamp":                              "2026-12-23T01:00:00Z",
 			},
 		},
 		"spec": map[string]any{
@@ -281,8 +292,7 @@ func TestDiffArgoManagedObjects(t *testing.T) {
 		"apiVersion": "apps/v1",
 		"kind":       "Deployment",
 		"metadata": map[string]any{
-			"name":        "demo",
-			"annotations": map[string]any{},
+			"name": "demo",
 		},
 		"spec": map[string]any{
 			"replicas": float64(2),
@@ -291,7 +301,7 @@ func TestDiffArgoManagedObjects(t *testing.T) {
 	}
 	diffs := diffArgoManagedObjects(live, target, 20)
 	if len(diffs) != 2 {
-		t.Fatalf("期望 2 条差异，实际 %d: %+v", len(diffs), diffs)
+		t.Fatalf("期望仅保留 2 条真实差异（过滤 K8s 系统元数据），实际 %d: %+v", len(diffs), diffs)
 	}
 	if diffs[0].JSONPointer != "/metadata/annotations/cattle.io~1timestamp" || !diffs[0].Ignorable {
 		t.Fatalf("注解路径转义错误: %+v", diffs[0])

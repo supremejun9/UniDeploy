@@ -387,9 +387,11 @@ export function DriftBackfillDrawer({
       dataIndex: 'live',
       width: '31%',
       render: (v: unknown) => (
-        <Typography.Text code style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-          {JSON.stringify(v) ?? 'null'}
-        </Typography.Text>
+        <div style={{ maxHeight: 96, overflowY: 'auto' }}>
+          <Typography.Text code style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+            {JSON.stringify(v) ?? 'null'}
+          </Typography.Text>
+        </div>
       ),
     },
     {
@@ -397,9 +399,11 @@ export function DriftBackfillDrawer({
       dataIndex: 'target',
       width: '31%',
       render: (v: unknown) => (
-        <Typography.Text code style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-          {JSON.stringify(v) ?? 'null'}
-        </Typography.Text>
+        <div style={{ maxHeight: 96, overflowY: 'auto' }}>
+          <Typography.Text code style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+            {JSON.stringify(v) ?? 'null'}
+          </Typography.Text>
+        </div>
       ),
     },
   ]
