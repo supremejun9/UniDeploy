@@ -144,6 +144,13 @@ func (s *TakeoverService) runItemSync(ctx context.Context, item model.TakeoverIt
 			if sendErrProbes >= sendErrProbeLimit {
 				break
 			}
+			select {
+			case <-ctx.Done():
+				finish(model.TakeoverSyncUnknown, "未确认本次 ArgoCD 同步结果，平台仅回查，不会重发", nil)
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+			continue
 		}
 		select {
 		case <-ctx.Done():

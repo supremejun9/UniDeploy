@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // 预览 API 集成测试：真实反推 + GitLab 拉取模板 + Helm 渲染 + 差异分级；
@@ -105,9 +107,11 @@ func TestTakeoverPreviewConsistent(t *testing.T) {
 }
 
 func TestTakeoverPreviewDiffClassification(t *testing.T) {
-	// major：模板无法表达的容器字段（stdin）
+	// major：静态 Helm Deployment 模板不应表达的临时调试容器（ephemeralContainers）
 	majorDep := tkJavaApp("major-app", "kr-local", "harbor.example.com:8443/dist/major-app-jdk11:1.0.0")
-	majorDep.Spec.Template.Spec.Containers[0].Stdin = true
+	majorDep.Spec.Template.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
+		EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "busybox:1.36"},
+	}}
 	// 仅 Deployment 元数据 labels 差异（biz 只在元数据、不在 Pod 模板）：
 	// extraMetaLabels 反推后渲染回元数据，差异被消化为 none（曾为 minor）
 	minorDep := tkJavaApp("minor-app", "kr-local", "harbor.example.com:8443/dist/minor-app-jdk11:1.0.0")
@@ -128,12 +132,12 @@ func TestTakeoverPreviewDiffClassification(t *testing.T) {
 	found := false
 	for _, d := range details {
 		dm, _ := d.(map[string]any)
-		if path, _ := dm["path"].(string); strings.Contains(path, "stdin") {
+		if path, _ := dm["path"].(string); strings.Contains(path, "ephemeralContainers") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("diff_details 应包含 stdin 差异: %v", details)
+		t.Fatalf("diff_details 应包含 ephemeralContainers 差异: %v", details)
 	}
 	if diff, _ := major["diff"].(string); diff == "" {
 		t.Fatalf("major 差异应有 diff 文本")

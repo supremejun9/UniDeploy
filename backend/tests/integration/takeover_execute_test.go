@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // 接管执行 API 集成测试：完整流水线（扫描 → 反推 → 渲染验证 → GitLab 写入 → ArgoCD 创建），
@@ -129,7 +131,9 @@ func TestTakeoverExecuteSuccess(t *testing.T) {
 
 func TestTakeoverExecuteMajorSkipped(t *testing.T) {
 	majorDep := tkJavaApp("major-app", "kr-local", "harbor.example.com:8443/dist/major-app-jdk11:1.0.0")
-	majorDep.Spec.Template.Spec.Containers[0].Stdin = true
+	majorDep.Spec.Template.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
+		EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "busybox:1.36"},
+	}}
 	fx := newTakeoverFixture(t, "tk-exec-major",
 		majorDep,
 		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
