@@ -77,17 +77,39 @@ func (w *TemplateWriter) SetLocker(locker gitops.Locker, repoURL string) {
 	w.lockKey = gitops.LockKey(repoURL)
 }
 
-// lock 锁内执行 fn；未装配锁时直接执行（单进程测试场景，生产必须装配）
-func (w *TemplateWriter) lock(ctx context.Context, fn func() error) error {
+// lock 锁内执行 fn；若 locker 实现 gitops.LeaseLocker（Redis 锁），走带自动续租的
+// 租约并在续租丢失时立即取消锁内 context；未装配锁时直接执行（单进程测试场景）。
+func (w *TemplateWriter) lock(ctx context.Context, fn func(lockCtx context.Context) error) error {
 	if w.locker == nil {
-		return fn()
+		return fn(ctx)
+	}
+	if ll, ok := w.locker.(gitops.LeaseLocker); ok {
+		lease, err := ll.Acquire(ctx, w.lockKey)
+		if err != nil {
+			return fmt.Errorf("等待模板仓库锁失败: %w", err)
+		}
+		lockCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-lease.Lost():
+				cancel()
+			case <-done:
+			}
+		}()
+		defer func() {
+			cancel()
+			close(done)
+			lease.Release()
+		}()
+		return fn(lockCtx)
 	}
 	release, err := w.locker.Lock(ctx, w.lockKey)
 	if err != nil {
 		return fmt.Errorf("等待模板仓库锁失败: %w", err)
 	}
 	defer release()
-	return fn()
+	return fn(ctx)
 }
 
 // Write 把三件套写入模板仓（幂等：内容相同跳过；冲突默认报错）。
@@ -95,9 +117,9 @@ func (w *TemplateWriter) lock(ctx context.Context, fn func() error) error {
 // 探测与提交整体在仓库锁内执行（已装配锁时），消除读-提交间的并发窗口。
 func (w *TemplateWriter) Write(ctx context.Context, files AppTemplateFiles, opts WriteOptions) (*WriteResult, error) {
 	var result *WriteResult
-	err := w.lock(ctx, func() error {
+	err := w.lock(ctx, func(lockCtx context.Context) error {
 		var err error
-		result, err = w.writeLocked(ctx, files, opts)
+		result, err = w.writeLocked(lockCtx, files, opts)
 		return err
 	})
 	return result, err

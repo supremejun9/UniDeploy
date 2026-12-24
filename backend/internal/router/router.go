@@ -248,6 +248,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.PUT("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Update)
 			settings.DELETE("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Delete)
 			settings.POST("/gitlab/repos/:id/test", perm.Require(model.PermSettingsManage), h.GitLabRepo.Test)
+			settings.POST("/gitlab/repos/:id/sync-templates", perm.Require(model.PermSettingsManage), h.GitLabRepo.SyncTemplates)
 
 			// ---- Native 构建凭证（settings:*，仅 admin / settings:manage）----
 			settings.GET("/build-credentials", perm.Require(model.PermSettingsManage), h.BuildCredential.List)
@@ -350,8 +351,10 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
 			// 接管应用毕业（归属转移）：owner/admin（handler 归属判定），编辑门槛
 			apps.POST("/:id/graduate", perm.Require(model.PermApplicationsEdit), h.Application.Graduate)
-			// 接管设置：免管字段（合并 checksum 免管后透传 ArgoCD ignoreDifferences）
+			// 接管/GitOps 免管字段（合并 checksum 免管后透传 ArgoCD ignoreDifferences，支持接管与已毕业应用）
 			apps.PUT("/:id/takeover/ignore-fields", perm.Require(model.PermApplicationsEdit), h.Application.PutTakeoverIgnoreFields)
+			apps.GET("/:id/gitops/ignore-fields", perm.Require(model.PermApplicationsView), h.Application.GetGitOpsIgnoreFields)
+			apps.PUT("/:id/gitops/ignore-fields", perm.Require(model.PermApplicationsEdit), h.Application.PutGitOpsIgnoreFields)
 			apps.GET("/:id/managed-argo-apps", perm.Require(model.PermApplicationsView), h.Application.ManagedArgoApps)
 			apps.GET("/:id/live-cleanup-targets", perm.Require(model.PermApplicationsView), h.Application.LiveCleanupTargets)
 			apps.GET("/:id/runtime-config", perm.Require(model.PermApplicationsView), h.Application.RuntimeConfigs)
@@ -484,9 +487,10 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			dash.GET("/drift", perm.Require(model.PermEnvironmentsView), h.Dashboard.Drift)
 			// 漂移归因（治理层 1）：只读分析写入来源，权限与漂移列表一致
 			dash.GET("/drift/attribution", perm.Require(model.PermEnvironmentsView), h.Application.GetDriftAttribution)
-			// 漂移回填（以集群为准回填 Git）：写路径权限与 values 在线编辑一致
+			// 漂移回填（以集群为准回填 Git）与一键免管：写路径权限与 values 在线编辑一致
 			dash.POST("/drift/backfill/preview", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.PreviewDriftBackfill)
 			dash.POST("/drift/backfill", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.CommitDriftBackfill)
+			dash.POST("/drift/ignore-fields", perm.Require(model.PermApplicationsEdit), h.Application.AppendDriftIgnoreFields)
 			dash.GET("/health", perm.Require(model.PermDeploymentsView), h.Dashboard.Health)
 			dash.GET("/failure-reasons", perm.Require(model.PermDeploymentsView), h.Dashboard.FailureReasons)
 			dash.GET("/heatmap", perm.Require(model.PermDeploymentsView), h.Dashboard.Heatmap)

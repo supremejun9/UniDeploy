@@ -54,6 +54,8 @@ type DriftAttributionEntry struct {
 	Time           string   `json:"time,omitempty"`
 	Classification string   `json:"classification"`
 	Fields         []string `json:"fields,omitempty"`
+	// Stale 为 true 表示该写入早于最近一次 ArgoCD 同步（可能是接管前遗留或历史非冲突元数据写入）
+	Stale bool `json:"stale,omitempty"`
 }
 
 // DriftAttributionResult 归因结果：Suspect 为最近一次非 ArgoCD 写入（旁路嫌疑）
@@ -171,6 +173,24 @@ func analyzeManagedFields(d *appsv1.Deployment) []DriftAttributionEntry {
 		tj, _ := time.Parse(time.RFC3339, entries[j].Time)
 		return ti.After(tj)
 	})
+	var latestArgo time.Time
+	for i := range entries {
+		if entries[i].Classification == DriftManagerArgoCD && entries[i].Time != "" {
+			if t, err := time.Parse(time.RFC3339, entries[i].Time); err == nil && t.After(latestArgo) {
+				latestArgo = t
+			}
+		}
+	}
+	if !latestArgo.IsZero() {
+		for i := range entries {
+			if entries[i].Classification == DriftManagerArgoCD || entries[i].Classification == DriftManagerSystem || entries[i].Time == "" {
+				continue
+			}
+			if t, err := time.Parse(time.RFC3339, entries[i].Time); err == nil && t.Before(latestArgo) {
+				entries[i].Stale = true
+			}
+		}
+	}
 	return entries
 }
 
@@ -286,8 +306,13 @@ func (s *ApplicationService) driftAttribution(ctx context.Context, env *model.En
 	if suspect := suspectOf(out.Entries); suspect != nil {
 		out.Status = DriftAttributionBypass
 		out.Suspect = suspect
-		out.Message = fmt.Sprintf("检测到旁路写入：最近一次非平台写入来自 %s（%s），平台期望配置被绕过",
-			suspect.Manager, driftOperationLabel(suspect.Operation))
+		if suspect.Stale {
+			out.Message = fmt.Sprintf("发现历史旁路写入来自 %s（%s），该写入早于 ArgoCD 最近一次同步，可能是接管前遗留或 live-only 元数据写入（若与业务无关可配置免管）",
+				suspect.Manager, driftOperationLabel(suspect.Operation))
+		} else {
+			out.Message = fmt.Sprintf("检测到旁路写入：最近一次非平台写入来自 %s（%s），平台期望配置被绕过",
+				suspect.Manager, driftOperationLabel(suspect.Operation))
+		}
 		out.Signature = buildDriftSignature(environment, application, suspect)
 		return out, nil
 	}

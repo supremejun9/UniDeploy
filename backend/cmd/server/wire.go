@@ -135,6 +135,8 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	credentialSvc.SetBuildConfigRepo(buildConfigRepo)
 	dashboardSvc := dashboard.NewService(db, envRepo)
+	appSvc.SetOnDriftChanged(dashboardSvc.InvalidateDriftCache)
+	deploySvc.SetOnDriftChanged(dashboardSvc.InvalidateDriftCache)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
 
 	artifactStorage, artifactUsage := initArtifactStorage(cfg)
@@ -292,6 +294,8 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	podHandler.SetAuditRepo(auditRepo)
 
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo, appRepo, gitopsBindingRepo)
+	gitlabRepoSvc.SetGitOpsLocker(gitOpsLocker)
+	gitlabRepoSvc.SetOnTemplatesSynced(takeoverSvc.InvalidateChartCache)
 	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
 	baseImageRepo := repository.NewBaseImageRepository(db)
 	baseImageSvc := service.NewBaseImageService(baseImageRepo)

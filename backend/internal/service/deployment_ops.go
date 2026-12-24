@@ -105,7 +105,21 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 	if err := s.authorize(ctx, current.Environment, user); err != nil {
 		return nil, err
 	}
-	if err := client.SyncApplicationInProject(ctx, target.Name, target.Project); err != nil {
+	// 手动同步前先触发硬刷新，确保 ArgoCD 感知到最新的 Git values 提交；
+	// PureGitOps 记录带 GitCommitSHA 时显式传 revision 锚定目标提交。
+	if target.ValuesPath != "" {
+		refreshCtx, refreshCancel := context.WithTimeout(ctx, 5*time.Second)
+		if rerr := client.RefreshApplicationInProject(refreshCtx, target.Name, target.Project); rerr != nil {
+			logger.WithCtx(ctx).Warn("手动同步前触发 ArgoCD 刷新失败（继续同步）",
+				zap.String("deployment", record.ID), zap.String("argocd_app", target.Name), zap.Error(rerr))
+		}
+		refreshCancel()
+	}
+	syncRevision := ""
+	if target.ValuesPath != "" && strings.TrimSpace(record.GitCommitSHA) != "" {
+		syncRevision = strings.TrimSpace(record.GitCommitSHA)
+	}
+	if err := client.SyncApplicationInProjectWithRevision(ctx, target.Name, target.Project, syncRevision); err != nil {
 		return nil, deploymentArgoWriteError(err)
 	}
 	updated, err := s.deploys.UpdateStatusIfActive(ctx, record.ID, model.DeploymentStatusRunning, nil)
@@ -496,8 +510,12 @@ func (s *DeploymentService) ListDeployments(ctx context.Context, filter reposito
 func (s *DeploymentService) HandleArgoCDStatusChange(ctx context.Context, appName string) (*model.DeploymentRecord, bool, error) {
 	record, err := s.deploys.FindUnambiguousActiveByArgoName(ctx, appName)
 	if err != nil || record == nil || !deploymentCanTrack(record) {
+		// 即使无在途部署记录，ArgoCD 状态变化（如外部同步收敛）也应失效漂移缓存
+		s.notifyDriftChanged("")
 		return record, false, err
 	}
+	s.statusCache.invalidateAppEnv(record.ApplicationID, record.EnvironmentID)
+	s.notifyDriftChanged(record.EnvironmentID)
 	terminal, err := s.observeDeployment(ctx, record)
 	if err != nil {
 		return record, false, err

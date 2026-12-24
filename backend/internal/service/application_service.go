@@ -104,14 +104,63 @@ type ApplicationService struct {
 	clientsets *k8s.ClientsetCache
 	// onEnvCountsChanged 应用增删/绑定环境后的环境统计缓存失效回调（可选）
 	onEnvCountsChanged func()
+	// onDriftChanged GitOps 写入（回填/编辑 values/免管字段）后的漂移缓存失效回调（可选）
+	onDriftChanged func(envID string)
 }
 
 // SetOnEnvCountsChanged 装配环境关联统计缓存失效回调（main 装配点）
 func (s *ApplicationService) SetOnEnvCountsChanged(f func()) { s.onEnvCountsChanged = f }
 
+// SetOnDriftChanged 装配漂移缓存失效回调（main 装配点）
+func (s *ApplicationService) SetOnDriftChanged(f func(envID string)) { s.onDriftChanged = f }
+
 func (s *ApplicationService) notifyEnvCountsChanged() {
 	if s.onEnvCountsChanged != nil {
 		s.onEnvCountsChanged()
+	}
+}
+
+func (s *ApplicationService) notifyDriftChanged(envID string) {
+	if s.onDriftChanged != nil {
+		s.onDriftChanged(envID)
+	}
+}
+
+// refreshArgoAppForBinding Git/免管字段写成功后尽力触发 ArgoCD 硬刷新（refresh=hard）
+// 并失效仪表盘漂移缓存，避免等待 ArgoCD 默认 3 分钟轮询与 60s 仪表盘缓存。
+// 刷新失败仅记告警，不回滚已落地的 Git 提交或 ArgoCD 写入。
+func (s *ApplicationService) refreshArgoAppForBinding(ctx context.Context, env *model.Environment, app *model.Application, b *model.TakeoverBinding) {
+	envID := ""
+	if env != nil {
+		envID = env.ID
+	}
+	defer s.notifyDriftChanged(envID)
+	if env == nil || strings.TrimSpace(env.ArgoCDURL) == "" || app == nil {
+		return
+	}
+	argoName := ""
+	argoProject := env.Name
+	if b != nil {
+		argoName = strings.TrimSpace(b.ArgoCDApplication)
+		if strings.TrimSpace(b.Project) != "" {
+			argoProject = strings.TrimSpace(b.Project)
+		}
+	}
+	if argoName == "" {
+		argoName = ArgoCDApplicationName(app.Name, env.Name)
+	}
+	client, err := s.driftArgoClient(env)
+	if err != nil || client == nil {
+		return
+	}
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := client.RefreshApplicationInProject(refreshCtx, argoName, argoProject); err != nil {
+		logger.WithCtx(ctx).Warn("触发 ArgoCD 硬刷新失败（等待定时轮询收敛）",
+			zap.String("application", app.Name),
+			zap.String("argocd_app", argoName),
+			zap.String("environment", env.Name),
+			zap.Error(err))
 	}
 }
 

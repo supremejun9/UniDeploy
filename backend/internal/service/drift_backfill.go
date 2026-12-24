@@ -1,15 +1,22 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	yamlv3 "gopkg.in/yaml.v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/yaml"
 
+	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/k8s"
@@ -44,15 +51,32 @@ type DriftBackfillRequest struct {
 	TargetContent string `json:"target_content,omitempty"`
 }
 
+// DriftFieldDiff ArgoCD managed-resources 返回的 Deployment 字段级实时差异（含可直接写入 ignoreDifferences 的 RFC 6901 JSON Pointer）
+type DriftFieldDiff struct {
+	Path        string `json:"path"`
+	JSONPointer string `json:"json_pointer"`
+	Live        any    `json:"live"`
+	Target      any    `json:"target"`
+	Ignorable   bool   `json:"ignorable"`
+}
+
+// DriftIgnoreFieldsRequest 漂移抽屉一键将指定 JSON Pointer 字段加入 ArgoCD ignoreDifferences 的请求
+type DriftIgnoreFieldsRequest struct {
+	Environment string   `json:"environment" binding:"required"`
+	Application string   `json:"application" binding:"required"`
+	Fields      []string `json:"fields" binding:"required,min=1"`
+}
+
 // DriftBackfillPreview 回填预览结果
 type DriftBackfillPreview struct {
 	Status      string `json:"status"`
 	Message     string `json:"message,omitempty"`
 	Application string `json:"application"`
 	PlatformApp string `json:"platform_app,omitempty"`
-	// PlatformAppID 平台应用 ID：no_change 状态前端据此跳转应用详情配置免管字段
+	// PlatformAppID 平台应用 ID：前端据此跳转应用详情或一键配置免管字段
 	PlatformAppID string `json:"platform_app_id,omitempty"`
 	Environment   string `json:"environment"`
+	EnvironmentID string `json:"environment_id,omitempty"`
 	Namespace     string `json:"namespace,omitempty"`
 	RepoURL       string `json:"repo_url,omitempty"`
 	Branch        string `json:"branch,omitempty"`
@@ -64,6 +88,10 @@ type DriftBackfillPreview struct {
 	// RenderSeverity none/minor/major；minor 仍可提交（需确认），major 已阻断
 	RenderSeverity string                `json:"render_severity,omitempty"`
 	RenderDetails  []takeover.DiffDetail `json:"render_details,omitempty"`
+	// ArgoDiffDetails ArgoCD managed-resources 实时对比出的 Deployment 漂移字段（含 JSON Pointer，支持一键加免管）
+	ArgoDiffDetails []DriftFieldDiff `json:"argo_diff_details,omitempty"`
+	// CanIgnoreFields 是否支持对当前平台应用（接管或已毕业 GitOps）一键写入免管字段
+	CanIgnoreFields bool `json:"can_ignore_fields,omitempty"`
 }
 
 // driftBackfillPlan 预览/提交共用的完整推导产物
@@ -176,6 +204,10 @@ func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in Dr
 	}
 	plan.t = t
 	live, err := k8s.GetDeployment(ctx, []byte(env.K8sKubeconfig), t.binding.Namespace, app.Name)
+	if err != nil && apierrors.IsNotFound(err) && in.Application != "" && in.Application != app.Name {
+		// 兼容工作负载名与应用名不一致的接管形态（与漂移归因同口径）
+		live, err = k8s.FindDeploymentByInstance(ctx, []byte(env.K8sKubeconfig), t.binding.Namespace, in.Application)
+	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			plan.status = DriftBackfillMissingLive
@@ -188,11 +220,6 @@ func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in Dr
 	if err != nil {
 		return nil, err
 	}
-	targetYAML, err := yaml.Marshal(reversed)
-	if err != nil {
-		return nil, fmt.Errorf("序列化目标 values 失败: %w", err)
-	}
-	plan.target = ensureYAMLTrailingNewline(string(targetYAML))
 
 	f, err := t.client.GetFile(ctx, t.project, t.binding.ValuesPath, t.binding.Revision)
 	if err != nil {
@@ -205,13 +232,22 @@ func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in Dr
 	plan.current = current
 	plan.lastCommitID = f.LastCommitID
 
-	if plan.current == plan.target {
+	// 结构化增量合并（Merge-back）：保留仓库现有 values.yaml 中的 service、ingress、
+	// app.business/team、注释与自定义扩展字段，只将集群 Deployment 反推字段写回对应键，
+	// 彻底避免整文件覆盖误删 Service/Ingress 或产生大量字段重排假差异。
+	mergedYAML, changed, mergedMap, err := mergeBackfillValues(current, reversed)
+	if err != nil {
+		return nil, fmt.Errorf("合并目标 values 失败: %w", err)
+	}
+	plan.target = ensureYAMLTrailingNewline(mergedYAML)
+
+	if !changed {
 		plan.status = DriftBackfillNoChange
-		plan.message = "以集群反推的 values 与仓库完全一致：漂移来自 live-only 元数据（如 Rancher 注入的 cattle.io 注解），values 回填无法消除。请在该应用详情的「GitOps 配置」卡中配置免管字段（ignoreDifferences），这些字段将不再参与漂移检测"
+		plan.message = "以集群反推的 Deployment 配置与仓库 values 语义一致：漂移来自 live-only 元数据（如 Rancher 注入的 cattle.io 注解或 Webhook 字段），values 回填无法消除。请在下方或应用详情「GitOps 配置」中将这些字段加入免管（ignoreDifferences）"
 		return plan, nil
 	}
 
-	// 渲染校验：反推 values + 模板仓 chart 渲染出的 Deployment 必须能对齐 live，
+	// 渲染校验：合并后的目标 values + 模板仓 chart 渲染出的 Deployment 必须能对齐 live，
 	// 否则回填后 ArgoCD 依旧 OutOfSync（提交无意义且制造假收敛）
 	source, err := takeover.NewRemoteChartSource(&gitlabChartFetcher{client: t.client, projectID: t.project, branch: t.binding.Revision})
 	if err != nil {
@@ -222,11 +258,7 @@ func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in Dr
 	if err != nil {
 		return nil, errx.ServiceUnavailable("无法读取部署模板 Chart，请稍后重试")
 	}
-	valuesMap, err := takeover.ValuesToMap(reversed)
-	if err != nil {
-		return nil, err
-	}
-	result, err := takeover.ValidateFromFiles(dir, valuesMap, live)
+	result, err := takeover.ValidateFromFiles(dir, mergedMap, live)
 	if err != nil {
 		return nil, errx.Validation("目标形态渲染失败，无法回填：请检查部署模板与 live 工作负载的兼容性")
 	}
@@ -256,6 +288,10 @@ func (s *ApplicationService) DriftBackfillPreview(ctx context.Context, in DriftB
 	if plan.app != nil {
 		out.PlatformApp = plan.app.Name
 		out.PlatformAppID = plan.app.ID
+		out.CanIgnoreFields = plan.t != nil
+	}
+	if plan.env != nil {
+		out.EnvironmentID = plan.env.ID
 	}
 	if plan.t != nil {
 		out.Namespace = plan.t.binding.Namespace
@@ -274,7 +310,202 @@ func (s *ApplicationService) DriftBackfillPreview(ctx context.Context, in DriftB
 		out.RenderSeverity = plan.render.Severity
 		out.RenderDetails = plan.render.Details
 	}
+	// 尽力拉取 ArgoCD managed-resources 的精确字段级差异（失败静默降级，不阻断回填预览）
+	if plan.env != nil {
+		project := plan.env.Name
+		if plan.t != nil && plan.t.binding != nil && strings.TrimSpace(plan.t.binding.Project) != "" {
+			project = strings.TrimSpace(plan.t.binding.Project)
+		}
+		if diffs := s.fetchArgoDeploymentDiff(ctx, plan.env, in.Application, project); len(diffs) > 0 {
+			out.ArgoDiffDetails = diffs
+		}
+	}
 	return out, nil
+}
+
+// AppendDriftIgnoreFields 漂移抽屉一键将指定字段追加到 ArgoCD ignoreDifferences（支持接管与已毕业 GitOps 应用）。
+func (s *ApplicationService) AppendDriftIgnoreFields(ctx context.Context, in DriftIgnoreFieldsRequest, userID string, isAdmin bool) (*GitOpsIgnoreFieldsResult, error) {
+	envName := strings.TrimSpace(in.Environment)
+	argoApp := strings.TrimSpace(in.Application)
+	if envName == "" || argoApp == "" || len(in.Fields) == 0 {
+		return nil, errx.Validation("environment、application 与 fields 必填")
+	}
+	env, err := s.envs.FindByName(ctx, envName)
+	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("目标环境不存在")
+		}
+		return nil, err
+	}
+	if env == nil {
+		return nil, errx.NotFound("目标环境不存在")
+	}
+	app, err := s.resolveDriftBackfillApp(ctx, env, argoApp)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil {
+		return nil, errx.Conflict("该漂移应用不是平台纳管或已毕业的 GitOps 应用，无法通过平台配置免管字段")
+	}
+	if s.memberGate != nil {
+		if err := s.memberGate.RequireManageable(ctx, app.ID, userID, isAdmin); err != nil {
+			return nil, err
+		}
+	}
+	return s.UpdateGitOpsIgnoreFields(ctx, app.ID, env.ID, in.Fields, true)
+}
+
+// fetchArgoDeploymentDiff 从 ArgoCD managed-resources 读取 Deployment 的实时 normalizedLiveState vs targetState 差异，
+// 输出带 RFC 6901 JSON Pointer 的字段明细，供前端展示「ArgoCD 眼中的真实漂移字段」并支持一键加入免管。
+func (s *ApplicationService) fetchArgoDeploymentDiff(ctx context.Context, env *model.Environment, argoAppName, project string) []DriftFieldDiff {
+	if env == nil || strings.TrimSpace(env.ArgoCDURL) == "" || strings.TrimSpace(argoAppName) == "" {
+		return nil
+	}
+	client, err := s.driftArgoClient(env)
+	if err != nil || client == nil {
+		return nil
+	}
+	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	resources, err := client.GetManagedResources(qctx, argoAppName, project)
+	if err != nil || len(resources) == 0 {
+		return nil
+	}
+	var chosen *argocd.ManagedResource
+	for i := range resources {
+		r := &resources[i]
+		if r.Kind == "Deployment" && (r.Group == "apps" || r.Group == "") {
+			if r.Modified || chosen == nil {
+				chosen = r
+				if r.Modified {
+					break
+				}
+			}
+		}
+	}
+	if chosen == nil {
+		return nil
+	}
+	liveRaw := strings.TrimSpace(chosen.NormalizedLiveState)
+	if liveRaw == "" {
+		liveRaw = strings.TrimSpace(chosen.LiveState)
+	}
+	targetRaw := strings.TrimSpace(chosen.TargetState)
+	if liveRaw == "" || targetRaw == "" {
+		return nil
+	}
+	var liveObj, targetObj map[string]any
+	if err := json.Unmarshal([]byte(liveRaw), &liveObj); err != nil {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(targetRaw), &targetObj); err != nil {
+		return nil
+	}
+	return diffArgoManagedObjects(liveObj, targetObj, 30)
+}
+
+var driftJSONPointerEscape = strings.NewReplacer("~", "~0", "/", "~1")
+
+// diffArgoManagedObjects 对比 ArgoCD 归一化后的 live 与 target 对象，产出带 JSON Pointer 的差异列表。
+func diffArgoManagedObjects(live, target map[string]any, maxItems int) []DriftFieldDiff {
+	out := make([]DriftFieldDiff, 0)
+	var walk func(dotPath, ptrPath string, a, b any)
+	walk = func(dotPath, ptrPath string, a, b any) {
+		if len(out) >= maxItems {
+			return
+		}
+		if reflect.DeepEqual(a, b) {
+			return
+		}
+		aMap, aIsMap := a.(map[string]any)
+		bMap, bIsMap := b.(map[string]any)
+		if aIsMap && bIsMap {
+			keys := unionSortedKeys(aMap, bMap)
+			for _, k := range keys {
+				if len(out) >= maxItems {
+					return
+				}
+				if dotPath == "" && (k == "status" || k == "apiVersion" || k == "kind") {
+					continue
+				}
+				childDot := k
+				if dotPath != "" {
+					childDot = dotPath + "." + k
+				}
+				childPtr := ptrPath + "/" + driftJSONPointerEscape.Replace(k)
+				av, aok := aMap[k]
+				bv, bok := bMap[k]
+				if !aok {
+					out = append(out, DriftFieldDiff{Path: childDot, JSONPointer: childPtr, Live: nil, Target: bv, Ignorable: isIgnorableDeploymentPointer(childPtr)})
+					continue
+				}
+				if !bok {
+					out = append(out, DriftFieldDiff{Path: childDot, JSONPointer: childPtr, Live: av, Target: nil, Ignorable: isIgnorableDeploymentPointer(childPtr)})
+					continue
+				}
+				walk(childDot, childPtr, av, bv)
+			}
+			return
+		}
+		aSlice, aIsSlice := a.([]any)
+		bSlice, bIsSlice := b.([]any)
+		if aIsSlice && bIsSlice {
+			n := len(aSlice)
+			if len(bSlice) > n {
+				n = len(bSlice)
+			}
+			for i := 0; i < n && len(out) < maxItems; i++ {
+				idxStr := strconv.Itoa(i)
+				childDot := dotPath + "[" + idxStr + "]"
+				childPtr := ptrPath + "/" + idxStr
+				switch {
+				case i >= len(aSlice):
+					out = append(out, DriftFieldDiff{Path: childDot, JSONPointer: childPtr, Live: nil, Target: bSlice[i], Ignorable: isIgnorableDeploymentPointer(childPtr)})
+				case i >= len(bSlice):
+					out = append(out, DriftFieldDiff{Path: childDot, JSONPointer: childPtr, Live: aSlice[i], Target: nil, Ignorable: isIgnorableDeploymentPointer(childPtr)})
+				default:
+					walk(childDot, childPtr, aSlice[i], bSlice[i])
+				}
+			}
+			return
+		}
+		out = append(out, DriftFieldDiff{
+			Path:        dotPath,
+			JSONPointer: ptrPath,
+			Live:        a,
+			Target:      b,
+			Ignorable:   isIgnorableDeploymentPointer(ptrPath),
+		})
+	}
+	walk("", "", live, target)
+	return out
+}
+
+func unionSortedKeys(a, b map[string]any) []string {
+	seen := make(map[string]struct{}, len(a)+len(b))
+	keys := make([]string, 0, len(a)+len(b))
+	for k := range a {
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+	for k := range b {
+		if _, ok := seen[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func isIgnorableDeploymentPointer(ptr string) bool {
+	if !strings.HasPrefix(ptr, "/") || len(ptr) > 200 {
+		return false
+	}
+	// 禁止免管名称/命名空间/不可变选择器，防止误把整个工作负载身份免管掉
+	if ptr == "/metadata/name" || ptr == "/metadata/namespace" || strings.HasPrefix(ptr, "/spec/selector") {
+		return false
+	}
+	return strings.HasPrefix(ptr, "/metadata/") || strings.HasPrefix(ptr, "/spec/")
 }
 
 // DriftBackfillCommit 漂移回填提交：重算目标 values（含集群再变化校验），
@@ -355,9 +586,376 @@ func (s *ApplicationService) DriftBackfillCommit(ctx context.Context, in DriftBa
 	if err != nil {
 		return "", valuesGitError(err)
 	}
-	// 提交成功后即时刷新部署配置快照（与在线编辑同款，不等后台周期）
+	// 提交成功后即时刷新部署配置快照，并触发 ArgoCD 硬刷新 + 失效漂移缓存，
+	// 避免用户回填后仍需干等 3 分钟 ArgoCD 轮询与 60s 仪表盘缓存。
 	s.storeDeploymentConfigSnapshot(ctx, plan.app, plan.t.binding.Namespace, plan.target)
+	s.refreshArgoAppForBinding(ctx, plan.env, plan.app, plan.t.binding)
 	return commit, nil
+}
+
+// deploymentOwnedValuesKeys 由 K8s Deployment 反推并管辖的顶层 values 键（不含 app）；
+// service / ingress / 其他扩展键均属于非 Deployment 段落，回填时原样保留。
+var deploymentOwnedValuesKeys = []string{
+	"image",
+	"replicas",
+	"revisionHistoryLimit",
+	"strategy",
+	"selectorLabels",
+	"selectorOmitApp",
+	"selectorMatchExpressions",
+	"metaOmitApp",
+	"podOmitApp",
+	"paused",
+	"containers",
+	"initContainers",
+	"volumes",
+	"imagePullSecrets",
+	"tolerations",
+	"nodeSelector",
+	"affinity",
+	"minReadySeconds",
+	"progressDeadlineSeconds",
+	"podTemplateName",
+	"extraPodAnnotations",
+	"extraMetaLabels",
+	"extraLabels",
+	"extraAnnotations",
+	"extraSpec",
+}
+
+// mergeBackfillValues 将反推出的 Deployment values 增量合并回仓库现有 values.yaml：
+//  1. 保留现有 values 中的 service / ingress / app.business / app.team / 自定义扩展字段与注释；
+//  2. 对 K8s 默认等价形态（如 strategy: {} vs 默认 RollingUpdate 25%/25%、
+//     revisionHistoryLimit=10、progressDeadlineSeconds=600、空 slice/map 占位、主容器省略 pullPolicy 继承顶层）
+//     按语义等价判定，不制造假差异；
+//  3. 通过 yaml.v3 AST 仅改写实际发生变化的键，未变区域字节级保持原样。
+func mergeBackfillValues(currentYAML string, reversed *takeover.ReversedValues) (string, bool, map[string]any, error) {
+	reversedMap, err := takeover.ValuesToMap(reversed)
+	if err != nil {
+		return "", false, nil, err
+	}
+	var currentMap map[string]any
+	if strings.TrimSpace(currentYAML) != "" {
+		if err := yaml.Unmarshal([]byte(currentYAML), &currentMap); err != nil {
+			// 原文件异常时退化为整份反推输出（兜底安全）
+			buf, merr := yaml.Marshal(reversedMap)
+			if merr != nil {
+				return "", false, nil, merr
+			}
+			return string(buf), true, reversedMap, nil
+		}
+	}
+	if currentMap == nil {
+		buf, merr := yaml.Marshal(reversedMap)
+		if merr != nil {
+			return "", false, nil, merr
+		}
+		return string(buf), true, reversedMap, nil
+	}
+
+	mergedMap := cloneAnyMap(currentMap)
+	changedKeys := map[string]any{}
+	deletedKeys := map[string]bool{}
+
+	// 1. 合并 app 块：仅更新 name/namespace，保留 business/team 等自定义字段
+	if revApp, ok := reversedMap["app"].(map[string]any); ok {
+		curApp, _ := currentMap["app"].(map[string]any)
+		nextApp := cloneAnyMap(curApp)
+		appChanged := false
+		for _, k := range []string{"name", "namespace"} {
+			if nextApp[k] != revApp[k] {
+				nextApp[k] = revApp[k]
+				appChanged = true
+			}
+		}
+		if appChanged {
+			mergedMap["app"] = nextApp
+			changedKeys["app"] = nextApp
+		}
+	}
+
+	// 若现有 values 使用了非空 extraPodLabels，Pod 模板标签已统一收口进 reversed.extraLabels，
+	// 清理非空 extraPodLabels 防止 Helm 渲染时出现重复标签键；默认空 {} 保持原样不造噪。
+	if curExtraPod, exists := currentMap["extraPodLabels"]; exists && !isSemanticallyEmptyValue(curExtraPod) {
+		delete(mergedMap, "extraPodLabels")
+		deletedKeys["extraPodLabels"] = true
+	}
+
+	// 2. 逐键增量合并 Deployment 管辖字段
+	for _, key := range deploymentOwnedValuesKeys {
+		curVal, curExists := currentMap[key]
+		revVal, revExists := reversedMap[key]
+
+		if !revExists {
+			if !curExists || isSemanticallyEmptyValue(curVal) {
+				continue
+			}
+			delete(mergedMap, key)
+			deletedKeys[key] = true
+			continue
+		}
+
+		// K8s 默认等价形态：仓库未声明（或为空占位）而 live 带默认补全值时，语义一致不回填噪音
+		if isDefaultDeploymentFieldEquivalent(key, curVal, curExists, revVal) {
+			continue
+		}
+
+		// 主容器省略 imagePullPolicy 时模板自动继承顶层 image.pullPolicy，语义一致不造假差异
+		if key == "containers" && containersEquivalentWithTopPullPolicy(curVal, revVal, currentMap["image"], reversedMap["image"]) {
+			continue
+		}
+
+		if curExists && reflect.DeepEqual(canonicalizeForCompare(curVal), canonicalizeForCompare(revVal)) {
+			continue
+		}
+
+		mergedMap[key] = revVal
+		changedKeys[key] = revVal
+	}
+
+	if len(changedKeys) == 0 && len(deletedKeys) == 0 {
+		return currentYAML, false, mergedMap, nil
+	}
+
+	patched, err := patchYAMLTopLevelKeys(currentYAML, changedKeys, deletedKeys)
+	if err != nil {
+		// AST 回写异常时退化为整份 mergedMap 序列化（仍保留 service/ingress 等全部非 Deployment 键）
+		buf, merr := yaml.Marshal(mergedMap)
+		if merr != nil {
+			return "", false, nil, merr
+		}
+		return string(buf), true, mergedMap, nil
+	}
+	return patched, true, mergedMap, nil
+}
+
+func isDefaultDeploymentFieldEquivalent(key string, curVal any, curExists bool, revVal any) bool {
+	switch key {
+	case "strategy":
+		if (!curExists || isSemanticallyEmptyValue(curVal)) && isDefaultRollingUpdateMap(revVal) {
+			return true
+		}
+	case "revisionHistoryLimit":
+		if !curExists && revVal == float64(10) {
+			return true
+		}
+	case "progressDeadlineSeconds":
+		if !curExists && revVal == float64(600) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDefaultRollingUpdateMap(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	if t, _ := m["type"].(string); t != "" && t != "RollingUpdate" {
+		return false
+	}
+	ru, ok := m["rollingUpdate"].(map[string]any)
+	if !ok {
+		return true
+	}
+	surge, _ := ru["maxSurge"].(string)
+	unavail, _ := ru["maxUnavailable"].(string)
+	return (surge == "25%" || surge == "") && (unavail == "25%" || unavail == "")
+}
+
+func containersEquivalentWithTopPullPolicy(curVal, revVal, curImg, revImg any) bool {
+	curList, ok1 := curVal.([]any)
+	revList, ok2 := revVal.([]any)
+	if !ok1 || !ok2 || len(curList) == 0 || len(curList) != len(revList) {
+		return false
+	}
+	topPolicy := ""
+	if m, ok := curImg.(map[string]any); ok {
+		topPolicy, _ = m["pullPolicy"].(string)
+	}
+	if topPolicy == "" {
+		if m, ok := revImg.(map[string]any); ok {
+			topPolicy, _ = m["pullPolicy"].(string)
+		}
+	}
+	if topPolicy == "" {
+		return false
+	}
+	curNorm := make([]any, len(curList))
+	revNorm := make([]any, len(revList))
+	for i := range curList {
+		cm, ok := curList[i].(map[string]any)
+		rm, ok2 := revList[i].(map[string]any)
+		if !ok || !ok2 {
+			return false
+		}
+		clonedCur := cloneAnyMap(cm)
+		clonedRev := cloneAnyMap(rm)
+		if i == 0 {
+			if _, has := clonedCur["imagePullPolicy"]; !has {
+				clonedCur["imagePullPolicy"] = topPolicy
+			}
+		}
+		stripEmptyContainerResources(clonedCur)
+		stripEmptyContainerResources(clonedRev)
+		curNorm[i] = clonedCur
+		revNorm[i] = clonedRev
+	}
+	return reflect.DeepEqual(canonicalizeForCompare(curNorm), canonicalizeForCompare(revNorm))
+}
+
+func stripEmptyContainerResources(cm map[string]any) {
+	res, ok := cm["resources"].(map[string]any)
+	if !ok {
+		return
+	}
+	empty := true
+	for _, k := range []string{"limits", "requests", "claims"} {
+		if v, exists := res[k]; exists && !isSemanticallyEmptyValue(v) {
+			empty = false
+			break
+		}
+	}
+	if empty {
+		delete(cm, "resources")
+	}
+}
+
+func isSemanticallyEmptyValue(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case bool:
+		return !x
+	case string:
+		return x == ""
+	case []any:
+		return len(x) == 0
+	case map[string]any:
+		return len(x) == 0
+	default:
+		return false
+	}
+}
+
+func canonicalizeForCompare(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			if val == nil {
+				continue
+			}
+			out[k] = canonicalizeForCompare(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = canonicalizeForCompare(item)
+		}
+		return out
+	case int:
+		return float64(x)
+	case int32:
+		return float64(x)
+	case int64:
+		return float64(x)
+	default:
+		return x
+	}
+}
+
+func cloneAnyMap(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// patchYAMLTopLevelKeys 在 yaml.v3 AST 上按顶层键增量替换/新增/删除，
+// 最大限度保留原 values.yaml 的注释、格式与非 Deployment 段落（service/ingress 等）。
+func patchYAMLTopLevelKeys(src string, updates map[string]any, deletes map[string]bool) (string, error) {
+	var doc yamlv3.Node
+	if err := yamlv3.Unmarshal([]byte(src), &doc); err != nil {
+		return "", err
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yamlv3.MappingNode {
+		return "", errors.New("values 根节点不是 YAML mapping")
+	}
+	root := doc.Content[0]
+	applied := make(map[string]bool, len(updates))
+
+	nextContent := make([]*yamlv3.Node, 0, len(root.Content))
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		kNode, vNode := root.Content[i], root.Content[i+1]
+		key := kNode.Value
+		if deletes[key] {
+			continue
+		}
+		if newVal, ok := updates[key]; ok {
+			encodedNode, err := valueToYAMLNode(newVal)
+			if err != nil {
+				return "", err
+			}
+			nextContent = append(nextContent, kNode, encodedNode)
+			applied[key] = true
+			continue
+		}
+		nextContent = append(nextContent, kNode, vNode)
+	}
+	root.Content = nextContent
+
+	// 按固定顺序追加原文件中不存在的新增键（保证确定性）
+	appendOrder := append([]string{"app"}, deploymentOwnedValuesKeys...)
+	for _, key := range appendOrder {
+		if applied[key] {
+			continue
+		}
+		newVal, ok := updates[key]
+		if !ok {
+			continue
+		}
+		encodedNode, err := valueToYAMLNode(newVal)
+		if err != nil {
+			return "", err
+		}
+		root.Content = append(root.Content,
+			&yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: "!!str", Value: key},
+			encodedNode,
+		)
+	}
+
+	var buf bytes.Buffer
+	enc := yamlv3.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return "", err
+	}
+	if err := enc.Close(); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+func valueToYAMLNode(v any) (*yamlv3.Node, error) {
+	raw, err := yaml.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var doc yamlv3.Node
+	if err := yamlv3.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	if len(doc.Content) == 0 {
+		return &yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: "!!null", Value: "null"}, nil
+	}
+	return doc.Content[0], nil
 }
 
 // unifiedLineDiff 轻量行级 diff（unified 风格：变更区两侧各留 3 行上下文，

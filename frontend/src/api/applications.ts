@@ -133,6 +133,39 @@ export async function updateTakeoverIgnoreFields(
   return res.data
 }
 
+export interface GitOpsIgnoreFieldsResult {
+  environment_id: string
+  argocd_application: string
+  fields: string[]
+  checksum_fields?: string[]
+}
+
+/** 读取应用在指定环境的 ArgoCD 免管字段（覆盖接管中与已毕业 GitOps 应用） */
+export async function getGitOpsIgnoreFields(
+  id: string,
+  environmentId?: string,
+): Promise<GitOpsIgnoreFieldsResult> {
+  const res = await apiGet<GitOpsIgnoreFieldsResult>(
+    `/v1/applications/${id}/gitops/ignore-fields`,
+    environmentId ? { params: { environment_id: environmentId } } : undefined,
+  )
+  return res.data
+}
+
+/** 更新应用在指定环境的 ArgoCD 免管字段（覆盖接管中与已毕业 GitOps 应用） */
+export async function updateGitOpsIgnoreFields(
+  id: string,
+  fields: string[],
+  environmentId?: string,
+): Promise<GitOpsIgnoreFieldsResult> {
+  const res = await apiPut<GitOpsIgnoreFieldsResult>(
+    `/v1/applications/${id}/gitops/ignore-fields`,
+    { environment_id: environmentId, fields },
+    { timeout: 40_000 },
+  )
+  return res.data
+}
+
 export interface ManagedArgoApp {
   name: string
   project: string

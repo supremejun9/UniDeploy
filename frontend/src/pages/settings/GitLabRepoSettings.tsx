@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { ApiOutlined, CloudUploadOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
@@ -24,6 +24,7 @@ import {
   createGitLabRepo,
   deleteGitLabRepo,
   listGitLabRepos,
+  syncGitLabRepoTemplates,
   testGitLabRepo,
   updateGitLabRepo,
 } from '../../api/settings'
@@ -122,6 +123,25 @@ export default function GitLabRepoSettingsPage() {
   })
 
   const [testingId, setTestingId] = useState<string | null>(null)
+  const [syncingId, setSyncingId] = useState<string | null>(null)
+  const handleSyncTemplates = async (record: GitLabRepo) => {
+    setSyncingId(record.id)
+    try {
+      const res = await syncGitLabRepoTemplates(record.id)
+      if (res.up_to_date) {
+        message.success(`内置 4 套通用 Helm 模板已是最新（${res.branch}），已刷新本地缓存`)
+      } else {
+        const shortSha = res.commit_id ? res.commit_id.slice(0, 8) : ''
+        message.success(
+          `同步完成${shortSha ? ` (${shortSha})` : ''}：新建 ${res.files_created} / 更新 ${res.files_updated} 个模板文件，已刷新本地缓存`,
+        )
+      }
+    } catch (error) {
+      message.error(extractErrorMessage(error))
+    } finally {
+      setSyncingId(null)
+    }
+  }
   const handleTest = async (record: GitLabRepo) => {
     setTestingId(record.id)
     try {
@@ -186,9 +206,28 @@ export default function GitLabRepoSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 186,
+      width: 268,
       render: (_, record) => (
         <Space>
+          {record.purpose === 'template' && (
+            <Popconfirm
+              title="同步内置 Helm 模板到该仓库？"
+              description="将平台内置的 4 套通用 Chart（java-springboot / go-generic / node-generic / generic）原子提交到 templates/ 并立即刷新本地渲染缓存。"
+              onConfirm={() => void handleSyncTemplates(record)}
+              okText="立即同步"
+              cancelText="取消"
+            >
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<CloudUploadOutlined />}
+                loading={syncingId === record.id}
+              >
+                同步模板
+              </Button>
+            </Popconfirm>
+          )}
           <Button
             size="small"
             loading={testingId === record.id}

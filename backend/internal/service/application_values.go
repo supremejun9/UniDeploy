@@ -499,6 +499,7 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	var b *model.TakeoverBinding
 	var c *gitlab.Client
 	var project string
+	var targetEnv *model.Environment
 	var requireApproval, hasProd bool
 	if envID == "" {
 		app, c, project, err = s.valuesTarget(ctx, id)
@@ -506,6 +507,9 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 			return "", err
 		}
 		b = app.Takeover
+		if b != nil && b.EnvironmentID != "" && s.envs != nil {
+			targetEnv, _ = s.envs.FindByID(ctx, b.EnvironmentID)
+		}
 		// B2 应用级/存量 values 也要走生产门禁：单次扫描同时得到审批与生产标记
 		requireApproval, hasProd, err = s.valuesApprovalFlags(ctx, app)
 		if err != nil {
@@ -522,7 +526,7 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 		if err != nil {
 			return "", err
 		}
-		app, b, c, project = t.app, t.binding, t.client, t.project
+		app, b, c, project, targetEnv = t.app, t.binding, t.client, t.project, t.env
 		if t.binding.EnvironmentID == "" {
 			// 存量单文件绑定（所有环境共享）：门禁扫全部部署环境
 			requireApproval, hasProd, err = s.valuesApprovalFlags(ctx, app)
@@ -551,9 +555,10 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	if err != nil {
 		return "", err
 	}
-	// 提交成功后用已知内容即时刷新快照,编辑保存不必等后台周期
+	// 提交成功后用已知内容即时刷新快照，并触发 ArgoCD 硬刷新 + 失效漂移缓存
 	// （快照为应用级展示回退，多环境各自编辑时以最后一次保存为准）
 	s.storeDeploymentConfigSnapshot(ctx, app, b.Namespace, in.Content)
+	s.refreshArgoAppForBinding(ctx, targetEnv, app, b)
 	return commit, nil
 }
 
@@ -660,32 +665,43 @@ func (s *ApplicationService) CommitImageTagWithSHA(ctx context.Context, appID st
 	defer release()
 	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
 	defer cancel()
-	f, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
-	if err != nil {
-		return false, "", valuesGitError(err)
-	}
-	content, err := f.DecodedContent()
-	if err != nil {
-		return false, "", errx.Validation("values 文件无法解码")
-	}
-	updated, changed, err := applyImageTag(content, app.Name, b.Namespace, imageTag)
-	if err != nil {
-		return false, "", err
-	}
-	if !changed {
-		return false, strings.TrimSpace(f.LastCommitID), nil
-	}
-	if beforeCommit != nil {
-		if err := beforeCommit(opCtx); err != nil {
+	// 仅改主容器 image.tag 属于可安全重算的幂等变更：遇到外部平台并发修改导致的
+	// last_commit_id 乐观锁冲突（gitlab.ErrBadRequest），最多重读-重算-提交 3 次，
+	// 避免并发提交直接打断正常发布。
+	const maxImageCommitRetries = 3
+	var lastErr error
+	for attempt := 0; attempt < maxImageCommitRetries; attempt++ {
+		f, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
+		if err != nil {
+			return false, "", valuesGitError(err)
+		}
+		content, err := f.DecodedContent()
+		if err != nil {
+			return false, "", errx.Validation("values 文件无法解码")
+		}
+		updated, changed, err := applyImageTag(content, app.Name, b.Namespace, imageTag)
+		if err != nil {
 			return false, "", err
 		}
+		if !changed {
+			return false, strings.TrimSpace(f.LastCommitID), nil
+		}
+		if beforeCommit != nil {
+			if err := beforeCommit(opCtx); err != nil {
+				return false, "", err
+			}
+		}
+		msg := "deploy " + app.Name + ": image tag -> " + imageTag + "\n\nUpdated via UniDeploy deployment " + deploymentID + " by " + operator
+		sha, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: updated, LastCommitID: f.LastCommitID}})
+		if err == nil {
+			return true, strings.TrimSpace(sha), nil
+		}
+		lastErr = err
+		if !errors.Is(err, gitlab.ErrBadRequest) {
+			return false, "", valuesGitError(err)
+		}
 	}
-	msg := "deploy " + app.Name + ": image tag -> " + imageTag + "\n\nUpdated via UniDeploy deployment " + deploymentID + " by " + operator
-	sha, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: updated, LastCommitID: f.LastCommitID}})
-	if err != nil {
-		return false, "", valuesGitError(err)
-	}
-	return true, strings.TrimSpace(sha), nil
+	return false, "", valuesGitError(lastErr)
 }
 
 // CommitValuesFromCommit 基于历史部署对应的 Git Commit SHA 还原整份 values.yaml 配置快照

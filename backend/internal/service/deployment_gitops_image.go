@@ -42,6 +42,25 @@ func primaryImageNode(content, name, namespace string) (*yaml.Node, *yaml.Node, 
 	if primary == nil && len(containers.Content) == 1 {
 		primary = containers.Content[0]
 	}
+	// 兼容多容器存量纳管形态（reverse.go 约定 Containers[0] 为主容器且省略其 image 以继承顶层 image.repository/tag，
+	// 其余 sidecar 容器均显式声明各自 image）：唯一省略 image 的首容器可无歧义识别为主容器。
+	if primary == nil && len(containers.Content) > 1 {
+		first := containers.Content[0]
+		firstImg := yamlField(first, "image")
+		if firstImg == nil || firstImg.Value == "" {
+			allOthersExplicit := true
+			for _, c := range containers.Content[1:] {
+				otherImg := yamlField(c, "image")
+				if otherImg == nil || otherImg.Value == "" {
+					allOthersExplicit = false
+					break
+				}
+			}
+			if allOthersExplicit {
+				primary = first
+			}
+		}
+	}
 	if primary == nil || primary.Kind != yaml.MappingNode || primary.Anchor != "" || yamlField(primary, "<<") != nil {
 		return nil, nil, "", errx.Validation("无法确定主容器，请在部署模板中配置容器名称")
 	}

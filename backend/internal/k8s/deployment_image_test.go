@@ -40,3 +40,31 @@ func TestDeploymentImageReadiness(t *testing.T) {
 		t.Fatal("scaled-to-zero deployment must be verifiable")
 	}
 }
+
+func TestDeploymentImageMultiContainerFallbackFirst(t *testing.T) {
+	one := int32(1)
+	// 多容器存量接管负载：主容器名为 main（不等于 Deployment 名 flink-trigger）
+	d := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "flink-trigger", Generation: 3},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &one,
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{Name: "main", Image: "registry/flink-trigger:v3"},
+						{Name: "otel-sidecar", Image: "registry/otel:v1"},
+					},
+				},
+			},
+		},
+		Status: appsv1.DeploymentStatus{
+			ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1,
+		},
+	}
+	if !deploymentHasImageTag(d, "registry/flink-trigger", "v3", true) {
+		t.Fatal("主容器名与 Deployment 不同时应回退匹配首容器")
+	}
+	if deploymentHasImageTag(d, "registry/otel", "v1", true) {
+		t.Fatal("sidecar 镜像不应误匹配为主容器")
+	}
+}

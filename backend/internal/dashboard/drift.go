@@ -28,6 +28,12 @@ type DriftItem struct {
 	Environment string    `json:"environment"`
 	SyncStatus  string    `json:"sync_status"`
 	CheckedAt   time.Time `json:"checked_at"`
+	// AutoSync 该 ArgoCD 应用是否开启自动同步；Takeover 是否为存量接管应用；
+	// Syncing 是否正在同步中；Category 分类：syncing / takeover_pending_sync / drift
+	AutoSync bool   `json:"auto_sync"`
+	Takeover bool   `json:"takeover,omitempty"`
+	Syncing  bool   `json:"syncing,omitempty"`
+	Category string `json:"category,omitempty"`
 }
 
 type DriftSummary struct {
@@ -122,6 +128,21 @@ var inClusterServers = map[string]bool{
 	"http://kubernetes.default.svc":                true,
 	"http://kubernetes.default.svc.cluster.local":  true,
 	"http://kubernetes.default":                    true,
+}
+
+// InvalidateDriftCache 失效漂移检测与 ArgoCD 应用列表缓存：
+// 回填提交/在线编辑 values/更新免管字段/部署终态/Webhook 到达后调用，
+// 避免仪表盘 60s 缓存导致状态已收敛却继续展示旧漂移。
+// 多环境可能共享同一 ArgoCD 实例，清空全部 driftCache 条目成本极低且可消除跨环境滞后。
+func (s *Service) InvalidateDriftCache(envID string) {
+	s.externalMu.Lock()
+	clear(s.driftCache)
+	if envID == "" {
+		clear(s.argoCache)
+	} else {
+		delete(s.argoCache, envID)
+	}
+	s.externalMu.Unlock()
 }
 
 // GetDriftSummary 遍历全部环境拉取 ArgoCD 应用列表（每环境 60s 缓存），
@@ -230,11 +251,23 @@ func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment, gr
 		}
 		names = append(names, app.Name)
 		if app.Sync == "OutOfSync" {
+			syncing := app.OperationPhase == "Running" || app.OperationPhase == "Terminating"
+			category := "drift"
+			switch {
+			case syncing:
+				category = "syncing"
+			case app.Takeover && !app.AutoSync:
+				category = "takeover_pending_sync"
+			}
 			items = append(items, DriftItem{
 				Application: app.Name,
 				Environment: env.Name,
 				SyncStatus:  app.Sync,
 				CheckedAt:   snap.fetchedAt,
+				AutoSync:    app.AutoSync,
+				Takeover:    app.Takeover,
+				Syncing:     syncing,
+				Category:    category,
 			})
 		}
 	}

@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +51,21 @@ func newArgoStatusCache(ttl time.Duration) *argoStatusCache {
 		staleTTL: argoStatusCacheStaleTTL,
 		entries:  map[string]argoStatusEntry{},
 	}
+}
+
+// invalidateAppEnv 清理指定应用×环境的部署状态缓存（Webhook 到达或部署收敛终态时立即生效）
+func (c *argoStatusCache) invalidateAppEnv(appID, envID string) {
+	if c == nil || appID == "" || envID == "" {
+		return
+	}
+	prefix := fmt.Sprintf("%q|%q|", appID, envID)
+	c.mu.Lock()
+	for k := range c.entries {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.entries, k)
+		}
+	}
+	c.mu.Unlock()
 }
 
 // 只有暂时不可达可复用旧值；对象失配、不可见和权限错误必须清除旧值。

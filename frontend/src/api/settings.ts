@@ -230,6 +230,25 @@ export async function testGitLabRepo(id: string): Promise<{ ok: boolean; message
   return res.data
 }
 
+export interface SyncBuiltinTemplatesResult {
+  branch: string
+  commit_id?: string
+  templates: string[]
+  files_checked: number
+  files_created: number
+  files_updated: number
+  up_to_date: boolean
+}
+
+export async function syncGitLabRepoTemplates(id: string): Promise<SyncBuiltinTemplatesResult> {
+  const res = await apiPost<SyncBuiltinTemplatesResult>(
+    `/v1/settings/gitlab/repos/${id}/sync-templates`,
+    undefined,
+    { timeout: 60_000 },
+  )
+  return res.data
+}
+
 // ---- 角色管理 ----
 
 export async function listRoles(): Promise<Role[]> {

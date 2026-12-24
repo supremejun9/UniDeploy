@@ -166,7 +166,7 @@ func legacyDualSourceManifest(cfg ArgoAppConfig) map[string]any {
 				"namespace": cfg.DestinationNamespace,
 			},
 			"syncPolicy": map[string]any{
-				"syncOptions": []any{"CreateNamespace=true"},
+				"syncOptions": []any{"CreateNamespace=true", "RespectIgnoreDifferences=true"},
 			},
 		},
 	}

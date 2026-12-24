@@ -96,6 +96,20 @@ export async function commitDriftBackfill(payload: {
   return res.data
 }
 
+/** 漂移抽屉一键追加免管字段到 ArgoCD ignoreDifferences（支持接管与已毕业应用） */
+export async function appendDriftIgnoreFields(payload: {
+  environment: string
+  application: string
+  fields: string[]
+}): Promise<{ environment_id: string; argocd_application: string; fields: string[]; checksum_fields?: string[] }> {
+  const res = await apiPost<{ environment_id: string; argocd_application: string; fields: string[]; checksum_fields?: string[] }>(
+    '/v1/dashboard/drift/ignore-fields',
+    payload,
+    { timeout: 40_000 },
+  )
+  return res.data
+}
+
 export async function getDashboardResources(): Promise<ResourceUsage> {
   const res = await apiGet<ResourceUsage>(
     '/v1/dashboard/resources',

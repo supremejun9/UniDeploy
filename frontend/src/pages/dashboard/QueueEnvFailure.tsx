@@ -1,17 +1,32 @@
-import { Skeleton } from 'antd'
+import { Skeleton, Tooltip } from 'antd'
 import EmptyState from '../../components/EmptyState'
 import type { EnvironmentHealth, FailureReasonsResult } from '../../types/dashboard'
+import { envRateTone } from './utils'
 import type { QueueItem } from './utils'
+
+const ENV_SEGMENTS = 10
+
+function inferFailureTag(reason: string): string | null {
+  if (/argocd|degraded|outofsync/i.test(reason)) return 'ArgoCD'
+  if (/审批|approv|reject/i.test(reason)) return '审批'
+  if (/节点|config|流水线|pipeline|dag/i.test(reason)) return '流水线'
+  if (/镜像|image|docker|buildkit|构建|compile/i.test(reason)) return '构建'
+  if (/pod|k8s|cluster|deploy|部署|超时|timeout/i.test(reason)) return '部署'
+  return null
+}
 
 export function QueueExtra({ queue }: { queue: QueueItem[] }) {
   const hot = queue.filter((q) => q.hot).reduce((a, q) => a + q.count, 0)
+  const errCount = queue.filter((q) => !q.hot && q.severity === 'error').reduce((a, q) => a + q.count, 0)
   if (queue.length === 0) return <span className="ud-panel-note">全部清空</span>
   return (
     <span className="ud-queue-extra">
       <span className="ud-panel-note">{queue.reduce((a, q) => a + q.count, 0)} 项</span>
-      {hot > 0 && (
+      {hot > 0 ? (
         <span className="ud-queue-hotpill"><i className="ud-queue-hotdot" />{hot} 项紧急</span>
-      )}
+      ) : errCount > 0 ? (
+        <span className="ud-queue-hotpill"><i className="ud-queue-hotdot" />{errCount} 项失败</span>
+      ) : null}
     </span>
   )
 }
@@ -35,26 +50,33 @@ export function QueueCard({
   }
   return (
     <ul className="ud-queue">
-      {queue.map((q) => (
-        <li key={q.key}>
-          <button
-            type="button"
-            className={`ud-queue-item${q.hot ? ' is-hot' : ''}`}
-            onClick={() => onNavigate(q.to)}
-          >
-            <i className="ud-queue-bar" aria-hidden="true" />
-            <span className="ud-queue-copy">
-              <span className="ud-queue-title">
-                {q.title}
-                {q.hot && <em className="ud-queue-hot">紧急</em>}
+      {queue.map((q) => {
+        const isErr = q.hot || q.severity === 'error'
+        return (
+          <li key={q.key}>
+            <button
+              type="button"
+              className={`ud-queue-item${q.hot ? ' is-hot' : isErr ? ' is-err' : ''}`}
+              onClick={() => onNavigate(q.to)}
+            >
+              <i className="ud-queue-bar" aria-hidden="true" />
+              <span className="ud-queue-copy">
+                <span className="ud-queue-title">
+                  {q.title}
+                  {q.hot ? (
+                    <em className="ud-queue-hot">紧急</em>
+                  ) : q.badge ? (
+                    <em className={`ud-queue-badge${isErr ? ' is-err' : ''}`}>{q.badge}</em>
+                  ) : null}
+                </span>
+                <span className="ud-queue-sub">{q.sub}</span>
               </span>
-              <span className="ud-queue-sub">{q.sub}</span>
-            </span>
-            <span className="ud-queue-count">{q.count}</span>
-            <span className="ud-queue-go" aria-hidden="true">›</span>
-          </button>
-        </li>
-      ))}
+              <span className="ud-queue-count">{q.count}</span>
+              <span className="ud-queue-go" aria-hidden="true">›</span>
+            </button>
+          </li>
+        )
+      })}
       <li className="ud-queue-foot">
         按优先级排序，处理后自动消失
         <span className="ud-queue-foot-sp" />
@@ -123,19 +145,26 @@ export function EnvMatrix({
               {e.total_pods} <small>Pods</small>
             </span>
             <span className="ud-envmat-rate">
-              {e.deployment_success_rate != null ? (
-                <>
-                  <span className="ud-envmat-track">
-                    <i
-                      className="ud-envmat-bar"
-                      style={{
-                        width: `${Math.min(100, e.deployment_success_rate)}%`,
-                      }}
-                    />
-                  </span>
-                  <em>{Math.round(e.deployment_success_rate)}%</em>
-                </>
-              ) : (
+              {e.deployment_success_rate != null ? (() => {
+                const rate = Math.min(100, Math.max(0, e.deployment_success_rate))
+                const tone = envRateTone(rate)
+                const filled = Math.round((rate / 100) * ENV_SEGMENTS)
+                return (
+                  <Tooltip title={`近 24h 部署成功率 ${Math.round(rate)}%`}>
+                    <span className="ud-envmat-rate-inline">
+                      <span className="ud-envmat-segs" aria-hidden="true">
+                        {Array.from({ length: ENV_SEGMENTS }, (_, idx) => (
+                          <i
+                            key={idx}
+                            className={`ud-envmat-seg${idx < filled ? ` is-on is-${tone}` : ''}`}
+                          />
+                        ))}
+                      </span>
+                      <em className={`is-${tone}`}>{Math.round(rate)}%</em>
+                    </span>
+                  </Tooltip>
+                )
+              })() : (
                 <em>—</em>
               )}
             </span>
@@ -143,8 +172,7 @@ export function EnvMatrix({
               sync !== 'sync' && onOpenDrift ? (
                 <button
                   type="button"
-                  className={`ud-sync-pill is-${sync}`}
-                  style={{ border: 'none', cursor: 'pointer' }}
+                  className={`ud-sync-pill is-${sync} is-clickable`}
                   title={sync === 'unknown' ? '点击查看不可达环境详情' : '点击查看漂移详情'}
                   onClick={onOpenDrift}
                 >
@@ -159,7 +187,7 @@ export function EnvMatrix({
           </div>
         )
       })}
-      <div className="ud-envmat-foot">成功率口径：近 24 小时终态部署（成功 /(成功+失败+回滚+中止)），无样本显示 —</div>
+      <div className="ud-envmat-foot">成功率口径：近 24 小时终态部署（≥90% 绿 · 60–89% 琥珀 · &lt;60% 红），无样本显示 —</div>
     </div>
   )
 }
@@ -184,28 +212,44 @@ export function FailurePanel({ query }: { query: { data?: FailureReasonsResult; 
       </div>
     )
   }
-  const max = Math.max(...result.items.map((i) => i.count), 1)
+  const totalCount = Math.max(result.total, 1)
   return (
     <div className="ud-faildist">
-      <div className="ud-faildist-total">
-        近 {result.window_hours}h 共 <b>{result.total}</b> 次失败
+      <div className="ud-faildist-head">
+        <span className="ud-faildist-total">
+          近 {result.window_hours}h 共 <b>{result.total}</b> 次失败
+        </span>
+        <span className="ud-faildist-note">底宽按真实占比</span>
       </div>
       <ul>
-        {result.items.map((it) => (
-          <li key={it.reason} className="ud-faildist-item">
-            <span className="ud-faildist-l">
-              <span className="ud-faildist-reason" title={it.reason}>
-                {it.reason}
-              </span>
-              <span className="ud-faildist-track">
-                <i style={{ width: `${Math.max(6, (it.count / max) * 100)}%` }} />
-              </span>
-            </span>
-            <span className="ud-faildist-count">
-              {it.count} <small>次</small>
-            </span>
-          </li>
-        ))}
+        {result.items.map((it, idx) => {
+          const share = Math.round((it.count / totalCount) * 100)
+          const tag = inferFailureTag(it.reason)
+          return (
+            <Tooltip
+              key={it.reason}
+              title={`${tag ? `[${tag}] ` : ''}${it.reason}（${it.count} 次 · 占 ${share}%）`}
+            >
+              <li className="ud-faildist-item">
+                <i
+                  className="ud-faildist-fill"
+                  aria-hidden="true"
+                  style={{ width: `${Math.max(6, Math.min(100, share))}%` }}
+                />
+                <span className="ud-faildist-l">
+                  <span className="ud-faildist-rank">{idx + 1}</span>
+                  {tag ? <span className="ud-faildist-tag">{tag}</span> : null}
+                  <span className="ud-faildist-reason">{it.reason}</span>
+                </span>
+                <span className="ud-faildist-count">
+                  <em className="ud-faildist-pct">{share}%</em>
+                  <b>{it.count}</b>
+                  <small>次</small>
+                </span>
+              </li>
+            </Tooltip>
+          )
+        })}
       </ul>
     </div>
   )

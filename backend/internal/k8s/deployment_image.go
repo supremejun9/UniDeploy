@@ -72,11 +72,18 @@ func deploymentMatchesContainerImage(d *appsv1.Deployment, match func(string) bo
 	}
 	containers := d.Spec.Template.Spec.Containers
 	matched := false
+	foundNamed := false
 	for _, c := range containers {
-		if c.Name == d.Name || len(containers) == 1 {
+		if c.Name == d.Name {
 			matched = match(c.Image)
+			foundNamed = true
 			break
 		}
+	}
+	// 多容器存量纳管工作负载的主容器名常为 app/main/server（与 reverse.go 约定一致取 Containers[0]），
+	// 未命中同名容器时回退首个容器，避免误把已就绪的新版本判为未收敛。
+	if !foundNamed && len(containers) > 0 {
+		matched = match(containers[0].Image)
 	}
 	if !matched || !requireReady {
 		return matched

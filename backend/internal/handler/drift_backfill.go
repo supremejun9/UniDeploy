@@ -125,3 +125,52 @@ func (h *ApplicationHandler) PutTakeoverIgnoreFields(c *gin.Context) {
 	}
 	response.OK(c, binding)
 }
+
+// GetGitOpsIgnoreFields 读取应用在指定环境的 ArgoCD 免管字段列表（支持接管与已毕业 GitOps 应用）
+func (h *ApplicationHandler) GetGitOpsIgnoreFields(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	out, err := h.svc.GetGitOpsIgnoreFields(c.Request.Context(), c.Param("id"), c.Query("environment_id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, out)
+}
+
+// PutGitOpsIgnoreFields 更新应用在指定环境的 ArgoCD 免管字段列表（支持接管与已毕业 GitOps 应用）
+func (h *ApplicationHandler) PutGitOpsIgnoreFields(c *gin.Context) {
+	if !h.requireManageable(c, c.Param("id")) {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var in service.TakeoverIgnoreFieldsRequest
+	if err := c.ShouldBindJSON(&in); err != nil {
+		response.Fail(c, errx.Validation("请求参数无效"))
+		return
+	}
+	out, err := h.svc.UpdateGitOpsIgnoreFields(c.Request.Context(), c.Param("id"), in.EnvironmentID, in.Fields, false)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, out)
+}
+
+// AppendDriftIgnoreFields 漂移抽屉一键将指定字段追加到 ArgoCD ignoreDifferences
+func (h *ApplicationHandler) AppendDriftIgnoreFields(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var in service.DriftIgnoreFieldsRequest
+	if err := c.ShouldBindJSON(&in); err != nil {
+		response.Fail(c, errx.Validation("请求参数无效"))
+		return
+	}
+	user := middleware.GetUser(c)
+	out, err := h.svc.AppendDriftIgnoreFields(c.Request.Context(), in, user.ID, user.IsAdmin())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, out)
+}

@@ -176,8 +176,8 @@ func normalizeManifest(obj map[string]any) map[string]any {
 		for _, k := range []string{"uid", "resourceVersion", "creationTimestamp", "generation", "managedFields", "selfLink"} {
 			delete(meta, k)
 		}
-		meta["annotations"] = filterSystemKeys(meta["annotations"])
-		meta["labels"] = filterSystemKeys(meta["labels"])
+		setOrDeleteMapKey(meta, "annotations", filterSystemKeys(meta["annotations"]))
+		setOrDeleteMapKey(meta, "labels", filterSystemKeys(meta["labels"]))
 	}
 
 	spec, _ := out["spec"].(map[string]any)
@@ -190,6 +190,12 @@ func normalizeManifest(obj map[string]any) map[string]any {
 	}
 	if spec["progressDeadlineSeconds"] == float64(600) {
 		delete(spec, "progressDeadlineSeconds")
+	}
+	if spec["minReadySeconds"] == float64(0) {
+		delete(spec, "minReadySeconds")
+	}
+	if spec["paused"] == false {
+		delete(spec, "paused")
 	}
 	if isDefaultStrategy(spec["strategy"]) {
 		delete(spec, "strategy")
@@ -205,14 +211,24 @@ func normalizeManifest(obj map[string]any) map[string]any {
 		// 模板渲染产物不含、live 对象带值，两侧对称剔除防假阳性 major
 		delete(tmplMeta, "namespace")
 		delete(tmplMeta, "creationTimestamp")
-		tmplMeta["annotations"] = filterSystemKeys(tmplMeta["annotations"])
-		tmplMeta["labels"] = filterSystemKeys(tmplMeta["labels"])
+		setOrDeleteMapKey(tmplMeta, "annotations", filterSystemKeys(tmplMeta["annotations"]))
+		setOrDeleteMapKey(tmplMeta, "labels", filterSystemKeys(tmplMeta["labels"]))
 	}
 	podSpec, _ := tmpl["spec"].(map[string]any)
 	if podSpec != nil {
 		normalizePodSpec(podSpec)
 	}
 	return out
+}
+
+// setOrDeleteMapKey 赋值并在值为 nil 时删除键，避免 filterSystemKeys 返回 nil 后在 map 中留下
+// 值为 nil 的幽灵键（removeNilKeys 在前一步执行，幽灵键会导致两侧比对报 <nil> vs <nil> 假差异）
+func setOrDeleteMapKey(m map[string]any, key string, val any) {
+	if val == nil {
+		delete(m, key)
+		return
+	}
+	m[key] = val
 }
 
 // normalizePodSpec 剔除 pod spec 与容器级默认值（值等于 K8s 默认时删除，两侧对称）
@@ -226,7 +242,18 @@ func normalizePodSpec(podSpec map[string]any) {
 	if podSpec["schedulerName"] == "default-scheduler" {
 		delete(podSpec, "schedulerName")
 	}
-	if podSpec["serviceAccountName"] == "default" {
+	if podSpec["preemptionPolicy"] == "PreemptLowerPriority" {
+		delete(podSpec, "preemptionPolicy")
+	}
+	// K8s API Server 会将 serviceAccountName 自动镜像到废弃字段 serviceAccount：
+	// 若仅存在 serviceAccount 则先归并到 serviceAccountName，再对称删除 serviceAccount。
+	if sa, _ := podSpec["serviceAccount"].(string); sa != "" {
+		if cur, _ := podSpec["serviceAccountName"].(string); cur == "" {
+			podSpec["serviceAccountName"] = sa
+		}
+	}
+	delete(podSpec, "serviceAccount")
+	if podSpec["serviceAccountName"] == "default" || podSpec["serviceAccountName"] == "" {
 		delete(podSpec, "serviceAccountName")
 	}
 	if podSpec["terminationGracePeriodSeconds"] == float64(30) {
@@ -255,13 +282,28 @@ func normalizePodSpec(podSpec map[string]any) {
 			if cm["terminationMessagePolicy"] == "File" {
 				delete(cm, "terminationMessagePolicy")
 			}
-			if resourcesEmpty(cm["resources"]) {
-				delete(cm, "resources")
+			if cm["stdin"] == false {
+				delete(cm, "stdin")
 			}
+			if cm["stdinOnce"] == false {
+				delete(cm, "stdinOnce")
+			}
+			if cm["tty"] == false {
+				delete(cm, "tty")
+			}
+			if sc, ok := cm["securityContext"].(map[string]any); ok && len(sc) == 0 {
+				delete(cm, "securityContext")
+			}
+			normalizeResources(cm)
+			normalizeContainerPorts(cm)
+			normalizeContainerEnv(cm)
 			for _, probeKey := range []string{"readinessProbe", "livenessProbe", "startupProbe"} {
 				probe, _ := cm[probeKey].(map[string]any)
 				if probe == nil {
 					continue
+				}
+				if probe["initialDelaySeconds"] == float64(0) {
+					delete(probe, "initialDelaySeconds")
 				}
 				if probe["timeoutSeconds"] == float64(1) {
 					delete(probe, "timeoutSeconds")
@@ -275,7 +317,75 @@ func normalizePodSpec(podSpec map[string]any) {
 				if probe["failureThreshold"] == float64(3) {
 					delete(probe, "failureThreshold")
 				}
+				if httpGet, _ := probe["httpGet"].(map[string]any); httpGet != nil {
+					if httpGet["scheme"] == "HTTP" {
+						delete(httpGet, "scheme")
+					}
+				}
 			}
+		}
+	}
+	normalizeVolumes(podSpec)
+}
+
+func normalizeResources(cm map[string]any) {
+	if res, ok := cm["resources"].(map[string]any); ok {
+		for _, subKey := range []string{"limits", "requests"} {
+			if m, isMap := res[subKey].(map[string]any); isMap && len(m) == 0 {
+				delete(res, subKey)
+			}
+		}
+		if claims, isSlice := res["claims"].([]any); isSlice && len(claims) == 0 {
+			delete(res, "claims")
+		}
+	}
+	if resourcesEmpty(cm["resources"]) {
+		delete(cm, "resources")
+	}
+}
+
+func normalizeContainerPorts(cm map[string]any) {
+	ports, _ := cm["ports"].([]any)
+	for _, p := range ports {
+		pm, ok := p.(map[string]any)
+		if !ok {
+			continue
+		}
+		if pm["protocol"] == "TCP" {
+			delete(pm, "protocol")
+		}
+	}
+}
+
+func normalizeContainerEnv(cm map[string]any) {
+	envs, _ := cm["env"].([]any)
+	for _, e := range envs {
+		em, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if vf, ok := em["valueFrom"].(map[string]any); ok {
+			if fr, ok := vf["fieldRef"].(map[string]any); ok && fr["apiVersion"] == "v1" {
+				delete(fr, "apiVersion")
+			}
+		}
+	}
+}
+
+func normalizeVolumes(podSpec map[string]any) {
+	vols, _ := podSpec["volumes"].([]any)
+	for _, v := range vols {
+		vm, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, modeOwner := range []string{"configMap", "secret", "projected", "downwardAPI"} {
+			if sub, ok := vm[modeOwner].(map[string]any); ok && sub["defaultMode"] == float64(420) {
+				delete(sub, "defaultMode")
+			}
+		}
+		if hp, ok := vm["hostPath"].(map[string]any); ok && hp["type"] == "" {
+			delete(hp, "type")
 		}
 	}
 }

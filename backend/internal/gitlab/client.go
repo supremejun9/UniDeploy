@@ -586,17 +586,32 @@ func (c *Client) CreateMergeRequest(ctx context.Context, projectID, source, targ
 	return &mr, nil
 }
 
-// GetTree 获取目录树（recursive 时包含子目录内容）
+// GetTree 获取目录树（recursive 时包含子目录内容；分页拉取避免默认每页 20 条导致大 Chart 静默丢文件）
 func (c *Client) GetTree(ctx context.Context, projectID, path, ref string, recursive bool) ([]TreeNode, error) {
-	q := url.Values{"ref": []string{ref}, "recursive": []string{strconv.FormatBool(recursive)}}
+	q := url.Values{
+		"ref":       []string{ref},
+		"recursive": []string{strconv.FormatBool(recursive)},
+		"per_page":  []string{"100"},
+	}
 	if path != "" {
 		q.Set("path", path)
 	}
-	var nodes []TreeNode
-	if err := c.do(ctx, http.MethodGet, "/projects/"+ProjectIDPath(projectID)+"/repository/tree", q, nil, &nodes); err != nil {
-		return nil, err
+	var all []TreeNode
+	for page := 1; page <= 50; page++ {
+		q.Set("page", strconv.Itoa(page))
+		var nodes []TreeNode
+		if err := c.do(ctx, http.MethodGet, "/projects/"+ProjectIDPath(projectID)+"/repository/tree", q, nil, &nodes); err != nil {
+			return nil, err
+		}
+		if len(nodes) == 0 {
+			break
+		}
+		all = append(all, nodes...)
+		if len(nodes) < 100 {
+			break
+		}
 	}
-	return nodes, nil
+	return all, nil
 }
 
 // ListTreeEntries requires a complete, readable listing before callers infer absence.

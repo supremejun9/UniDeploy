@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Alert, Form, Modal, Select, Tag, Typography, message } from 'antd'
-import { updateTakeoverIgnoreFields } from '../../api/applications'
+import { Alert, Form, Modal, Select, Spin, Tag, Typography, message } from 'antd'
+import { getGitOpsIgnoreFields, updateGitOpsIgnoreFields, updateTakeoverIgnoreFields } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import { fontMono } from '../../theme/tokens'
 
@@ -11,33 +11,65 @@ const EXAMPLE_PLACEHOLDER = '/spec/template/metadata/annotations/cattle.io~1time
 interface TakeoverIgnoreFieldsModalProps {
   appId: string
   appName: string
+  /** 环境 ID：传入时读写对应环境的 ArgoCD Application（同时覆盖接管中与已毕业 GitOps 应用） */
+  environmentId?: string
+  /** 是否使用统一 GitOps 接口（覆盖已毕业与普通 GitOps 应用）；false 保留旧接管接口兼容 */
+  useGitOpsApi?: boolean
   fields: string[]
   open: boolean
   onClose: () => void
   onSaved?: () => void
 }
 
-/** 接管设置：免管字段编辑。保存后这些字段透传 ArgoCD ignoreDifferences，不再参与漂移检测。 */
+/** GitOps / 接管免管字段编辑。保存后透传 ArgoCD ignoreDifferences 并自动开启 RespectIgnoreDifferences=true。 */
 export function TakeoverIgnoreFieldsModal({
   appId,
   appName,
+  environmentId,
+  useGitOpsApi,
   fields,
   open,
   onClose,
   onSaved,
 }: TakeoverIgnoreFieldsModalProps) {
   const [value, setValue] = useState<string[]>([])
+  const [checksumFields, setChecksumFields] = useState<string[]>([])
+  const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    if (open) setValue(fields ?? [])
-  }, [open, fields])
+    if (!open) return
+    setValue(fields ?? [])
+    setChecksumFields([])
+    if (!useGitOpsApi) return
+    let active = true
+    setLoading(true)
+    getGitOpsIgnoreFields(appId, environmentId)
+      .then((res) => {
+        if (!active) return
+        setValue(res.fields ?? [])
+        setChecksumFields(res.checksum_fields ?? [])
+      })
+      .catch(() => {
+        // 读取失败时回退初始值，不阻断编辑
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [open, appId, environmentId, useGitOpsApi, fields])
 
   const handleSave = async () => {
     setSaving(true)
     try {
-      await updateTakeoverIgnoreFields(appId, value)
-      message.success('免管字段已更新，ArgoCD 差异检测即将生效')
+      if (useGitOpsApi) {
+        await updateGitOpsIgnoreFields(appId, value, environmentId)
+      } else {
+        await updateTakeoverIgnoreFields(appId, value)
+      }
+      message.success('免管字段已更新并触发 ArgoCD 刷新')
       onSaved?.()
       onClose()
     } catch (e) {
@@ -57,31 +89,37 @@ export function TakeoverIgnoreFieldsModal({
       confirmLoading={saving}
       width={640}
     >
-      <Alert
-        type="warning"
-        showIcon
-        message="这些字段将不再参与漂移检测"
-        description="配置后透传 ArgoCD ignoreDifferences（合并 checksum/* 注解免管）：Rancher 等旁路注入的 live-only 字段不再造成 OutOfSync 假漂移。免管是精确字段级豁免，请只放行确认无害的元数据字段。"
-        style={{ marginBottom: 16 }}
-      />
-      <Form layout="vertical">
-        <Form.Item
-          label="免管字段列表（JSON Pointer，整体覆写）"
-          required
-          extra={`最多 ${MAX_FIELDS} 条；路径中的 / 写作 ~1，如注解键 cattle.io/timestamp 对应 ${EXAMPLE_PLACEHOLDER}`}
-        >
-          <Select
-            mode="tags"
-            value={value}
-            onChange={setValue}
-            placeholder={EXAMPLE_PLACEHOLDER}
-            tokenSeparators={['\n']}
-            open={false}
-            style={{ width: '100%' }}
-            maxTagCount="responsive"
-          />
-        </Form.Item>
-      </Form>
+      <Spin spinning={loading}>
+        <Alert
+          type="warning"
+          showIcon
+          message="这些字段将不再参与漂移检测"
+          description="配置后透传 ArgoCD ignoreDifferences（同时保留 checksum/* 注解免管并启用 RespectIgnoreDifferences=true）：Rancher 等旁路注入的 live-only 字段不再造成 OutOfSync 假漂移。免管是精确字段级豁免，请只放行确认无害的元数据字段。"
+          style={{ marginBottom: 16 }}
+        />
+        <Form layout="vertical">
+          <Form.Item
+            label="免管字段列表（JSON Pointer，整体覆写）"
+            extra={`最多 ${MAX_FIELDS} 条；路径中的 / 写作 ~1，如注解键 cattle.io/timestamp 对应 ${EXAMPLE_PLACEHOLDER}`}
+          >
+            <Select
+              mode="tags"
+              value={value}
+              onChange={setValue}
+              placeholder={EXAMPLE_PLACEHOLDER}
+              tokenSeparators={['\n']}
+              open={false}
+              style={{ width: '100%' }}
+              maxTagCount="responsive"
+            />
+          </Form.Item>
+          {checksumFields.length > 0 && (
+            <Form.Item label="系统自动保留的 checksum 免管（只读）">
+              <IgnoreFieldTags fields={checksumFields} />
+            </Form.Item>
+          )}
+        </Form>
+      </Spin>
     </Modal>
   )
 }

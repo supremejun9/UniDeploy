@@ -1,14 +1,17 @@
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Button, Descriptions, Drawer, Modal, Skeleton, Space, Table, Tag, Timeline } from 'antd'
+import { ReloadOutlined } from '@ant-design/icons'
+import { Alert, Button, Descriptions, Drawer, Input, Modal, Select, Skeleton, Space, Table, Tag, Timeline, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listEnvironments } from '../../api/environments'
 import EmptyState from '../../components/EmptyState'
 import RelativeTime from '../../components/ui/RelativeTime'
 import DiffView from '../../components/takeover/DiffView'
+import { fontMono } from '../../theme/tokens'
 import type { TakeoverDiffDetail } from '../../types/takeover'
-import type { DriftAttributionEntry, DriftAttributionResult, DriftBackfillPreview, DriftItem } from '../../types/dashboard'
+import type { DriftAttributionEntry, DriftAttributionResult, DriftBackfillPreview, DriftFieldDiff, DriftItem } from '../../types/dashboard'
 
 const DRIFT_BACKFILL_ALERT: Record<DriftBackfillPreview['status'], { type: 'success' | 'info' | 'warning' | 'error'; title: string }> = {
   ready: { type: 'success', title: '可以回填：把集群 live 状态反推回 Git values，ArgoCD 将自动收敛' },
@@ -23,18 +26,59 @@ interface DriftDrawerProps {
   items: DriftItem[]
   unavailableEnvs: string[]
   canBackfill: boolean
+  refreshing?: boolean
+  onRefresh?: () => void
   onClose: () => void
   onBackfill: (item: DriftItem) => void
   onAttribution: (item: DriftItem) => void
 }
 
-export function DriftDrawer({ open, items, unavailableEnvs, canBackfill, onClose, onBackfill, onAttribution }: DriftDrawerProps) {
+const DRIFT_CATEGORY_TAG: Record<string, { label: string; color: string }> = {
+  drift: { label: '配置漂移', color: 'orange' },
+  takeover_pending_sync: { label: '接管待首同步', color: 'blue' },
+  syncing: { label: '同步中', color: 'processing' },
+}
+
+export function DriftDrawer({
+  open,
+  items,
+  unavailableEnvs,
+  canBackfill,
+  refreshing,
+  onRefresh,
+  onClose,
+  onBackfill,
+  onAttribution,
+}: DriftDrawerProps) {
   const navigate = useNavigate()
+  const [envFilter, setEnvFilter] = useState<string>('all')
+  const [categoryFilter, setCategoryFilter] = useState<string>('all')
+  const [keyword, setKeyword] = useState('')
+
+  const envOptions = useMemo(() => {
+    const envs = Array.from(new Set(items.map((i) => i.environment))).sort()
+    return [{ value: 'all', label: `全部环境（${items.length}）` }, ...envs.map((e) => ({
+      value: e,
+      label: `${e}（${items.filter((i) => i.environment === e).length}）`,
+    }))]
+  }, [items])
+
+  const filteredItems = useMemo(() => {
+    const q = keyword.trim().toLowerCase()
+    return items.filter((it) => {
+      if (envFilter !== 'all' && it.environment !== envFilter) return false
+      const cat = it.category || 'drift'
+      if (categoryFilter !== 'all' && cat !== categoryFilter) return false
+      if (q && !it.application.toLowerCase().includes(q) && !it.environment.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [items, envFilter, categoryFilter, keyword])
+
   const columns: ColumnsType<DriftItem> = [
     {
       title: '应用',
       dataIndex: 'application',
-      width: '34%',
+      width: '32%',
       render: (name: string) => (
         <Button
           type="link"
@@ -49,22 +93,28 @@ export function DriftDrawer({ open, items, unavailableEnvs, canBackfill, onClose
         </Button>
       ),
     },
-    { title: '环境', dataIndex: 'environment', width: 80 },
+    { title: '环境', dataIndex: 'environment', width: 76 },
     {
       title: '状态',
       dataIndex: 'sync_status',
-      width: 100,
-      render: (v: string) => <Tag color="orange">{v === 'OutOfSync' ? 'OutOfSync' : v}</Tag>,
+      width: 118,
+      render: (v: string, record) => {
+        const meta = record.category ? DRIFT_CATEGORY_TAG[record.category] : null
+        if (meta) {
+          return <Tag color={meta.color}>{meta.label}</Tag>
+        }
+        return <Tag color="orange">{v === 'OutOfSync' ? 'OutOfSync' : v}</Tag>
+      },
     },
     {
       title: '检测时间',
       dataIndex: 'checked_at',
-      width: 120,
+      width: 112,
       render: (v: string) => <RelativeTime value={v} />,
     },
     {
       title: '操作',
-      width: 170,
+      width: 168,
       render: (_, record) =>
         canBackfill ? (
           <Space size={4}>
@@ -83,7 +133,19 @@ export function DriftDrawer({ open, items, unavailableEnvs, canBackfill, onClose
     },
   ]
   return (
-    <Drawer open={open} onClose={onClose} width={760} title="GitOps 漂移">
+    <Drawer
+      open={open}
+      onClose={onClose}
+      width={820}
+      title={`GitOps 漂移（${filteredItems.length}/${items.length}）`}
+      extra={
+        onRefresh ? (
+          <Button size="small" icon={<ReloadOutlined />} loading={refreshing} onClick={onRefresh}>
+            刷新
+          </Button>
+        ) : null
+      }
+    >
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         {unavailableEnvs.length > 0 && (
           <Alert
@@ -93,19 +155,50 @@ export function DriftDrawer({ open, items, unavailableEnvs, canBackfill, onClose
             description="这些环境的同步状态未知，未计入统计。"
           />
         )}
-        {items.length === 0 ? (
-          <EmptyState description="当前没有漂移应用" />
+        {items.length > 0 && (
+          <Space wrap size={8} style={{ width: '100%' }}>
+            <Select
+              size="small"
+              value={envFilter}
+              onChange={setEnvFilter}
+              options={envOptions}
+              style={{ minWidth: 140 }}
+            />
+            <Select
+              size="small"
+              value={categoryFilter}
+              onChange={setCategoryFilter}
+              style={{ minWidth: 140 }}
+              options={[
+                { value: 'all', label: '全部分类' },
+                { value: 'drift', label: '配置漂移' },
+                { value: 'takeover_pending_sync', label: '接管待首同步' },
+                { value: 'syncing', label: '同步中' },
+              ]}
+            />
+            <Input.Search
+              size="small"
+              allowClear
+              placeholder="搜索应用名"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              style={{ width: 200 }}
+            />
+          </Space>
+        )}
+        {filteredItems.length === 0 ? (
+          <EmptyState description={items.length === 0 ? '当前没有漂移应用' : '当前筛选条件下无匹配项'} />
         ) : (
           <Table<DriftItem>
             rowKey={(r) => `${r.environment}|${r.application}`}
             size="small"
-            pagination={false}
+            pagination={filteredItems.length > 15 ? { pageSize: 15, showSizeChanger: false } : false}
             columns={columns}
-            dataSource={items}
+            dataSource={filteredItems}
           />
         )}
         <span className="ud-panel-note">
-          回填方向恒为「以集群为准回填 Git」：只把 live 状态写回 values，绝不反向 sync，避免版本回滚、缩副本或删除负载。
+          回填方向恒为「以集群为准回填 Git」：仅增量合并集群 Deployment 配置回 values（保留 service/ingress 与注释），绝不反向 sync；live-only 元数据漂移可在预览中一键加入免管字段。
         </span>
       </Space>
     </Drawer>
@@ -196,6 +289,7 @@ export function DriftAttributionModal({
                       <Space size={6} wrap>
                         <Tag color={meta.color}>{meta.label}</Tag>
                         <code>{e.manager}</code>
+                        {e.stale && <Tag color="default">早于最近同步</Tag>}
                         <span className="ud-panel-note">
                           {e.operation === 'Apply' ? '服务端 Apply' : '更新'}
                           {e.time ? ` · ${dayjs(e.time).format('YYYY-MM-DD HH:mm')}` : ''}
@@ -221,13 +315,37 @@ interface DriftBackfillDrawerProps {
   preview: DriftBackfillPreview | null
   loading: boolean
   committing: boolean
+  ignoring?: boolean
   canCommit: boolean
   onClose: () => void
   onCommit: () => void
+  onIgnoreFields?: (fields: string[]) => void
 }
 
-export function DriftBackfillDrawer({ open, preview, loading, committing, canCommit, onClose, onCommit }: DriftBackfillDrawerProps) {
+export function DriftBackfillDrawer({
+  open,
+  preview,
+  loading,
+  committing,
+  ignoring,
+  canCommit,
+  onClose,
+  onCommit,
+  onIgnoreFields,
+}: DriftBackfillDrawerProps) {
   const navigate = useNavigate()
+  const [selectedPointers, setSelectedPointers] = useState<string[]>([])
+
+  useEffect(() => {
+    const argoDiffs = preview?.argo_diff_details ?? []
+    // no_change 时默认勾选所有可免管的元数据/注解漂移字段，方便一键消除假漂移
+    if (preview?.status === 'no_change') {
+      setSelectedPointers(argoDiffs.filter((d) => d.ignorable).map((d) => d.json_pointer))
+    } else {
+      setSelectedPointers([])
+    }
+  }, [preview])
+
   const { data: environments } = useQuery({
     queryKey: ['environments'],
     queryFn: () => listEnvironments(),
@@ -236,22 +354,73 @@ export function DriftBackfillDrawer({ open, preview, loading, committing, canCom
     retry: false,
   })
   const resolvedEnvParam =
-    (environments ?? []).find((e) => e.name === preview?.environment)?.id ?? preview?.environment
+    preview?.environment_id ??
+    (environments ?? []).find((e) => e.name === preview?.environment)?.id ??
+    preview?.environment
   const alert = preview ? DRIFT_BACKFILL_ALERT[preview.status] : null
   const renderDetails: TakeoverDiffDetail[] = (preview?.render_details ?? []).map((d) => ({
     path: d.path,
     existing: d.existing,
     rendered: d.rendered,
   }))
+  const argoDiffs: DriftFieldDiff[] = preview?.argo_diff_details ?? []
+  const argoDiffColumns: ColumnsType<DriftFieldDiff> = [
+    {
+      title: '漂移字段（JSON Pointer）',
+      dataIndex: 'json_pointer',
+      width: '38%',
+      render: (ptr: string, rec) => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <Typography.Text code style={{ fontSize: 12, fontFamily: fontMono, wordBreak: 'break-all' }}>
+            {ptr}
+          </Typography.Text>
+          {!rec.ignorable && (
+            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+              不可免管（身份/选择器字段）
+            </Typography.Text>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: '集群现值（Live）',
+      dataIndex: 'live',
+      width: '31%',
+      render: (v: unknown) => (
+        <Typography.Text code style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+          {JSON.stringify(v) ?? 'null'}
+        </Typography.Text>
+      ),
+    },
+    {
+      title: 'Git 期望值（Target）',
+      dataIndex: 'target',
+      width: '31%',
+      render: (v: unknown) => (
+        <Typography.Text code style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+          {JSON.stringify(v) ?? 'null'}
+        </Typography.Text>
+      ),
+    },
+  ]
+
   return (
     <Drawer
       open={open}
       onClose={onClose}
-      width={880}
+      width={900}
       title={preview ? `回填预览 · ${preview.application}` : '回填预览'}
       footer={
         <Space style={{ justifyContent: 'flex-end', width: '100%' }}>
           <Button onClick={onClose}>关闭</Button>
+          {preview?.can_ignore_fields && canCommit && onIgnoreFields && selectedPointers.length > 0 && (
+            <Button
+              loading={ignoring}
+              onClick={() => onIgnoreFields(selectedPointers)}
+            >
+              加入免管字段（{selectedPointers.length}）
+            </Button>
+          )}
           <Button
             type="primary"
             loading={committing}
@@ -268,19 +437,30 @@ export function DriftBackfillDrawer({ open, preview, loading, committing, canCom
         <Space direction="vertical" size={12} style={{ width: '100%' }}>
           <Alert type={alert.type} showIcon message={alert.title} description={preview.message} />
           {preview.status === 'no_change' && preview.platform_app_id && (
-            <Button
-              type="primary"
-              ghost
-              onClick={() => {
-                onClose()
-                const envQuery = resolvedEnvParam
-                  ? `?env=${encodeURIComponent(resolvedEnvParam)}`
-                  : ''
-                navigate(`/applications/${preview.platform_app_id}${envQuery}`)
-              }}
-            >
-              前往配置免管字段
-            </Button>
+            <Space>
+              {preview.can_ignore_fields && canCommit && onIgnoreFields && selectedPointers.length > 0 && (
+                <Button
+                  type="primary"
+                  loading={ignoring}
+                  onClick={() => onIgnoreFields(selectedPointers)}
+                >
+                  一键将勾选字段加入免管（{selectedPointers.length}）
+                </Button>
+              )}
+              <Button
+                type="primary"
+                ghost
+                onClick={() => {
+                  onClose()
+                  const envQuery = resolvedEnvParam
+                    ? `?env=${encodeURIComponent(resolvedEnvParam)}`
+                    : ''
+                  navigate(`/applications/${preview.platform_app_id}${envQuery}`)
+                }}
+              >
+                前往应用配置免管字段
+              </Button>
+            </Space>
           )}
           {preview.render_severity === 'minor' && preview.status === 'ready' && (
             <Alert
@@ -300,9 +480,32 @@ export function DriftBackfillDrawer({ open, preview, loading, committing, canCom
               { key: 'path', label: 'values 路径', children: preview.values_path ?? '—' },
             ]}
           />
+          {argoDiffs.length > 0 && (
+            <>
+              <span className="ud-panel-note">
+                ArgoCD 实时漂移字段（Deployment Live vs Git Target，可勾选无害元数据一键加入免管）
+              </span>
+              <Table<DriftFieldDiff>
+                rowKey="json_pointer"
+                size="small"
+                pagination={false}
+                columns={argoDiffColumns}
+                dataSource={argoDiffs}
+                rowSelection={
+                  preview.can_ignore_fields && canCommit && onIgnoreFields
+                    ? {
+                        selectedRowKeys: selectedPointers,
+                        onChange: (keys) => setSelectedPointers(keys.map(String)),
+                        getCheckboxProps: (rec) => ({ disabled: !rec.ignorable }),
+                      }
+                    : undefined
+                }
+              />
+            </>
+          )}
           {preview.status === 'ready' && preview.diff && (
             <>
-              <span className="ud-panel-note">values 变更（Git 当前 → 集群反推目标）</span>
+              <span className="ud-panel-note">values 变更（Git 当前 → 集群增量合并目标）</span>
               <DiffView diff={preview.diff} details={[]} />
             </>
           )}

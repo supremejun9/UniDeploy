@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ReloadOutlined } from '@ant-design/icons'
 import { Button, Segmented, message } from 'antd'
 import {
+  appendDriftIgnoreFields,
   commitDriftBackfill,
   getDashboardActivity,
   getDashboardDora,
@@ -34,6 +35,7 @@ import { DriftAttributionModal, DriftBackfillDrawer, DriftDrawer } from './dashb
 import DeveloperWorkspace from './dashboard/DeveloperWorkspace'
 import { DoraInfo, HealthExtra, HealthPanel, PanelTitle, StatLine, TrendCard, TrendLegend } from './dashboard/HealthTrend'
 import { DoraCard, HeatExtra, HeatPanel, RecentTable } from './dashboard/HeatDoraRecent'
+import type { ActivityFilter } from './dashboard/HeatDoraRecent'
 import { OnboardingGuide } from './dashboard/OnboardingGuide'
 import { EnvMatrix, FailurePanel, QueueCard, QueueExtra } from './dashboard/QueueEnvFailure'
 import { buildQueue } from './dashboard/utils'
@@ -149,6 +151,7 @@ export default function DashboardPage() {
   })
 
   const [manualRefreshing, setManualRefreshing] = useState(false)
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all')
 
   // ---- 漂移治理（一键回填 Git）----
   const [driftDrawerOpen, setDriftDrawerOpen] = useState(false)
@@ -156,6 +159,7 @@ export default function DashboardPage() {
   const [backfillPreview, setBackfillPreview] = useState<DriftBackfillPreview | null>(null)
   const [backfillLoading, setBackfillLoading] = useState(false)
   const [backfillCommitting, setBackfillCommitting] = useState(false)
+  const [backfillIgnoring, setBackfillIgnoring] = useState(false)
   const backfillReqRef = useRef(0)
   const canBackfill =
     driftEnabled && hasPerm(user, permissions, PERM.ApplicationsEdit) && hasPerm(user, permissions, PERM.DeploymentsCreate)
@@ -195,15 +199,34 @@ export default function DashboardPage() {
         application: backfillPreview.application,
         target_content: backfillPreview.target_content,
       })
-      message.success(`已提交回填 commit ${res.commit_id}，ArgoCD 将自动收敛`)
+      message.success(`已提交回填 commit ${res.commit_id}，已触发 ArgoCD 刷新收敛`)
       closeBackfillDrawer()
-      setDriftDrawerOpen(false)
+      // 保持漂移列表抽屉打开并立即刷新，便于连续处置多项漂移
       if (driftEnabled) void driftQuery.refetch()
     } catch (err) {
       // 含集群再变化护栏（409）：集群或仓库在预览后再次变化，需重新预览
       message.error(extractErrorMessage(err))
     } finally {
       setBackfillCommitting(false)
+    }
+  }
+
+  const ignoreDriftFields = async (fields: string[]) => {
+    if (!backfillPreview || fields.length === 0) return
+    setBackfillIgnoring(true)
+    try {
+      await appendDriftIgnoreFields({
+        environment: backfillPreview.environment,
+        application: backfillPreview.application,
+        fields,
+      })
+      message.success(`已将 ${fields.length} 个字段加入 ArgoCD 免管并触发刷新`)
+      closeBackfillDrawer()
+      if (driftEnabled) void driftQuery.refetch()
+    } catch (err) {
+      message.error(extractErrorMessage(err))
+    } finally {
+      setBackfillIgnoring(false)
     }
   }
 
@@ -437,14 +460,47 @@ export default function DashboardPage() {
             </Reveal>
             <Reveal delay={360} className="ud-dash-span12">
               <GlassCard
-                title={<PanelTitle>最近活动</PanelTitle>}
+                title={
+                  <span className="ud-recent-head-title">
+                    <PanelTitle>最近活动</PanelTitle>
+                    {(activityQuery.data?.length ?? 0) > 0 && (() => {
+                      const recentSlice = (activityQuery.data ?? []).slice(0, 8)
+                      const failedCount = recentSlice.filter((a) => a.status === 'failed' || a.status === 'error').length
+                      const opts: { key: ActivityFilter; label: string; isFail?: boolean }[] = [
+                        { key: 'all', label: '全部' },
+                        { key: 'deployment', label: '部署' },
+                        { key: 'build', label: '构建' },
+                        { key: 'failed', label: failedCount > 0 ? `仅失败 (${failedCount})` : '仅失败', isFail: true },
+                      ]
+                      return (
+                        <span className="ud-recent-filters" role="group" aria-label="最近活动筛选">
+                          {opts.map((o) => (
+                            <button
+                              key={o.key}
+                              type="button"
+                              className={`ud-recent-fbtn${activityFilter === o.key ? ' is-active' : ''}${o.isFail ? ' is-fail' : ''}`}
+                              onClick={() => setActivityFilter(o.key)}
+                            >
+                              {o.label}
+                            </button>
+                          ))}
+                        </span>
+                      )
+                    })()}
+                  </span>
+                }
                 extra={
                   <a className="ud-panel-extra" onClick={() => navigate('/records?tab=deploys')}>
                     查看全部 →
                   </a>
                 }
               >
-                <RecentTable items={activityQuery.data} loading={activityQuery.isLoading} onNavigate={navigate} />
+                <RecentTable
+                  items={activityQuery.data}
+                  loading={activityQuery.isLoading}
+                  filter={activityFilter}
+                  onNavigate={navigate}
+                />
               </GlassCard>
             </Reveal>
           </div>
@@ -456,6 +512,10 @@ export default function DashboardPage() {
         items={driftQuery.data?.items ?? []}
         unavailableEnvs={driftQuery.data?.unavailable_envs ?? []}
         canBackfill={canBackfill}
+        refreshing={driftQuery.isFetching}
+        onRefresh={() => {
+          if (driftEnabled) void driftQuery.refetch()
+        }}
         onClose={() => setDriftDrawerOpen(false)}
         onBackfill={openBackfillPreview}
         onAttribution={openDriftAttribution}
@@ -466,9 +526,11 @@ export default function DashboardPage() {
         preview={backfillPreview}
         loading={backfillLoading}
         committing={backfillCommitting}
+        ignoring={backfillIgnoring}
         canCommit={canBackfill}
         onClose={closeBackfillDrawer}
         onCommit={commitBackfill}
+        onIgnoreFields={ignoreDriftFields}
       />
 
       <DriftAttributionModal

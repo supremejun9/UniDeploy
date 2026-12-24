@@ -26,3 +26,15 @@ for name in java-springboot go-generic node-generic generic; do
     "$dir/templates/"
   echo "生成 $dir"
 done
+
+# 同步到后端内置 embed 目录，确保平台内「一键同步模板到 GitLab」与 templates-seed 同源一致
+embed_dir="backend/internal/takeover/seedcharts/base"
+mkdir -p "$embed_dir/templates"
+cp templates-seed/_base/Chart.yaml.tpl "$embed_dir/Chart.yaml.tpl"
+cp templates-seed/_base/values.yaml "$embed_dir/values.yaml"
+cp templates-seed/_base/templates/_helpers.tpl \
+  templates-seed/_base/templates/deployment.yaml \
+  templates-seed/_base/templates/service.yaml \
+  templates-seed/_base/templates/ingress.yaml \
+  "$embed_dir/templates/"
+echo "同步内置 embed 模板 $embed_dir"

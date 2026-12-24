@@ -40,9 +40,12 @@ affinity: {}
 
 # selector 不可变附加标签：接管现网时反推自 spec.selector.matchLabels（剔除 app 键），
 # 原样并回 Deployment 与 Service selector；自建应用保持空 {}（仅 app 标签）。
-# selectorOmitApp（可选布尔，默认省略/false）：Rancher 等现网 selector 不含 app 键时
-# 由接管反推置 true，跳过固定 app 键渲染（deployment.yaml 与 service.yaml 同步遵循）
+# selectorOmitApp / metaOmitApp / podOmitApp（可选布尔，默认省略/false）：
+# 现网 selector / Deployment metadata / Pod template 不含同名 app 键时由接管反推置 true，
+# 跳过固定 app 键渲染，避免差异拦截或首次 sync 触发 Pod 滚动重建
 # selectorOmitApp: false
+# metaOmitApp: false
+# podOmitApp: false
 selectorLabels: {}
 
 # extraMetaLabels → Deployment 元数据 labels；extraLabels/extraPodLabels → Pod 模板 labels；
