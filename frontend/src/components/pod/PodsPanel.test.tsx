@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import PodsPanel from './PodsPanel'
-import { listApplicationPods } from '../../api/pods'
+import { deleteApplicationPod, listApplicationPods } from '../../api/pods'
 import { listEnvironments } from '../../api/environments'
 import { useAuthStore } from '../../stores/authStore'
 import type { Environment } from '../../types/environment'
@@ -11,6 +11,7 @@ import type { PodSummary } from '../../types/pod'
 
 vi.mock('../../api/pods', () => ({
   listApplicationPods: vi.fn(),
+  deleteApplicationPod: vi.fn(),
   getPodLogs: vi.fn(),
   runNetworkTest: vi.fn(),
   runApplicationNetworkTest: vi.fn(),
@@ -201,5 +202,21 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
       (col) => (col as HTMLElement).style.width !== '',
     )
     expect(colsWithWidth).toHaveLength(0)
+  })
+
+  it('单 Pod 重建：点击「重建 Pod」弹出二次确认并调用 deleteApplicationPod 驱逐重建', async () => {
+    vi.mocked(deleteApplicationPod).mockResolvedValue(undefined)
+    show('bound-env')
+    expect(await screen.findByText('office-bpm-pod')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /重建 Pod/ }))
+    expect(
+      await screen.findByText('将安全驱逐该异常实例，由 Deployment 自动拉起新 Pod'),
+    ).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /确认重建/ }))
+
+    await waitFor(() =>
+      expect(deleteApplicationPod).toHaveBeenCalledWith('app-1', 'kr-local', 'office-bpm-pod', 'zh'),
+    )
   })
 })

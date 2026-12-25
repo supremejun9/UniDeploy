@@ -72,27 +72,32 @@ export default function EnvTabBar({
   const showAddEnv = canEdit && (availableEnvsToAdd.length > 0 || isActiveHostEnv)
   if (envTabs.length === 0 && !showAddEnv) return null
 
-  const takeoverActive = app.takeover?.status === 'registered'
-  const envTagOf = (envId: string): string | null => {
-    if (!takeoverActive) return null
-    if (app.takeover?.environment_id === envId) return '已接管'
-    if (
-      app.gitops?.environment_id === envId ||
-      app.gitops_bindings?.some((b) => b.environment_id === envId)
-    )
-      return '已毕业'
-    return null
-  }
+  const envById = new Map(environments.map((e) => [e.id, e]))
+  const sortedEnvTabs = [...envTabs]
+    .map((item, idx) => ({ item, idx, meta: envById.get(item.id) }))
+    .sort((a, b) => {
+      const sa = a.meta?.sort_order ?? 0
+      const sb = b.meta?.sort_order ?? 0
+      if (sa !== sb) return sa - sb
+      if (a.meta?.created_at && b.meta?.created_at && a.meta.created_at !== b.meta.created_at) {
+        return a.meta.created_at.localeCompare(b.meta.created_at)
+      }
+      return a.idx - b.idx
+    })
+    .map((x) => x.item)
+
+  const sortedAvailableEnvs = [...availableEnvsToAdd].sort(
+    (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0),
+  )
 
   return (
     <div className="ud-env-tabbar">
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        {envTabs.length > 0 && (
+        {sortedEnvTabs.length > 0 && (
           <div role="tablist" aria-label="应用环境" className="ud-env-seg">
-            {envTabs.map((e) => {
+            {sortedEnvTabs.map((e) => {
               const active = e.id === activeEnvId
-              const tag = envTagOf(e.id)
-              const envObj = environments.find((env) => env.id === e.id)
+              const envObj = envById.get(e.id)
               const isHost = envObj?.env_type === 'host'
               const rows = runtimeRows.filter((r) => r.environment_id === e.id)
               const health = isHost
@@ -119,10 +124,15 @@ export default function EnvTabBar({
                     <span className={`ud-env-seg-dot is-${health.state}`} aria-hidden="true" />
                     {production && <span className="ud-env-seg-prod" aria-hidden="true">生产</span>}
                     {e.name}
-                    {health.replicas && <span className="ud-env-seg-replicas">{health.replicas}</span>}
-                    {tag && (
-                      <span aria-hidden="true" className="ud-env-seg-prod is-neutral">
-                        {tag}
+                    {health.replicas && (
+                      <span
+                        className={
+                          health.state === 'hibernated'
+                            ? 'ud-env-seg-prod is-neutral'
+                            : 'ud-env-seg-replicas'
+                        }
+                      >
+                        {health.replicas}
                       </span>
                     )}
                   </button>
@@ -132,13 +142,7 @@ export default function EnvTabBar({
           </div>
         )}
         {showAddEnv &&
-          (takeoverActive ? (
-            <Tooltip title="当前环境正在接管托管中，请先完成毕业后再接入新环境">
-              <Button size="small" type="dashed" icon={<PlusOutlined />} disabled data-testid="add-env-btn">
-                接入环境
-              </Button>
-            </Tooltip>
-          ) : availableEnvsToAdd.length === 0 ? (
+          (sortedAvailableEnvs.length === 0 ? (
             <Tooltip title="暂无其他可用的 Docker 主机环境，请先前往「环境管理」新建主机环境">
               <Button size="small" type="dashed" icon={<PlusOutlined />} disabled data-testid="add-env-btn">
                 接入环境
@@ -148,7 +152,7 @@ export default function EnvTabBar({
             <Dropdown
               trigger={['click']}
               menu={{
-                items: availableEnvsToAdd.map((env) => ({
+                items: sortedAvailableEnvs.map((env) => ({
                   key: env.id,
                   label: (
                     <Space size={6}>

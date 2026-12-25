@@ -26,6 +26,7 @@ import { extractErrorMessage } from '../../api/client'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import DisabledWithReason from '../../components/DisabledWithReason'
+import DiffView from '../../components/takeover/DiffView'
 import RelativeTime from '../../components/ui/RelativeTime'
 import StatusPill from '../../components/ui/StatusPill'
 import { ui } from '../../theme/tokens'
@@ -34,6 +35,7 @@ import type { PipelineApprovalItem } from '../../types/pipeline'
 import {
   URGENT_THRESHOLD_MS,
   formatApprovalAppName,
+  resolveDeploymentChangeTypeMeta,
   type ApprovalTab,
   type DecisionTarget,
 } from './approvalHelpers'
@@ -89,6 +91,8 @@ export function ApprovalDrawer({
         : { tone: 'error' as const, label: '已拒绝' }
 
   const appName = formatApprovalAppName(record.application?.name, record.application_id)
+  const changeMeta = resolveDeploymentChangeTypeMeta(record)
+  const hasRenderedDiff = Boolean(record.rendered_diff?.trim())
 
   return (
     <Drawer
@@ -96,12 +100,13 @@ export function ApprovalDrawer({
         <Space wrap>
           <AuditOutlined />
           <span>部署审批 · {appName}</span>
+          <Tag color={changeMeta.color}>{changeMeta.label}</Tag>
           <Tag color="purple">{record.image_tag}</Tag>
         </Space>
       }
       open
       onClose={onClose}
-      width="min(540px, 94vw)"
+      width={hasRenderedDiff ? 'min(780px, 95vw)' : 'min(540px, 94vw)'}
       destroyOnHidden
       footer={
         <div className="ud-approval-drawer-footer">
@@ -156,9 +161,31 @@ export function ApprovalDrawer({
         <Descriptions.Item label="环境">
           {record.environment?.name ?? `环境 ${record.environment_id.slice(0, 8)}`}
         </Descriptions.Item>
+        <Descriptions.Item label="变更类型">
+          <Tag color={changeMeta.color} style={{ marginInlineEnd: 0 }}>
+            {changeMeta.label}
+          </Tag>
+        </Descriptions.Item>
         <Descriptions.Item label="镜像 Tag">
           <Typography.Text code>{record.image_tag}</Typography.Text>
         </Descriptions.Item>
+        {record.base_commit_sha && (
+          <Descriptions.Item label="基线 Commit">
+            <Typography.Text code>{record.base_commit_sha.slice(0, 8)}</Typography.Text>
+          </Descriptions.Item>
+        )}
+        {record.pending_files && record.pending_files.length > 0 && (
+          <Descriptions.Item label="待变更清单">
+            <Space size={[4, 4]} wrap>
+              {record.pending_files.map((f) => (
+                <Tag key={f.path} color={f.delete ? 'red' : 'geekblue'}>
+                  {f.path}
+                  {f.delete ? '（删除）' : ''}
+                </Tag>
+              ))}
+            </Space>
+          </Descriptions.Item>
+        )}
         <Descriptions.Item label="发起人">{record.operator}</Descriptions.Item>
         <Descriptions.Item label="发起时间">
           <RelativeTime value={record.created_at} />
@@ -190,6 +217,15 @@ export function ApprovalDrawer({
           </>
         )}
       </Descriptions>
+
+      {hasRenderedDiff && (
+        <div style={{ marginTop: 16 }} data-testid="approval-rendered-diff">
+          <Typography.Text strong style={{ display: 'block', marginBottom: 6, fontSize: 13 }}>
+            最终渲染态 K8s YAML 变更预览（krusty Unified Diff）
+          </Typography.Text>
+          <DiffView diff={record.rendered_diff!} details={[]} />
+        </div>
+      )}
 
       {approval?.steps && approval.steps.length > 0 && (
         <div style={{ marginTop: 16 }}>

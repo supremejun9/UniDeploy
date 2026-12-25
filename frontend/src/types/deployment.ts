@@ -36,11 +36,30 @@ export interface DeploymentApproval {
   steps?: ApprovalStep[]
 }
 
+export type DeploymentChangeType =
+  | 'image'
+  | 'config'
+  | 'restart'
+  | 'drift_backfill'
+  | 'rollback'
+  | 'scale'
+
+export interface DeploymentPendingFile {
+  path: string
+  content?: string
+  delete?: boolean
+}
+
 export interface DeploymentRecord {
   id: string
   application_id: string
   environment_id: string
   image_tag: string
+  change_type?: DeploymentChangeType | string
+  trigger_source?: string
+  base_commit_sha?: string
+  pending_files?: DeploymentPendingFile[]
+  rendered_diff?: string
   status: DeploymentStatus
   description: string
   /** 系统写入的失败原因（error_message），与用户发布备注 description 分离 */

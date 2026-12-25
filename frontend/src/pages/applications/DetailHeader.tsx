@@ -4,46 +4,50 @@ import {
   ArrowRightOutlined,
   BranchesOutlined,
   DownOutlined,
+  GlobalOutlined,
   ReloadOutlined,
   RocketOutlined,
   SendOutlined,
-  SwapOutlined,
+  SettingOutlined,
   SyncOutlined,
 } from '@ant-design/icons'
 import { Alert, Button, Checkbox, Dropdown, Form, Input, Modal, Select, Space, Tag, Tooltip, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import ApplicationEditor from './ApplicationEditor'
-import GraduateApplicationModal from './GraduateApplicationModal'
 import WorkloadChangeConfirmModal from '../../components/deployment/WorkloadChangeConfirmModal'
 import { useAuthStore } from '../../stores/authStore'
-import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
-import { listApplicationMembers } from '../../api/applications'
+import { hasPerm, PERM } from '../../auth/permissions'
+import { restartApplication } from '../../api/applications'
 import { extractWorkloadChangeDetail, promoteDeployment, rollbackDeployment } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import RelativeTime from '../../components/ui/RelativeTime'
 import StatusPill from '../../components/ui/StatusPill'
 import { argoTone, environmentTone } from '../../components/ui/statusMeta'
 import { ui } from '../../theme/tokens'
-import type { Application } from '../../types/application'
+import type { Application, ManifestSummary } from '../../types/application'
 import type { DeploymentRecord, PromoteDeploymentPayload, WorkloadChangeDetail } from '../../types/deployment'
 import type { Environment } from '../../types/environment'
 import { resolveEnvironmentBinding } from '../../utils/applicationBinding'
 
 interface DetailHeaderProps {
   app: Application
-  /** 当前环境选项卡的环境 ID：编辑应用的资源/副本跟随该环境的 values */
+  /** 当前环境选项卡的环境 ID */
   environmentId?: string
-  /** 当前环境名称：用于编辑应用弹窗提示上下文 */
+  /** 当前环境名称 */
   environmentName?: string
   /** 跳转到「部署配置」Tab */
   onOpenDeploymentConfig?: () => void
+  /** 打开当前环境「运行配置」抽屉 */
+  onOpenRuntimeConfig?: () => void
   /** 跳转到「流水线」Tab（主机环境发起部署时直达） */
   onOpenPipeline?: () => void
   /** 点击主「发布」按钮时触发（统一弹窗：K8s/主机） */
   onOpenPublish?: () => void
   /** 当前是否为非 K8s 主机部署环境 */
   isHostEnv?: boolean
+  /** krusty 渲染后的结构化运行态摘要（用于展示访问入口 services / ingresses） */
+  manifestSummary?: ManifestSummary | null
   /** ArgoCD Live 状态（health/sync），来自最近一次部署记录的状态接口 */
   argocd?: { health: string; sync: string } | null
   /** 在 ArgoCD 控制台中打开该应用的完整 URL；环境无 ArgoCD 地址时为空 */
@@ -79,9 +83,11 @@ export default function DetailHeader({
   environmentId,
   environmentName,
   onOpenDeploymentConfig,
+  onOpenRuntimeConfig,
   onOpenPipeline,
   onOpenPublish,
   isHostEnv = false,
+  manifestSummary,
   argocd,
   argocdUrl,
   onSync,
@@ -183,10 +189,14 @@ export default function DetailHeader({
   // 一键环境晋升（Promote）：将当前环境已验证成功的镜像直接发往其他 GitOps 环境，跳过重新构建
   const promoteTargetEnvs = useMemo(
     () =>
-      (environments ?? []).filter(
-        (env) => env.is_active && (env.env_type ?? 'gitops') !== 'host' && env.id !== environmentId,
-      ),
+      (environments ?? [])
+        .filter((env) => env.is_active && (env.env_type ?? 'gitops') !== 'host' && env.id !== environmentId)
+        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)),
     [environments, environmentId],
+  )
+  const defaultPromoteTargetId = useMemo(
+    () => promoteTargetEnvs.find((env) => env.promote_from_env_id === environmentId)?.id,
+    [promoteTargetEnvs, environmentId],
   )
   const canPromote =
     !isHostEnv &&
@@ -234,33 +244,67 @@ export default function DetailHeader({
     },
   })
 
-  // 毕业手动入口（接管 registered）：绑定转移 GitOps，发布/回滚/删除归应用生命周期。
-  // 环境选项卡场景下按当前环境判断，避免毕业环境仍显示「已接管」
+  // 一键滚动重启（更新 kubectl.kubernetes.io/restartedAt，生产/审批环境走审批单）
+  const [restartOpen, setRestartOpen] = useState(false)
+  const [restartReason, setRestartReason] = useState('')
+  const requiresRestartApproval = Boolean(
+    activeEnvMeta?.is_production || activeEnvMeta?.require_approval,
+  )
+  const restartMutation = useMutation({
+    mutationFn: () =>
+      restartApplication(app.id, {
+        environment_id: activeEnvId,
+        reason: restartReason.trim() || undefined,
+      }),
+    onSuccess: (res) => {
+      setRestartOpen(false)
+      setRestartReason('')
+      void queryClient.invalidateQueries({
+        queryKey: ['application-detail-deployments', app.id],
+      })
+      void queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] })
+      void queryClient.invalidateQueries({ queryKey: ['application-detail-pods', app.id] })
+      void queryClient.invalidateQueries({ queryKey: ['approvals'] })
+      if (res.pending_approval || res.record?.status === 'pending_approval') {
+        message.success('已生成滚动重启审批单，批准后将触发安全滚动重建')
+        navigate('/deployments/pending-approvals')
+        return
+      }
+      message.success('已触发滚动重启，ArgoCD 正在分批更新 Pod')
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+
   const isTakeoverRegistered =
     app.takeover?.status === 'registered' &&
     (!environmentId || app.takeover.environment_id === environmentId)
   const isTakeoverRolledBack =
     app.takeover?.status === 'rolled_back' &&
     (!environmentId || app.takeover.environment_id === environmentId)
-  const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
-  const members = useQuery({
-    queryKey: ['application-members', app.id, user?.id],
-    queryFn: () => listApplicationMembers(app.id),
-    enabled: !!user && !isAdminUser(user) && isTakeoverRegistered && canEdit,
-  })
-  const canGraduate = canEdit && (isAdminUser(user) ||
-    members.data?.some((member) => member.user_id === user?.id && member.role === 'owner'))
-  // 跨环境毕业：已有毕业绑定时，默认「转正保留」（登记本环境绑定，不丢其他环境）；
-  // 可显式选择「解除离开」（旧行为，仅清 takeover 不登记新绑定）
-  const crossEnvGraduation =
-    isTakeoverRegistered && (!!app.gitops || (app.gitops_bindings?.length ?? 0) > 0)
-  const [graduateOpen, setGraduateOpen] = useState(false)
-  const openGraduate = () => {
-    setGraduateOpen(true)
-  }
+  const services = manifestSummary?.services ?? []
+  const ingresses = manifestSummary?.ingresses ?? []
+  const primaryNamespace = manifestSummary?.namespace || namespaces[0] || 'default'
+
   const moreItems = [
     ...(!isHostEnv
       ? [
+          {
+            key: 'restart',
+            label: (
+              <span>
+                一键滚动重启
+                {!canSync ? (
+                  <span style={{ color: ui.textTertiary, fontSize: 12 }}>（无部署权限）</span>
+                ) : null}
+              </span>
+            ),
+            icon: <SyncOutlined aria-hidden="true" />,
+            disabled: !canSync || !activeEnvId,
+            onClick: () => {
+              setRestartReason('')
+              setRestartOpen(true)
+            },
+          },
           {
             key: 'resync',
             label: (
@@ -297,19 +341,9 @@ export default function DetailHeader({
       ? [
           {
             key: 'takeover-sync',
-            label: '前往接管工作台同步',
+            label: '前往存量导入台同步',
             icon: <SyncOutlined aria-hidden="true" />,
             onClick: () => navigate(`/takeover?q=${encodeURIComponent(app.name)}`),
-          },
-        ]
-      : []),
-    ...(isTakeoverRegistered && canGraduate
-      ? [
-          {
-            key: 'graduate',
-            label: '毕业（归属转移）',
-            icon: <SwapOutlined aria-hidden="true" />,
-            onClick: openGraduate,
           },
         ]
       : []),
@@ -364,9 +398,14 @@ export default function DetailHeader({
               {branch}
             </StatusPill>
           ) : null}
+          {activeEnvMeta?.is_frozen ? (
+            <Tooltip title={activeEnvMeta.freeze_reason || '当前环境处于变更封网期'}>
+              <StatusPill tone="warning">已封网</StatusPill>
+            </Tooltip>
+          ) : null}
           {isTakeoverRegistered ? (
-            <Tooltip title="该应用已由接管批次接管 GitOps 资源（托管中），首次发布成功后自动毕业，也可手动毕业">
-              <StatusPill tone="warning">已接管（托管中）</StatusPill>
+            <Tooltip title="该应用由存量导入登记，GitOps 资源由 ArgoCD 持续同步">
+              <StatusPill tone="neutral">存量纳管</StatusPill>
             </Tooltip>
           ) : null}
           {isTakeoverRolledBack ? (
@@ -419,6 +458,47 @@ export default function DetailHeader({
             ) : null}
           </Space>
         ) : null}
+        {!isHostEnv && (services.length > 0 || ingresses.length > 0) ? (
+          <Space
+            size={8}
+            wrap
+            data-testid="access-entrypoints"
+            style={{ marginTop: 8, display: 'flex', alignItems: 'center' }}
+          >
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              <GlobalOutlined style={{ marginRight: 4 }} />
+              访问入口：
+            </Typography.Text>
+            {services.map((svc) => {
+              const internalEndpoint = `${svc.service_name}.${primaryNamespace}.svc:${svc.port}`
+              return (
+                <Tag key={`${svc.service_name}-${svc.port}`} style={{ marginInlineEnd: 0 }}>
+                  集群内{' '}
+                  <Typography.Text
+                    className="ud-mono"
+                    style={{ fontSize: 12 }}
+                    copyable={{ text: internalEndpoint }}
+                  >
+                    {internalEndpoint}
+                  </Typography.Text>
+                </Tag>
+              )
+            })}
+            {ingresses.map((ing) => {
+              const scheme = ing.tls ? 'https' : 'http'
+              const path = ing.path && ing.path !== '/' ? ing.path : ''
+              const url = `${scheme}://${ing.host}${path}`
+              return (
+                <Tag color="cyan" key={`${ing.ingress_name}-${ing.host}-${ing.path}`} style={{ marginInlineEnd: 0 }}>
+                  外部域名{' '}
+                  <a href={url} target="_blank" rel="noreferrer" className="ud-mono">
+                    {url}
+                  </a>
+                </Tag>
+              )
+            })}
+          </Space>
+        ) : null}
       </div>
       <Space wrap>
         <Tooltip
@@ -458,6 +538,9 @@ export default function DetailHeader({
               data-testid="header-promote-btn"
               onClick={() => {
                 promoteForm.resetFields()
+                if (defaultPromoteTargetId) {
+                  promoteForm.setFieldValue('target_environment_id', defaultPromoteTargetId)
+                }
                 setPromoteProdConfirmed(false)
                 setPromoteOpen(true)
               }}
@@ -466,24 +549,92 @@ export default function DetailHeader({
             </Button>
           </Tooltip>
         )}
+        {!isHostEnv && onOpenRuntimeConfig && (
+          <Button icon={<SettingOutlined />} onClick={onOpenRuntimeConfig}>
+            运行配置
+          </Button>
+        )}
+        {!isHostEnv && activeEnvId && (
+          <Tooltip
+            title={
+              !canSync
+                ? '当前账号无部署权限（deployments:create），请联系管理员'
+                : requiresRestartApproval
+                  ? '生产/审批环境将生成滚动重启审批单'
+                  : '更新 restartedAt 时间戳安全滚动重建当前环境 Pod'
+            }
+          >
+            <span style={{ display: 'inline-flex' }}>
+              <Button
+                icon={<SyncOutlined />}
+                disabled={!canSync}
+                onClick={() => {
+                  setRestartReason('')
+                  setRestartOpen(true)
+                }}
+              >
+                滚动重启
+              </Button>
+            </span>
+          </Tooltip>
+        )}
         <Button onClick={onOpenLogs}>{isHostEnv ? 'Docker 日志' : '控制台日志'}</Button>
         <ApplicationEditor
           app={app}
           environmentId={environmentId}
           environmentName={environmentName}
           onOpenDeploymentConfig={onOpenDeploymentConfig}
+          onOpenRuntimeConfig={onOpenRuntimeConfig}
         />
         <Dropdown menu={{ items: moreItems }} trigger={['click']}>
           <Button icon={<DownOutlined />} aria-label="更多操作" />
         </Dropdown>
       </Space>
 
-      <GraduateApplicationModal
-        app={app}
-        open={graduateOpen}
-        crossEnvGraduation={crossEnvGraduation}
-        onClose={() => setGraduateOpen(false)}
-      />
+      <Modal
+        title={`一键滚动重启 · ${activeEnvLabel || app.name}`}
+        open={restartOpen}
+        width={520}
+        confirmLoading={restartMutation.isPending}
+        okText={requiresRestartApproval ? '提交滚动重启审批' : '确认滚动重启'}
+        cancelText="取消"
+        onCancel={() => {
+          if (!restartMutation.isPending) setRestartOpen(false)
+        }}
+        onOk={() => restartMutation.mutate()}
+        destroyOnHidden
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          {requiresRestartApproval ? (
+            <Alert
+              type="warning"
+              showIcon
+              message={`目标环境「${activeEnvLabel ?? '生产环境'}」已启用变更审批门禁`}
+              description="提交后将生成「滚动重启审批单（change_type = restart）」，审批通过后自动写入 kubectl.kubernetes.io/restartedAt 并由 ArgoCD 触发零停机分批滚动重启。"
+            />
+          ) : (
+            <Alert
+              type="info"
+              showIcon
+              message="安全分批滚动重建"
+              description="将在 GitOps 配置仓更新 kubectl.kubernetes.io/restartedAt 时间戳并触发 ArgoCD 同步，按 Deployment 滚动升级策略逐批拉起新 Pod。"
+            />
+          )}
+          <div>
+            <Typography.Text style={{ fontSize: 12.5, display: 'block', marginBottom: 6 }}>
+              重启原因说明（可选）
+            </Typography.Text>
+            <Input.TextArea
+              aria-label="滚动重启原因"
+              rows={2}
+              maxLength={200}
+              value={restartReason}
+              onChange={(e) => setRestartReason(e.target.value)}
+              placeholder="如：刷新外部配置缓存或清理连接池状态"
+            />
+          </div>
+        </Space>
+      </Modal>
       <Modal
         title="安全回滚确认"
         open={rollbackOpen}

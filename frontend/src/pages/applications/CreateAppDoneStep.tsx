@@ -8,6 +8,7 @@ interface CreateAppDoneStepProps {
   environmentName: string
   imageAddress: string
   isHostEnv: boolean
+  createService?: boolean
   canEdit: boolean
   canConfigurePipeline: boolean
   canDeploy: boolean
@@ -22,6 +23,7 @@ export default function CreateAppDoneStep({
   environmentName,
   imageAddress,
   isHostEnv,
+  createService,
   canEdit,
   canConfigurePipeline,
   canDeploy,
@@ -35,7 +37,7 @@ export default function CreateAppDoneStep({
         <p>
           {isHostEnv
             ? `已登记到 Docker 主机环境 ${environmentName || '所选环境'}，并初始化 DAG 流水线`
-            : `已登记到 ${environmentName || '所选环境'}，并生成 GitOps values 文件`}
+            : `已登记到 ${environmentName || '所选环境'}，并生成原生 Kustomize 部署清单`}
         </p>
       </div>
       <div className="ud-wz-grid" style={{ marginTop: 14 }}>
@@ -66,8 +68,13 @@ export default function CreateAppDoneStep({
           ) : (
             <>
               <div className="ud-wz-kv">
-                <dt>Values</dt>
-                <dd className="mono">apps/{environmentName || '环境'}/{created?.name ?? name}/values.yaml</dd>
+                <dt>配置目录</dt>
+                <dd className="mono">
+                  envs/{environmentName || '环境'}/{created?.name ?? name}/
+                  {createService
+                    ? '{deployment.yaml, service.yaml, kustomization.yaml}'
+                    : '{deployment.yaml, kustomization.yaml}'}
+                </dd>
               </div>
               <div className="ud-wz-kv"><dt>ArgoCD</dt><dd>首次部署时创建</dd></div>
             </>

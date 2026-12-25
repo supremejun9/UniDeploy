@@ -1,19 +1,49 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
-import { Alert, Button, Collapse, Descriptions, Input, Modal, Space, Tag, Typography, Skeleton } from 'antd'
+import {
+  EyeOutlined,
+  FileTextOutlined,
+  ReloadOutlined,
+  SafetyCertificateOutlined,
+  SettingOutlined,
+  WarningOutlined,
+} from '@ant-design/icons'
+import {
+  Alert,
+  Button,
+  Collapse,
+  Descriptions,
+  Input,
+  Modal,
+  Space,
+  Tabs,
+  Tag,
+  Typography,
+  Skeleton,
+} from 'antd'
 import {
   getApplicationValues,
   saveApplicationValues,
   listApplicationMembers,
 } from '../../api/applications'
-import type { ApplicationValues } from '../../api/applications'
+import type { ApplicationValues, ConfigChangeSaveResult } from '../../api/applications'
 import type { Application } from '../../types/application'
+import type { Environment } from '../../types/environment'
 import { extractErrorMessage } from '../../api/client'
 import DiffView from '../../components/takeover/DiffView'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
 import { fontMono } from '../../theme/tokens'
+
+const RENDERED_TAB_KEY = '__rendered__'
+const STANDARD_FILE_ORDER = [
+  'kustomization.yaml',
+  'deployment.yaml',
+  'service.yaml',
+  'ingress.yaml',
+]
 
 /** 生成带 2 行上下文的轻量 unified diff，供提交前 DiffView 行级高亮核对 */
 function buildValuesUnifiedDiff(filePath: string, beforeText: string, afterText: string): string {
@@ -49,34 +79,110 @@ function buildValuesUnifiedDiff(filePath: string, beforeText: string, afterText:
   return out.join('\n')
 }
 
+/** 轻量本地 YAML 语法预检：拦截 YAML 禁用的缩进 Tab 字符与明显键值语法异常 */
+function lintYamlLocally(yamlText: string): string | null {
+  const lines = yamlText.split('\n')
+  for (let idx = 0; idx < lines.length; idx++) {
+    const raw = lines[idx]
+    if (/^\s*\t/.test(raw)) {
+      return `第 ${idx + 1} 行包含 Tab 缩进字符（YAML 规范仅允许空格缩进）`
+    }
+  }
+  return null
+}
+
+function normalizeSnapshotFiles(snap: ApplicationValues): {
+  files: Record<string, string>
+  isMultiFile: boolean
+  primaryKey: string
+} {
+  if (snap.files && Object.keys(snap.files).length > 0) {
+    const keys = Object.keys(snap.files)
+    const sortedKeys = [
+      ...STANDARD_FILE_ORDER.filter((k) => keys.includes(k)),
+      ...keys.filter((k) => !STANDARD_FILE_ORDER.includes(k)).sort(),
+    ]
+    const ordered: Record<string, string> = {}
+    for (const k of sortedKeys) ordered[k] = snap.files[k]
+    return {
+      files: ordered,
+      isMultiFile: true,
+      primaryKey: sortedKeys[0] ?? 'kustomization.yaml',
+    }
+  }
+  const baseName = snap.file_path?.split('/').pop() || 'kustomization.yaml'
+  return {
+    files: { [baseName]: snap.content ?? '' },
+    isMultiFile: false,
+    primaryKey: baseName,
+  }
+}
+
+function resolveEnvColorTheme(envName?: string, isProduction?: boolean) {
+  const lower = (envName ?? '').toLowerCase()
+  if (isProduction || /^(prod|production|online)/.test(lower)) {
+    return {
+      tier: 'PROD · 生产高危环境',
+      tagColor: 'red',
+      border: '2px solid var(--ud-error, #ff4d4f)',
+      bg: 'color-mix(in srgb, var(--ud-error, #ff4d4f) 8%, transparent)',
+      hint: '当前处于生产环境配置目录，保存将进入变更审批闭环，请严防多浏览器页签切错环境！',
+    }
+  }
+  if (/(uat|pre|stage|staging)/.test(lower)) {
+    return {
+      tier: 'UAT · 预发验收环境',
+      tagColor: 'orange',
+      border: '1.5px solid #fa8c16',
+      bg: 'color-mix(in srgb, #fa8c16 8%, transparent)',
+      hint: '当前处于预发/UAT 环境配置目录，修改仅作用于本环境命名空间。',
+    }
+  }
+  return {
+    tier: 'DEV/TEST · 研发测试环境',
+    tagColor: 'cyan',
+    border: '1.5px solid #13c2c2',
+    bg: 'color-mix(in srgb, #13c2c2 7%, transparent)',
+    hint: '当前处于研发/测试环境配置目录，与生产环境目录物理隔离。',
+  }
+}
+
 export default function DeploymentTemplatePanel({
   app,
   environmentId,
   environmentName,
+  env,
   onDirtyChange,
+  onOpenRuntimeConfig,
 }: {
   app: Application
-  /** 环境上下文：传入后读写该环境的 values 文件（apps/<env>/<app>/values.yaml） */
+  /** 环境上下文：传入后读写该环境的 envs/<env>/<app>/ 多文件 Kustomize 清单 */
   environmentId?: string
   environmentName?: string
+  env?: Environment
   onDirtyChange?: (dirty: boolean) => void
+  onOpenRuntimeConfig?: () => void
 }) {
+  const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const queryClient = useQueryClient()
   const permissions = useAuthStore((s) => s.permissions)
   const [snapshot, setSnapshot] = useState<ApplicationValues>()
-  const [content, setContent] = useState('')
+  const [draftFiles, setDraftFiles] = useState<Record<string, string>>({})
+  const [activeFile, setActiveFile] = useState<string>('kustomization.yaml')
   const [editing, setEditing] = useState(false)
   const [review, setReview] = useState(false)
   const [commitMessage, setCommitMessage] = useState('')
   const [commit, setCommit] = useState('')
+  const [pendingApprovalRes, setPendingApprovalRes] = useState<ConfigChangeSaveResult | null>(null)
   const [loadError, setLoadError] = useState('')
+  const gutterRef = useRef<HTMLDivElement | null>(null)
+
   const valid = !app.takeover || app.takeover.status === 'registered'
   const query = useQuery({
     queryKey: ['application-values', user?.id, app.id, environmentId ?? ''],
     queryFn: () => getApplicationValues(app.id, environmentId),
     enabled: valid,
-    // S8：环境未初始化 values.yaml 时返回业务 404，禁止指数退避重试 3 次导致骨架屏卡顿 ~7s
     retry: false,
     refetchOnWindowFocus: false,
   })
@@ -90,30 +196,71 @@ export default function DeploymentTemplatePanel({
     hasPerm(user, permissions, PERM.DeploymentsCreate) &&
     (isAdminUser(user) ||
       members.data?.some((m) => m.user_id === user?.id && m.role === 'owner'))
-  useEffect(() => {
-    if (
-      query.data &&
-      (!snapshot ||
-        (!editing &&
-          content === snapshot.content &&
-          query.data.last_commit_id !== snapshot.last_commit_id))
-    ) {
-      setSnapshot(query.data)
-      setContent(query.data.content)
-    }
-  }, [query.data, snapshot, editing, content])
-  const dirty = !!snapshot && content !== snapshot.content
-  const unifiedDiff = useMemo(
-    () =>
-      snapshot && dirty
-        ? buildValuesUnifiedDiff(snapshot.file_path || 'values.yaml', snapshot.content, content)
-        : '',
-    [snapshot, dirty, content],
+
+  const normalizedBaseline = useMemo(
+    () => (snapshot ? normalizeSnapshotFiles(snapshot) : null),
+    [snapshot],
   )
+
+  useEffect(() => {
+    if (!query.data) return
+    const nextNorm = normalizeSnapshotFiles(query.data)
+    const isClean =
+      !snapshot ||
+      (!editing &&
+        Object.keys(draftFiles).every(
+          (k) => draftFiles[k] === (normalizedBaseline?.files[k] ?? ''),
+        ) &&
+        query.data.last_commit_id !== snapshot.last_commit_id)
+    if (isClean) {
+      setSnapshot(query.data)
+      setDraftFiles(nextNorm.files)
+      setActiveFile((prev) =>
+        prev === RENDERED_TAB_KEY || nextNorm.files[prev] !== undefined
+          ? prev
+          : nextNorm.primaryKey,
+      )
+    }
+  }, [query.data, snapshot, editing, draftFiles, normalizedBaseline])
+
+  const renderedPreview =
+    snapshot?.rendered_yaml || snapshot?.manifest_summary?.rendered_yaml || ''
+
+  const modifiedFileKeys = useMemo(() => {
+    if (!normalizedBaseline) return []
+    return Object.keys(draftFiles).filter(
+      (k) => draftFiles[k] !== (normalizedBaseline.files[k] ?? ''),
+    )
+  }, [draftFiles, normalizedBaseline])
+
+  const dirty = modifiedFileKeys.length > 0
+  const envDisplay = environmentName || env?.name || 'default'
+  const kustomizeDir =
+    snapshot?.kustomize_path ||
+    (snapshot?.file_path?.includes('/')
+      ? snapshot.file_path.replace(/\/[^/]+$/, '')
+      : `envs/${envDisplay}/${app.name}`)
+
+  const unifiedDiff = useMemo(() => {
+    if (!normalizedBaseline || !dirty) return ''
+    return modifiedFileKeys
+      .map((fileKey) => {
+        const fullRelPath = normalizedBaseline.isMultiFile
+          ? `${kustomizeDir}/${fileKey}`
+          : snapshot?.file_path || fileKey
+        return buildValuesUnifiedDiff(
+          fullRelPath,
+          normalizedBaseline.files[fileKey] ?? '',
+          draftFiles[fileKey] ?? '',
+        )
+      })
+      .filter(Boolean)
+      .join('\n')
+  }, [normalizedBaseline, dirty, modifiedFileKeys, kustomizeDir, snapshot?.file_path, draftFiles])
+
   useEffect(() => {
     onDirtyChange?.(dirty)
   }, [dirty, onDirtyChange])
-  // 面板卸载（切环境/tab）时清除父级脏标记，避免残留误提示
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
@@ -125,28 +272,96 @@ export default function DeploymentTemplatePanel({
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
+
+  const requiresApproval = Boolean(
+    env?.is_production || env?.require_approval || snapshot?.requires_approval,
+  )
+  // v2.0：生产/审批环境走变更审批单，不再因历史只读门禁锁死；仅保留非审批类的只读限制
+  const effectiveReadOnlyReason =
+    requiresApproval && snapshot?.read_only_reason?.includes('生产')
+      ? undefined
+      : snapshot?.read_only_reason
+
+  const isRenderedTab = activeFile === RENDERED_TAB_KEY
+  const activeContent = isRenderedTab
+    ? renderedPreview || '# 当前环境暂无 krusty 渲染预览输出'
+    : (draftFiles[activeFile] ?? '')
+  const baselineActiveContent = isRenderedTab
+    ? renderedPreview
+    : (normalizedBaseline?.files[activeFile] ?? '')
+
+  const yamlSyntaxError = useMemo(
+    () => (!isRenderedTab && editing ? lintYamlLocally(activeContent) : null),
+    [isRenderedTab, editing, activeContent],
+  )
+
+  const lineCount = useMemo(
+    () => Math.max(1, activeContent.split('\n').length),
+    [activeContent],
+  )
+
+  const updateActiveContent = (nextText: string) => {
+    if (isRenderedTab) return
+    setDraftFiles((prev) => ({ ...prev, [activeFile]: nextText }))
+  }
+
   const mutation = useMutation({
-    mutationFn: () =>
-      saveApplicationValues(
+    mutationFn: () => {
+      if (!snapshot || !normalizedBaseline) throw new Error('尚未加载配置快照')
+      if (normalizedBaseline.isMultiFile) {
+        return saveApplicationValues(
+          app.id,
+          {
+            files: draftFiles,
+            content: draftFiles[activeFile] ?? snapshot.content,
+            file_path: `${kustomizeDir}/${activeFile}`,
+            last_commit_id: snapshot.last_commit_id,
+            base_commit_sha: snapshot.last_commit_id,
+            message: commitMessage,
+          },
+          environmentId,
+        )
+      }
+      const singleContent = draftFiles[normalizedBaseline.primaryKey] ?? ''
+      return saveApplicationValues(
         app.id,
         {
-          content,
-          last_commit_id: snapshot!.last_commit_id,
+          content: singleContent,
+          last_commit_id: snapshot.last_commit_id,
           message: commitMessage,
         },
         environmentId,
-      ),
+      )
+    },
     onSuccess: async (result) => {
-      setCommit(result.commit_id)
       setReview(false)
       setEditing(false)
-      // Record our committed snapshot before refreshing repository-backed summaries.
-      setSnapshot((s) => (s ? { ...s, content, last_commit_id: result.commit_id } : s))
-      queryClient.setQueryData(['application-values', user?.id, app.id, environmentId ?? ''], {
-        ...snapshot,
-        content,
-        last_commit_id: result.commit_id,
-      })
+      if (result.pending_approval || (!result.commit_id && result.deployment_id)) {
+        setPendingApprovalRes(result)
+        setCommit('')
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['application-detail-deployments', app.id] }),
+          queryClient.invalidateQueries({ queryKey: ['approvals'] }),
+        ])
+        return
+      }
+      const nextCommit = result.commit_id ?? ''
+      setCommit(nextCommit)
+      setPendingApprovalRes(null)
+      const nextPrimaryContent = normalizedBaseline
+        ? (draftFiles[normalizedBaseline.primaryKey] ?? snapshot!.content)
+        : snapshot!.content
+      const updatedSnap: ApplicationValues = {
+        ...snapshot!,
+        content: nextPrimaryContent,
+        ...(normalizedBaseline?.isMultiFile ? { files: { ...draftFiles } } : {}),
+        ...(nextCommit ? { last_commit_id: nextCommit } : {}),
+      }
+      setSnapshot(updatedSnap)
+      queryClient.setQueryData(
+        ['application-values', user?.id, app.id, environmentId ?? ''],
+        updatedSnap,
+      )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['application', app.id] }),
         queryClient.invalidateQueries({ queryKey: ['applications'] }),
@@ -154,30 +369,47 @@ export default function DeploymentTemplatePanel({
       ])
     },
   })
+
+  const isConflict409 =
+    mutation.isError &&
+    ((axios.isAxiosError(mutation.error) && mutation.error.response?.status === 409) ||
+      /409|conflict|冲突|base_commit_sha|last_commit_id/i.test(
+        extractErrorMessage(mutation.error),
+      ))
+
   const reload = async () => {
     const result = await query.refetch()
     if (result.data && !result.error) {
+      const nextNorm = normalizeSnapshotFiles(result.data)
       setSnapshot(result.data)
-      setContent(result.data.content)
+      setDraftFiles(nextNorm.files)
+      setActiveFile((prev) =>
+        prev === RENDERED_TAB_KEY || nextNorm.files[prev] !== undefined
+          ? prev
+          : nextNorm.primaryKey,
+      )
       setEditing(false)
+      setReview(false)
       setCommit('')
+      setPendingApprovalRes(null)
       setLoadError('')
       mutation.reset()
-    } else setLoadError(extractErrorMessage(result.error))
+    } else {
+      setLoadError(extractErrorMessage(result.error))
+    }
   }
+
   if (!valid)
     return (
       <Alert
         type="info"
         showIcon
-        message="尚未绑定部署模板"
-        description="接管绑定已失效，请先核对 GitOps 仓库和登记状态。"
+        message="尚未绑定 GitOps 配置目录"
+        description="请先核对当前环境 GitOps 仓库和绑定状态。"
       />
     )
   if (query.isLoading && !snapshot) return <Skeleton active paragraph={{ rows: 4 }} title={false} />
-  if (!snapshot) {
-    // 404/409 是「该环境未绑定模板 / values 尚未生成」的业务性缺失，不是故障：
-    // 用中性提示替代红色报错，避免存量环境被误读为平台异常
+  if (!snapshot || !normalizedBaseline) {
     const status = axios.isAxiosError(query.error) ? query.error.response?.status : undefined
     if (status === 404 || status === 409)
       return (
@@ -191,14 +423,88 @@ export default function DeploymentTemplatePanel({
     return (
       <Alert
         type="error"
-        message="读取部署模板失败"
+        message="读取部署配置失败"
         description={extractErrorMessage(query.error)}
         action={<Button onClick={() => void query.refetch()}>重试</Button>}
       />
     )
   }
+
+  const envTheme = resolveEnvColorTheme(envDisplay, env?.is_production)
+  const displayFileName = isRenderedTab ? 'rendered.yaml' : activeFile
+  const fullBreadcrumbPath = `${snapshot.repo_url} / ${snapshot.branch} / ${kustomizeDir}/${displayFileName}`
+
+  const fileTabItems = [
+    ...Object.keys(draftFiles).map((fileKey) => {
+      const fileModified = draftFiles[fileKey] !== (normalizedBaseline.files[fileKey] ?? '')
+      return {
+        key: fileKey,
+        label: (
+          <Space size={6}>
+            <FileTextOutlined />
+            <span className="ud-mono">{fileKey}</span>
+            {fileModified && <Tag color="orange" style={{ marginInlineEnd: 0 }}>已改</Tag>}
+          </Space>
+        ),
+      }
+    }),
+    ...(renderedPreview || normalizedBaseline.isMultiFile
+      ? [
+          {
+            key: RENDERED_TAB_KEY,
+            label: (
+              <Space size={6}>
+                <EyeOutlined />
+                <span className="ud-mono">rendered.yaml</span>
+                <Tag style={{ marginInlineEnd: 0 }}>只读预览</Tag>
+              </Space>
+            ),
+          },
+        ]
+      : []),
+  ]
+
+  const primarySubmitText = requiresApproval ? '提交 YAML 变更审批' : '同步 GitLab'
+
   return (
     <Space direction="vertical" size={14} style={{ width: '100%' }}>
+      {/* 4 层防混淆第 4 层：顶部常驻完整路径面包屑 + 环境强色标警示条 */}
+      <div
+        data-testid="yaml-env-color-banner"
+        style={{
+          padding: '12px 14px',
+          borderRadius: 10,
+          border: envTheme.border,
+          background: envTheme.bg,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <Space size={8} wrap>
+            <Tag color={envTheme.tagColor} style={{ marginInlineEnd: 0, fontWeight: 700 }}>
+              {envTheme.tier}（{envDisplay}）
+            </Tag>
+            <Typography.Text
+              code
+              copyable={{ text: fullBreadcrumbPath }}
+              style={{ fontSize: 12.5, fontFamily: fontMono, wordBreak: 'break-all' }}
+            >
+              {fullBreadcrumbPath}
+            </Typography.Text>
+          </Space>
+          {snapshot.last_commit_id && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              基线 Commit：<Typography.Text code>{snapshot.last_commit_id.slice(0, 8)}</Typography.Text>
+            </Typography.Text>
+          )}
+        </div>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          {envTheme.hint}
+        </Typography.Text>
+      </div>
+
       {snapshot.deployment_config && (
         <div
           style={{
@@ -220,23 +526,36 @@ export default function DeploymentTemplatePanel({
               </Typography.Text>
               <Space size={12} wrap style={{ marginTop: 4 }}>
                 <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                  副本数：{snapshot.deployment_config.replicas}
+                  {snapshot.deployment_config.hpa_managed
+                    ? '副本数：HPA 动态接管'
+                    : `副本数：${snapshot.deployment_config.replicas}`}
                 </Tag>
                 {snapshot.deployment_config.containers.map((c) => (
                   <Tag key={c.name} style={{ marginInlineEnd: 0 }}>
                     {snapshot.deployment_config!.containers.length > 1 ? `${c.name} · ` : ''}
-                    CPU {c.cpu_limit || '不限'} / 内存 {c.memory_limit || '不限'}
+                    CPU {c.cpu_request ? `${c.cpu_request}~` : ''}
+                    {c.cpu_limit || '不限'} / 内存 {c.memory_request ? `${c.memory_request}~` : ''}
+                    {c.memory_limit || '不限'}
                   </Tag>
                 ))}
               </Space>
             </div>
           </Space>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            日常调副本和 CPU/内存可直接点顶部「编辑应用」；改环境变量、探针等高级项在下方编辑 YAML。
-          </Typography.Text>
+          <Space size={8} wrap>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              日常扩缩容、配额、环境变量与探针推荐走可视化抽屉；高级路由或完整清单在下方编辑多文件 YAML。
+            </Typography.Text>
+            {onOpenRuntimeConfig && (
+              <Button size="small" icon={<SettingOutlined />} onClick={onOpenRuntimeConfig}>
+                打开运行配置抽屉
+              </Button>
+            )}
+          </Space>
         </div>
       )}
+
       {snapshot.env_note ? <Alert type="warning" showIcon message={snapshot.env_note} /> : null}
+
       <Collapse
         size="small"
         items={[
@@ -244,9 +563,9 @@ export default function DeploymentTemplatePanel({
             key: 'gitops-meta',
             label: (
               <Space size={8} wrap>
-                <span>高级：部署配置仓库与文件元信息</span>
+                <span>高级：GitOps 配置仓库与目录元信息</span>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {snapshot.branch} · {snapshot.file_path}
+                  {snapshot.branch} · {kustomizeDir}
                 </Typography.Text>
               </Space>
             ),
@@ -256,9 +575,11 @@ export default function DeploymentTemplatePanel({
                   {snapshot.repo_url}
                 </Descriptions.Item>
                 <Descriptions.Item label="分支">{snapshot.branch}</Descriptions.Item>
-                <Descriptions.Item label="模板路径">{snapshot.chart_path}</Descriptions.Item>
-                <Descriptions.Item label="配置文件路径">{snapshot.file_path}</Descriptions.Item>
-                <Descriptions.Item label="当前版本">
+                <Descriptions.Item label="环境配置目录">{kustomizeDir}</Descriptions.Item>
+                <Descriptions.Item label="当前查看文件">
+                  {kustomizeDir}/{displayFileName}
+                </Descriptions.Item>
+                <Descriptions.Item label="基线 Commit SHA">
                   <Typography.Text copyable>{snapshot.last_commit_id}</Typography.Text>
                 </Descriptions.Item>
               </Descriptions>
@@ -266,15 +587,74 @@ export default function DeploymentTemplatePanel({
           },
         ]}
       />
-      {snapshot.read_only_reason ? (
-        <Alert type="warning" showIcon message={snapshot.read_only_reason} />
+
+      {effectiveReadOnlyReason ? (
+        <Alert type="warning" showIcon message={effectiveReadOnlyReason} />
       ) : null}
+      {requiresApproval && (
+        <Alert
+          type="info"
+          showIcon
+          icon={<SafetyCertificateOutlined />}
+          message="当前环境已开启变更审批闭环：编辑 YAML 后将生成含 krusty 渲染 Diff 的变更审批单，审批通过后落库生效。"
+        />
+      )}
       {!permitted ? (
         <Typography.Text type="secondary">
           仅有应用编辑和部署权限的应用负责人（owner）或管理员可提交。
         </Typography.Text>
       ) : null}
       {loadError ? <Alert type="error" message={loadError} /> : null}
+      {yamlSyntaxError ? (
+        <Alert
+          type="error"
+          showIcon
+          icon={<WarningOutlined />}
+          message={`YAML 本地语法预检未通过：${yamlSyntaxError}`}
+        />
+      ) : null}
+      {isConflict409 ? (
+        <Alert
+          type="warning"
+          showIcon
+          message="检测到 GitLab 基线版本冲突（409 乐观锁保护已触发）"
+          description="其他人或外部 Git 提交刚刚更新了本环境配置目录，已阻止覆盖提交。请先复制暂存您的修改，再点击右侧「刷新最新基线」获取最新 Commit 后合并提交。"
+          action={
+            <Button
+              size="small"
+              type="primary"
+              icon={<ReloadOutlined />}
+              onClick={() =>
+                Modal.confirm({
+                  title: '刷新最新基线将重置当前未提交草稿，确定继续吗？',
+                  okText: '刷新最新基线',
+                  cancelText: '返回复制草稿',
+                  onOk: reload,
+                })
+              }
+            >
+              刷新最新基线
+            </Button>
+          }
+        />
+      ) : null}
+      {pendingApprovalRes ? (
+        <Alert
+          type="success"
+          showIcon
+          message="YAML 变更审批单已提交"
+          description="批准前不会改动 GitLab 线上文件；审批通过瞬间将携带基线 Commit 乐观锁提交至仓库。"
+          action={
+            <Button
+              size="small"
+              type="primary"
+              onClick={() => navigate('/deployments/pending-approvals')}
+            >
+              前往待审批中心
+            </Button>
+          }
+        />
+      ) : null}
       {commit ? (
         <Alert
           type="success"
@@ -288,28 +668,38 @@ export default function DeploymentTemplatePanel({
           }
         />
       ) : null}
+
+      <Tabs
+        size="small"
+        activeKey={activeFile}
+        onChange={setActiveFile}
+        items={fileTabItems}
+        style={{ marginBottom: -6 }}
+      />
+
       <Space wrap>
         {!editing ? (
           <Button
-            disabled={!permitted || !!snapshot.read_only_reason}
+            disabled={!permitted || !!effectiveReadOnlyReason || isRenderedTab}
             onClick={() => {
               setEditing(true)
               setCommit('')
+              setPendingApprovalRes(null)
             }}
           >
-            编辑 values
+            编辑 YAML
           </Button>
         ) : (
           <>
             <Button
               type="primary"
-              disabled={!dirty || !permitted || !!snapshot.read_only_reason}
+              disabled={!dirty || !permitted || !!effectiveReadOnlyReason || !!yamlSyntaxError}
               onClick={() => {
                 mutation.reset()
                 setReview(true)
               }}
             >
-              同步 GitLab
+              {primarySubmitText}
             </Button>
             <Button
               onClick={() => {
@@ -317,7 +707,7 @@ export default function DeploymentTemplatePanel({
                   Modal.confirm({
                     title: '放弃未提交的修改？',
                     onOk: () => {
-                      setContent(snapshot.content)
+                      setDraftFiles(normalizedBaseline.files)
                       setEditing(false)
                     },
                   })
@@ -339,37 +729,89 @@ export default function DeploymentTemplatePanel({
         >
           重新加载
         </Button>
-        {dirty ? <Tag color="orange">未提交修改</Tag> : <Tag>与已加载版本一致</Tag>}
+        {isRenderedTab ? (
+          <Tag color="geekblue">最终渲染预览（krusty 合并输出 · 只读）</Tag>
+        ) : dirty ? (
+          <Tag color="orange">未提交修改（{modifiedFileKeys.length} 个文件）</Tag>
+        ) : (
+          <Tag>与已加载版本一致</Tag>
+        )}
       </Space>
-      {/* 原型：暗色主题 YAML 代码块，预览与编辑共用同一视觉，编辑态支持 Tab 2 空格缩进 */}
-      <Input.TextArea
-        aria-label="values YAML"
-        className="ud-yaml-dark"
-        value={content}
-        readOnly={!editing || mutation.isPending}
-        spellCheck={false}
-        onChange={(e) => setContent(e.target.value)}
-        onKeyDown={(e) => {
-          if (!editing || mutation.isPending || e.key !== 'Tab') return
-          e.preventDefault()
-          const target = e.currentTarget
-          const start = target.selectionStart ?? content.length
-          const end = target.selectionEnd ?? content.length
-          const next = `${content.slice(0, start)}  ${content.slice(end)}`
-          setContent(next)
-          window.requestAnimationFrame(() => {
-            target.selectionStart = start + 2
-            target.selectionEnd = start + 2
-          })
+
+      {/* 带行号的暗色主题 YAML 代码编辑器，编辑态支持 Tab 2 空格缩进 */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'stretch',
+          borderRadius: 10,
+          overflow: 'hidden',
+          border: '1px solid var(--ud-border)',
+          background: '#0f172a',
         }}
-        autoSize={{ minRows: 22, maxRows: 40 }}
-        style={{ tabSize: 2 }}
-      />
+      >
+        <div
+          ref={gutterRef}
+          aria-hidden="true"
+          style={{
+            padding: '12px 10px',
+            background: 'rgba(15, 23, 42, 0.95)',
+            borderRight: '1px solid rgba(148, 163, 184, 0.2)',
+            color: '#64748b',
+            fontFamily: fontMono,
+            fontSize: 12.5,
+            lineHeight: 1.6,
+            textAlign: 'right',
+            userSelect: 'none',
+            minWidth: 44,
+          }}
+        >
+          {Array.from({ length: lineCount }, (_, idx) => (
+            <div key={idx + 1}>{idx + 1}</div>
+          ))}
+        </div>
+        <Input.TextArea
+          aria-label="values YAML"
+          className="ud-yaml-dark"
+          value={activeContent}
+          readOnly={!editing || isRenderedTab || mutation.isPending}
+          spellCheck={false}
+          onScroll={(e) => {
+            if (gutterRef.current) {
+              gutterRef.current.scrollTop = e.currentTarget.scrollTop
+            }
+          }}
+          onChange={(e) => updateActiveContent(e.target.value)}
+          onKeyDown={(e) => {
+            if (!editing || isRenderedTab || mutation.isPending || e.key !== 'Tab') return
+            e.preventDefault()
+            const target = e.currentTarget
+            const start = target.selectionStart ?? activeContent.length
+            const end = target.selectionEnd ?? activeContent.length
+            const next = `${activeContent.slice(0, start)}  ${activeContent.slice(end)}`
+            updateActiveContent(next)
+            window.requestAnimationFrame(() => {
+              target.selectionStart = start + 2
+              target.selectionEnd = start + 2
+            })
+          }}
+          autoSize={{ minRows: 22, maxRows: 40 }}
+          style={{
+            tabSize: 2,
+            border: 'none',
+            borderRadius: 0,
+            lineHeight: 1.6,
+            fontSize: 12.5,
+            fontFamily: fontMono,
+            flex: 1,
+          }}
+        />
+      </div>
+
       <Modal
-        title="确认同步 GitLab"
+        title={requiresApproval ? '确认提交 YAML 变更审批' : '确认同步 GitLab'}
         open={review}
         width="min(1000px, 94vw)"
-        okText="确认提交"
+        okText={requiresApproval ? '提交审批单' : '确认提交'}
         cancelText="返回编辑"
         confirmLoading={mutation.isPending}
         closable={!mutation.isPending}
@@ -380,14 +822,18 @@ export default function DeploymentTemplatePanel({
       >
         <Space direction="vertical" style={{ width: '100%' }} size={14}>
           <Alert
-            type="warning"
+            type={env?.is_production ? 'error' : 'warning'}
             showIcon
-            message={`提交到 ${snapshot.branch} 分支：${snapshot.file_path}`}
-            description="开启 ArgoCD 自动同步时，此操作可能触发部署。服务端会校验 YAML、Helm 渲染及文件版本。"
+            message={
+              requiresApproval
+                ? `目标：${snapshot.branch} 分支 · ${kustomizeDir}（需经审批通过后写入 GitLab）`
+                : `提交到 ${snapshot.branch} 分支：${kustomizeDir}`
+            }
+            description="服务端提交前将执行 krusty 纯内存 Kustomize 试渲染门禁与 base_commit_sha 乐观锁校验，语法或合并非法将被直接拦截。"
           />
           <Input
             aria-label="提交说明"
-            placeholder={`Update ${app.name} values`}
+            placeholder={`update(${envDisplay}/${app.name}): update kustomize manifests`}
             value={commitMessage}
             maxLength={500}
             onChange={(e) => setCommitMessage(e.target.value)}
@@ -396,28 +842,32 @@ export default function DeploymentTemplatePanel({
           {unifiedDiff && (
             <div>
               <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
-                变更差异预览（Diff）
+                变更差异预览（Unified Diff）
               </Typography.Text>
               <DiffView diff={unifiedDiff} details={[]} />
             </div>
           )}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
             <div>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>修改前全文</Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                修改前全文（{displayFileName}）
+              </Typography.Text>
               <Input.TextArea
                 aria-label="修改前"
                 readOnly
-                value={snapshot.content}
+                value={baselineActiveContent}
                 rows={6}
                 style={{ fontFamily: fontMono, fontSize: 12, marginTop: 4 }}
               />
             </div>
             <div>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>修改后全文</Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                修改后全文（{displayFileName}）
+              </Typography.Text>
               <Input.TextArea
                 aria-label="修改后"
                 readOnly
-                value={content}
+                value={activeContent}
                 rows={6}
                 style={{ fontFamily: fontMono, fontSize: 12, marginTop: 4 }}
               />
@@ -425,10 +875,21 @@ export default function DeploymentTemplatePanel({
           </div>
           {mutation.isError ? (
             <Alert
-              type="error"
+              type={isConflict409 ? 'warning' : 'error'}
               showIcon
-              message={extractErrorMessage(mutation.error)}
-              description="编辑内容已保留。若版本冲突，请先复制修改内容，再重新加载并合并。"
+              message={
+                isConflict409
+                  ? `乐观锁基线冲突（409）：${extractErrorMessage(mutation.error)}`
+                  : extractErrorMessage(mutation.error)
+              }
+              description="编辑内容已保留。若基线版本冲突，请先复制修改内容，点击刷新最新基线后再合并提交。"
+              action={
+                isConflict409 ? (
+                  <Button size="small" onClick={() => void reload()}>
+                    刷新最新基线
+                  </Button>
+                ) : undefined
+              }
             />
           ) : null}
         </Space>

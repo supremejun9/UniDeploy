@@ -264,7 +264,7 @@ export default function DeploymentConsolePage() {
     return (remoteTags ?? []).flatMap((t) => {
       if (seen.has(t.tag)) return []
       seen.add(t.tag)
-      const size = t.size > 0 ? ` · ${(t.size / 1024 / 1024).toFixed(1)} MB` : ''
+      const size = (t.size ?? 0) > 0 ? ` · ${((t.size ?? 0) / 1024 / 1024).toFixed(1)} MB` : ''
       return [
         {
           label: `${t.tag}（${dayjs(t.created_at).format('YYYY-MM-DD HH:mm')}${size}）`,

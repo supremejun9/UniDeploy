@@ -3,21 +3,17 @@ import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ApiOutlined,
-  CloudUploadOutlined,
   DeleteOutlined,
   EditOutlined,
-  MoreOutlined,
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Dropdown,
   Form,
   Input,
   Modal,
-  Popconfirm,
   Select,
   Space,
   Table,
@@ -32,7 +28,6 @@ import {
   createGitLabRepo,
   deleteGitLabRepo,
   listGitLabRepos,
-  syncGitLabRepoTemplates,
   testGitLabRepo,
   updateGitLabRepo,
 } from '../../api/settings'
@@ -133,26 +128,6 @@ export default function GitLabRepoSettingsPage() {
   })
 
   const [testingId, setTestingId] = useState<string | null>(null)
-  const [syncingId, setSyncingId] = useState<string | null>(null)
-
-  const handleSyncTemplates = async (record: GitLabRepo) => {
-    setSyncingId(record.id)
-    try {
-      const res = await syncGitLabRepoTemplates(record.id)
-      if (res.up_to_date) {
-        message.success(`内置 4 套通用 Helm 模板已是最新（${res.branch}），已刷新本地缓存`)
-      } else {
-        const shortSha = res.commit_id ? res.commit_id.slice(0, 8) : ''
-        message.success(
-          `同步完成${shortSha ? ` (${shortSha})` : ''}：新建 ${res.files_created} / 更新 ${res.files_updated} 个模板文件，已刷新本地缓存`,
-        )
-      }
-    } catch (error) {
-      message.error(extractErrorMessage(error))
-    } finally {
-      setSyncingId(null)
-    }
-  }
 
   const handleTest = async (record: GitLabRepo) => {
     setTestingId(record.id)
@@ -241,39 +216,20 @@ export default function GitLabRepoSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 196,
+      width: 210,
       fixed: 'right',
       render: (_, record) => (
         <Space size={6}>
-          {record.purpose === 'template' ? (
-            <Popconfirm
-              title="同步内置 Helm 模板到该仓库？"
-              description="将平台内置的 4 套通用 Chart（java-springboot / go-generic / node-generic / generic）原子提交到 templates/ 并立即刷新本地渲染缓存。"
-              onConfirm={() => void handleSyncTemplates(record)}
-              okText="立即同步"
-              cancelText="取消"
-            >
-              <Button
-                size="small"
-                type="primary"
-                ghost
-                icon={<CloudUploadOutlined />}
-                loading={syncingId === record.id}
-              >
-                同步模板
-              </Button>
-            </Popconfirm>
-          ) : (
-            <Button
-              size="small"
-              onClick={() => {
-                setEditing(record)
-                setModalOpen(true)
-              }}
-            >
-              编辑
-            </Button>
-          )}
+          <Button
+            size="small"
+            icon={<EditOutlined />}
+            onClick={() => {
+              setEditing(record)
+              setModalOpen(true)
+            }}
+          >
+            编辑
+          </Button>
           <Button
             size="small"
             loading={testingId === record.id}
@@ -281,35 +237,13 @@ export default function GitLabRepoSettingsPage() {
           >
             测试连接
           </Button>
-          <Dropdown
-            trigger={['click']}
-            menu={{
-              items: [
-                ...(record.purpose === 'template'
-                  ? [
-                      {
-                        key: 'edit',
-                        icon: <EditOutlined />,
-                        label: '编辑仓库',
-                        onClick: () => {
-                          setEditing(record)
-                          setModalOpen(true)
-                        },
-                      },
-                    ]
-                  : []),
-                {
-                  key: 'delete',
-                  icon: <DeleteOutlined />,
-                  danger: true,
-                  label: '删除仓库',
-                  onClick: () => confirmDeleteRepo(record),
-                },
-              ],
-            }}
-          >
-            <Button size="small" icon={<MoreOutlined />} aria-label="更多操作" />
-          </Dropdown>
+          <Button
+            size="small"
+            danger
+            icon={<DeleteOutlined />}
+            aria-label={`删除仓库-${record.name}`}
+            onClick={() => confirmDeleteRepo(record)}
+          />
         </Space>
       ),
     },
@@ -319,7 +253,7 @@ export default function GitLabRepoSettingsPage() {
     <SettingsSection
       icon={<ApiOutlined />}
       title="GitOps 模板仓库"
-      description="配置应用模板仓库（purpose=template）：存量纳管与新建应用统一从此处读取 templates/ 通用模板并写入 apps/<环境>/<应用>/ 配置。"
+      description="配置应用 GitOps 配置仓库（purpose=template）：新建应用与存量导入统一按环境强隔离写入 envs/<环境>/<应用>/（原生 deployment.yaml + kustomization.yaml）。"
       extra={
         <Space>
           <Button

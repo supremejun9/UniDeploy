@@ -14,9 +14,9 @@ import type { TakeoverDiffDetail } from '../../types/takeover'
 import type { DriftAttributionEntry, DriftAttributionResult, DriftBackfillPreview, DriftFieldDiff, DriftItem } from '../../types/dashboard'
 
 const DRIFT_BACKFILL_ALERT: Record<DriftBackfillPreview['status'], { type: 'success' | 'info' | 'warning' | 'error'; title: string }> = {
-  ready: { type: 'success', title: '可以回填：把集群 live 状态反推回 Git values，ArgoCD 将自动收敛' },
+  ready: { type: 'success', title: '可以回填：将集群 live 状态双层协同回填至原生 Kustomize 清单（kustomization.yaml + deployment.yaml），ArgoCD 将自动收敛' },
   unmanaged: { type: 'warning', title: '非管辖应用' },
-  no_change: { type: 'info', title: 'values 已与集群一致' },
+  no_change: { type: 'info', title: 'GitOps 渲染态清单已与集群一致' },
   blocked: { type: 'error', title: '已阻断提交' },
   missing_live: { type: 'warning', title: '集群工作负载不存在' },
 }
@@ -208,7 +208,7 @@ export function DriftDrawer({
           />
         )}
         <span className="ud-panel-note">
-          回填方向恒为「以集群为准回填 Git」：仅增量合并集群 Deployment 配置回 values（保留 service/ingress 与注释），绝不反向 sync；live-only 元数据漂移可在预览中一键加入免管字段。
+          回填方向恒为「以集群为准回填 Git」：双层协同对齐集群 live Deployment 至 envs/&lt;env&gt;/&lt;app&gt;/（保留伴生 Service/Ingress 与注释），并通过 krusty 终态零差异校验；live-only 元数据漂移可在预览中一键加入免管字段。
         </span>
       </Space>
     </Drawer>
@@ -511,7 +511,7 @@ export function DriftBackfillDrawer({
               { key: 'ns', label: '命名空间', children: preview.namespace ?? '—' },
               { key: 'repo', label: '配置仓库', children: preview.repo_url ?? '—', span: 2 },
               { key: 'branch', label: '分支', children: preview.branch ?? '—' },
-              { key: 'path', label: 'values 路径', children: preview.values_path ?? '—' },
+              { key: 'path', label: '配置目录 / 路径', children: preview.kustomize_path ?? preview.values_path ?? '—' },
             ]}
           />
           {argoDiffs.length > 0 && (
@@ -538,10 +538,10 @@ export function DriftBackfillDrawer({
               />
             </>
           )}
-          {preview.status === 'ready' && preview.diff && (
+          {preview.status === 'ready' && (preview.rendered_diff || preview.diff) && (
             <>
-              <span className="ud-panel-note">values 变更（Git 当前 → 集群增量合并目标）</span>
-              <DiffView diff={preview.diff} details={[]} />
+              <span className="ud-panel-note">原生 K8s YAML 双层回填变更（Unified Diff）</span>
+              <DiffView diff={preview.rendered_diff || preview.diff || ''} details={[]} />
             </>
           )}
           {renderDetails.length > 0 && (

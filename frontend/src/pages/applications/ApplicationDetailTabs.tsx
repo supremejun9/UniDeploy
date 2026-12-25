@@ -7,7 +7,12 @@ import PodsPanel from '../../components/pod/PodsPanel'
 import MemberPanel from '../../components/applications/MemberPanel'
 import GlassCard from '../../components/ui/GlassCard'
 import { colors } from '../../theme/tokens'
-import type { Application, ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
+import type {
+  Application,
+  ApplicationRuntimeConfig,
+  DeploymentConfig,
+  ManifestSummary,
+} from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { Environment } from '../../types/environment'
 import type { PodSummary } from '../../types/pod'
@@ -45,6 +50,7 @@ export interface ApplicationDetailTabsProps {
   pods?: PodSummary[]
   envArgocdUrl?: string
   expectedConfig?: DeploymentConfig | null
+  manifestSummary?: ManifestSummary | null
   expectedImageTag?: string
   expectedValuesError?: boolean
   expectedValuesUnbound?: boolean
@@ -56,6 +62,7 @@ export interface ApplicationDetailTabsProps {
   deploymentsError?: boolean
   onRetryDeployments?: () => void
   onOpenDeployments: () => void
+  onOpenRuntimeConfig?: () => void
   onDeployDraftDirtyChange: (dirty: boolean) => void
   onBuildDraftDirtyChange: (dirty: boolean) => void
   canManageIgnoreFields?: boolean
@@ -107,6 +114,7 @@ export default function ApplicationDetailTabs({
   pods,
   envArgocdUrl,
   expectedConfig,
+  manifestSummary,
   expectedImageTag,
   expectedValuesError,
   expectedValuesUnbound,
@@ -117,6 +125,7 @@ export default function ApplicationDetailTabs({
   deploymentsStale,
   deploymentsError,
   onRetryDeployments,
+  onOpenRuntimeConfig,
   onDeployDraftDirtyChange,
   onBuildDraftDirtyChange,
   canManageIgnoreFields,
@@ -192,7 +201,9 @@ export default function ApplicationDetailTabs({
               app={app}
               environmentId={activeEnvId}
               environmentName={activeEnvName}
+              env={activeEnv}
               onDirtyChange={onDeployDraftDirtyChange}
+              onOpenRuntimeConfig={onOpenRuntimeConfig}
             />
           )}
         </GlassCard>
@@ -257,11 +268,13 @@ export default function ApplicationDetailTabs({
                   latestDeployment={deploymentsStale ? null : envLatestDeployment}
                   pods={pods}
                   expectedConfig={expectedConfig}
+                  manifestSummary={manifestSummary}
                   expectedImageTag={expectedImageTag}
                   expectedValuesError={expectedValuesError}
                   expectedValuesUnbound={expectedValuesUnbound}
                   loading={runtimeLoading}
                   updatedAt={runtimeUpdatedAt}
+                  onOpenRuntimeConfig={onOpenRuntimeConfig}
                 />
               </div>
               <div className="ud-overview-col">
@@ -270,6 +283,7 @@ export default function ApplicationDetailTabs({
                     app={app}
                     argocdUrl={envArgocdUrl}
                     environmentId={envBinding.environment_id}
+                    manifestSummary={manifestSummary}
                     canManage={canManageIgnoreFields}
                     onRefresh={onRefreshIgnoreFields}
                   />

@@ -235,7 +235,7 @@ export function useDeploymentActions() {
               {rollbackTarget.git_commit_sha && (
                 <Form.Item name="restore_values" valuePropName="checked" style={{ marginBottom: 12 }}>
                   <Checkbox>
-                    同时还原该次提交的 values.yaml 配置快照（Commit{' '}
+                    同时还原该次提交的 GitOps 配置目录快照（Commit{' '}
                     <Typography.Text code>{rollbackTarget.git_commit_sha.slice(0, 8)}</Typography.Text>）
                   </Checkbox>
                 </Form.Item>

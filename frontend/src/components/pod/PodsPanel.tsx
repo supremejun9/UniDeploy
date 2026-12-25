@@ -1,10 +1,11 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { CodeOutlined, FileTextOutlined, GlobalOutlined, ReloadOutlined } from '@ant-design/icons'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CodeOutlined, FileTextOutlined, GlobalOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons'
 import {
   Button,
   Form,
   Modal,
+  Popconfirm,
   Select,
   Skeleton,
   Space,
@@ -12,10 +13,12 @@ import {
   Tag,
   Tooltip,
   Typography,
+  message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import { listApplicationPods } from '../../api/pods'
+import { deleteApplicationPod, listApplicationPods } from '../../api/pods'
+import { extractErrorMessage } from '../../api/client'
 import { listEnvironments } from '../../api/environments'
 import { hasPerm, PERM } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
@@ -46,9 +49,11 @@ function imageTag(image: string): string {
 }
 
 export default function PodsPanel({ applicationId, environmentId }: PodsPanelProps) {
+  const queryClient = useQueryClient()
   const [environment, setEnvironment] = useState<string>('all')
   const [status, setStatus] = useState<string | undefined>()
   const [target, setTarget] = useState<ModalTarget | null>(null)
+  const [recreatingPodKey, setRecreatingPodKey] = useState<string | null>(null)
 
   const envQuery = useQuery({
     queryKey: ['environments-options'],
@@ -79,10 +84,29 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
   const permissions = useAuthStore((s) => s.permissions)
   const canLogs = hasPerm(user, permissions, PERM.PodsLogs)
   const canExec = hasPerm(user, permissions, PERM.PodsExec)
+  const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const prodEnvs = useMemo(
     () => new Set((envQuery.data ?? []).filter((e) => e.is_production).map((e) => e.name)),
     [envQuery.data],
   )
+
+  const recreatePodMutation = useMutation({
+    mutationFn: async (pod: PodSummary) => {
+      const key = `${pod.environment}/${pod.namespace}/${pod.name}`
+      setRecreatingPodKey(key)
+      await deleteApplicationPod(applicationId, pod.namespace, pod.name, pod.environment)
+    },
+    onSuccess: async () => {
+      message.success('已安全驱逐该实例，Deployment 正在自动拉起新 Pod')
+      await Promise.all([
+        podsQuery.refetch(),
+        queryClient.invalidateQueries({ queryKey: ['application-detail-pods', applicationId] }),
+        queryClient.invalidateQueries({ queryKey: ['application-runtime-config', applicationId] }),
+      ])
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+    onSettled: () => setRecreatingPodKey(null),
+  })
 
   const statusOptions = useMemo(
     () =>
@@ -205,7 +229,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '操作',
       key: 'actions',
-      width: 224,
+      width: 292,
       align: 'right',
       fixed: 'right' as const,
       render: (_, record) => {
@@ -213,6 +237,8 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         const logsBlocked = isProd && !canLogs
         const shellBlocked = isProd && !canExec
         const nettestBlocked = isProd && !canExec
+        const recreateBlocked = isProd && !canExec && !canDeploy
+        const podKey = `${record.environment}/${record.namespace}/${record.name}`
         const small = { size: 'small' as const }
         return (
           <Space size={4}>
@@ -248,6 +274,31 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
               <Button {...small} icon={<GlobalOutlined />} onClick={() => setTarget({ kind: 'nettest', pod: record })}>
                 网络测试
               </Button>
+            )}
+            {recreateBlocked ? (
+              <DisabledWithReason reason="生产环境重建 Pod 需要 deployments:create 或 pods:exec 权限">
+                <Button {...small} danger icon={<SyncOutlined />} disabled>
+                  重建 Pod
+                </Button>
+              </DisabledWithReason>
+            ) : (
+              <Popconfirm
+                title={`确认重建 Pod「${record.name}」？`}
+                description="将安全驱逐该异常实例，由 Deployment 自动拉起新 Pod"
+                okText="确认重建"
+                okButtonProps={{ danger: true }}
+                cancelText="取消"
+                onConfirm={() => recreatePodMutation.mutateAsync(record)}
+              >
+                <Button
+                  {...small}
+                  danger
+                  icon={<SyncOutlined />}
+                  loading={recreatingPodKey === podKey}
+                >
+                  重建 Pod
+                </Button>
+              </Popconfirm>
             )}
           </Space>
         )

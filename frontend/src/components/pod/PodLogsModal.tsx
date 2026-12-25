@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { WarningOutlined } from '@ant-design/icons'
-import { Modal, Select, Typography } from 'antd'
+import { HistoryOutlined, WarningOutlined } from '@ant-design/icons'
+import { Modal, Select, Switch, Tag, Typography } from 'antd'
 import { getPodEvents, getPodLogs } from '../../api/pods'
 import { subscribeEvents } from '../../api/sse'
 import { extractErrorMessage } from '../../api/client'
@@ -64,6 +64,7 @@ const LOG_RANGE_OPTIONS = [
 
 export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsModalProps) {
   const [container, setContainer] = useState<string>('')
+  const [previous, setPrevious] = useState(false)
   const [lines, setLines] = useState<string[]>([])
   const [error, setError] = useState<string>('')
   const [follow, setFollow] = useState(true)
@@ -81,16 +82,41 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
   })
   const viewerRef = useRef<LogViewerHandle>(null)
 
-  // 为当前 pod 派生合法容器名：切 Pod 首帧避免沿用旧 Pod 的容器名触发 400
+  const allPodContainers = useMemo(
+    () => [...(pod?.containers ?? []), ...(pod?.init_containers ?? [])],
+    [pod],
+  )
+
+  // 为当前 pod 派生合法容器名：覆盖应用容器与 Init 容器，切 Pod 首帧避免沿用旧容器名触发 400
   const activeContainer = useMemo(() => {
     if (!pod) return ''
-    if (container && pod.containers.some((c) => c.name === container)) return container
-    return pod.containers[0]?.name ?? ''
-  }, [pod, container])
+    if (container && allPodContainers.some((c) => c.name === container)) return container
+    return pod.containers[0]?.name ?? pod.init_containers?.[0]?.name ?? ''
+  }, [pod, container, allPodContainers])
+
+  const activeContainerObj = useMemo(
+    () => allPodContainers.find((c) => c.name === activeContainer),
+    [allPodContainers, activeContainer],
+  )
+
+  const canViewPreviousCrash = useMemo(() => {
+    if (!pod) return false
+    if (activeContainerObj) {
+      if (activeContainerObj.restarts > 0) return true
+      if (activeContainerObj.state?.toLowerCase() === 'terminated') return true
+      if (/CrashLoopBackOff|Error|OOMKilled/i.test(activeContainerObj.state_reason ?? '')) return true
+    }
+    return (
+      pod.restarts > 0 ||
+      /CrashLoopBackOff|Error|OOMKilled/i.test(pod.reason ?? '') ||
+      /CrashLoopBackOff|Failed|Error/i.test(pod.status ?? '')
+    )
+  }, [pod, activeContainerObj])
 
   useEffect(() => {
     if (pod) {
-      setContainer(pod.containers[0]?.name ?? '')
+      setContainer(pod.containers[0]?.name ?? pod.init_containers?.[0]?.name ?? '')
+      setPrevious(false)
       setLines([])
       setError('')
       setSearchKw('')
@@ -111,6 +137,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
         const result = await getPodLogs(applicationId, pod.namespace, pod.name, {
           container: activeContainer || undefined,
           environment: pod.environment,
+          ...(previous ? { previous: true } : {}),
           ...rangeParams,
         })
         if (stopped) return
@@ -136,7 +163,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
       window.clearInterval(timer)
       unsubscribe()
     }
-  }, [pod, activeContainer, applicationId, reloadKey, logRange])
+  }, [pod, activeContainer, applicationId, reloadKey, logRange, previous])
 
   // Kubelet 诊断事件：与日志同频轮询，拉取失败态时驱动红底诊断框
   const { data: events } = useQuery({
@@ -154,7 +181,31 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
     setMatchInfo((prev) => (prev.count === count && prev.capped === capped ? prev : { count, capped }))
   }, [])
 
-  const containerOptions = pod?.containers.map((c) => ({ value: c.name, label: c.name })) ?? []
+  const groupedContainerOptions = useMemo(() => {
+    if (!pod) return []
+    const appGroup = {
+      label: '应用容器（主容器 / Sidecar）',
+      options: (pod.containers ?? []).map((c, idx) => ({
+        value: c.name,
+        label: `${c.name}${idx === 0 ? '（主容器）' : '（Sidecar）'}${c.restarts > 0 ? ` · 重启 ${c.restarts}` : ''}`,
+      })),
+    }
+    const initList = pod.init_containers ?? []
+    if (initList.length === 0) return [appGroup]
+    return [
+      appGroup,
+      {
+        label: 'Init 初始化容器',
+        options: initList.map((c) => ({
+          value: c.name,
+          label: `${c.name}（Init）${c.restarts > 0 ? ` · 重启 ${c.restarts}` : ''}`,
+        })),
+      },
+    ]
+  }, [pod])
+
+  const showContainerSelect =
+    allPodContainers.length > 1 || (pod?.init_containers?.length ?? 0) > 0
 
   const statusPill = (() => {
     if (!pod) return null
@@ -199,13 +250,17 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
           <LogModalToolbar
             leading={
               <>
-                {containerOptions.length > 1 && (
+                {showContainerSelect && (
                   <Select
                     size="small"
-                    style={{ width: 160 }}
+                    aria-label="选择容器"
+                    style={{ width: 210 }}
                     value={activeContainer}
-                    onChange={setContainer}
-                    options={containerOptions}
+                    onChange={(next) => {
+                      setContainer(next)
+                      setPrevious(false)
+                    }}
+                    options={groupedContainerOptions}
                     placeholder="选择容器"
                   />
                 )}
@@ -217,6 +272,27 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
                   options={LOG_RANGE_OPTIONS}
                   aria-label="日志范围"
                 />
+                {canViewPreviousCrash && (
+                  <Tag
+                    color={previous ? 'volcano' : 'orange'}
+                    style={{
+                      marginInlineEnd: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '2px 8px',
+                    }}
+                  >
+                    <HistoryOutlined />
+                    <Switch
+                      size="small"
+                      aria-label="查看上次崩溃日志（Previous）"
+                      checked={previous}
+                      onChange={setPrevious}
+                    />
+                    <span>查看上次崩溃日志（Previous）</span>
+                  </Tag>
+                )}
               </>
             }
             levelFilter={levelFilter}

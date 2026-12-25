@@ -18,6 +18,9 @@ export interface PodSummary {
   restarts: number
   created_at: string
   containers: PodContainerSummary[]
+  init_containers?: PodContainerSummary[]
+  cpu_usage?: string
+  memory_usage?: string
 }
 
 export interface PodLogResult {

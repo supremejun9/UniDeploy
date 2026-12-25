@@ -173,7 +173,7 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
             成员管理
           </Typography.Text>
           <Typography.Paragraph type="secondary" style={{ marginBottom: 0, fontSize: 12.5 }}>
-            应用负责人（owner）可管理应用成员、编辑各环境部署配置（values.yaml）与副本配额，并操作接管应用毕业；普通成员（member）可查看应用、触发流水线与执行发布。
+            应用负责人（owner）可管理应用成员、编辑各环境运行配置与 Kustomize 部署清单（envs/&lt;env&gt;/&lt;app&gt;/）；普通成员（member）可查看应用、触发流水线与执行发布。
           </Typography.Paragraph>
         </div>
         {canManage ? (
@@ -252,7 +252,7 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
             onChange={setRole}
             options={[
               { value: 'member', label: '成员（member）— 查看应用、触发流水线与发布' },
-              { value: 'owner', label: '应用负责人（owner）— 管理成员、编辑部署配置与接管毕业' },
+              { value: 'owner', label: '应用负责人（owner）— 管理成员、编辑运行配置与 Kustomize 清单' },
             ]}
           />
         </Space>
