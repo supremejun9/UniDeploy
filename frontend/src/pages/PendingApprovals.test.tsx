@@ -322,4 +322,34 @@ describe('S4：统一审批中心纳入 DAG 流水线审批节点', () => {
     expect(await screen.findByText('当前没有待审批的部署或流水线申请')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '前往部署控制台' })).not.toBeInTheDocument()
   })
+
+  it('v2.0：识别配置变更单 change_type 徽章并在审批详情抽屉内嵌渲染 rendered_diff YAML Unified Diff', async () => {
+    const configChangeRecord: DeploymentRecord = {
+      ...makePendingRecord(),
+      id: 'd-cfg-1',
+      change_type: 'config',
+      base_commit_sha: 'a1b2c3d4e5f6',
+      pending_files: [{ path: 'envs/prod/order-service/kustomization.yaml' }],
+      rendered_diff:
+        '--- a/envs/prod/order-service/rendered.yaml\n+++ b/envs/prod/order-service/rendered.yaml\n@@ -10,3 +10,3 @@\n-  replicas: 2\n+  replicas: 4\n',
+      description: '大促扩容至 4 副本',
+    }
+    vi.mocked(listDeployments).mockResolvedValue({
+      items: [configChangeRecord],
+      total: 1,
+    } as never)
+    useAuthStore.getState().setAuth({ id: 'u1', username: 'admin', email: 'a@b.c', role: 'admin' })
+    useAuthStore.getState().setPermissions([
+      'deployments:view',
+      'approvals:view',
+      'approvals:approve',
+      'approvals:reject',
+    ])
+
+    await openApprovalDrawer()
+    expect(screen.getAllByText('运行配额与配置').length).toBeGreaterThanOrEqual(2)
+    const diffContainer = drawer().getByTestId('approval-rendered-diff')
+    expect(diffContainer).toHaveTextContent('- replicas: 2')
+    expect(diffContainer).toHaveTextContent('+ replicas: 4')
+  })
 })

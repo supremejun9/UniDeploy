@@ -36,11 +36,11 @@ import TakeoverHistory from './TakeoverHistory'
 import { defaults, filterResources, readPreferences, resourceKey } from './workbench'
 import type { Preferences } from './workbench'
 
-/** 是否可选：未被本平台接管、未被纳管、无其它 owner、匹配到了模板，且无阻断级护栏 */
+/** 是否可选：未被本平台占用、未被 ArgoCD 纳管、无其它 ownerReferences，且无明文敏感 env 阻断（v2.0 原生 YAML 不再要求匹配通用 Helm 模板，HPA 负载自动以副本免管态兼容导入） */
 function isSelectable(d: ScannedDeployment): boolean {
   if (d.platform_managed) return false
-  if (d.has_hpa || (d.plaintext_sensitive_env?.length ?? 0) > 0) return false
-  return !d.already_managed && !d.owner_referenced && d.matched_template !== ''
+  if ((d.plaintext_sensitive_env?.length ?? 0) > 0) return false
+  return !d.already_managed && !d.owner_referenced
 }
 
 /** 行不可选原因文案 */
@@ -48,21 +48,19 @@ function blockReason(d: ScannedDeployment): string {
   if (d.platform_managed) {
     if (d.platform_binding_status === 'registered') {
       if (d.platform_cross_env_locked)
-        return `同名应用已在其他环境接管（环境 ${d.platform_managed_env}），请先完成毕业或删除应用释放应用名后再接管本环境`
+        return `同名应用已在其他环境导入（环境 ${d.platform_managed_env}），请先处理或删除应用释放应用名后再导入本环境`
       return d.platform_managed_env
-        ? `已被本平台接管（环境 ${d.platform_managed_env}），不能重复接管`
-        : '已被本平台接管，不能重复接管'
+        ? `已被本平台纳管（环境 ${d.platform_managed_env}），不能重复导入`
+        : '已被本平台纳管，不能重复导入'
     }
     if (d.platform_binding_status === 'rolled_back')
       return '存在本环境历史接管记录（已回滚），请先在应用管理删除后重试'
     if (d.platform_managed_env)
-      return `已被本平台应用管理（环境 ${d.platform_managed_env}），不能重复接管`
+      return `已被本平台应用管理（环境 ${d.platform_managed_env}），不能重复导入`
     return '已被本平台普通应用占用，请先在应用管理处理同名应用后重试'
   }
   if (d.already_managed) return '已有管理标记或匹配到 ArgoCD 应用，需核对管理归属'
   if (d.owner_referenced) return '被其它资源（ownerReferences）管理'
-  if (d.matched_template === '') return '未匹配到通用模板，无法反推接管'
-  if (d.has_hpa) return '存在指向本 Deployment 的 HPA，接管后副本管理冲突，请先删除 HPA 或调整其目标'
   if ((d.plaintext_sensitive_env?.length ?? 0) > 0)
     return `存在明文敏感环境变量（${d.plaintext_sensitive_env!.join('、')}），请改为 Secret 引用后重试`
   return ''
@@ -71,12 +69,12 @@ function blockReason(d: ScannedDeployment): string {
 /** 跨环境可挂靠提示文案 */
 function crossEnvHint(d: ScannedDeployment): string {
   return d.platform_managed_env
-    ? `同名应用已在环境 ${d.platform_managed_env} 纳管，本次接管将挂靠该应用为新增环境`
-    : '同名应用已在其他环境纳管，本次接管将挂靠该应用为新增环境'
+    ? `同名应用已在环境 ${d.platform_managed_env} 纳管，本次导入将挂靠该应用为新增环境`
+    : '同名应用已在其他环境纳管，本次导入将挂靠该应用为新增环境'
 }
 
 const EXECUTE_DESCRIPTION =
-  '将反推 values → 渲染验证 → 写入模板仓 → 创建 ArgoCD Application。接管完成后不会自动同步；请在任务详情确认后手动同步。'
+  '将清洗存量 Deployment 为原生 deployment.yaml + kustomization.yaml（经 krusty 试渲染门禁校验，首同步 0 Pod 重启）→ 写入 GitOps 配置仓 envs/<env>/<app>/ → 创建 ArgoCD Application。导入完成后不会自动同步；请在任务详情确认后手动同步。'
 
 export default function TakeoverPage() {
   const userID = useAuthStore((s) => s.user?.id ?? 'anonymous')
@@ -216,7 +214,7 @@ function Workbench({ userID }: { userID: string }) {
     for (const d of deployments) {
       if (d.platform_managed || d.already_managed || d.owner_referenced) {
         managed += 1
-      } else if (!d.matched_template || d.has_hpa || (d.plaintext_sensitive_env?.length ?? 0) > 0) {
+      } else if ((d.plaintext_sensitive_env?.length ?? 0) > 0) {
         blocked += 1
       }
     }
@@ -272,20 +270,22 @@ function Workbench({ userID }: { userID: string }) {
       ),
     },
     {
-      title: '匹配模板',
-      dataIndex: 'matched_template',
-      width: 132,
-      render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : <Tag>未匹配</Tag>),
-    },
-    {
-      title: '置信度',
-      dataIndex: 'confidence',
-      width: 92,
-      render: (v: number, record) => {
-        if (!record.matched_template) return '-'
-        const pct = Math.round(v * 100)
-        const color = pct >= 80 ? 'green' : pct >= 60 ? 'orange' : 'red'
-        return <Tag color={color}>{pct}%</Tag>
+      title: '副本 / 容器',
+      key: 'containers_replicas',
+      width: 168,
+      render: (_: unknown, record) => {
+        const explicitPrimary = record.target_container || record.containers?.[0]
+        const hpa = Boolean(record.has_hpa || record.hpa_managed)
+        return (
+          <Space size={4} wrap>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {hpa ? 'HPA 动态副本' : `${record.replicas} 副本`}
+            </Typography.Text>
+            {explicitPrimary ? (
+              <Tag color="blue">容器: {explicitPrimary}</Tag>
+            ) : null}
+          </Space>
+        )
       },
     },
     {
@@ -320,8 +320,7 @@ function Workbench({ userID }: { userID: string }) {
         }
         if (record.already_managed) return <Tag>已有管理标记</Tag>
         if (record.owner_referenced) return <Tag color="warning">被管理</Tag>
-        if (!record.matched_template) return <Tag color="error">未匹配模板</Tag>
-        if (record.has_hpa || (record.plaintext_sensitive_env?.length ?? 0) > 0)
+        if ((record.plaintext_sensitive_env?.length ?? 0) > 0)
           return (
             <Tooltip title={blockReason(record)}>
               <Tag color="error">护栏阻断</Tag>
@@ -337,21 +336,24 @@ function Workbench({ userID }: { userID: string }) {
       },
     },
     {
-      title: '护栏',
-      width: 164,
+      title: '护栏与特性',
+      width: 184,
       render: (_: unknown, record) => {
         const tags: ReactNode[] = []
-        if (record.has_hpa)
+        if (record.has_hpa || record.hpa_managed)
           tags.push(
-            <Tooltip key="hpa" title="存在指向本 Deployment 的 HPA，接管后副本管理冲突，已禁止接管">
-              <Tag color="error">HPA 冲突</Tag>
+            <Tooltip
+              key="hpa"
+              title="检测到关联 HPA：将以 HPA 副本免管态安全兼容纳管（省略固定 replicas 补丁并注入 ArgoCD ignoreDifferences）"
+            >
+              <Tag color="processing">HPA 副本免管</Tag>
             </Tooltip>,
           )
         if ((record.plaintext_sensitive_env?.length ?? 0) > 0)
           tags.push(
             <Tooltip
               key="env"
-              title={`存在明文敏感环境变量（${record.plaintext_sensitive_env!.join('、')}），已禁止接管，请改为 Secret 引用后重试`}
+              title={`存在明文敏感环境变量（${record.plaintext_sensitive_env!.join('、')}），已禁止导入，请改为 Secret 引用后重试`}
             >
               <Tag color="error">明文敏感 env</Tag>
             </Tooltip>,
@@ -360,7 +362,7 @@ function Workbench({ userID }: { userID: string }) {
           tags.push(
             <Tooltip
               key="companion"
-              title={`同应用伴生工作负载（接管后需一并纳入管理）：${record.companion_workloads!.join('、')}`}
+              title={`同应用伴生工作负载：${record.companion_workloads!.join('、')}`}
             >
               <Tag color="warning">伴生负载</Tag>
             </Tooltip>,
@@ -369,7 +371,7 @@ function Workbench({ userID }: { userID: string }) {
           tags.push(
             <Tooltip
               key="sidecar"
-              title={`sidecar 容器（接管后原样保留）：${record.sidecars!.join('、')}`}
+              title={`sidecar 容器（导入后原样保留）：${record.sidecars!.join('、')}`}
             >
               <Tag>sidecar</Tag>
             </Tooltip>,
@@ -392,14 +394,14 @@ function Workbench({ userID }: { userID: string }) {
     <Space className="takeover-page" direction="vertical" size={14} style={{ width: '100%' }}>
       <PageHeader
         title="存量纳管"
-        subtitle="扫描集群存量 Deployment，反推 GitOps 模板并安全纳管（确认同步前零侵入现有负载）"
+        subtitle="扫描集群存量 Deployment，清洗为原生 K8s YAML + Kustomize 清单并零重启安全纳管"
         extra={
           <Space wrap>
             <Button
               icon={<InfoCircleOutlined />}
               onClick={() => setIntroExpanded((v) => !v)}
             >
-              {introExpanded ? '收起接管说明' : '接管说明（不修改现有负载）'}
+              {introExpanded ? '收起纳管说明' : '纳管说明（首同步 0 Pod 重启）'}
             </Button>
             {showBatchActions && (
               <>
@@ -407,7 +409,7 @@ function Workbench({ userID }: { userID: string }) {
                   disabled={selectedRows.length === 0 || scanQuery.isFetching || scanQuery.isError}
                   onClick={goPreview}
                 >
-                  预览反推结果{selectedRows.length > 0 ? `（${selectedRows.length}）` : ''}
+                  预览原生清单{selectedRows.length > 0 ? `（${selectedRows.length}）` : ''}
                 </Button>
                 <Button
                   type="primary"
@@ -580,22 +582,8 @@ function Workbench({ userID }: { userID: string }) {
                               { value: 'blocked', label: '护栏阻断' },
                               { value: 'managed', label: '已有管理标记' },
                               { value: 'owned', label: '其他控制器管理' },
-                              { value: 'unmatched', label: '未匹配模板' },
                               { value: 'platform', label: '被平台占用' },
                             ]}
-                          />
-                          <Select
-                            aria-label="模板筛选"
-                            placeholder="全部模板"
-                            allowClear
-                            value={prefs.template || undefined}
-                            onChange={(v) => changeFilters({ template: v ?? '' })}
-                            style={{ width: 180 }}
-                            options={[
-                              ...new Set(deployments.map((d) => d.matched_template).filter(Boolean)),
-                            ]
-                              .sort()
-                              .map((value) => ({ label: value, value }))}
                           />
                           <Checkbox
                             checked={prefs.hideSystem}

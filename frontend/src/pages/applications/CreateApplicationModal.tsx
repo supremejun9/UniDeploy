@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Alert, AutoComplete, Button, Form, Input, Modal, Radio, Select, message } from 'antd'
+import { Alert, AutoComplete, Button, Checkbox, Form, Input, InputNumber, Modal, Radio, Select, Space, Tag, message } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
@@ -17,8 +17,49 @@ import { PERM, hasPerm } from '../../auth/permissions'
 import DockerfileSourceFields from '../../components/build/DockerfileSourceFields'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
+import { isValidRFC1123Label } from '../../utils/applicationBinding'
 import CreateAppConfirmStep from './CreateAppConfirmStep'
 import CreateAppDoneStep from './CreateAppDoneStep'
+
+type ResourcePresetKey = 'light' | 'standard' | 'large' | 'custom'
+
+const K8S_RESOURCE_PRESETS: Array<{
+  key: Exclude<ResourcePresetKey, 'custom'>
+  title: string
+  desc: string
+  cpu_request: string
+  memory_request: string
+  cpu_limit: string
+  memory_limit: string
+}> = [
+  {
+    key: 'light',
+    title: '轻量型',
+    desc: '100m / 256Mi ~ 500m / 512Mi',
+    cpu_request: '100m',
+    memory_request: '256Mi',
+    cpu_limit: '500m',
+    memory_limit: '512Mi',
+  },
+  {
+    key: 'standard',
+    title: '标准型（推荐）',
+    desc: '250m / 512Mi ~ 1000m / 1Gi',
+    cpu_request: '250m',
+    memory_request: '512Mi',
+    cpu_limit: '1000m',
+    memory_limit: '1Gi',
+  },
+  {
+    key: 'large',
+    title: '大内存 / Java',
+    desc: '500m / 1Gi ~ 2000m / 4Gi',
+    cpu_request: '500m',
+    memory_request: '1Gi',
+    cpu_limit: '2000m',
+    memory_limit: '4Gi',
+  },
+]
 
 interface FormValues {
   environment_id: string
@@ -35,6 +76,15 @@ interface FormValues {
   registry_url?: string
   registry_project?: string
   registry_credential_id?: string
+  // v2.0 K8s 原生资源规格与端口配置
+  resource_preset?: ResourcePresetKey
+  cpu_request?: string
+  memory_request?: string
+  cpu_limit?: string
+  memory_limit?: string
+  port_mode?: 'http' | 'worker'
+  service_port?: number
+  create_service?: boolean
   // 非 K8s 主机应用一步初始化字段
   host_base_image?: string
   host_runtime_base_image?: string
@@ -99,9 +149,11 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const [step, setStep] = useState(0)
   const [targetKind, setTargetKind] = useState<'gitops' | 'host'>('gitops')
   const [created, setCreated] = useState<Application | null>(null)
+  const [nsSearch, setNsSearch] = useState('')
 
   const name = Form.useWatch('name', form)
   const environmentId = Form.useWatch('environment_id', form)
+  const namespaceValue = Form.useWatch('namespace', form)
   const registryType = Form.useWatch('registry_type', form)
   const credentialId = Form.useWatch('registry_credential_id', form)
   const project = Form.useWatch('registry_project', form)
@@ -109,6 +161,14 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const dockerfilePath = Form.useWatch('dockerfile_path', form)
   const buildTemplateId = Form.useWatch('build_template_id', form)
   const buildTemplateVersion = Form.useWatch('build_template_version', form)
+  const resourcePreset = Form.useWatch('resource_preset', form) ?? 'standard'
+  const cpuRequest = Form.useWatch('cpu_request', form)
+  const memoryRequest = Form.useWatch('memory_request', form)
+  const cpuLimit = Form.useWatch('cpu_limit', form)
+  const memoryLimit = Form.useWatch('memory_limit', form)
+  const portMode = Form.useWatch('port_mode', form) ?? 'http'
+  const servicePort = Form.useWatch('service_port', form)
+  const createService = Form.useWatch('create_service', form)
   const matchedType = registryType === 'harbor' || registryType === 'huaweicloud_swr'
 
   const environmentsQuery = useQuery({
@@ -122,6 +182,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   )
   const selectedEnvironment = (environmentsQuery.data ?? []).find((env) => env.id === environmentId)
   const isHostEnv = targetKind === 'host' || selectedEnvironment?.env_type === 'host'
+  const allowCreateNamespace = selectedEnvironment?.allow_create_namespace !== false
   const namespacesQuery = useQuery({
     queryKey: ['environment-namespaces', environmentId],
     queryFn: () => listEnvironmentNamespaces(environmentId!),
@@ -210,21 +271,19 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       setStep(0)
       setTargetKind('gitops')
       setCreated(null)
+      setNsSearch('')
     }
   }, [open, form])
 
-  // S16：选中配置了默认值的环境时，自动回填默认命名空间与默认镜像凭证/项目
+  // S16 / v2.0：选中配置了默认值的环境时，自动回填默认命名空间（支持尚未创建的新 NS）与默认镜像凭证/项目
   useEffect(() => {
-    if (!open || !selectedEnvironment) return
-    if (
-      !isHostEnv &&
-      selectedEnvironment.default_namespace &&
-      !form.getFieldValue('namespace') &&
-      namespacesQuery.data?.includes(selectedEnvironment.default_namespace)
-    ) {
-      form.setFieldValue('namespace', selectedEnvironment.default_namespace)
+    if (!open || !selectedEnvironment || isHostEnv) return
+    const defNs = selectedEnvironment.default_namespace?.trim()
+    if (!defNs || form.getFieldValue('namespace')) return
+    if (allowCreateNamespace || namespacesQuery.data?.includes(defNs)) {
+      form.setFieldValue('namespace', defNs)
     }
-  }, [open, selectedEnvironment, isHostEnv, namespacesQuery.data, form])
+  }, [open, selectedEnvironment, isHostEnv, allowCreateNamespace, namespacesQuery.data, form])
 
   useEffect(() => {
     if (!open || !selectedEnvironment?.default_registry_credential_id) return
@@ -236,11 +295,34 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     form.setFieldsValue({
       registry_type: defaultCred.type,
       registry_credential_id: defaultCred.id,
-      ...(selectedEnvironment.default_registry_project
-        ? { registry_project: selectedEnvironment.default_registry_project }
-        : {}),
+      registry_project: selectedEnvironment.default_registry_project || undefined,
     })
   }, [open, selectedEnvironment, credentialsQuery.data, form])
+
+  const namespaceOptions = useMemo(() => {
+    const existing = (namespacesQuery.data ?? []).map((ns) => ({ value: ns, label: ns }))
+    const trimmed = nsSearch.trim()
+    if (
+      allowCreateNamespace &&
+      trimmed &&
+      !(namespacesQuery.data ?? []).includes(trimmed)
+    ) {
+      return [
+        { value: trimmed, label: `${trimmed}（新建 Namespace · 首次部署自动创建）` },
+        ...existing,
+      ]
+    }
+    return existing
+  }, [namespacesQuery.data, nsSearch, allowCreateNamespace])
+
+  const isNewNamespace = Boolean(
+    !isHostEnv &&
+      allowCreateNamespace &&
+      namespaceValue &&
+      isValidRFC1123Label(namespaceValue) &&
+      namespacesQuery.isSuccess &&
+      !(namespacesQuery.data ?? []).includes(namespaceValue),
+  )
 
   const appliedEnvDefaults = Boolean(
     selectedEnvironment?.default_registry_credential_id &&
@@ -250,7 +332,11 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const createMutation = useMutation({
     mutationFn: createApplication,
     onSuccess: async (application) => {
-      message.success(isHostEnv ? 'Docker 主机应用已创建并初始化 DAG 流水线' : '应用和基础部署模板已创建')
+      message.success(
+        isHostEnv
+          ? 'Docker 主机应用已创建并初始化 DAG 流水线'
+          : '应用已创建并初始化原生 Kustomize 清单',
+      )
       setCreated(application)
       setStep(3)
       await onSuccess()
@@ -265,16 +351,21 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
 
   const verifyNamespace = (value?: string) => {
     if (isHostEnv) return true
-    if (
-      namespacesQuery.isFetching ||
-      namespacesQuery.isError ||
-      !namespacesQuery.data?.includes(value ?? '')
-    ) {
+    if (namespacesQuery.isFetching || namespacesQuery.isError) {
       message.error(
         namespacesQuery.isError
           ? extractErrorMessage(namespacesQuery.error)
-          : '请刷新命名空间列表并重新选择',
+          : '请等待命名空间列表加载完成',
       )
+      return false
+    }
+    const trimmed = (value ?? '').trim()
+    if (!isValidRFC1123Label(trimmed)) {
+      message.error('命名空间名称不合法（仅允许小写字母、数字与中划线，最长 63 字符）')
+      return false
+    }
+    if (!allowCreateNamespace && !namespacesQuery.data?.includes(trimmed)) {
+      message.error('当前环境已禁止自动新建命名空间，请从已有列表中选择')
       return false
     }
     return true
@@ -322,9 +413,11 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     }
     const values = form.getFieldsValue(true)
     const source = values.dockerfile_source ?? 'repo'
+    const isWorker = values.port_mode === 'worker'
+    const resolvedPort = isWorker ? 0 : Number(values.service_port ?? 8080)
     createMutation.mutate({
       environment_id: values.environment_id,
-      namespace: isHostEnv ? '' : values.namespace,
+      namespace: isHostEnv ? '' : values.namespace?.trim(),
       name: values.name,
       git_repo: values.git_repo,
       dockerfile_source: source,
@@ -353,7 +446,14 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
               env_vars: values.host_env_vars || undefined,
             },
           }
-        : {}),
+        : {
+            cpu_request: values.cpu_request?.trim() || undefined,
+            memory_request: values.memory_request?.trim() || undefined,
+            cpu_limit: values.cpu_limit?.trim() || undefined,
+            memory_limit: values.memory_limit?.trim() || undefined,
+            service_port: resolvedPort,
+            create_service: isWorker ? false : Boolean(values.create_service ?? true),
+          }),
     })
   }
 
@@ -408,6 +508,14 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
             dockerfile_path: '/Dockerfile',
             dockerfile_source: 'repo',
             registry_type: 'harbor',
+            resource_preset: 'standard',
+            cpu_request: '250m',
+            memory_request: '512Mi',
+            cpu_limit: '1000m',
+            memory_limit: '1Gi',
+            port_mode: 'http',
+            service_port: 8080,
+            create_service: true,
             host_restart_policy: 'unless-stopped',
           }}
         >
@@ -470,7 +578,14 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                         value: env.id,
                         label: env.env_type === 'host' ? `${env.name}（Docker 主机）` : env.name,
                       }))}
-                      onChange={() => form.setFieldValue('namespace', undefined)}
+                      onChange={() => {
+                        form.setFieldValue('namespace', undefined)
+                        setNsSearch('')
+                        if (!form.isFieldTouched('registry_credential_id')) {
+                          form.setFieldValue('registry_credential_id', undefined)
+                          form.setFieldValue('registry_project', undefined)
+                        }
+                      }}
                       notFoundContent={
                         environmentsQuery.isError
                           ? '环境加载失败'
@@ -493,17 +608,53 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                       name="namespace"
                       label="命名空间"
                       style={{ ...itemStyle, gridColumn: '1 / -1' }}
-                      rules={[{ required: true, message: '请选择命名空间' }]}
-                      extra="来自所选环境的集群命名空间列表；切换环境会清空已选值"
+                      rules={[
+                        { required: true, message: '请选择或输入命名空间' },
+                        {
+                          pattern: /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/,
+                          max: 63,
+                          message: '命名空间须符合 RFC1123 规范：小写字母、数字与中划线，最长 63 字符',
+                        },
+                      ]}
+                      extra={
+                        isNewNamespace ? (
+                          <Tag color="cyan" style={{ marginTop: 4 }}>
+                            首次部署将自动创建该 Namespace（{namespaceValue}）
+                          </Tag>
+                        ) : allowCreateNamespace ? (
+                          '支持从已有 Namespace 下拉选择，或直接输入符合 RFC1123 的新 Namespace 名称'
+                        ) : (
+                          '当前环境已关闭新建命名空间，仅可从集群已有命名空间列表中选择'
+                        )
+                      }
                     >
                       <Select
                         showSearch
                         optionFilterProp="label"
-                        placeholder={environmentId ? '选择已有命名空间' : '请先选择部署环境'}
+                        placeholder={
+                          environmentId
+                            ? allowCreateNamespace
+                              ? '选择已有命名空间，或直接输入新 Namespace 名称'
+                              : '选择已有命名空间'
+                            : '请先选择部署环境'
+                        }
                         disabled={!environmentId || namespacesQuery.isFetching || namespacesQuery.isError}
                         loading={namespacesQuery.isFetching}
-                        options={(namespacesQuery.data ?? []).map((ns) => ({ value: ns, label: ns }))}
-                        notFoundContent="该环境暂无可用命名空间"
+                        options={namespaceOptions}
+                        onSearch={setNsSearch}
+                        onChange={() => setNsSearch('')}
+                        onBlur={() => {
+                          const trimmed = nsSearch.trim()
+                          if (allowCreateNamespace && trimmed && isValidRFC1123Label(trimmed)) {
+                            form.setFieldValue('namespace', trimmed)
+                            setNsSearch('')
+                          }
+                        }}
+                        notFoundContent={
+                          allowCreateNamespace
+                            ? '可直接输入新 Namespace 名称（首次部署自动创建）'
+                            : '该环境暂无可用命名空间'
+                        }
                       />
                     </Form.Item>
                   )}
@@ -524,6 +675,152 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                       }}
                     />
                   </Form.Item>
+
+                  {!isHostEnv && (
+                    <>
+                      <div style={{ gridColumn: '1 / -1', marginBottom: 10 }}>
+                        <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8 }}>
+                          初始资源规格预设（成对 Request / Limit）
+                        </div>
+                        <div
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                            gap: 8,
+                          }}
+                        >
+                          {K8S_RESOURCE_PRESETS.map((p) => {
+                            const active = resourcePreset === p.key
+                            return (
+                              <button
+                                type="button"
+                                key={p.key}
+                                data-testid={`preset-card-${p.key}`}
+                                onClick={() => {
+                                  form.setFieldsValue({
+                                    resource_preset: p.key,
+                                    cpu_request: p.cpu_request,
+                                    memory_request: p.memory_request,
+                                    cpu_limit: p.cpu_limit,
+                                    memory_limit: p.memory_limit,
+                                  })
+                                }}
+                                style={{
+                                  textAlign: 'left',
+                                  padding: '8px 10px',
+                                  borderRadius: 8,
+                                  cursor: 'pointer',
+                                  border: active
+                                    ? '1.5px solid var(--ud-primary, #1677ff)'
+                                    : '1px solid var(--ud-border, #d9d9d9)',
+                                  background: active
+                                    ? 'color-mix(in srgb, var(--ud-primary, #1677ff) 8%, transparent)'
+                                    : 'var(--ud-bg-faint, transparent)',
+                                }}
+                              >
+                                <div style={{ fontWeight: 600, fontSize: 12.5 }}>{p.title}</div>
+                                <div style={{ fontSize: 11, color: 'var(--ud-text-secondary)', marginTop: 2 }}>
+                                  {p.desc}
+                                </div>
+                              </button>
+                            )
+                          })}
+                          <button
+                            type="button"
+                            data-testid="preset-card-custom"
+                            onClick={() => form.setFieldValue('resource_preset', 'custom')}
+                            style={{
+                              textAlign: 'left',
+                              padding: '8px 10px',
+                              borderRadius: 8,
+                              cursor: 'pointer',
+                              border:
+                                resourcePreset === 'custom'
+                                  ? '1.5px solid var(--ud-primary, #1677ff)'
+                                  : '1px solid var(--ud-border, #d9d9d9)',
+                              background:
+                                resourcePreset === 'custom'
+                                  ? 'color-mix(in srgb, var(--ud-primary, #1677ff) 8%, transparent)'
+                                  : 'var(--ud-bg-faint, transparent)',
+                            }}
+                          >
+                            <div style={{ fontWeight: 600, fontSize: 12.5 }}>自定义规格</div>
+                            <div style={{ fontSize: 11, color: 'var(--ud-text-secondary)', marginTop: 2 }}>
+                              手动配置 Request / Limit
+                            </div>
+                          </button>
+                        </div>
+                        <Form.Item name="resource_preset" hidden>
+                          <Input />
+                        </Form.Item>
+                      </div>
+
+                      {resourcePreset === 'custom' && (
+                        <div
+                          style={{
+                            gridColumn: '1 / -1',
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                            gap: 10,
+                            marginBottom: 6,
+                          }}
+                        >
+                          <Form.Item name="cpu_request" label="CPU Request" style={itemStyle}>
+                            <Input placeholder="如 250m" />
+                          </Form.Item>
+                          <Form.Item name="memory_request" label="内存 Request" style={itemStyle}>
+                            <Input placeholder="如 512Mi" />
+                          </Form.Item>
+                          <Form.Item name="cpu_limit" label="CPU Limit" style={itemStyle}>
+                            <Input placeholder="如 1000m" />
+                          </Form.Item>
+                          <Form.Item name="memory_limit" label="内存 Limit" style={itemStyle}>
+                            <Input placeholder="如 1Gi" />
+                          </Form.Item>
+                        </div>
+                      )}
+
+                      <div
+                        style={{
+                          gridColumn: '1 / -1',
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          alignItems: 'center',
+                          gap: 14,
+                          marginBottom: 10,
+                        }}
+                      >
+                        <Form.Item name="port_mode" label="服务端口形态" style={{ marginBottom: 0 }}>
+                          <Radio.Group
+                            size="small"
+                            optionType="button"
+                            buttonStyle="solid"
+                            options={[
+                              { value: 'http', label: '监听服务端口' },
+                              { value: 'worker', label: '无端口后台 Worker' },
+                            ]}
+                          />
+                        </Form.Item>
+                        {portMode !== 'worker' && (
+                          <Space size={12} align="center" style={{ marginTop: 22 }} wrap>
+                            <Form.Item name="service_port" noStyle>
+                              <InputNumber
+                                aria-label="服务监听端口"
+                                min={1}
+                                max={65535}
+                                precision={0}
+                                addonBefore="Port"
+                                style={{ width: 150 }}
+                              />
+                            </Form.Item>
+                            <Form.Item name="create_service" valuePropName="checked" noStyle>
+                              <Checkbox>同步生成 service.yaml</Checkbox>
+                            </Form.Item>
+                          </Space>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {environmentsQuery.isError && (
@@ -719,10 +1016,24 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                   isHostEnv={isHostEnv}
                   name={name}
                   environmentName={environmentName}
-                  namespace={form.getFieldValue('namespace')}
+                  namespace={namespaceValue}
+                  isNewNamespace={isNewNamespace}
                   gitRepo={form.getFieldValue('git_repo')}
                   imageAddress={imageAddress}
                   dockerfileSummary={dockerfileSummary}
+                  resourceSummary={
+                    !isHostEnv
+                      ? `${cpuRequest || '100m'} / ${memoryRequest || '256Mi'} ~ ${cpuLimit || '500m'} / ${memoryLimit || '1Gi'}`
+                      : undefined
+                  }
+                  serviceSummary={
+                    !isHostEnv
+                      ? portMode === 'worker'
+                        ? '无端口后台 Worker（0）'
+                        : `端口 ${servicePort ?? 8080}${createService !== false ? '（同步生成 service.yaml）' : '（仅容器端口）'}`
+                      : undefined
+                  }
+                  createService={!isHostEnv && portMode !== 'worker' && createService !== false}
                   deployHostOptions={deployHostOptions}
                   deployHostsFetching={deployHostsQuery.isFetching}
                 />
@@ -737,6 +1048,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                   environmentName={environmentName}
                   imageAddress={imageAddress}
                   isHostEnv={isHostEnv}
+                  createService={!isHostEnv && portMode !== 'worker' && createService !== false}
                   canEdit={canEdit}
                   canConfigurePipeline={canConfigurePipeline}
                   canDeploy={canDeploy}
@@ -752,7 +1064,9 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                   <li>
                     {isHostEnv
                       ? '应用名称创建后不可修改；Docker 主机应用无需 K8s 命名空间'
-                      : '应用名称创建后不可修改，环境内命名空间需已存在'}
+                      : allowCreateNamespace
+                        ? '应用名称创建后不可修改；支持选择已有命名空间或直接输入新 Namespace（首次部署自动创建）'
+                        : '应用名称创建后不可修改，当前环境仅允许选择已有命名空间'}
                   </li>
                   <li>Harbor / SWR 的镜像地址由「凭证地址 + 项目」自动派生，不需要手填</li>
                   <li>Dockerfile 来源三选一，切换后只展示对应字段，避免无效输入</li>
@@ -763,14 +1077,14 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                   <li>
                     {isHostEnv
                       ? '自动初始化 DAG 流水线，下一步可一键套用主机发布模板'
-                      : '自动生成 values.yaml，后续部署直接引用'}
+                      : '在 GitOps 配置仓生成原生 envs/<环境>/<应用>/{deployment.yaml, kustomization.yaml}'}
                   </li>
                   <li>
                     {isHostEnv
                       ? '发布时经 SSH 直连目标主机执行 docker run / compose 部署'
                       : '应用出现在列表，状态为「未部署」直到首次发布'}
                   </li>
-                  <li>构建配置按环境独立，互不影响</li>
+                  <li>构建配置与 Kustomize 清单按环境独立隔离，零全局模板耦合</li>
                 </ul>
               </aside>
             )}

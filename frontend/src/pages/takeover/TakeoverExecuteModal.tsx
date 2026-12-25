@@ -61,7 +61,7 @@ export default function TakeoverExecuteModal({
       </Typography.Paragraph>
       <Form form={form} layout="vertical" initialValues={{ overwrite: false }}>
         <Form.Item name="overwrite" valuePropName="checked" style={{ marginBottom: 8 }}>
-          <Checkbox>模板文件已存在时允许覆盖</Checkbox>
+          <Checkbox>GitOps 清单文件已存在时允许覆盖</Checkbox>
         </Form.Item>
       </Form>
       {isError ? (

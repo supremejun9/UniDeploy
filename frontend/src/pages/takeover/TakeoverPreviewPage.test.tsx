@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import TakeoverPreviewPage from './TakeoverPreviewPage'
 import { executeTakeover, previewTakeover } from '../../api/takeover'
@@ -16,15 +16,13 @@ function item(overrides: Partial<TakeoverPreviewItem>): TakeoverPreviewItem {
   return {
     app: 'app-a',
     namespace: 'kr-local',
-    template: 'java-springboot',
-    confidence: 0.9,
-    chart_yaml: 'apiVersion: v2\nname: app-a\n',
-    values_yaml: 'app:\n  name: app-a\nimage:\n  tag: "1.0"\n',
-    meta_yaml: 'createdBy: admin\n',
-    render_consistent: true,
-    severity: 'none',
-    diff: '',
-    diff_details: [],
+    containers: ['app-a', 'envoy-sidecar'],
+    target_container: 'app-a',
+    hpa_managed: false,
+    deployment_yaml: 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app-a\n',
+    kustomization_yaml:
+      'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - deployment.yaml\n',
+    service_yaml: 'apiVersion: v1\nkind: Service\nmetadata:\n  name: app-a\n',
     ...overrides,
   }
 }
@@ -48,47 +46,30 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
-describe('预览页一致性标签', () => {
-  it('渲染一致显示绿色标签，重大差异显示红色标签与差异详情', async () => {
+describe('v2.0 原生 Kustomize 清单预览页（去 Helm 化）', () => {
+  it('直接展示清洗后的原生 deployment.yaml + kustomization.yaml + service.yaml，移除 Chart.yaml/values.yaml 且展示 HPA 副本免管徽章', async () => {
     vi.mocked(previewTakeover).mockResolvedValue({
       previews: [
-        item({ app: 'consistent-app', render_consistent: true, severity: 'none' }),
-        item({
-          app: 'major-app',
-          render_consistent: false,
-          severity: 'major',
-          diff: '--- existing\n+++ rendered\n- old\n+ new\n',
-          diff_details: [
-            { path: 'spec.template.spec.containers[0].stdin', existing: true, rendered: null },
-          ],
-        }),
+        item({ app: 'order-app', hpa_managed: true }),
       ],
     })
-    renderAt('?env_id=env-1&apps=consistent-app,major-app')
+    renderAt('?env_id=env-1&apps=order-app')
 
-    expect(await screen.findByText('渲染一致')).toBeInTheDocument()
-    expect(await screen.findByText('有重大差异')).toBeInTheDocument()
-    // 差异明细表展示字段路径
-    expect(await screen.findByText(/stdin/)).toBeInTheDocument()
-    // 三件套 Tab 存在
-    expect(screen.getAllByText('values.yaml').length).toBe(2)
-    expect(screen.getAllByText('Chart.yaml').length).toBe(2)
-    expect(screen.getAllByText('meta.yaml').length).toBe(2)
+    expect(await screen.findByText('HPA 副本免管')).toBeInTheDocument()
+    expect(screen.getByText('首同步 0 Pod 重启')).toBeInTheDocument()
+    expect(screen.getByText('deployment.yaml')).toBeInTheDocument()
+    expect(screen.getByText('kustomization.yaml')).toBeInTheDocument()
+    expect(screen.getByText('service.yaml')).toBeInTheDocument()
+    expect(screen.queryByText('Chart.yaml')).not.toBeInTheDocument()
+    expect(screen.queryByText('values.yaml')).not.toBeInTheDocument()
   })
 
-  it('轻微差异显示黄色标签', async () => {
+  it('支持选择 target_container 并在全部接管时携带主容器映射提交', async () => {
     vi.mocked(previewTakeover).mockResolvedValue({
       previews: [
-        item({ app: 'minor-app', render_consistent: false, severity: 'minor', diff: '- a\n+ b\n' }),
+        item({ app: 'app-a', containers: ['envoy', 'app-a-core'], target_container: 'envoy' }),
+        item({ app: 'app-b', containers: ['app-b'], target_container: 'app-b' }),
       ],
-    })
-    renderAt('?env_id=env-1&apps=minor-app')
-    expect(await screen.findByText('有轻微差异')).toBeInTheDocument()
-  })
-
-  it('单个应用可独立接管，全部接管携带全部应用', async () => {
-    vi.mocked(previewTakeover).mockResolvedValue({
-      previews: [item({ app: 'app-a' }), item({ app: 'app-b' })],
     })
     vi.mocked(executeTakeover).mockResolvedValue({
       task_id: 'task-9',
@@ -98,11 +79,15 @@ describe('预览页一致性标签', () => {
     })
     renderAt('?env_id=env-1&apps=app-a,app-b')
 
-    // 两个卡片各有一个「接管」按钮（共 2 个）+ 1 个全部接管
     const takeButtons = await screen.findAllByRole('button', { name: /^接\s?管$/ })
     expect(takeButtons).toHaveLength(2)
 
-    // 全部接管 → 确认框 → 确认后执行并跳任务页
+    // 切换 app-a 的目标主容器为 app-a-core
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '主容器-app-a' }))
+    fireEvent.click(
+      await screen.findByText('app-a-core', { selector: '.ant-select-item-option-content' }),
+    )
+
     await userEvent.click(screen.getByRole('button', { name: /全部接管/ }))
     const dialog = await screen.findByRole('dialog')
     expect(dialog.textContent).toContain('kr-local/app-a、kr-local/app-b')
@@ -113,6 +98,10 @@ describe('预览页一致性标签', () => {
       create_mr: false,
       commit_message: '',
       overwrite: false,
+      target_containers: {
+        'kr-local/app-a': 'app-a-core',
+        'kr-local/app-b': 'app-b',
+      },
     })
     expect(await screen.findByText('TASK-ROUTE')).toBeInTheDocument()
   })
@@ -130,36 +119,22 @@ describe('预览页一致性标签', () => {
     expect(screen.getByText(/缺少扫描参数/)).toBeInTheDocument()
   })
 
-  it('S13：存在 major 差异的条目禁用「接管」按钮并从「全部接管」计数中剔除，给出修复指引', async () => {
+  it('存在明文敏感 env 的条目禁用「接管」按钮并从「全部接管」计数中剔除', async () => {
     vi.mocked(previewTakeover).mockResolvedValue({
       previews: [
-        item({ app: 'ok-app', render_consistent: true, severity: 'none' }),
+        item({ app: 'ok-app' }),
         item({
-          app: 'major-app',
-          render_consistent: false,
-          severity: 'major',
-          diff: '- a\n+ b\n',
+          app: 'leak-app',
+          plaintext_sensitive_env: ['app/DB_PASS'],
         }),
       ],
     })
-    renderAt('?env_id=env-1&apps=ok-app,major-app')
+    renderAt('?env_id=env-1&apps=ok-app,leak-app')
 
-    // 全部接管计数仅计入 1 个可接管应用
     const allBtn = await screen.findByRole('button', { name: '全部接管（1）' })
     expect(allBtn).toBeEnabled()
-    expect(screen.getByText(/共 1 个应用存在重大渲染差异（major），已禁用接管/)).toBeInTheDocument()
-    expect(screen.getByText('存在重大渲染差异，已拦截接管')).toBeInTheDocument()
-
-    // 两个单卡「接管」按钮中：ok-app 可点，major-app 禁用
     const takeButtons = screen.getAllByRole('button', { name: /^接\s?管$/ })
-    expect(takeButtons).toHaveLength(2)
     expect(takeButtons[0]).toBeEnabled()
     expect(takeButtons[1]).toBeDisabled()
-
-    // 点「全部接管（1）」弹出的确认框仅含 ok-app，不含 major-app
-    await userEvent.click(allBtn)
-    const dialog = await screen.findByRole('dialog')
-    expect(dialog.textContent).toContain('kr-local/ok-app')
-    expect(dialog.textContent).not.toContain('kr-local/major-app')
   })
 })

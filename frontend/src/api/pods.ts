@@ -1,4 +1,4 @@
-import { apiGet, apiPost } from './client'
+import { apiDelete, apiGet, apiPost } from './client'
 
 import { apiBaseUrl } from './client'
 import type { PodEvent } from './deployments'
@@ -25,6 +25,20 @@ export interface PodLogParams {
   environment?: string
   since?: number
   tail?: number
+  previous?: boolean
+}
+
+/** 单实例安全驱逐重建：删除异常 Pod，由所属 Deployment 自动拉起新实例 */
+export async function deleteApplicationPod(
+  appId: string,
+  namespace: string,
+  pod: string,
+  environment?: string,
+): Promise<void> {
+  await apiDelete<void>(
+    `/v1/applications/${appId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}`,
+    { params: environment ? { environment } : undefined },
+  )
 }
 
 export async function getPodLogs(

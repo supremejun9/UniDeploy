@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BranchesOutlined,
   CloudUploadOutlined,
+  LockOutlined,
   RocketOutlined,
   TagOutlined,
 } from '@ant-design/icons'
@@ -22,13 +23,16 @@ import {
   Typography,
   message,
 } from 'antd'
+import type { AutoCompleteProps } from 'antd'
 import dayjs from 'dayjs'
 import { listApplicationImages } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import { createDeployment, extractWorkloadChangeDetail } from '../../api/deployments'
 import { getApplicationPipeline, triggerPipelineBuild } from '../../api/pipelines'
+import { isAdminUser } from '../../auth/permissions'
 import WorkloadChangeConfirmModal from '../../components/deployment/WorkloadChangeConfirmModal'
-import type { Application } from '../../types/application'
+import { useAuthStore } from '../../stores/authStore'
+import type { Application, ImageTagInfo } from '../../types/application'
 import type { WorkloadChangeDetail } from '../../types/deployment'
 import type { Environment } from '../../types/environment'
 
@@ -57,6 +61,47 @@ function defaultBuildTag(): string {
   return `v${dayjs().format('YYYYMMDD-HHmm')}`
 }
 
+function isLatestImageTag(tag?: string): boolean {
+  const t = (tag ?? '').trim().toLowerCase()
+  return t === 'latest' || t.endsWith(':latest')
+}
+
+function renderImageCandidateOption(item: ImageTagInfo) {
+  const isArtifact =
+    item.source === 'artifact' || item.source === 'both' || Boolean(item.git_commit)
+  const isRegistry =
+    item.source === 'registry' || item.source === 'both' || Boolean(item.digest || item.pushed_at)
+  const timeStr = item.pushed_at || item.created_at
+  const formattedTime = timeStr && dayjs(timeStr).isValid() ? dayjs(timeStr).format('MM-DD HH:mm') : ''
+  return {
+    value: item.tag,
+    label: (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <Space size={6} wrap>
+          <Typography.Text strong className="ud-mono" style={{ fontSize: 12.5 }}>
+            {item.tag}
+          </Typography.Text>
+          {isArtifact && (
+            <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+              平台制品{item.git_commit ? ` · ${item.git_commit.slice(0, 7)}` : ''}
+            </Tag>
+          )}
+          {isRegistry && (
+            <Tag color="cyan" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+              远端仓库{item.digest ? ` · ${item.digest.replace(/^sha256:/, '').slice(0, 10)}` : ''}
+            </Tag>
+          )}
+        </Space>
+        {formattedTime && (
+          <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
+            {formattedTime}
+          </Typography.Text>
+        )}
+      </div>
+    ),
+  }
+}
+
 export default function UnifiedPublishModal({
   open,
   app,
@@ -67,14 +112,30 @@ export default function UnifiedPublishModal({
 }: UnifiedPublishModalProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const user = useAuthStore((s) => s.user)
+  const isAdmin = isAdminUser(user)
   const [mode, setMode] = useState<PublishMode>('image')
   const [prodConfirmed, setProdConfirmed] = useState(false)
+  const [freezeOverrideConfirmed, setFreezeOverrideConfirmed] = useState(false)
+  const [forceRepull, setForceRepull] = useState(false)
   const [workloadDetail, setWorkloadDetail] = useState<WorkloadChangeDetail | null>(null)
   const [pendingValues, setPendingValues] = useState<ImagePublishFormValues | null>(null)
   const [imageForm] = Form.useForm<ImagePublishFormValues>()
   const [buildForm] = Form.useForm<BuildPublishFormValues>()
 
   const isProd = !!env?.is_production
+  const isFrozen = !!env?.is_frozen
+  const watchedImageTag = Form.useWatch('image_tag', imageForm) ?? ''
+  const watchedBuildTag = Form.useWatch('image_tag', buildForm) ?? ''
+  const activeTag = mode === 'image' ? watchedImageTag : watchedBuildTag
+  const prodLatestBlocked = isProd && isLatestImageTag(activeTag)
+  const isSameOrFloatingNonProdTag =
+    !isProd &&
+    mode === 'image' &&
+    Boolean(watchedImageTag.trim()) &&
+    (watchedImageTag.trim() === currentImageTag?.trim() ||
+      isLatestImageTag(watchedImageTag) ||
+      /snapshot/i.test(watchedImageTag))
 
   const imagesQuery = useQuery({
     queryKey: ['unified-publish-images', app.id, env?.id ?? ''],
@@ -91,10 +152,34 @@ export default function UnifiedPublishModal({
   })
 
   const imageTags = useMemo(() => (imagesQuery.data ?? []).map((item) => item.tag), [imagesQuery.data])
+  const groupedImageOptions = useMemo<AutoCompleteProps['options']>(() => {
+    const list = imagesQuery.data ?? []
+    const artifactItems = list.filter(
+      (i) => i.source === 'artifact' || i.source === 'both' || Boolean(i.git_commit),
+    )
+    const registryOnlyItems = list.filter(
+      (i) => !(i.source === 'artifact' || i.source === 'both' || Boolean(i.git_commit)),
+    )
+    if (artifactItems.length > 0 && registryOnlyItems.length > 0) {
+      return [
+        {
+          label: '平台构建制品（含 Git Commit 溯源）',
+          options: artifactItems.map(renderImageCandidateOption),
+        },
+        {
+          label: '远端镜像仓库实时 Tag（含 Digest 与推送时间）',
+          options: registryOnlyItems.map(renderImageCandidateOption),
+        },
+      ]
+    }
+    return list.map(renderImageCandidateOption)
+  }, [imagesQuery.data])
 
   useEffect(() => {
     if (!open) return
     setProdConfirmed(false)
+    setFreezeOverrideConfirmed(false)
+    setForceRepull(false)
     setWorkloadDetail(null)
     setPendingValues(null)
     imageForm.resetFields()
@@ -166,14 +251,19 @@ export default function UnifiedPublishModal({
   })
 
   const isSubmitting = imageDeployMutation.isPending || buildPublishMutation.isPending
+  const freezeBlocked = isFrozen && !(isAdmin && freezeOverrideConfirmed)
   const canSubmit =
     !!env?.id &&
+    !freezeBlocked &&
+    !prodLatestBlocked &&
     (!isProd || prodConfirmed) &&
     (mode === 'image' || (!!pipelineQuery.data && !pipelineQuery.isLoading))
 
   const handleOk = () => {
     if (mode === 'image') {
-      void imageForm.validateFields().then((vals) => imageDeployMutation.mutate({ values: vals }))
+      void imageForm
+        .validateFields()
+        .then((vals) => imageDeployMutation.mutate({ values: vals, force: forceRepull }))
     } else {
       void buildForm.validateFields().then((vals) => buildPublishMutation.mutate(vals))
     }
@@ -261,12 +351,48 @@ export default function UnifiedPublishModal({
           />
         )}
 
+        {isFrozen && (
+          <Alert
+            type="error"
+            showIcon
+            icon={<LockOutlined />}
+            data-testid="publish-freeze-banner"
+            message={`目标环境「${env?.name ?? ''}」处于变更封网期`}
+            description={
+              <div>
+                <div>封网原因：{env?.freeze_reason || '运维变更封网期间暂停常规发布，保障线上稳定'}</div>
+                {isAdmin ? (
+                  <Checkbox
+                    style={{ marginTop: 8 }}
+                    checked={freezeOverrideConfirmed}
+                    onChange={(e) => setFreezeOverrideConfirmed(e.target.checked)}
+                  >
+                    管理员紧急放行：我确认本次发布属于授权紧急热修
+                  </Checkbox>
+                ) : (
+                  <div style={{ marginTop: 4 }}>如需紧急热修上线，请联系平台管理员放行。</div>
+                )}
+              </div>
+            }
+          />
+        )}
+
         {isProd && (
           <Alert
             type="warning"
             showIcon
             message="即将发布到生产环境"
-            description="请核对目标镜像版本号与变更内容；若该环境开启了发布审批，提交后将进入审批流。"
+            description="生产环境严禁使用可变 :latest 浮动 Tag，写 GitLab 前平台将对目标镜像执行真实 HEAD Manifest 存在性预检；若已开启审批，提交后将进入审批流。"
+          />
+        )}
+
+        {prodLatestBlocked && (
+          <Alert
+            type="error"
+            showIcon
+            data-testid="prod-latest-blocked"
+            message="生产环境禁止发布 :latest 浮动镜像 Tag"
+            description="可变 :latest 标签无法保证回滚一致性与审计可追溯性，请改用明确语义版本号（如 v1.4.2）或不可变 Digest。"
           />
         )}
 
@@ -274,39 +400,62 @@ export default function UnifiedPublishModal({
           <Form form={imageForm} layout="vertical">
             <Form.Item
               name="image_tag"
-              label="镜像版本号（Tag）"
-              rules={[{ required: true, message: '请选择或输入镜像 Tag' }]}
+              label="镜像版本号（融合平台构建制品与远端仓库实时 Tag）"
+              rules={[
+                { required: true, message: '请选择或输入镜像 Tag' },
+                {
+                  validator: async (_, val: string | undefined) => {
+                    if (isProd && isLatestImageTag(val)) {
+                      throw new Error('生产环境禁止使用 :latest 浮动 Tag')
+                    }
+                  },
+                },
+              ]}
               extra={
                 imageTags.length > 0 ? (
                   <Space wrap size={[4, 4]} style={{ marginTop: 6 }}>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                       最近可用：
                     </Typography.Text>
-                    {imageTags.slice(0, 5).map((t) => (
-                      <Tag
-                        key={t}
-                        style={{ cursor: 'pointer', margin: 0 }}
-                        onClick={() => imageForm.setFieldValue('image_tag', t)}
-                      >
-                        {t}
-                      </Tag>
-                    ))}
+                    {imageTags
+                      .filter((t) => !(isProd && isLatestImageTag(t)))
+                      .slice(0, 5)
+                      .map((t) => (
+                        <Tag
+                          key={t}
+                          style={{ cursor: 'pointer', margin: 0 }}
+                          onClick={() => imageForm.setFieldValue('image_tag', t)}
+                        >
+                          {t}
+                        </Tag>
+                      ))}
                   </Space>
                 ) : imagesQuery.isLoading ? (
-                  '正在查询镜像仓库最近版本...'
+                  '正在融合查询平台构建制品与远端镜像仓库实时 Tag...'
                 ) : (
                   '可直接手动输入要发布的镜像 Tag（如 v1.2.3）'
                 )
               }
             >
               <AutoComplete
-                options={imageTags.map((t) => ({ value: t }))}
+                options={groupedImageOptions}
                 filterOption={(input, option) =>
-                  (option?.value ?? '').toLowerCase().includes(input.toLowerCase())
+                  String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())
                 }
-                placeholder="选择或输入镜像 Tag，如 v1.2.3"
+                placeholder="选择平台制品 / 远端实时 Tag，或输入如 v1.2.3"
               />
             </Form.Item>
+            {isSameOrFloatingNonProdTag && (
+              <div style={{ marginBottom: 12 }}>
+                <Checkbox
+                  checked={forceRepull}
+                  onChange={(e) => setForceRepull(e.target.checked)}
+                >
+                  强制滚动重拉最新镜像（<Typography.Text code>force: true</Typography.Text>，更新{' '}
+                  <Typography.Text code>restartedAt</Typography.Text> 重新拉取同名浮动 Tag）
+                </Checkbox>
+              </div>
+            )}
             <Form.Item name="description" label="本次发布说明（可选）">
               <Input.TextArea
                 rows={2}

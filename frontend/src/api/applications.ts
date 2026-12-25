@@ -16,9 +16,12 @@ import type {
   DockerfileSource,
   EnvironmentOnboardPreflight,
   ImageTagInfo,
+  ManifestSummary,
+  ProbeSpec,
   UpdateApplicationPayload,
   TakeoverBinding,
 } from '../types/application'
+import type { DeploymentRecord } from '../types/deployment'
 
 export async function listApplications(
   params: ApplicationListParams,
@@ -107,17 +110,6 @@ export async function deleteApplication(
     data,
     timeout: historical || liveCleanup ? 60_000 : undefined,
   })
-}
-
-// 毕业手动入口：接管登记的绑定转移为 GitOps（批次 A），ArgoCD/模板仓资源归应用生命周期。
-// 跨环境已毕业应用再次毕业时：默认转正保留（unbindOnly=false，登记本环境绑定、不丢环境）；
-// 显式 unbindOnly=true 走「解除离开」（旧行为，清空 takeover 不登记新绑定）。
-export async function graduateApplication(
-  id: string,
-  opts?: { unbindOnly?: boolean },
-): Promise<void> {
-  const body = opts?.unbindOnly === undefined ? undefined : { unbind_only: opts.unbindOnly }
-  await apiPost<void>(`/v1/applications/${id}/graduate`, body)
 }
 
 // 接管设置：免管字段整体覆写（合并 checksum 免管后透传 ArgoCD ignoreDifferences）
@@ -260,31 +252,62 @@ export async function removeApplicationMember(id: string, userId: string): Promi
 export interface ApplicationValues {
   deployment_config?: DeploymentConfig
   deployment_config_error?: string
+  manifest_summary?: ManifestSummary
   repo_url: string
   branch: string
-  chart_path: string
+  kustomize_path?: string
+  chart_path?: string
   file_path: string
   content: string
+  /** v2.0 多文件 Kustomize 清单（kustomization.yaml / deployment.yaml / service.yaml / ingress.yaml） */
+  files?: Record<string, string>
+  /** krusty 纯内存最终渲染预览 YAML（只读） */
+  rendered_yaml?: string
   last_commit_id: string
   read_only_reason?: string
+  /** 当前环境是否需要变更审批（生产或开启部署审批） */
+  requires_approval?: boolean
   /** 按环境读取时的目标环境 ID（应用维度读取为空） */
   environment_id?: string
-  /** 存量单文件 values 在所有环境共享时的提示文案 */
+  /** 存量单文件配置在所有环境共享时的提示文案 */
   env_note?: string
+}
+
+export interface EnvOverridePayload {
+  name: string
+  value?: string
+  delete?: boolean
 }
 
 export interface UpdateDeploymentConfigPayload {
   replicas?: number
-  containers: { name: string; cpu_limit?: string; memory_limit?: string }[]
+  containers: {
+    name: string
+    cpu_request?: string
+    memory_request?: string
+    cpu_limit?: string
+    memory_limit?: string
+  }[]
+  envs?: EnvOverridePayload[]
+  replace_all_literal_envs?: boolean
+  readiness_probe?: ProbeSpec
   last_commit_id: string
+  base_commit_sha?: string
+  description?: string
+}
+
+export interface ConfigChangeSaveResult {
+  commit_id?: string
+  pending_approval?: boolean
+  deployment_id?: string
 }
 
 export async function saveDeploymentConfig(
   id: string,
   payload: UpdateDeploymentConfigPayload,
   environmentId?: string,
-): Promise<{ commit_id: string }> {
-  const res = await apiPut<{ commit_id: string }>(`/v1/applications/${id}/deployment-config`, payload, {
+): Promise<ConfigChangeSaveResult> {
+  const res = await apiPut<ConfigChangeSaveResult>(`/v1/applications/${id}/deployment-config`, payload, {
     timeout: 90000,
     params: environmentId ? { environment_id: environmentId } : undefined,
   })
@@ -299,13 +322,53 @@ export async function getApplicationValues(id: string, environmentId?: string): 
 }
 export async function saveApplicationValues(
   id: string,
-  payload: { content: string; last_commit_id: string; message: string },
+  payload: {
+    content?: string
+    file_path?: string
+    files?: Record<string, string>
+    last_commit_id: string
+    base_commit_sha?: string
+    message: string
+  },
   environmentId?: string,
-): Promise<{ commit_id: string }> {
-  const res = await apiPut<{ commit_id: string }>(`/v1/applications/${id}/template-values`, payload, {
+): Promise<ConfigChangeSaveResult> {
+  const res = await apiPut<ConfigChangeSaveResult>(`/v1/applications/${id}/template-values`, payload, {
     timeout: 90000,
     params: environmentId ? { environment_id: environmentId } : undefined,
   })
+  return res.data
+}
+
+export interface RestartApplicationResult {
+  commit_id?: string
+  pending_approval?: boolean
+  deployment_id?: string
+  record?: DeploymentRecord
+}
+
+/** 一键滚动重启：更新 kubectl.kubernetes.io/restartedAt（生产/审批环境自动生成滚动重启审批单） */
+export async function restartApplication(
+  id: string,
+  payload: { environment_id?: string; reason?: string },
+): Promise<RestartApplicationResult> {
+  const res = await apiPost<RestartApplicationResult>(
+    `/v1/applications/${id}/restart`,
+    payload,
+    { timeout: 60000 },
+  )
+  return res.data
+}
+
+/** 更新环境级 ArgoCD 同步与自动自愈策略（auto_sync / self_heal） */
+export async function updateGitOpsSyncPolicy(
+  id: string,
+  payload: { environment_id: string; auto_sync?: boolean; self_heal?: boolean },
+): Promise<ApplicationGitOpsBinding> {
+  const res = await apiPut<ApplicationGitOpsBinding>(
+    `/v1/applications/${id}/gitops/sync-policy`,
+    payload,
+    { timeout: 30000 },
+  )
   return res.data
 }
 
@@ -372,7 +435,7 @@ export async function preflightEnvironmentOnboard(
   return res.data
 }
 
-/** 显式接入新环境：初始化该环境 values.yaml 并登记 application_gitops_bindings */
+/** 显式接入新环境：支持无存量全新初始化（envs/<env>/<app>/）与存量负载 0 重启原地收编 */
 export async function bindApplicationEnvironment(
   id: string,
   payload: BindEnvironmentPayload,

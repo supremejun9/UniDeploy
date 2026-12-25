@@ -4,13 +4,14 @@ import { MemoryRouter } from 'react-router-dom'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DetailHeader from './DetailHeader'
-import { graduateApplication } from '../../api/applications'
+import { restartApplication } from '../../api/applications'
 import { useAuthStore } from '../../stores/authStore'
-import type { Application } from '../../types/application'
+import type { Application, ManifestSummary } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
+import type { Environment } from '../../types/environment'
 
 vi.mock('../../api/applications', () => ({
-  graduateApplication: vi.fn(),
+  restartApplication: vi.fn(),
 }))
 vi.mock('./ApplicationEditor', () => ({ default: () => <div /> }))
 
@@ -34,7 +35,16 @@ function app(overrides: Partial<Application>): Application {
   }
 }
 
-function renderHeader(appObj: Application, latestDeployment?: DeploymentRecord | null) {
+function renderHeader(
+  appObj: Application,
+  latestDeployment?: DeploymentRecord | null,
+  extraProps?: {
+    environmentId?: string
+    environments?: Environment[]
+    manifestSummary?: ManifestSummary | null
+    onOpenRuntimeConfig?: () => void
+  },
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
@@ -46,6 +56,7 @@ function renderHeader(appObj: Application, latestDeployment?: DeploymentRecord |
           syncing={false}
           syncDisabled
           onOpenLogs={() => {}}
+          {...extraProps}
         />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -73,40 +84,31 @@ const deployment: DeploymentRecord = {
 beforeEach(() => {
   vi.clearAllMocks()
   useAuthStore.getState().setAuth({ id: 'u1', username: 'admin', email: 'a@a.b', role: 'admin' })
-  useAuthStore.getState().setPermissions(['applications:edit', 'applications:view'])
+  useAuthStore.getState().setPermissions(['applications:edit', 'applications:view', 'deployments:create'])
 })
 
-describe('DetailHeader 接管状态与毕业入口', () => {
-  it('registered 应用展示「已接管（托管中）」胶囊与毕业菜单，确认后调用毕业接口', async () => {
+describe('DetailHeader v2.0 头部交互、滚动重启与访问入口', () => {
+  it('registered 历史导入应用展示「存量纳管」胶囊，且已移除旧毕业菜单', async () => {
     const user = userEvent.setup()
-    vi.mocked(graduateApplication).mockResolvedValue(undefined)
-    renderHeader(app({
-      takeover: {
-        status: 'registered',
-        environment_id: 'env-1',
-        namespace: 'ns',
-        argocd_application: 'app-a-dev',
-        project: 'dev',
-        repo_url: 'https://git.example.com/devops/gitops-configs.git',
-        revision: 'master',
-        chart_path: 'templates/java-springboot',
-        values_path: 'apps/dev/app-a/values.yaml',
-      },
-    }))
-    expect(screen.getByText('已接管（托管中）')).toBeInTheDocument()
-    // 顶栏按钮数与毕业应用保持一致（不在顶栏额外塞长链接按钮导致整组按钮换行）
-    expect(screen.queryByRole('button', { name: /前往接管工作台同步/ })).not.toBeInTheDocument()
+    renderHeader(
+      app({
+        takeover: {
+          status: 'registered',
+          environment_id: 'env-1',
+          namespace: 'ns',
+          argocd_application: 'app-a-dev',
+          project: 'dev',
+          repo_url: 'https://git.example.com/devops/gitops-configs.git',
+          revision: 'master',
+          chart_path: '',
+          values_path: 'envs/dev/app-a/kustomization.yaml',
+        },
+      }),
+    )
+    expect(screen.getByText('存量纳管')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '更多操作' }))
-    expect(await screen.findByText('前往接管工作台同步')).toBeInTheDocument()
-    await user.click(await screen.findByText('毕业（归属转移）'))
-    const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveTextContent('原接管历史记录中该项将保留快照并标记为「已毕业」')
-    expect(dialog).not.toHaveTextContent('整批回滚')
-    // 非跨环境（首次毕业，无既有 gitops 绑定）不应出现转正/解除选项
-    expect(within(dialog).queryByRole('radio', { name: /转正保留/ })).not.toBeInTheDocument()
-    expect(within(dialog).queryByRole('radio', { name: /解除离开/ })).not.toBeInTheDocument()
-    await user.click(within(dialog).getByRole('button', { name: /确\s*认\s*毕\s*业/ }))
-    await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1'))
+    expect(await screen.findByText('前往存量导入台同步')).toBeInTheDocument()
+    expect(screen.queryByText(/毕业/)).not.toBeInTheDocument()
   })
 
   it('无 deployments:rollback 权限时回滚菜单禁用并说明原因', async () => {
@@ -119,49 +121,78 @@ describe('DetailHeader 接管状态与毕业入口', () => {
     expect(await screen.findByText(/deployments:rollback/)).toBeInTheDocument()
   })
 
-  it('普通应用无接管胶囊与毕业菜单', () => {
-    renderHeader(app({}))
-    expect(screen.queryByText('已接管（托管中）')).not.toBeInTheDocument()
+  it('展示 manifest_summary 访问入口（集群内 svc:port 与外部 Ingress 可点击链接）及运行配置抽屉按钮', async () => {
+    const user = userEvent.setup()
+    const onOpenRuntimeConfig = vi.fn()
+    const summary: ManifestSummary = {
+      workload_kind: 'Deployment',
+      workload_name: 'app-a',
+      namespace: 'mall-prod',
+      target_container: 'app-a',
+      image: 'harbor.example.com/team/app-a:v1.2.0',
+      replicas: 2,
+      hpa_managed: false,
+      containers: [],
+      services: [
+        {
+          service_name: 'app-a-svc',
+          type: 'ClusterIP',
+          port: 8080,
+          target_port: '8080',
+          protocol: 'TCP',
+        },
+      ],
+      ingresses: [
+        {
+          ingress_name: 'app-a-ing',
+          host: 'api.mall.example.com',
+          path: '/v1',
+          tls: true,
+        },
+      ],
+      rendered_yaml: '',
+    }
+    renderHeader(app({}), deployment, {
+      environmentId: 'env-1',
+      manifestSummary: summary,
+      onOpenRuntimeConfig,
+    })
+
+    const entrypoints = screen.getByTestId('access-entrypoints')
+    expect(entrypoints).toHaveTextContent('app-a-svc.mall-prod.svc:8080')
+    const externalLink = within(entrypoints).getByRole('link', {
+      name: 'https://api.mall.example.com/v1',
+    })
+    expect(externalLink).toHaveAttribute('href', 'https://api.mall.example.com/v1')
+
+    await user.click(screen.getByRole('button', { name: /运行配置/ }))
+    expect(onOpenRuntimeConfig).toHaveBeenCalledTimes(1)
   })
 
-  it('跨环境毕业默认转正保留（unbind_only=false），选解除离开传 true', async () => {
+  it('一键滚动重启：生产环境提示生成滚动重启审批单并调用 restartApplication', async () => {
     const user = userEvent.setup()
-    vi.mocked(graduateApplication).mockResolvedValue(undefined)
-    const takeover = {
-      status: 'registered' as const,
-      environment_id: 'env-1',
-      namespace: 'ns',
-      argocd_application: 'app-a-dev',
-      project: 'dev',
-      repo_url: 'https://git.example.com/devops/gitops-configs.git',
-      revision: 'master',
-      chart_path: 'templates/java-springboot',
-      values_path: 'apps/dev/app-a/values.yaml',
-    }
-    renderHeader(app({
-      takeover,
-      gitops: { ...takeover, environment_id: 'env-2', argocd_application: 'app-a-prod', project: 'prod' },
-    }))
-    await user.click(screen.getByRole('button', { name: '更多操作' }))
-    await user.click(await screen.findByText('毕业（归属转移）'))
+    vi.mocked(restartApplication).mockResolvedValue({
+      pending_approval: true,
+      deployment_id: 'dep-restart-1',
+    })
+    renderHeader(app({}), deployment, {
+      environmentId: 'env-prod',
+      environments: [
+        { id: 'env-prod', name: 'prod', is_production: true, require_approval: true } as Environment,
+      ],
+    })
+
+    await user.click(screen.getByRole('button', { name: /滚动重启/ }))
     const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveTextContent('转正保留')
-
-    // 默认转正保留（组件以 camelCase opts 调 API，真实 API 再转 snake_case 发请求）
-    await user.click(within(dialog).getByRole('button', { name: /确\s*认\s*毕\s*业/ }))
-    await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1', { unbindOnly: false }))
-
-    // 重新打开，选择「解除离开」：须先勾选确认才能提交（二次确认防误丢环境）
-    await user.click(screen.getByRole('button', { name: '更多操作' }))
-    await user.click(await screen.findByText('毕业（归属转移）'))
-    const dialog2 = await screen.findByRole('dialog')
-    await user.click(within(dialog2).getByRole('radio', { name: /解除离开/ }))
-    const okButton = within(dialog2).getByRole('button', { name: /确\s*认\s*毕\s*业/ })
-    expect(okButton).toBeDisabled()
-    await user.click(within(dialog2).getByRole('checkbox', { name: /我确认放弃本环境绑定/ }))
-    expect(okButton).toBeEnabled()
-    await user.click(okButton)
-    await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1', { unbindOnly: true }))
+    expect(dialog).toHaveTextContent('滚动重启审批单')
+    await user.type(within(dialog).getByLabelText('滚动重启原因'), '刷新连接池')
+    await user.click(within(dialog).getByRole('button', { name: '提交滚动重启审批' }))
+    await waitFor(() =>
+      expect(restartApplication).toHaveBeenCalledWith('a1', {
+        environment_id: 'env-prod',
+        reason: '刷新连接池',
+      }),
+    )
   })
 
   it('S15：页头渲染统一「发布」主按钮，具备 deployments:create 权限时可用', () => {
@@ -171,72 +202,28 @@ describe('DetailHeader 接管状态与毕业入口', () => {
   })
 
   it('新接入环境无 deployment_locations 时从 environments 字典解析环境名而不显示原始 UUID', () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <DetailHeader
-            app={app({
-              gitops_bindings: [
-                {
-                  environment_id: 'env-uuid-99',
-                  namespace: 'default',
-                  argocd_application: 'app-a-staging',
-                  project: 'staging',
-                  repo_url: 'https://git.example.com/ops.git',
-                  revision: 'main',
-                  chart_path: 'charts/app',
-                  values_path: 'apps/staging/app-a/values.yaml',
-                },
-              ],
-            })}
-            environmentId="env-uuid-99"
-            environments={[{ id: 'env-uuid-99', name: 'staging', is_production: false } as never]}
-            onSync={() => {}}
-            syncing={false}
-            syncDisabled
-            onOpenLogs={() => {}}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-    expect(screen.getByText('staging')).toBeInTheDocument()
-    expect(screen.queryByText('env-uuid-99')).not.toBeInTheDocument()
-  })
-
-  it('仅存在 gitops_bindings（无单环境 app.gitops）时跨环境毕业同样展示转正保留选项', async () => {
-    const user = userEvent.setup()
     renderHeader(
       app({
-        takeover: {
-          status: 'registered',
-          environment_id: 'env-1',
-          namespace: 'ns',
-          argocd_application: 'app-a-dev',
-          project: 'dev',
-          repo_url: 'https://git.example.com/ops.git',
-          revision: 'main',
-          chart_path: 'charts/app',
-          values_path: 'apps/dev/app-a/values.yaml',
-        },
         gitops_bindings: [
           {
-            environment_id: 'env-2',
-            namespace: 'ns',
-            argocd_application: 'app-a-prod',
-            project: 'prod',
+            environment_id: 'env-uuid-99',
+            namespace: 'default',
+            argocd_application: 'app-a-staging',
+            project: 'default',
             repo_url: 'https://git.example.com/ops.git',
             revision: 'main',
-            chart_path: 'charts/app',
-            values_path: 'apps/prod/app-a/values.yaml',
+            kustomize_path: 'envs/staging/app-a',
           },
         ],
       }),
+      undefined,
+      {
+        environmentId: 'env-uuid-99',
+        environments: [{ id: 'env-uuid-99', name: 'staging', is_production: false } as Environment],
+      },
     )
-    await user.click(screen.getByRole('button', { name: '更多操作' }))
-    await user.click(await screen.findByText('毕业（归属转移）'))
-    const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByRole('radio', { name: /转正保留/ })).toBeInTheDocument()
+    expect(screen.getByText('staging')).toBeInTheDocument()
+    expect(screen.queryByText('env-uuid-99')).not.toBeInTheDocument()
   })
 })
 

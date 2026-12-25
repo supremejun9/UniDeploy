@@ -123,12 +123,12 @@ describe('接管页', () => {
     expect(hints.length).toBeGreaterThan(0)
   })
 
-  it('勾选后点击预览反推结果跳转预览页', async () => {
+  it('勾选后点击预览原生清单跳转预览页', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows })
     renderPage()
 
     await screen.findByText('office-bpm', {}, { timeout: 5000 })
-    const previewBtn = screen.getByRole('button', { name: /预览反推结果/ })
+    const previewBtn = screen.getByRole('button', { name: /预览原生清单/ })
     expect(previewBtn).toBeDisabled() // 未勾选时禁用
 
     const checkboxes = within(await screen.findByRole('table')).getAllByRole('checkbox')
@@ -151,7 +151,7 @@ describe('接管页', () => {
     renderPage()
     await screen.findByText('office-bpm')
     await waitFor(() => {
-      expect(screen.queryByRole('button', { name: /预览反推结果/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: /预览原生清单/ })).toBeNull()
       expect(screen.queryByRole('button', { name: /批量接管/ })).toBeNull()
     })
   })
@@ -236,9 +236,9 @@ describe('接管页', () => {
     expect(await screen.findByText('本平台已接管')).toBeInTheDocument()
     const row = screen.getByText('platform-app').closest('tr')
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
-    // Tooltip 悬停后提示接管所在环境
+    // Tooltip 悬停后提示纳管所在环境
     fireEvent.mouseEnter(screen.getByText('本平台已接管'))
-    expect(await screen.findByText(/已被本平台接管（环境 prod）/)).toBeInTheDocument()
+    expect(await screen.findByText(/已被本平台纳管（环境 prod）/)).toBeInTheDocument()
   })
 
   it('已回滚的历史接管记录提示先删除应用且不可选择', async () => {
@@ -289,11 +289,11 @@ describe('接管页', () => {
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
     fireEvent.mouseEnter(screen.getByText('他环境已接管'))
     expect(
-      await screen.findByText(/已在其他环境接管（环境 prod），请先完成毕业或删除应用释放应用名后再接管本环境/),
+      await screen.findByText(/已在其他环境导入（环境 prod），请先处理或删除应用释放应用名后再导入本环境/),
     ).toBeInTheDocument()
   })
 
-  it('他环境已毕业的同名应用可跨环境挂靠且可选择', async () => {
+  it('他环境已纳管的同名应用可跨环境挂靠且可选择', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({
       env_id: 'env-1',
       deployments: [{
@@ -310,35 +310,47 @@ describe('接管页', () => {
     expect(row?.querySelector('input[type=checkbox]')).not.toBeDisabled()
     fireEvent.mouseEnter(screen.getByText('可跨环境挂靠'))
     expect(
-      await screen.findByText(/同名应用已在环境 prod 纳管，本次接管将挂靠该应用为新增环境/),
+      await screen.findByText(/同名应用已在环境 prod 纳管，本次导入将挂靠该应用为新增环境/),
     ).toBeInTheDocument()
   })
 
-  it('护栏：HPA 冲突与明文敏感 env 标红阻断且不可选择', async () => {
+  it('v2.0 护栏：HPA 负载以副本免管态安全兼容可选，明文敏感 env 标红阻断不可选', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({
       env_id: 'env-1',
-      deployments: [{
-        ...rows[0],
-        name: 'hpa-app',
-        has_hpa: true,
-        plaintext_sensitive_env: ['main/DB_PASSWORD'],
-      }],
+      deployments: [
+        {
+          ...rows[0],
+          name: 'hpa-safe-app',
+          has_hpa: true,
+        },
+        {
+          ...rows[0],
+          name: 'secret-leak-app',
+          plaintext_sensitive_env: ['main/DB_PASSWORD'],
+        },
+      ],
     })
     renderPage()
-    expect(await screen.findByText('HPA 冲突')).toBeInTheDocument()
+    expect(await screen.findByText('HPA 副本免管')).toBeInTheDocument()
     expect(screen.getByText('明文敏感 env')).toBeInTheDocument()
     expect(screen.getByText('护栏阻断')).toBeInTheDocument()
-    expect(screen.queryByText('待接管')).not.toBeInTheDocument()
-    const row = screen.getByText('hpa-app').closest('tr')
-    expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
-    // 悬停明文敏感 env 标签展示阻断原因
+    const hpaRow = screen.getByText('hpa-safe-app').closest('tr')
+    const leakRow = screen.getByText('secret-leak-app').closest('tr')
+    expect(hpaRow?.querySelector('input[type=checkbox]')).not.toBeDisabled()
+    expect(leakRow?.querySelector('input[type=checkbox]')).toBeDisabled()
     fireEvent.mouseEnter(screen.getByText('明文敏感 env'))
     expect(await screen.findByText(/存在明文敏感环境变量（main\/DB_PASSWORD）/)).toBeInTheDocument()
   })
 
   it('护栏阻断资源的状态归类为 blocked 且重开执行弹窗时重置勾选与报错', async () => {
-    const blockedRow: ScannedDeployment = { ...rows[0], name: 'blocked-app', has_hpa: true }
+    const blockedRow: ScannedDeployment = {
+      ...rows[0],
+      name: 'blocked-app',
+      plaintext_sensitive_env: ['DB_PASSWORD'],
+    }
+    const hpaReadyRow: ScannedDeployment = { ...rows[0], name: 'hpa-app', has_hpa: true }
     expect(resourceStatus(blockedRow)).toBe('blocked')
+    expect(resourceStatus(hpaReadyRow)).toBe('ready')
     expect(resourceStatus(rows[0])).toBe('ready')
 
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: [rows[0]] })
@@ -350,7 +362,7 @@ describe('接管页', () => {
     await userEvent.click(screen.getByRole('button', { name: /批量接管/ }))
 
     const dialog1 = await screen.findByRole('dialog')
-    const overwriteCb1 = within(dialog1).getByRole('checkbox', { name: /模板文件已存在时允许覆盖/ })
+    const overwriteCb1 = within(dialog1).getByRole('checkbox', { name: /GitOps 清单文件已存在时允许覆盖/ })
     await userEvent.click(overwriteCb1)
     expect(overwriteCb1).toBeChecked()
     await userEvent.click(within(dialog1).getByRole('button', { name: /开始接管/ }))
@@ -359,7 +371,7 @@ describe('接管页', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /批量接管/ }))
     const dialog2 = await screen.findByRole('dialog')
-    const overwriteCb2 = within(dialog2).getByRole('checkbox', { name: /模板文件已存在时允许覆盖/ })
+    const overwriteCb2 = within(dialog2).getByRole('checkbox', { name: /GitOps 清单文件已存在时允许覆盖/ })
     expect(overwriteCb2).not.toBeChecked()
     expect(within(dialog2).queryByRole('alert')).not.toBeInTheDocument()
   })

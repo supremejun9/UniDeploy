@@ -76,7 +76,10 @@ export function useApplicationDetail(id?: string) {
     [app, runtimeQuery.data, environmentsQuery.data, extraEnvIds, requestedEnv],
   )
 
-  const defaultEnvId = useMemo(() => resolveDefaultEnvId(app, envTabs), [app, envTabs])
+  const defaultEnvId = useMemo(
+    () => resolveDefaultEnvId(app, envTabs, environmentsQuery.data),
+    [app, envTabs, environmentsQuery.data],
+  )
   const activeEnvId = envTabs.some((e) => e.id === requestedEnv) ? requestedEnv : defaultEnvId
   const activeEnvName = envTabs.find((e) => e.id === activeEnvId)?.name
   const activeEnv = (environmentsQuery.data ?? []).find((e) => e.id === activeEnvId)

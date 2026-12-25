@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
@@ -10,12 +10,15 @@ import {
   getApplicationRuntimeConfig,
   getApplicationValues,
   getApplicationBuildConfig,
+  listApplicationImages,
   preflightEnvironmentOnboard,
   saveApplicationBuildConfig,
+  saveDeploymentConfig,
   updateApplication,
+  updateGitOpsSyncPolicy,
 } from '../../api/applications'
 import { listCredentialOptions, listCredentialProjects } from '../../api/settings'
-import { listDeployments, syncDeployment, getDeploymentStatus } from '../../api/deployments'
+import { createDeployment, listDeployments, syncDeployment, getDeploymentStatus } from '../../api/deployments'
 import { listApplicationPods } from '../../api/pods'
 import { listEnvironments } from '../../api/environments'
 import { useAuthStore } from '../../stores/authStore'
@@ -30,6 +33,9 @@ vi.mock('../../api/applications', async (importOriginal) => ({
   getApplicationRuntimeConfig: vi.fn(),
   getApplicationBuildConfig: vi.fn(),
   saveApplicationBuildConfig: vi.fn(),
+  saveDeploymentConfig: vi.fn(),
+  updateGitOpsSyncPolicy: vi.fn(),
+  listApplicationImages: vi.fn(async () => []),
   preflightEnvironmentOnboard: vi.fn(),
   bindApplicationEnvironment: vi.fn(),
 }))
@@ -190,28 +196,47 @@ beforeEach(() => {
   vi.mocked(updateApplication).mockResolvedValue(app)
 })
 
-it('自动毕业回查失败保留详情，收到新绑定后移除提示并显示原 ArgoCD 项目', async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const awaiting = { ...app, graduation_attempted_at: '2026-09-23T10:19:41Z' }
-  show(awaiting, client)
-  expect(await screen.findByText('自动毕业尚未完成')).toBeInTheDocument()
-  expect(screen.getByText(/最近尝试：2026-09-\d{2} \d{2}:\d{2}:\d{2}/)).toBeInTheDocument()
-  vi.mocked(getApplication).mockRejectedValueOnce(new Error('offline'))
-  await act(async () => { await client.invalidateQueries({ queryKey: ['application', app.id] }) })
-  expect(screen.queryByText('应用详情加载失败')).not.toBeInTheDocument()
-  expect(screen.getByText('自动毕业尚未完成')).toBeInTheDocument()
-
-  const { status: registrationStatus, ...binding } = app.takeover!
-  expect(registrationStatus).toBe('registered')
-  vi.mocked(getApplication).mockResolvedValue({
-    ...awaiting,
+it('GitOps 配置卡片展示 envs/<env>/<app> 目录、异名负载、主容器、HPA 标签与 Self-Heal 自动自愈开关', async () => {
+  vi.mocked(updateGitOpsSyncPolicy).mockResolvedValue({} as never)
+  show({
+    ...app,
     takeover: undefined,
-    gitops: { ...binding, project: 'original-project' },
-    graduation_attempted_at: undefined,
+    gitops_bindings: [
+      {
+        environment_id: 'env-1',
+        namespace: 'mall-prod',
+        repo_url: 'https://git.example.com/gitops.git',
+        revision: 'main',
+        kustomize_path: 'envs/prod/office-bpm',
+        workload_kind: 'Deployment',
+        workload_name: 'office-bpm-legacy',
+        target_container: 'bpm-server',
+        hpa_managed: true,
+        auto_sync: true,
+        self_heal: false,
+        argocd_application: 'office-bpm-prod',
+        project: 'default',
+      },
+    ],
+    deployment_locations: [
+      { environment_id: 'env-1', environment_name: 'prod', namespace: 'mall-prod', is_production: true },
+    ],
   })
-  await act(async () => { await client.invalidateQueries({ queryKey: ['application', app.id] }) })
-  expect(await screen.findByText('ArgoCD 项目：original-project')).toBeInTheDocument()
-  expect(screen.queryByText('自动毕业尚未完成')).not.toBeInTheDocument()
+
+  expect(await screen.findByText('envs/prod/office-bpm')).toBeInTheDocument()
+  expect(screen.getByText('Deployment/office-bpm-legacy')).toBeInTheDocument()
+  expect(screen.getByText('异名绑定')).toBeInTheDocument()
+  expect(screen.getByText('bpm-server')).toBeInTheDocument()
+  expect(screen.getByText('HPA 动态接管（hpa_managed）')).toBeInTheDocument()
+
+  await userEvent.click(screen.getByRole('switch', { name: '自动自愈开关' }))
+  await waitFor(() =>
+    expect(updateGitOpsSyncPolicy).toHaveBeenCalledWith('app-1', {
+      environment_id: 'env-1',
+      auto_sync: true,
+      self_heal: true,
+    }),
+  )
 })
 
 it('多绑定应用切换到非主绑定环境时展示该环境的 GitOps 配置', async () => {
@@ -292,7 +317,7 @@ describe('应用仓库编辑', () => {
       inherited: true,
     })
     show()
-    await screen.findByText('已接管（托管中）')
+    await screen.findByText('存量纳管')
     await userEvent.click(screen.getByRole('tab', { name: /^应用设置/ }))
     await waitFor(() =>
       expect(screen.getByRole('tab', { name: /^构建配置/ })).toHaveAttribute('aria-selected', 'true'),
@@ -365,7 +390,7 @@ describe('应用仓库编辑', () => {
       .setAuth({ id: 'u2', username: 'viewer', email: 'v@b.c', role: 'developer' })
     useAuthStore.getState().setPermissions(['applications:view'])
     show()
-    await screen.findByText('已接管（托管中）')
+    await screen.findByText('存量纳管')
     expect(screen.queryByRole('button', { name: /编辑应用/ })).not.toBeInTheDocument()
   })
 })
@@ -393,7 +418,7 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    await screen.findByText('已接管（托管中）')
+    await screen.findByText('存量纳管')
     await userEvent.click(screen.getByRole('tab', { name: /^构建流程/ }))
     expect(search).toContain('tab=pipeline')
     await userEvent.click(screen.getByRole('tab', { name: /^概览与实例/ }))
@@ -415,39 +440,68 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    await screen.findByText('已接管（托管中）')
+    await screen.findByText('存量纳管')
     // 非法环境 ID 回退到默认环境（接管绑定），并 replace 掉脏参数
     await waitFor(() => expect(search).not.toContain('env='))
     expect(screen.getByText('apps/office-bpm/values.yaml')).toBeInTheDocument()
   })
 
-  it('跨环境接管展示双环境选项卡，切换写入 ?env= 且概览按环境挑绑定', async () => {
+  it('环境胶囊严格按 sort_order ASC 排序并对 replicas === 0 展示休眠徽章，切换写入 ?env=', async () => {
     const { status: _reg, ...gitopsBinding } = app.takeover!
     const crossEnvApp: Application = {
       ...app,
-      gitops: {
-        ...gitopsBinding,
-        environment_id: 'env-2',
-        values_path: 'apps/uat/office-bpm/values.yaml',
-        argocd_application: 'office-bpm-uat',
-      },
+      takeover: undefined,
+      gitops_bindings: [
+        {
+          ...gitopsBinding,
+          environment_id: 'env-prod',
+          kustomize_path: 'envs/prod/office-bpm',
+          argocd_application: 'office-bpm-prod',
+        },
+        {
+          ...gitopsBinding,
+          environment_id: 'env-dev',
+          kustomize_path: 'envs/dev/office-bpm',
+          argocd_application: 'office-bpm-dev',
+        },
+        {
+          ...gitopsBinding,
+          environment_id: 'env-uat',
+          kustomize_path: 'envs/uat/office-bpm',
+          argocd_application: 'office-bpm-uat',
+        },
+      ],
     }
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { id: 'env-prod', name: 'prod', is_production: true, sort_order: 40 },
+      { id: 'env-uat', name: 'uat', is_production: false, sort_order: 30 },
+      { id: 'env-dev', name: 'dev', is_production: false, sort_order: 10 },
+    ] as never)
     vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([
       {
-        environment_id: 'env-1',
+        environment_id: 'env-dev',
         environment_name: 'dev',
         namespace: 'kr-local',
-        desired_replicas: 1,
-        ready_replicas: 1,
+        desired_replicas: 0,
+        ready_replicas: 0,
         containers: null,
         not_found: false,
       },
       {
-        environment_id: 'env-2',
+        environment_id: 'env-uat',
         environment_name: 'uat',
         namespace: 'office',
         desired_replicas: 2,
         ready_replicas: 2,
+        containers: null,
+        not_found: false,
+      },
+      {
+        environment_id: 'env-prod',
+        environment_name: 'prod',
+        namespace: 'office-prod',
+        desired_replicas: 3,
+        ready_replicas: 3,
         containers: null,
         not_found: false,
       },
@@ -466,25 +520,21 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    // 默认选中第一个环境 dev，GitOps 卡显示 dev 的接管绑定；环境选项卡带接管状态小标签
-    await screen.findByText('已接管（托管中）')
-    expect(screen.getByRole('tab', { name: /^dev/ })).toHaveAttribute('aria-selected', 'true')
-    expect(within(screen.getByRole('tab', { name: /^dev/ })).getByText('已接管')).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: /^uat/ })).toBeInTheDocument()
-    expect(within(screen.getByRole('tab', { name: /^uat/ })).getByText('已毕业')).toBeInTheDocument()
-    expect(screen.getByText('apps/office-bpm/values.yaml')).toBeInTheDocument()
-    // dev 为接管环境：页头显示「已接管（托管中）」，GitOps 卡显示接管绑定的 ArgoCD 应用
-    expect(screen.getByText('office-bpm-zh')).toBeInTheDocument()
-    expect(screen.getByText('已接管（托管中）')).toBeInTheDocument()
-    // 切到 uat：URL 写入 env=env-2，GitOps 卡切换为毕业绑定
-    await userEvent.click(screen.getByRole('tab', { name: /^uat/ }))
-    expect(search).toContain('env=env-2')
-    expect(await screen.findByText('apps/uat/office-bpm/values.yaml')).toBeInTheDocument()
-    // uat 已毕业：ArgoCD 应用跟随当前环境，已接管胶囊与接管绑定提示不再显示
+
+    // 按 sort_order ASC 固定排列：dev (10) → uat (30) → prod (40)
+    const tablist = await screen.findByRole('tablist', { name: '应用环境' })
+    const tabs = within(tablist).getAllByRole('tab')
+    expect(tabs[0]).toHaveTextContent('dev')
+    expect(tabs[1]).toHaveTextContent('uat')
+    expect(tabs[2]).toHaveTextContent('prod')
+    // dev 0/0 休眠态友好标识
+    expect(tabs[0]).toHaveTextContent('已休眠 (0/0)')
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true')
+
+    await userEvent.click(tabs[1])
+    expect(search).toContain('env=env-uat')
+    expect(await screen.findByText('envs/uat/office-bpm')).toBeInTheDocument()
     expect(screen.getByText('office-bpm-uat')).toBeInTheDocument()
-    expect(screen.queryByText('office-bpm-zh')).not.toBeInTheDocument()
-    expect(screen.queryByText('已接管（托管中）')).not.toBeInTheDocument()
-    expect(screen.queryByText(/当前展示接管中的绑定/)).not.toBeInTheDocument()
   })
 
   it('部署记录与重新同步按当前环境取数，跨环境不串台', async () => {
@@ -554,7 +604,7 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
       { environment_id: 'env-2', environment_name: 'uat', namespace: 'office', desired_replicas: 1, ready_replicas: 1, containers: null, not_found: false },
     ])
     show(crossEnvApp)
-    await screen.findByText('已接管（托管中）')
+    await screen.findByText('存量纳管')
     await userEvent.click(screen.getByRole('tab', { name: /^应用设置/ }))
     await userEvent.click(await screen.findByRole('tab', { name: /^部署配置/ }))
     expect(await screen.findByText(/部署配置面板 @env-1/)).toBeInTheDocument()
@@ -581,7 +631,7 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     expect(screen.queryByText('应用不存在或已删除')).toBeNull()
     // 重试命中队列后续的 resolved mock，恢复详情渲染
     await userEvent.click(retryBtn)
-    expect(await screen.findByText('已接管（托管中）')).toBeInTheDocument()
+    expect(await screen.findByText('存量纳管')).toBeInTheDocument()
   })
 })
 
@@ -668,7 +718,7 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
 
   it('无运行记录时横幅与 Pods 徽标均不渲染', async () => {
     show()
-    expect(await screen.findByText('已接管（托管中）')).toBeInTheDocument()
+    expect(await screen.findByText('存量纳管')).toBeInTheDocument()
     expect(screen.queryByText(/集群运行副本数不符合期望/)).not.toBeInTheDocument()
     expect(
       within(screen.getByRole('tab', { name: /^概览与实例/ })).queryByText('0/1'),
@@ -716,7 +766,7 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
 
   it('没有部署记录时更多操作中的重新同步菜单项禁用', async () => {
     show()
-    await screen.findByText('已接管（托管中）')
+    await screen.findByText('存量纳管')
     await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
     const resyncItem = await screen.findByRole('menuitem', { name: /重新同步到集群/ })
     expect(resyncItem).toHaveAttribute('aria-disabled', 'true')
@@ -743,27 +793,29 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     expect(await screen.findByText('Pod 面板 app-1 env-1')).toBeInTheDocument()
   })
 
-  it('环境栏「接入环境」：集群无存量时选命名空间并初始化绑定后切入新环境', async () => {
-    const graduated: Application = {
+  it('环境栏「接入环境」场景 A：集群无存量时默认推荐从已有上游环境克隆基线配置并切入新环境', async () => {
+    const boundApp: Application = {
       ...app,
       takeover: undefined,
-      gitops: {
-        environment_id: 'env-1',
-        namespace: 'kr-local',
-        repo_url: 'https://git.example/config.git',
-        revision: 'master',
-        chart_path: 'templates/generic',
-        values_path: 'apps/dev/office-bpm/values.yaml',
-      },
+      gitops_bindings: [
+        {
+          environment_id: 'env-1',
+          namespace: 'kr-local',
+          repo_url: 'https://git.example/config.git',
+          revision: 'main',
+          kustomize_path: 'envs/uat/office-bpm',
+        },
+      ],
     }
     vi.mocked(listEnvironments).mockResolvedValue([
-      { id: 'env-1', name: 'dev', is_production: false },
-      { id: 'env-prod', name: 'prod', is_production: true },
+      { id: 'env-1', name: 'uat', is_production: false, sort_order: 30 },
+      { id: 'env-prod', name: 'prod', is_production: true, sort_order: 40, promote_from_env_id: 'env-1' },
     ] as never)
     vi.mocked(preflightEnvironmentOnboard).mockResolvedValue({
       environment_id: 'env-prod',
       environment_name: 'prod',
       status: 'ready',
+      allow_create_namespace: true,
       namespaces: ['default', 'kr-local'],
       suggested_namespace: 'kr-local',
     })
@@ -771,94 +823,200 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
       environment_id: 'env-prod',
       namespace: 'kr-local',
       repo_url: 'https://git.example/configs.git',
-      revision: 'master',
-      chart_path: 'templates/generic',
-      values_path: 'apps/prod/office-bpm/values.yaml',
+      revision: 'main',
+      kustomize_path: 'envs/prod/office-bpm',
     })
-    show(graduated)
+    show(boundApp)
     const addBtn = await screen.findByTestId('add-env-btn')
     await userEvent.click(addBtn)
     await userEvent.click(await screen.findByText('prod'))
-    expect(await screen.findByText('目标集群无存量同名负载，可安全接入')).toBeInTheDocument()
+    expect(await screen.findByText('全新初始化原生 Kustomize 环境配置')).toBeInTheDocument()
     const confirmBtn = screen.getByRole('button', { name: '确认接入并初始化配置' })
     await userEvent.click(confirmBtn)
     await waitFor(() => {
       expect(bindApplicationEnvironment).toHaveBeenCalledWith('app-1', {
         environment_id: 'env-prod',
         namespace: 'kr-local',
+        mode: 'init',
+        clone_from_env_id: 'env-1',
       })
     })
     expect(await screen.findByRole('tab', { name: /prod（生产）/ })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('环境栏「接入环境」：目标集群存在存量同名负载时阻断并引导跳接管工作台（按 deployments:create 门控）', async () => {
+  it('环境栏「接入环境」场景 B：探测到存量未纳管负载时智能推荐 0 重启原地收编（支持异名负载、主容器与 HPA 免管）', async () => {
     useAuthStore.getState().setPermissions(['applications:view', 'applications:edit', 'deployments:create'])
-    const graduated: Application = {
+    const boundApp: Application = {
       ...app,
       takeover: undefined,
-      gitops: {
-        environment_id: 'env-1',
-        namespace: 'kr-local',
-        repo_url: 'https://git.example/config.git',
-        revision: 'master',
-        chart_path: 'templates/generic',
-        values_path: 'apps/uat/office-bpm/values.yaml',
-      },
+      gitops_bindings: [
+        {
+          environment_id: 'env-1',
+          namespace: 'kr-local',
+          repo_url: 'https://git.example/config.git',
+          revision: 'main',
+          kustomize_path: 'envs/uat/office-bpm',
+        },
+      ],
     }
-    vi.mocked(getApplication).mockResolvedValue(graduated)
     vi.mocked(listEnvironments).mockResolvedValue([
       { id: 'env-1', name: 'uat', is_production: false },
-      { id: 'env-dev', name: 'dev', is_production: false },
+      { id: 'env-prod', name: 'prod', is_production: true },
     ] as never)
     vi.mocked(preflightEnvironmentOnboard).mockResolvedValue({
-      environment_id: 'env-dev',
-      environment_name: 'dev',
+      environment_id: 'env-prod',
+      environment_name: 'prod',
       status: 'existing_workload',
-      reason: '目标环境 dev 集群中已存在同名存量 Deployment，建议前往接管工作台反推配置并安全收编',
-      existing_deployments: [
+      namespaces: ['mall-prod'],
+      existing_workloads: [
         {
-          name: 'office-bpm',
-          namespace: 'kr-local',
-          image: 'harbor.example.com/dist/office-bpm:1.0',
-          replicas: 2,
-          ready_replicas: 2,
-          already_managed: false,
+          name: 'office-bpm-prod',
+          namespace: 'mall-prod',
+          kind: 'Deployment',
+          images: ['swr.example.com/org/office-bpm:v1.0'],
+          containers: ['office-bpm-core', 'sidecar'],
+          replicas: 3,
+          hpa_managed: true,
+          has_service: true,
+          has_ingress: false,
+          plaintext_sensitive_env: ['DB_PASS'],
+          managed: false,
         },
       ],
     })
-    function TakeoverEcho() {
-      const loc = useLocation()
-      return <div data-testid="takeover-loc">{`${loc.pathname}${loc.search}`}</div>
-    }
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/applications/app-1']}>
-          <Routes>
-            <Route path="/applications/:id" element={<ApplicationDetailPage />} />
-            <Route path="/takeover" element={<TakeoverEcho />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
+    vi.mocked(bindApplicationEnvironment).mockResolvedValue({
+      environment_id: 'env-prod',
+      namespace: 'mall-prod',
+      repo_url: 'https://git.example/config.git',
+      revision: 'main',
+      kustomize_path: 'envs/prod/office-bpm',
+      workload_name: 'office-bpm-prod',
+    })
+
+    show(boundApp)
     await userEvent.click(await screen.findByTestId('add-env-btn'))
-    await userEvent.click(await screen.findByText('dev'))
-    expect(await screen.findByText('该环境集群已存在存量同名负载，请走接管工作台反推收编')).toBeInTheDocument()
-    expect(screen.getByText('harbor.example.com/dist/office-bpm:1.0')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: '前往接管工作台' }))
-    expect(await screen.findByTestId('takeover-loc')).toHaveTextContent('/takeover?env=env-dev&q=office-bpm')
+    await userEvent.click(await screen.findByText('prod'))
+
+    expect(
+      await screen.findByText(/已智能推荐「场景 B：0 重启原地收编」/),
+    ).toBeInTheDocument()
+    expect(screen.getByText('HPA 副本动态托管兼容（hpa_managed）')).toBeInTheDocument()
+    expect(screen.getByText(/检测到疑似明文敏感环境变量告警/)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '确认 0 重启原地收编' }))
+    await waitFor(() =>
+      expect(bindApplicationEnvironment).toHaveBeenCalledWith('app-1', {
+        environment_id: 'env-prod',
+        namespace: 'mall-prod',
+        mode: 'adopt',
+        workload_name: 'office-bpm-prod',
+        workload_kind: 'Deployment',
+        target_container: 'office-bpm-core',
+        include_services: true,
+        include_ingresses: false,
+      }),
+    )
   })
 
-  it('接管进行中时禁用「接入环境」入口，并展示托管状态横幅及毕业按钮', async () => {
+  it('运行配置抽屉 + 发布弹窗：HPA 副本置灰、明文密码拦截、生产提交配置变更审批闭环，以及封网与生产 :latest 拦截', async () => {
+    useAuthStore.getState().setPermissions(['applications:view', 'applications:edit', 'deployments:create'])
     vi.mocked(listEnvironments).mockResolvedValue([
-      { id: 'env-1', name: 'uat', is_production: false },
-      { id: 'env-dev', name: 'dev', is_production: false },
+      {
+        id: 'env-1',
+        name: 'prod',
+        is_production: true,
+        require_approval: true,
+        is_frozen: true,
+        freeze_reason: '年终结算封网',
+      },
     ] as never)
-    show(app)
-    expect(await screen.findByTestId('add-env-btn')).toBeDisabled()
-    const banner = await screen.findByTestId('takeover-status-banner')
-    expect(banner).toHaveTextContent('正处于接管托管状态')
-    expect(within(banner).getByRole('button', { name: /完成毕业/ })).toBeInTheDocument()
+    vi.mocked(getApplicationValues).mockResolvedValue({
+      repo_url: 'https://git.example/config.git',
+      branch: 'main',
+      kustomize_path: 'envs/prod/office-bpm',
+      file_path: 'envs/prod/office-bpm/kustomization.yaml',
+      content: '',
+      last_commit_id: 'sha-base-99',
+      requires_approval: true,
+      manifest_summary: {
+        workload_kind: 'Deployment',
+        workload_name: 'office-bpm',
+        namespace: 'mall-prod',
+        target_container: 'office-bpm',
+        image: 'swr.example.com/org/office-bpm:v1.0.0',
+        replicas: 3,
+        hpa_managed: true,
+        containers: [
+          {
+            name: 'office-bpm',
+            image: 'swr.example.com/org/office-bpm:v1.0.0',
+            is_target: true,
+            cpu_request: '250m',
+            memory_request: '512Mi',
+            cpu_limit: '1000m',
+            memory_limit: '1Gi',
+            envs: [
+              { name: 'SPRING_PROFILES_ACTIVE', value: 'prod' },
+              { name: 'DB_SECRET', ref_type: 'secretKeyRef', ref_name: 'bpm-secret', ref_key: 'pwd' },
+            ],
+          },
+        ],
+        rendered_yaml: '',
+      },
+    })
+    vi.mocked(saveDeploymentConfig).mockResolvedValue({
+      pending_approval: true,
+      deployment_id: 'dep-cfg-99',
+    })
+    vi.mocked(listApplicationImages).mockResolvedValue([
+      { tag: 'v1.2.0', created_at: '2026-12-20T10:00:00Z', source: 'artifact', git_commit: 'abcdef123456' },
+      { tag: 'v1.1.9', created_at: '2026-12-19T10:00:00Z', source: 'registry', digest: 'sha256:9876543210abcdef' },
+    ])
+    vi.mocked(createDeployment).mockResolvedValue({ id: 'dep-img-1', status: 'pending_approval' } as never)
+
+    show({ ...app, takeover: undefined, deployment_locations: [{ environment_id: 'env-1', environment_name: 'prod', namespace: 'mall-prod', is_production: true }] })
+
+    // 1. 打开运行配置抽屉
+    const runtimeBtns = await screen.findAllByRole('button', { name: /运行配置/ })
+    await userEvent.click(runtimeBtns[0])
+    expect(await screen.findByText('由集群 HPA 动态接管')).toBeInTheDocument()
+    expect(screen.getByLabelText('实例副本数')).toBeDisabled()
+    expect(screen.getByText(/secretKeyRef/)).toBeInTheDocument()
+
+    // 新增明文密码变量应立即拦截
+    await userEvent.click(screen.getByRole('button', { name: /新增普通环境变量/ }))
+    const keyInputs = screen.getAllByLabelText('环境变量键名')
+    const valInputs = screen.getAllByLabelText('环境变量值')
+    await userEvent.type(keyInputs[keyInputs.length - 1], 'MYSQL_PASSWORD')
+    await userEvent.type(valInputs[valInputs.length - 1], '123456')
+    expect(await screen.findByText(/已拦截疑似明文敏感凭证变量：MYSQL_PASSWORD/)).toBeInTheDocument()
+    const submitApprovalBtn = screen.getByRole('button', { name: '提交配置变更审批' })
+    expect(submitApprovalBtn).toBeDisabled()
+
+    // 删除违规明文项后可提交配置变更审批单
+    await userEvent.click(screen.getByRole('button', { name: '删除环境变量-MYSQL_PASSWORD' }))
+    expect(submitApprovalBtn).toBeEnabled()
+    await userEvent.click(submitApprovalBtn)
+    await waitFor(() =>
+      expect(saveDeploymentConfig).toHaveBeenCalledWith(
+        'app-1',
+        expect.objectContaining({
+          last_commit_id: 'sha-base-99',
+          base_commit_sha: 'sha-base-99',
+        }),
+        'env-1',
+      ),
+    )
+    expect(await screen.findByText(/配置变更审批单已生成/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /^关\s?闭$/ }))
+
+    // 2. 打开发布弹窗验证封网提示与生产 :latest 拦截
+    await userEvent.click(screen.getByRole('button', { name: /^发\s?布$/ }))
+    expect(await screen.findByTestId('publish-freeze-banner')).toHaveTextContent('年终结算封网')
+    const tagInput = screen.getByLabelText(/镜像版本号/)
+    await userEvent.type(tagInput, 'latest')
+    expect(await screen.findByTestId('prod-latest-blocked')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '确认发布' })).toBeDisabled()
   })
 
   it('无 applications:edit 权限时隐藏「接入环境」按钮', async () => {
