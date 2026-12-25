@@ -43,6 +43,8 @@ export interface Environment {
   allowed_deploy_roles?: string[]
   require_promoted_artifact?: boolean
   kubeconfig_expires_at?: string | null
+  buildkit_mode?: 'job' | 'daemon'
+  buildkit_daemon_addr?: string
   last_connection_status: 'healthy' | 'unhealthy' | 'unknown'
   last_connection_at: string | null
   created_at: string
@@ -89,6 +91,8 @@ export interface CreateEnvironmentPayload {
   allowed_deploy_roles?: string[]
   require_promoted_artifact?: boolean
   kubeconfig_expires_at?: string | null
+  buildkit_mode?: 'job' | 'daemon'
+  buildkit_daemon_addr?: string
 }
 
 export interface UpdateEnvironmentPayload {
@@ -124,6 +128,8 @@ export interface UpdateEnvironmentPayload {
   allowed_deploy_roles?: string[]
   require_promoted_artifact?: boolean
   kubeconfig_expires_at?: string | null
+  buildkit_mode?: 'job' | 'daemon'
+  buildkit_daemon_addr?: string
 }
 
 export interface ConnectionComponentResult {

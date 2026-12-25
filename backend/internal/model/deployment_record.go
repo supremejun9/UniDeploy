@@ -31,6 +31,15 @@ const (
 	DeploymentChangeTypeScale         = "scale"
 	DeploymentChangeTypeRollback      = "rollback"
 	DeploymentChangeTypeDriftBackfill = "drift_backfill"
+	DeploymentChangeTypeCanary        = "canary"
+
+	CanaryStatusVerifying = "verifying"
+	CanaryStatusPromoted  = "promoted"
+	CanaryStatusAborted   = "aborted"
+
+	PostWatchStatusWatching = "watching"
+	PostWatchStatusHealthy  = "healthy"
+	PostWatchStatusAlerted  = "alerted"
 
 	DeploymentTriggerManual      = "manual"
 	DeploymentTriggerPipeline    = "pipeline"
@@ -44,6 +53,15 @@ type DeploymentPendingFile struct {
 	Path    string `json:"path"`
 	Content string `json:"content,omitempty"`
 	Delete  bool   `json:"delete,omitempty"`
+}
+
+// DeploymentDiagnosis 部署失败一句话自动根因诊断结果（§7.4 ③）。
+type DeploymentDiagnosis struct {
+	Category    string    `json:"category"` // oom | crash | image_pull | scheduling | probe | timeout | unknown
+	Summary     string    `json:"summary"`
+	Evidence    string    `json:"evidence,omitempty"`
+	Suggestion  string    `json:"suggestion,omitempty"`
+	DiagnosedAt time.Time `json:"diagnosed_at"`
 }
 
 type DeploymentSnapshotResource struct {
@@ -151,12 +169,19 @@ type DeploymentRecord struct {
 	Description    string                  `gorm:"type:text" json:"description"`
 	// ErrorMessage 系统写入的失败原因（终态收敛/执行失败路径落库）；
 	// description 为用户发布备注，两者不可混用
-	ErrorMessage          string     `gorm:"column:error_message;type:text" json:"error_message,omitempty"`
-	Operator              string     `gorm:"size:255;not null" json:"operator"`
-	StartedAt             *time.Time `gorm:"column:started_at" json:"started_at"`
-	FinishedAt            *time.Time `gorm:"column:finished_at" json:"finished_at"`
-	DurationSeconds       *int       `gorm:"column:duration_seconds" json:"duration_seconds"`
-	ArgoCDApplicationName string     `gorm:"column:argocd_application_name;size:255" json:"argocd_application_name"`
+	ErrorMessage          string               `gorm:"column:error_message;type:text" json:"error_message,omitempty"`
+	Diagnosis             *DeploymentDiagnosis `gorm:"column:diagnosis;serializer:json;type:jsonb" json:"diagnosis,omitempty"`
+	CanaryEnabled         bool                 `gorm:"column:canary_enabled;not null;default:false" json:"canary_enabled,omitempty"`
+	CanaryStatus          string               `gorm:"column:canary_status;size:32;not null;default:''" json:"canary_status,omitempty"`
+	CanaryWorkloadName    string               `gorm:"column:canary_workload_name;size:253;not null;default:''" json:"canary_workload_name,omitempty"`
+	PostWatchStatus       string               `gorm:"column:post_watch_status;size:32;not null;default:''" json:"post_watch_status,omitempty"`
+	PostWatchUntil        *time.Time           `gorm:"column:post_watch_until" json:"post_watch_until,omitempty"`
+	PostWatchMessage      string               `gorm:"column:post_watch_message;type:text;not null;default:''" json:"post_watch_message,omitempty"`
+	Operator              string               `gorm:"size:255;not null" json:"operator"`
+	StartedAt             *time.Time           `gorm:"column:started_at" json:"started_at"`
+	FinishedAt            *time.Time           `gorm:"column:finished_at" json:"finished_at"`
+	DurationSeconds       *int                 `gorm:"column:duration_seconds" json:"duration_seconds"`
+	ArgoCDApplicationName string               `gorm:"column:argocd_application_name;size:255" json:"argocd_application_name"`
 	// Namespace 部署目标命名空间（部署时落库为权威值；旧记录为空，读取时回退应用名）。
 	// 修复应用改名后运行时查询（日志/事件/终端）指向新 namespace 的失真问题
 	Namespace    string  `gorm:"column:namespace;size:255;not null;default:''" json:"namespace"`

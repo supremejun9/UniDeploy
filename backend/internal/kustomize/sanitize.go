@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -181,6 +182,82 @@ func SanitizeIngress(live *networkingv1.Ingress, header HeaderMeta) (*networking
 		return nil, "", fmt.Errorf("marshal ingress yaml: %w", err)
 	}
 	return out, yamlText, nil
+}
+
+// SanitizeStatefulSet 清洗现网 live StatefulSet 为可落入 GitLab 的原生 statefulset.yaml（保留 volumeClaimTemplates 与 spec.template）。
+func SanitizeStatefulSet(live *appsv1.StatefulSet, header HeaderMeta) (*appsv1.StatefulSet, string, []string, error) {
+	if live == nil {
+		return nil, "", nil, fmt.Errorf("statefulset is nil")
+	}
+	out := live.DeepCopy()
+	out.TypeMeta = metav1.TypeMeta{
+		APIVersion: "apps/v1",
+		Kind:       "StatefulSet",
+	}
+	if header.WorkloadKind == "" {
+		header.WorkloadKind = "StatefulSet"
+	}
+	if header.WorkloadName == "" {
+		header.WorkloadName = out.Name
+	}
+	if header.Namespace == "" {
+		header.Namespace = out.Namespace
+	}
+	SanitizeObjectMeta(&out.ObjectMeta, header)
+	out.Status = appsv1.StatefulSetStatus{}
+
+	var checksumIgnores []string
+	for k := range out.Spec.Template.Annotations {
+		if strings.HasPrefix(k, "checksum/") {
+			escaped := strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
+			checksumIgnores = append(checksumIgnores, "/spec/template/metadata/annotations/"+escaped)
+		}
+	}
+	sort.Strings(checksumIgnores)
+
+	yamlText, err := marshalCleanK8sYAML(out, header)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("marshal statefulset yaml: %w", err)
+	}
+	return out, yamlText, checksumIgnores, nil
+}
+
+// SanitizeCronJob 清洗现网 live batch/v1 CronJob 为原生 cronjob.yaml（绝不触碰 spec.jobTemplate.spec.template）。
+func SanitizeCronJob(live *batchv1.CronJob, header HeaderMeta) (*batchv1.CronJob, string, []string, error) {
+	if live == nil {
+		return nil, "", nil, fmt.Errorf("cronjob is nil")
+	}
+	out := live.DeepCopy()
+	out.TypeMeta = metav1.TypeMeta{
+		APIVersion: "batch/v1",
+		Kind:       "CronJob",
+	}
+	if header.WorkloadKind == "" {
+		header.WorkloadKind = "CronJob"
+	}
+	if header.WorkloadName == "" {
+		header.WorkloadName = out.Name
+	}
+	if header.Namespace == "" {
+		header.Namespace = out.Namespace
+	}
+	SanitizeObjectMeta(&out.ObjectMeta, header)
+	out.Status = batchv1.CronJobStatus{}
+
+	var checksumIgnores []string
+	for k := range out.Spec.JobTemplate.Spec.Template.Annotations {
+		if strings.HasPrefix(k, "checksum/") {
+			escaped := strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
+			checksumIgnores = append(checksumIgnores, "/spec/jobTemplate/spec/template/metadata/annotations/"+escaped)
+		}
+	}
+	sort.Strings(checksumIgnores)
+
+	yamlText, err := marshalCleanK8sYAML(out, header)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("marshal cronjob yaml: %w", err)
+	}
+	return out, yamlText, checksumIgnores, nil
 }
 
 func marshalCleanK8sYAML(obj any, header HeaderMeta) (string, error) {

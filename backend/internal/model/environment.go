@@ -13,6 +13,9 @@ const (
 
 	DefaultArgoCDDestinationServer = "https://kubernetes.default.svc"
 	DefaultArgoCDProject           = "default"
+
+	BuildkitModeJob    = "job"
+	BuildkitModeDaemon = "daemon"
 )
 
 // IsValidEnvType 校验环境部署目标类型
@@ -65,6 +68,8 @@ type Environment struct {
 	AllowedDeployRoles          StringList `gorm:"column:allowed_deploy_roles;type:jsonb;not null;default:'[]'" json:"allowed_deploy_roles,omitempty"`
 	RequirePromotedArtifact     bool       `gorm:"column:require_promoted_artifact;not null;default:false" json:"require_promoted_artifact"`
 	KubeconfigExpiresAt         *time.Time `gorm:"column:kubeconfig_expires_at" json:"kubeconfig_expires_at,omitempty"`
+	BuildkitMode                string     `gorm:"column:buildkit_mode;size:32;not null;default:'job'" json:"buildkit_mode"`
+	BuildkitDaemonAddr          string     `gorm:"column:buildkit_daemon_addr;size:255;not null;default:''" json:"buildkit_daemon_addr,omitempty"`
 	// 连通性测试结果（test-connection 时写入，仪表盘复用）
 	LastConnectionStatus string         `gorm:"column:last_connection_status;size:20;default:'unknown'" json:"last_connection_status"`
 	LastConnectionAt     *time.Time     `gorm:"column:last_connection_at" json:"last_connection_at"`
@@ -116,6 +121,9 @@ func (e *Environment) BeforeCreate(tx *gorm.DB) error {
 	}
 	if e.ArgoCDProject == "" {
 		e.ArgoCDProject = DefaultArgoCDProject
+	}
+	if e.BuildkitMode == "" {
+		e.BuildkitMode = BuildkitModeJob
 	}
 	if e.HostTags == nil {
 		e.HostTags = StringList{}

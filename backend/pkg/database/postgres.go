@@ -115,6 +115,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.PipelineTemplate{},
 		&model.ProjectGroup{},
 		&model.ProjectGroupMember{},
+		&model.ApplicationSecret{},
+		&model.ReleaseTrain{},
+		&model.ReleaseTrainItem{},
 	); err != nil {
 		return err
 	}
@@ -270,6 +273,14 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := db.Exec(`
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_project_group_members_group_user
 		    ON project_group_members (project_group_id, user_id)
+		    WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		return err
+	}
+	// 补齐 v2.0 Batch 3 平台加密业务 Secret 唯一约束（与 migrations/0087 等价，仅约束未软删记录）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_app_secrets_app_env_name
+		    ON application_secrets (application_id, environment_id, secret_name)
 		    WHERE deleted_at IS NULL
 	`).Error; err != nil {
 		return err

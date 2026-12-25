@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,11 +27,13 @@ type RenderedResource struct {
 
 // RenderResult krusty 内存试渲染结果。
 type RenderResult struct {
-	YAML        string                  `json:"yaml"`
-	Resources   []RenderedResource      `json:"resources"`
-	Deployments []*appsv1.Deployment    `json:"-"`
-	Services    []*corev1.Service       `json:"-"`
-	Ingresses   []*networkingv1.Ingress `json:"-"`
+	YAML         string                  `json:"yaml"`
+	Resources    []RenderedResource      `json:"resources"`
+	Deployments  []*appsv1.Deployment    `json:"-"`
+	StatefulSets []*appsv1.StatefulSet   `json:"-"`
+	CronJobs     []*batchv1.CronJob      `json:"-"`
+	Services     []*corev1.Service       `json:"-"`
+	Ingresses    []*networkingv1.Ingress `json:"-"`
 }
 
 // PrimaryDeployment 按指定 workloadName 查找渲染出的目标 Deployment；未传名字且仅有 1 个时直接返回。
@@ -49,6 +52,36 @@ func (r *RenderResult) PrimaryDeployment(workloadName string) *appsv1.Deployment
 		return r.Deployments[0]
 	}
 	return r.Deployments[0]
+}
+
+// PrimaryStatefulSet 按指定 workloadName 查找渲染出的目标 StatefulSet。
+func (r *RenderResult) PrimaryStatefulSet(workloadName string) *appsv1.StatefulSet {
+	if r == nil || len(r.StatefulSets) == 0 {
+		return nil
+	}
+	if name := strings.TrimSpace(workloadName); name != "" {
+		for _, s := range r.StatefulSets {
+			if s.Name == name {
+				return s
+			}
+		}
+	}
+	return r.StatefulSets[0]
+}
+
+// PrimaryCronJob 按指定 workloadName 查找渲染出的目标 CronJob。
+func (r *RenderResult) PrimaryCronJob(workloadName string) *batchv1.CronJob {
+	if r == nil || len(r.CronJobs) == 0 {
+		return nil
+	}
+	if name := strings.TrimSpace(workloadName); name != "" {
+		for _, cj := range r.CronJobs {
+			if cj.Name == name {
+				return cj
+			}
+		}
+	}
+	return r.CronJobs[0]
 }
 
 // ValidateKustomizationContract 校验平台受管 kustomization.yaml 契约（§1.3 铁律 1）：
@@ -176,6 +209,18 @@ func RenderInMemory(files map[string]string, enforceContract bool) (*RenderResul
 				return nil, fmt.Errorf("parse rendered Deployment %s: %w", res.GetName(), err)
 			}
 			out.Deployments = append(out.Deployments, &d)
+		case "StatefulSet":
+			var sts appsv1.StatefulSet
+			if err := sigsyaml.Unmarshal(y, &sts); err != nil {
+				return nil, fmt.Errorf("parse rendered StatefulSet %s: %w", res.GetName(), err)
+			}
+			out.StatefulSets = append(out.StatefulSets, &sts)
+		case "CronJob":
+			var cj batchv1.CronJob
+			if err := sigsyaml.Unmarshal(y, &cj); err != nil {
+				return nil, fmt.Errorf("parse rendered CronJob %s: %w", res.GetName(), err)
+			}
+			out.CronJobs = append(out.CronJobs, &cj)
 		case "Service":
 			var svc corev1.Service
 			if err := sigsyaml.Unmarshal(y, &svc); err != nil {
@@ -201,6 +246,30 @@ func VerifyZeroPodTemplateDiff(live, rendered *appsv1.Deployment) (bool, string,
 	}
 	left := normalizePodTemplate(live.Spec.Template.DeepCopy())
 	right := normalizePodTemplate(rendered.Spec.Template.DeepCopy())
+
+	leftBytes, err := sigsyaml.Marshal(left)
+	if err != nil {
+		return false, "", fmt.Errorf("marshal live pod template: %w", err)
+	}
+	rightBytes, err := sigsyaml.Marshal(right)
+	if err != nil {
+		return false, "", fmt.Errorf("marshal rendered pod template: %w", err)
+	}
+	leftStr := emptyCreationTimestampRe.ReplaceAllString(string(leftBytes), "")
+	rightStr := emptyCreationTimestampRe.ReplaceAllString(string(rightBytes), "")
+	if leftStr == rightStr {
+		return true, "", nil
+	}
+	return false, UnifiedDiff("live/spec.template", leftStr, "rendered/spec.template", rightStr), nil
+}
+
+// VerifyZeroPodTemplateSpecDiff 通用 PodTemplateSpec 零差异校验（供 StatefulSet/CronJob 复用）。
+func VerifyZeroPodTemplateSpecDiff(liveTpl, renderedTpl *corev1.PodTemplateSpec) (bool, string, error) {
+	if liveTpl == nil || renderedTpl == nil {
+		return false, "", fmt.Errorf("live or rendered pod template is nil")
+	}
+	left := normalizePodTemplate(liveTpl.DeepCopy())
+	right := normalizePodTemplate(renderedTpl.DeepCopy())
 
 	leftBytes, err := sigsyaml.Marshal(left)
 	if err != nil {

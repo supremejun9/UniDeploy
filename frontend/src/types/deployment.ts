@@ -43,6 +43,15 @@ export type DeploymentChangeType =
   | 'drift_backfill'
   | 'rollback'
   | 'scale'
+  | 'canary'
+
+export interface DeploymentDiagnosis {
+  category: 'oom' | 'crash' | 'image_pull' | 'scheduling' | 'probe' | 'timeout' | 'unknown' | string
+  summary: string
+  evidence?: string
+  suggestion?: string
+  diagnosed_at: string
+}
 
 export interface DeploymentPendingFile {
   path: string
@@ -64,6 +73,20 @@ export interface DeploymentRecord {
   description: string
   /** 系统写入的失败原因（error_message），与用户发布备注 description 分离 */
   error_message?: string
+  /** 部署失败自动根因诊断 */
+  diagnosis?: DeploymentDiagnosis | null
+  /** 是否为轻量金丝雀发布 */
+  canary_enabled?: boolean
+  /** 金丝雀状态：verifying | promoted | aborted */
+  canary_status?: 'verifying' | 'promoted' | 'aborted' | ''
+  /** 金丝雀临时工作负载名称 */
+  canary_workload_name?: string
+  /** 上线后 5 分钟稳定观察窗状态：watching | healthy | alerted */
+  post_watch_status?: 'watching' | 'healthy' | 'alerted' | ''
+  /** 上线后观察窗截止时间 */
+  post_watch_until?: string | null
+  /** 上线后观察窗告警摘要 */
+  post_watch_message?: string
   operator: string
   started_at: string | null
   finished_at: string | null
@@ -134,6 +157,8 @@ export interface CreateDeploymentPayload {
   description?: string
   /** 用户确认接管应用迁移首部署的工作负载差异后重提交（40901 确认链路） */
   force?: boolean
+  /** 先发 1 台轻量金丝雀验证 */
+  canary?: boolean
 }
 
 export interface PromoteDeploymentPayload {

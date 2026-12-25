@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -31,10 +32,11 @@ type PatchEntry struct {
 
 // ConfigMapGeneratorArgs kustomization.yaml configMapGenerator 项（支持三期与手工维护保留）。
 type ConfigMapGeneratorArgs struct {
-	Name     string   `json:"name" yaml:"name"`
-	Behavior string   `json:"behavior,omitempty" yaml:"behavior,omitempty"`
-	Files    []string `json:"files,omitempty" yaml:"files,omitempty"`
-	Literals []string `json:"literals,omitempty" yaml:"literals,omitempty"`
+	Name      string   `json:"name" yaml:"name"`
+	Namespace string   `json:"namespace,omitempty" yaml:"namespace,omitempty"`
+	Behavior  string   `json:"behavior,omitempty" yaml:"behavior,omitempty"`
+	Files     []string `json:"files,omitempty" yaml:"files,omitempty"`
+	Literals  []string `json:"literals,omitempty" yaml:"literals,omitempty"`
 }
 
 // KustomizationFile kustomization.yaml 结构化模型（严禁包含顶层 images 或 namespace）。
@@ -218,6 +220,7 @@ type ManifestSummary struct {
 	Image           string               `json:"image"`
 	Replicas        int32                `json:"replicas"`
 	HPAManaged      bool                 `json:"hpa_managed"`
+	Schedule        string               `json:"schedule,omitempty"`
 	RestartedAt     string               `json:"restarted_at,omitempty"`
 	PullSecrets     []string             `json:"pull_secrets,omitempty"`
 	Containers      []ContainerSummary   `json:"containers"`
@@ -780,13 +783,9 @@ func ApplyPatchUpdate(existingFiles map[string]string, req PatchUpdateRequest) (
 	if len(existingFiles) == 0 {
 		return "", nil, "", fmt.Errorf("existing manifest files are empty")
 	}
-	depRaw, ok := existingFiles["deployment.yaml"]
-	if !ok {
-		return "", nil, "", fmt.Errorf("missing deployment.yaml")
-	}
-	var baseDep appsv1.Deployment
-	if err := sigsyaml.Unmarshal([]byte(depRaw), &baseDep); err != nil {
-		return "", nil, "", fmt.Errorf("parse baseline deployment.yaml: %w", err)
+	baseInfo, err := extractBaselineWorkload(existingFiles, req.WorkloadKind)
+	if err != nil {
+		return "", nil, "", err
 	}
 
 	beforeYAML := ""
@@ -796,13 +795,13 @@ func ApplyPatchUpdate(existingFiles map[string]string, req PatchUpdateRequest) (
 
 	workloadKind := strings.TrimSpace(req.WorkloadKind)
 	if workloadKind == "" {
-		workloadKind = "Deployment"
+		workloadKind = baseInfo.Kind
 	}
 	group, version, kind, apiVersion := WorkloadGVK(workloadKind)
 
 	workloadName := strings.TrimSpace(req.WorkloadName)
 	if workloadName == "" {
-		workloadName = baseDep.Name
+		workloadName = baseInfo.Name
 	}
 	if workloadName == "" {
 		return "", nil, "", fmt.Errorf("workload name is empty")
@@ -810,21 +809,21 @@ func ApplyPatchUpdate(existingFiles map[string]string, req PatchUpdateRequest) (
 
 	targetContainer := strings.TrimSpace(req.TargetContainer)
 	var baseContainer *corev1.Container
-	if len(baseDep.Spec.Template.Spec.Containers) == 0 {
-		return "", nil, "", fmt.Errorf("baseline deployment has no containers")
+	if len(baseInfo.Containers) == 0 {
+		return "", nil, "", fmt.Errorf("baseline %s has no containers", kind)
 	}
 	if targetContainer == "" {
-		baseContainer = &baseDep.Spec.Template.Spec.Containers[0]
+		baseContainer = &baseInfo.Containers[0]
 		targetContainer = baseContainer.Name
 	} else {
-		for i := range baseDep.Spec.Template.Spec.Containers {
-			if baseDep.Spec.Template.Spec.Containers[i].Name == targetContainer {
-				baseContainer = &baseDep.Spec.Template.Spec.Containers[i]
+		for i := range baseInfo.Containers {
+			if baseInfo.Containers[i].Name == targetContainer {
+				baseContainer = &baseInfo.Containers[i]
 				break
 			}
 		}
 		if baseContainer == nil {
-			return "", nil, "", fmt.Errorf("target container %q not found in baseline deployment.yaml", targetContainer)
+			return "", nil, "", fmt.Errorf("target container %q not found in baseline %s", targetContainer, baseInfo.FileName)
 		}
 	}
 
@@ -875,14 +874,23 @@ func ApplyPatchUpdate(existingFiles map[string]string, req PatchUpdateRequest) (
 	metaMap["name"] = workloadName
 	specMap := ensureMap(patchObj, "spec")
 
-	// 1. 副本数与 HPA 免管规则（§1.3 铁律 7）
-	if req.HPAManaged {
+	// 1. 副本数与 HPA 免管规则（§1.3 铁律 7；CronJob 无 replicas 字段）
+	if kind == "CronJob" {
+		delete(specMap, "replicas")
+	} else if req.HPAManaged {
 		delete(specMap, "replicas")
 	} else if req.Replicas != nil {
 		specMap["replicas"] = *req.Replicas
 	}
 
-	tplMap := ensureMap(specMap, "template")
+	var tplMap map[string]any
+	if kind == "CronJob" {
+		jobTpl := ensureMap(specMap, "jobTemplate")
+		jobSpec := ensureMap(jobTpl, "spec")
+		tplMap = ensureMap(jobSpec, "template")
+	} else {
+		tplMap = ensureMap(specMap, "template")
+	}
 	if req.RestartedAt != nil {
 		ts := strings.TrimSpace(*req.RestartedAt)
 		tplMeta := ensureMap(tplMap, "metadata")
@@ -1003,7 +1011,7 @@ func ApplyPatchUpdate(existingFiles map[string]string, req PatchUpdateRequest) (
 		header.WorkloadName = workloadName
 	}
 	if header.Namespace == "" {
-		header.Namespace = baseDep.Namespace
+		header.Namespace = baseInfo.Namespace
 	}
 
 	newKustYAML := string(kustBytes)
@@ -1187,24 +1195,48 @@ func InspectManifests(files map[string]string, workloadName, targetContainer str
 	if err != nil {
 		return nil, err
 	}
-	dep := rendered.PrimaryDeployment(workloadName)
-	if dep == nil {
-		return nil, fmt.Errorf("渲染产物未找到目标 Deployment")
+
+	var (
+		wKind      string
+		wName      string
+		wNS        string
+		wTpl       corev1.PodTemplateSpec
+		replicas   int32 = 1
+		hpaManaged bool
+		schedule   string
+	)
+	switch {
+	case rendered.PrimaryDeployment(workloadName) != nil:
+		dep := rendered.PrimaryDeployment(workloadName)
+		wKind, wName, wNS, wTpl = "Deployment", dep.Name, dep.Namespace, dep.Spec.Template
+		hpaManaged = dep.Spec.Replicas == nil
+		if dep.Spec.Replicas != nil {
+			replicas = *dep.Spec.Replicas
+		}
+	case rendered.PrimaryStatefulSet(workloadName) != nil:
+		sts := rendered.PrimaryStatefulSet(workloadName)
+		wKind, wName, wNS, wTpl = "StatefulSet", sts.Name, sts.Namespace, sts.Spec.Template
+		hpaManaged = sts.Spec.Replicas == nil
+		if sts.Spec.Replicas != nil {
+			replicas = *sts.Spec.Replicas
+		}
+	case rendered.PrimaryCronJob(workloadName) != nil:
+		cj := rendered.PrimaryCronJob(workloadName)
+		wKind, wName, wNS, wTpl = "CronJob", cj.Name, cj.Namespace, cj.Spec.JobTemplate.Spec.Template
+		replicas = 0
+		hpaManaged = false
+		schedule = cj.Spec.Schedule
+	default:
+		return nil, fmt.Errorf("渲染产物未找到目标工作负载（Deployment/StatefulSet/CronJob）")
 	}
 
 	tc := strings.TrimSpace(targetContainer)
-	if tc == "" && len(dep.Spec.Template.Spec.Containers) > 0 {
-		tc = dep.Spec.Template.Spec.Containers[0].Name
-	}
-
-	replicas := int32(1)
-	hpaManaged := dep.Spec.Replicas == nil
-	if dep.Spec.Replicas != nil {
-		replicas = *dep.Spec.Replicas
+	if tc == "" && len(wTpl.Spec.Containers) > 0 {
+		tc = wTpl.Spec.Containers[0].Name
 	}
 
 	var pullSecrets []string
-	for _, ps := range dep.Spec.Template.Spec.ImagePullSecrets {
+	for _, ps := range wTpl.Spec.ImagePullSecrets {
 		if ps.Name != "" {
 			pullSecrets = append(pullSecrets, ps.Name)
 		}
@@ -1212,8 +1244,8 @@ func InspectManifests(files map[string]string, workloadName, targetContainer str
 
 	var targetImage string
 	var targetProbe *ProbeSpec
-	containers := make([]ContainerSummary, 0, len(dep.Spec.Template.Spec.Containers))
-	for _, c := range dep.Spec.Template.Spec.Containers {
+	containers := make([]ContainerSummary, 0, len(wTpl.Spec.Containers))
+	for _, c := range wTpl.Spec.Containers {
 		cs := ContainerSummary{
 			Name:     c.Name,
 			Image:    c.Image,
@@ -1316,14 +1348,15 @@ func InspectManifests(files map[string]string, workloadName, targetContainer str
 	}
 
 	return &ManifestSummary{
-		WorkloadKind:    "Deployment",
-		WorkloadName:    dep.Name,
-		Namespace:       dep.Namespace,
+		WorkloadKind:    wKind,
+		WorkloadName:    wName,
+		Namespace:       wNS,
 		TargetContainer: tc,
 		Image:           targetImage,
 		Replicas:        replicas,
 		HPAManaged:      hpaManaged,
-		RestartedAt:     dep.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"],
+		Schedule:        schedule,
+		RestartedAt:     wTpl.Annotations["kubectl.kubernetes.io/restartedAt"],
 		PullSecrets:     pullSecrets,
 		Containers:      containers,
 		ReadinessProbe:  targetProbe,
@@ -1530,12 +1563,20 @@ func cleanupEmptyNestedMaps(parent map[string]any, key string) {
 
 func defaultResourceList(files map[string]string) []string {
 	var res []string
-	if _, ok := files["deployment.yaml"]; ok {
-		res = append(res, "deployment.yaml")
+	primaryFiles := []string{"deployment.yaml", "statefulset.yaml", "cronjob.yaml"}
+	primarySet := map[string]bool{}
+	for _, pf := range primaryFiles {
+		if _, ok := files[pf]; ok {
+			res = append(res, pf)
+			primarySet[pf] = true
+		}
 	}
 	keys := make([]string, 0, len(files))
 	for k := range files {
-		if k == "deployment.yaml" || k == "kustomization.yaml" || k == "kustomization.yml" || k == "Kustomization" {
+		if primarySet[k] || k == "kustomization.yaml" || k == "kustomization.yml" || k == "Kustomization" {
+			continue
+		}
+		if strings.HasPrefix(k, "configs/") || strings.Contains(k, "/") {
 			continue
 		}
 		if strings.HasSuffix(k, ".yaml") || strings.HasSuffix(k, ".yml") {
@@ -1544,6 +1585,80 @@ func defaultResourceList(files map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return append(res, keys...)
+}
+
+type baselineWorkloadInfo struct {
+	Kind       string
+	Name       string
+	Namespace  string
+	FileName   string
+	Containers []corev1.Container
+}
+
+func extractBaselineWorkload(files map[string]string, preferredKind string) (*baselineWorkloadInfo, error) {
+	kind := strings.TrimSpace(preferredKind)
+	if kind == "" {
+		switch {
+		case files["deployment.yaml"] != "":
+			kind = "Deployment"
+		case files["statefulset.yaml"] != "":
+			kind = "StatefulSet"
+		case files["cronjob.yaml"] != "":
+			kind = "CronJob"
+		default:
+			kind = "Deployment"
+		}
+	}
+	switch kind {
+	case "StatefulSet":
+		raw, ok := files["statefulset.yaml"]
+		if !ok {
+			return nil, fmt.Errorf("missing statefulset.yaml")
+		}
+		var sts appsv1.StatefulSet
+		if err := sigsyaml.Unmarshal([]byte(raw), &sts); err != nil {
+			return nil, fmt.Errorf("parse baseline statefulset.yaml: %w", err)
+		}
+		return &baselineWorkloadInfo{
+			Kind:       "StatefulSet",
+			Name:       sts.Name,
+			Namespace:  sts.Namespace,
+			FileName:   "statefulset.yaml",
+			Containers: sts.Spec.Template.Spec.Containers,
+		}, nil
+	case "CronJob":
+		raw, ok := files["cronjob.yaml"]
+		if !ok {
+			return nil, fmt.Errorf("missing cronjob.yaml")
+		}
+		var cj batchv1.CronJob
+		if err := sigsyaml.Unmarshal([]byte(raw), &cj); err != nil {
+			return nil, fmt.Errorf("parse baseline cronjob.yaml: %w", err)
+		}
+		return &baselineWorkloadInfo{
+			Kind:       "CronJob",
+			Name:       cj.Name,
+			Namespace:  cj.Namespace,
+			FileName:   "cronjob.yaml",
+			Containers: cj.Spec.JobTemplate.Spec.Template.Spec.Containers,
+		}, nil
+	default:
+		raw, ok := files["deployment.yaml"]
+		if !ok {
+			return nil, fmt.Errorf("missing deployment.yaml")
+		}
+		var dep appsv1.Deployment
+		if err := sigsyaml.Unmarshal([]byte(raw), &dep); err != nil {
+			return nil, fmt.Errorf("parse baseline deployment.yaml: %w", err)
+		}
+		return &baselineWorkloadInfo{
+			Kind:       "Deployment",
+			Name:       dep.Name,
+			Namespace:  dep.Namespace,
+			FileName:   "deployment.yaml",
+			Containers: dep.Spec.Template.Spec.Containers,
+		}, nil
+	}
 }
 
 func setQuantity(rl corev1.ResourceList, name corev1.ResourceName, raw string) error {
