@@ -15,20 +15,24 @@ import (
 
 // WorkloadPod 树节点：Pod 及其容器状态
 type WorkloadPod struct {
-	Name       string             `json:"name"`
-	Status     string             `json:"status"` // Running / Pending / Failed / Succeeded / Unknown
-	Restarts   int32              `json:"restarts"`
-	StartTime  *time.Time         `json:"start_time"`
-	Containers []ContainerSummary `json:"containers"`
+	Name           string             `json:"name"`
+	Status         string             `json:"status"` // Running / Pending / Failed / Succeeded / Unknown
+	Restarts       int32              `json:"restarts"`
+	StartTime      *time.Time         `json:"start_time"`
+	Containers     []ContainerSummary `json:"containers"`
+	InitContainers []ContainerSummary `json:"init_containers"`
 }
 
 type ContainerSummary struct {
-	Name        string `json:"name"`
-	Image       string `json:"image"`
-	Ready       bool   `json:"ready"`
-	Restarts    int32  `json:"restarts"`
-	State       string `json:"state"` // Running / Waiting / Terminated
-	StateReason string `json:"state_reason,omitempty"`
+	Name            string `json:"name"`
+	Image           string `json:"image"`
+	Ready           bool   `json:"ready"`
+	Restarts        int32  `json:"restarts"`
+	State           string `json:"state"` // Running / Waiting / Terminated
+	StateReason     string `json:"state_reason,omitempty"`
+	ExitCode        *int32 `json:"exit_code,omitempty"`
+	LastStateReason string `json:"last_state_reason,omitempty"`
+	LastExitCode    *int32 `json:"last_exit_code,omitempty"`
 }
 
 // WorkloadDeployment 树节点：Deployment 及其 Pods
@@ -137,26 +141,12 @@ func WorkloadTree(ctx context.Context, kubeconfig []byte, namespace string) ([]W
 				continue
 			}
 			pn := WorkloadPod{
-				Name:      pod.Name,
-				Status:    podStatus(pod),
-				StartTime: startTimeOf(pod),
-				Restarts:  totalRestarts(pod),
-			}
-			statuses := map[string]corev1.ContainerStatus{}
-			for _, cs := range pod.Status.ContainerStatuses {
-				statuses[cs.Name] = cs
-			}
-			for _, cs := range pod.Spec.Containers {
-				cn := ContainerSummary{
-					Name:  cs.Name,
-					Image: cs.Image,
-				}
-				if status, ok := statuses[cs.Name]; ok {
-					cn.Ready = status.Ready
-					cn.Restarts = status.RestartCount
-					cn.State, cn.StateReason = containerState(status)
-				}
-				pn.Containers = append(pn.Containers, cn)
+				Name:           pod.Name,
+				Status:         podStatus(pod),
+				StartTime:      startTimeOf(pod),
+				Restarts:       totalRestarts(pod),
+				Containers:     summarizeContainerSpecs(pod.Spec.Containers, pod.Status.ContainerStatuses),
+				InitContainers: summarizeContainerSpecs(pod.Spec.InitContainers, pod.Status.InitContainerStatuses),
 			}
 			node.Pods = append(node.Pods, pn)
 		}
@@ -179,6 +169,36 @@ func totalRestarts(pod corev1.Pod) int32 {
 		n += cs.RestartCount
 	}
 	return n
+}
+
+func summarizeContainerSpecs(specs []corev1.Container, statusList []corev1.ContainerStatus) []ContainerSummary {
+	statuses := make(map[string]corev1.ContainerStatus, len(statusList))
+	for _, cs := range statusList {
+		statuses[cs.Name] = cs
+	}
+	out := make([]ContainerSummary, 0, len(specs))
+	for _, cs := range specs {
+		cn := ContainerSummary{Name: cs.Name, Image: cs.Image}
+		if status, ok := statuses[cs.Name]; ok {
+			cn.Ready = status.Ready
+			cn.Restarts = status.RestartCount
+			cn.State, cn.StateReason = containerState(status)
+			if status.State.Terminated != nil {
+				code := status.State.Terminated.ExitCode
+				cn.ExitCode = &code
+			}
+			if status.LastTerminationState.Terminated != nil {
+				lastCode := status.LastTerminationState.Terminated.ExitCode
+				cn.LastExitCode = &lastCode
+				cn.LastStateReason = status.LastTerminationState.Terminated.Reason
+				if cn.ExitCode == nil {
+					cn.ExitCode = &lastCode
+				}
+			}
+		}
+		out = append(out, cn)
+	}
+	return out
 }
 
 func containerState(cs corev1.ContainerStatus) (string, string) {

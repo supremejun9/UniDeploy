@@ -66,7 +66,7 @@ func seedProdGateFixture(
 		ImageTag:              "v0.0.1",
 		Status:                status,
 		Operator:              "prod-gate-op",
-		ArgoCDApplicationName: app.Name + "-" + env.Name,
+		ArgoCDApplicationName: ArgoCDApplicationName(app.Name, env.Name),
 	}
 	if err := db.Create(record).Error; err != nil {
 		t.Fatalf("seed prod deployment: %v", err)

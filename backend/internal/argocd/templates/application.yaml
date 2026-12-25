@@ -3,7 +3,11 @@ kind: Application
 metadata:
   name: "{{ .Name }}"
   namespace: "{{ .SystemNamespace }}"
-  {{- if not .Takeover }}
+  labels:
+  {{- range $k, $v := .MergedLabels }}
+    {{ $k }}: {{ printf "%q" $v }}
+  {{- end }}
+  {{- if .CascadeFinalizer }}
   finalizers:
     - resources-finalizer.argocd.argoproj.io
   {{- end }}
@@ -13,6 +17,7 @@ spec:
     repoURL: "{{ .RepoURL }}"
     targetRevision: "{{ .TargetRevision }}"
     path: "{{ .Path }}"
+    {{- if .IsHelmMode }}
     helm:
       {{- if .ReleaseName }}
       releaseName: {{ printf "%q" .ReleaseName }}
@@ -38,15 +43,19 @@ spec:
           value: "{{ .Replicas }}"
         {{- end }}
       {{- end }}
+    {{- end }}
   destination:
     server: "{{ .DestinationServer }}"
     namespace: "{{ .DestinationNamespace }}"
   syncPolicy:
-    {{- if not .Takeover }}
+    {{- if .AutomatedEnabled }}
     automated:
       prune: true
-      selfHeal: true
+      selfHeal: {{ .SelfHealEnabled }}
     {{- end }}
     syncOptions:
+      {{- if .CreateNamespaceEnabled }}
       - CreateNamespace=true
+      {{- end }}
       - RespectIgnoreDifferences=true
+      - PruneLast=true

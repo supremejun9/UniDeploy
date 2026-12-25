@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"encoding/json"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/model"
@@ -30,52 +32,78 @@ func (h *EnvironmentHandler) ListNamespaces(c *gin.Context) {
 }
 
 type CreateEnvironmentRequest struct {
-	Name             string   `json:"name" binding:"required" example:"dev"`
-	EnvType          string   `json:"env_type" example:"gitops"`
-	HostTags         []string `json:"host_tags"`
-	BuildEnvID       string   `json:"build_env_id"`
-	K8sClusterURL    string   `json:"k8s_cluster_url" example:"https://k8s-dev.example.com:6443"`
-	Kubeconfig       string   `json:"kubeconfig" example:"<base64 kubeconfig>"`
-	ArgoCDURL        string   `json:"argocd_url" example:"https://argocd-dev.example.com"`
-	ArgoCDToken      string   `json:"argocd_token"`
-	RegistryURL      string   `json:"registry_url" example:"registry.example.com/team"`
-	IsActive         *bool    `json:"is_active"`
-	RequireApproval  bool     `json:"require_approval" example:"false"`
-	DefaultApprovers []string `json:"default_approvers" example:"zhangsan,lisi"`
+	Name                    string   `json:"name" binding:"required" example:"dev"`
+	EnvType                 string   `json:"env_type" example:"gitops"`
+	HostTags                []string `json:"host_tags"`
+	BuildEnvID              string   `json:"build_env_id"`
+	K8sClusterURL           string   `json:"k8s_cluster_url" example:"https://k8s-dev.example.com:6443"`
+	Kubeconfig              string   `json:"kubeconfig" example:"<base64 kubeconfig>"`
+	ArgoCDURL               string   `json:"argocd_url" example:"https://argocd-dev.example.com"`
+	ArgoCDToken             string   `json:"argocd_token"`
+	ArgoCDDestinationServer string   `json:"argocd_destination_server"`
+	ArgoCDProject           string   `json:"argocd_project"`
+	GitOpsRepoID            string   `json:"gitops_repo_id"`
+	GitOpsBranch            string   `json:"gitops_branch"`
+	RegistryURL             string   `json:"registry_url" example:"registry.example.com/team"`
+	IsActive                *bool    `json:"is_active"`
+	RequireApproval         bool     `json:"require_approval" example:"false"`
+	DefaultApprovers        []string `json:"default_approvers" example:"zhangsan,lisi"`
 	// ApprovalStepsConfig 多级审批链配置（R22，可空）：非空时覆盖单级 default_approvers
 	ApprovalStepsConfig model.ApprovalStepConfigList `json:"approval_steps_config"`
 	// 回滚审批开关：默认 false（回滚免审批，保证故障恢复 MTTR）
 	RollbackRequireApproval bool `json:"rollback_require_approval" example:"false"`
-	// 生产环境标记：控制 developer 部署/回滚限制与 Pod 生产操作开关，默认按名称含 prod 推断
-	IsProduction                *bool  `json:"is_production"`
-	DefaultRegistryCredentialID string `json:"default_registry_credential_id"`
-	DefaultRegistryProject      string `json:"default_registry_project"`
-	DefaultNamespace            string `json:"default_namespace"`
-	DefaultPipelineTemplateID   string `json:"default_pipeline_template_id"`
+	// 生产环境标记：控制 developer 部署/回滚限制与 Pod 生产操作开关
+	IsProduction                *bool      `json:"is_production"`
+	DefaultRegistryCredentialID string     `json:"default_registry_credential_id"`
+	DefaultRegistryProject      string     `json:"default_registry_project"`
+	DefaultNamespace            string     `json:"default_namespace"`
+	DefaultPipelineTemplateID   string     `json:"default_pipeline_template_id"`
+	SortOrder                   int        `json:"sort_order"`
+	PromoteFromEnvID            string     `json:"promote_from_env_id"`
+	AllowCreateNamespace        *bool      `json:"allow_create_namespace"`
+	AllowPodExec                bool       `json:"allow_pod_exec"`
+	IsFrozen                    bool       `json:"is_frozen"`
+	FreezeReason                string     `json:"freeze_reason"`
+	AllowedDeployRoles          []string   `json:"allowed_deploy_roles"`
+	RequirePromotedArtifact     bool       `json:"require_promoted_artifact"`
+	KubeconfigExpiresAt         *time.Time `json:"kubeconfig_expires_at"`
 }
 
 type UpdateEnvironmentRequest struct {
-	Name                *string                       `json:"name"`
-	EnvType             *string                       `json:"env_type"`
-	HostTags            *[]string                     `json:"host_tags"`
-	BuildEnvID          *string                       `json:"build_env_id"`
-	K8sClusterURL       *string                       `json:"k8s_cluster_url"`
-	Kubeconfig          *string                       `json:"kubeconfig"`
-	ArgoCDURL           *string                       `json:"argocd_url"`
-	ArgoCDToken         *string                       `json:"argocd_token"`
-	RegistryURL         *string                       `json:"registry_url"`
-	IsActive            *bool                         `json:"is_active"`
-	RequireApproval     *bool                         `json:"require_approval"`
-	DefaultApprovers    *[]string                     `json:"default_approvers"`
-	ApprovalStepsConfig *model.ApprovalStepConfigList `json:"approval_steps_config"`
+	Name                    *string                       `json:"name"`
+	EnvType                 *string                       `json:"env_type"`
+	HostTags                *[]string                     `json:"host_tags"`
+	BuildEnvID              *string                       `json:"build_env_id"`
+	K8sClusterURL           *string                       `json:"k8s_cluster_url"`
+	Kubeconfig              *string                       `json:"kubeconfig"`
+	ArgoCDURL               *string                       `json:"argocd_url"`
+	ArgoCDToken             *string                       `json:"argocd_token"`
+	ArgoCDDestinationServer *string                       `json:"argocd_destination_server"`
+	ArgoCDProject           *string                       `json:"argocd_project"`
+	GitOpsRepoID            *string                       `json:"gitops_repo_id"`
+	GitOpsBranch            *string                       `json:"gitops_branch"`
+	RegistryURL             *string                       `json:"registry_url"`
+	IsActive                *bool                         `json:"is_active"`
+	RequireApproval         *bool                         `json:"require_approval"`
+	DefaultApprovers        *[]string                     `json:"default_approvers"`
+	ApprovalStepsConfig     *model.ApprovalStepConfigList `json:"approval_steps_config"`
 	// 回滚审批开关：显式传值才修改
 	RollbackRequireApproval *bool `json:"rollback_require_approval"`
 	// 生产环境标记：显式传值才修改
-	IsProduction                *bool   `json:"is_production"`
-	DefaultRegistryCredentialID *string `json:"default_registry_credential_id"`
-	DefaultRegistryProject      *string `json:"default_registry_project"`
-	DefaultNamespace            *string `json:"default_namespace"`
-	DefaultPipelineTemplateID   *string `json:"default_pipeline_template_id"`
+	IsProduction                *bool      `json:"is_production"`
+	DefaultRegistryCredentialID *string    `json:"default_registry_credential_id"`
+	DefaultRegistryProject      *string    `json:"default_registry_project"`
+	DefaultNamespace            *string    `json:"default_namespace"`
+	DefaultPipelineTemplateID   *string    `json:"default_pipeline_template_id"`
+	SortOrder                   *int       `json:"sort_order"`
+	PromoteFromEnvID            *string    `json:"promote_from_env_id"`
+	AllowCreateNamespace        *bool      `json:"allow_create_namespace"`
+	AllowPodExec                *bool      `json:"allow_pod_exec"`
+	IsFrozen                    *bool      `json:"is_frozen"`
+	FreezeReason                *string    `json:"freeze_reason"`
+	AllowedDeployRoles          *[]string  `json:"allowed_deploy_roles"`
+	RequirePromotedArtifact     *bool      `json:"require_promoted_artifact"`
+	KubeconfigExpiresAt         *time.Time `json:"kubeconfig_expires_at"`
 }
 
 // List
@@ -142,6 +170,10 @@ func (h *EnvironmentHandler) Create(c *gin.Context) {
 		KubeconfigB64:               req.Kubeconfig,
 		ArgoCDURL:                   req.ArgoCDURL,
 		ArgoCDToken:                 req.ArgoCDToken,
+		ArgoCDDestinationServer:     req.ArgoCDDestinationServer,
+		ArgoCDProject:               req.ArgoCDProject,
+		GitOpsRepoID:                req.GitOpsRepoID,
+		GitOpsBranch:                req.GitOpsBranch,
 		RegistryURL:                 req.RegistryURL,
 		IsActive:                    active,
 		RequireApproval:             req.RequireApproval,
@@ -153,6 +185,15 @@ func (h *EnvironmentHandler) Create(c *gin.Context) {
 		DefaultRegistryProject:      req.DefaultRegistryProject,
 		DefaultNamespace:            req.DefaultNamespace,
 		DefaultPipelineTemplateID:   req.DefaultPipelineTemplateID,
+		SortOrder:                   req.SortOrder,
+		PromoteFromEnvID:            req.PromoteFromEnvID,
+		AllowCreateNamespace:        req.AllowCreateNamespace,
+		AllowPodExec:                req.AllowPodExec,
+		IsFrozen:                    req.IsFrozen,
+		FreezeReason:                req.FreezeReason,
+		AllowedDeployRoles:          req.AllowedDeployRoles,
+		RequirePromotedArtifact:     req.RequirePromotedArtifact,
+		KubeconfigExpiresAt:         req.KubeconfigExpiresAt,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -178,11 +219,27 @@ func (h *EnvironmentHandler) Create(c *gin.Context) {
 //	@Failure		409		{object}	response.ErrorEnvelope						"环境名称已存在"
 //	@Router			/api/v1/environments/{id} [put]
 func (h *EnvironmentHandler) Update(c *gin.Context) {
+	rawBody, err := c.GetRawData()
+	if err != nil {
+		response.Fail(c, errx.Validation("请求体读取失败"))
+		return
+	}
 	var req UpdateEnvironmentRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := json.Unmarshal(rawBody, &req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
 		return
 	}
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(rawBody, &rawFields)
+	empty := ""
+	if v, ok := rawFields["build_env_id"]; ok && string(v) == "null" {
+		req.BuildEnvID = &empty
+	}
+	if v, ok := rawFields["promote_from_env_id"]; ok && string(v) == "null" {
+		req.PromoteFromEnvID = &empty
+	}
+	_, clearExpires := rawFields["kubeconfig_expires_at"]
+	clearExpires = clearExpires && string(rawFields["kubeconfig_expires_at"]) == "null"
 	env, err := h.svc.Update(c.Request.Context(), c.Param("id"), service.UpdateEnvironmentInput{
 		Name:                        req.Name,
 		EnvType:                     req.EnvType,
@@ -192,6 +249,10 @@ func (h *EnvironmentHandler) Update(c *gin.Context) {
 		KubeconfigB64:               req.Kubeconfig,
 		ArgoCDURL:                   req.ArgoCDURL,
 		ArgoCDToken:                 req.ArgoCDToken,
+		ArgoCDDestinationServer:     req.ArgoCDDestinationServer,
+		ArgoCDProject:               req.ArgoCDProject,
+		GitOpsRepoID:                req.GitOpsRepoID,
+		GitOpsBranch:                req.GitOpsBranch,
 		RegistryURL:                 req.RegistryURL,
 		IsActive:                    req.IsActive,
 		RequireApproval:             req.RequireApproval,
@@ -203,6 +264,16 @@ func (h *EnvironmentHandler) Update(c *gin.Context) {
 		DefaultRegistryProject:      req.DefaultRegistryProject,
 		DefaultNamespace:            req.DefaultNamespace,
 		DefaultPipelineTemplateID:   req.DefaultPipelineTemplateID,
+		SortOrder:                   req.SortOrder,
+		PromoteFromEnvID:            req.PromoteFromEnvID,
+		AllowCreateNamespace:        req.AllowCreateNamespace,
+		AllowPodExec:                req.AllowPodExec,
+		IsFrozen:                    req.IsFrozen,
+		FreezeReason:                req.FreezeReason,
+		AllowedDeployRoles:          req.AllowedDeployRoles,
+		RequirePromotedArtifact:     req.RequirePromotedArtifact,
+		KubeconfigExpiresAt:         req.KubeconfigExpiresAt,
+		ClearKubeconfigExpiresAt:    clearExpires,
 	})
 	if err != nil {
 		response.Fail(c, err)

@@ -34,8 +34,12 @@ type CreateApplicationRequest struct {
 	GitRepo              string `json:"git_repo" binding:"required" example:"https://git.example.com/team/user-service.git"`
 	DockerfilePath       string `json:"dockerfile_path" example:"/Dockerfile"`
 	DefaultReplicas      int    `json:"default_replicas" example:"1"`
+	CPURequest           string `json:"cpu_request" example:"100m"`
+	MemoryRequest        string `json:"memory_request" example:"256Mi"`
 	CPULimit             string `json:"cpu_limit" example:"500m"`
 	MemoryLimit          string `json:"memory_limit" example:"1Gi"`
+	ServicePort          int    `json:"service_port" example:"8080"`
+	CreateService        bool   `json:"create_service" example:"false"`
 	RegistryType         string `json:"registry_type" example:"harbor"`
 	RegistryURL          string `json:"registry_url" example:"https://harbor.example.com/team"`
 	RegistryProject      string `json:"registry_project" example:"team"`
@@ -53,6 +57,8 @@ type UpdateApplicationRequest struct {
 	Name            *string `json:"name" example:"user-service"`
 	GitRepo         *string `json:"git_repo" example:"https://git.example.com/team/user-service.git"`
 	DefaultReplicas *int    `json:"default_replicas" example:"2"`
+	CPURequest      *string `json:"cpu_request" example:"100m"`
+	MemoryRequest   *string `json:"memory_request" example:"256Mi"`
 	CPULimit        *string `json:"cpu_limit" example:"1000m"`
 	MemoryLimit     *string `json:"memory_limit" example:"2Gi"`
 }
@@ -249,8 +255,12 @@ func (h *ApplicationHandler) Create(c *gin.Context) {
 		GitRepo:              req.GitRepo,
 		DockerfilePath:       req.DockerfilePath,
 		DefaultReplicas:      req.DefaultReplicas,
+		CPURequest:           req.CPURequest,
+		MemoryRequest:        req.MemoryRequest,
 		CPULimit:             req.CPULimit,
 		MemoryLimit:          req.MemoryLimit,
+		ServicePort:          req.ServicePort,
+		CreateService:        req.CreateService,
 		RegistryType:         req.RegistryType,
 		RegistryURL:          req.RegistryURL,
 		RegistryProject:      req.RegistryProject,
@@ -344,56 +354,11 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 		Name:            req.Name,
 		GitRepo:         req.GitRepo,
 		DefaultReplicas: req.DefaultReplicas,
+		CPURequest:      req.CPURequest,
+		MemoryRequest:   req.MemoryRequest,
 		CPULimit:        req.CPULimit,
 		MemoryLimit:     req.MemoryLimit,
 	})
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, app)
-}
-
-// GraduateRequest 毕业请求（body 可选；不传即默认转正保留）
-type GraduateRequest struct {
-	// UnbindOnly 仅跨环境毕业生效：true=解除离开（只清接管，不登记本环境绑定，旧行为）；
-	// false（默认）=转正保留（登记本环境绑定行，dev 不消失）
-	UnbindOnly bool `json:"unbind_only"`
-}
-
-// Graduate
-//
-//	@Summary		接管应用毕业（归属转移）
-//	@Description	将已核验的原接管绑定转入 GitOps 并清除接管标记。跨环境毕业默认转正保留（登记本环境绑定），传 unbind_only=true 则仅解除接管。要求应用空闲、镜像仓库配置完整，且操作者是 owner 或 admin 并具备 applications:edit。
-//	@Tags			应用
-//	@Accept			json
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			id		path		string				true	"应用 ID（UUID）"
-//	@Param			request	body		GraduateRequest		false	"毕业参数（body 可选）"
-//	@Success		200	{object}	response.Envelope{data=model.Application}	"毕业后的应用"
-//	@Failure		400	{object}	response.ErrorEnvelope	"镜像仓库配置不完整"
-//	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
-//	@Failure		403	{object}	response.ErrorEnvelope	"没有毕业权限"
-//	@Failure		404	{object}	response.ErrorEnvelope	"应用不存在或不可见"
-//	@Failure		409	{object}	response.ErrorEnvelope	"当前状态或原接管归属不能毕业"
-//	@Router			/api/v1/applications/{id}/graduate [post]
-func (h *ApplicationHandler) Graduate(c *gin.Context) {
-	if !h.requireManageable(c, c.Param("id")) {
-		return
-	}
-	unbindOnly := false
-	if c.Request.ContentLength != 0 {
-		dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
-		dec.DisallowUnknownFields()
-		var req GraduateRequest
-		if err := dec.Decode(&req); err != nil || dec.Decode(new(any)) != io.EOF {
-			response.Fail(c, errx.Validation("毕业参数无效，未毕业"))
-			return
-		}
-		unbindOnly = req.UnbindOnly
-	}
-	app, err := h.svc.Graduate(c.Request.Context(), c.Param("id"), unbindOnly)
 	if err != nil {
 		response.Fail(c, err)
 		return

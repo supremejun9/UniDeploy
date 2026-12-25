@@ -66,7 +66,13 @@ func (f *fakeArgoWriter) seedDeployment(t *testing.T, db *gorm.DB, record *model
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := resolveDeploymentTarget(saved.Application, saved.Environment, stringValue(saved.Path), stringValue(saved.TargetRevision), saved.Application.GitOps)
+	binding := saved.Application.GitOps
+	if binding == nil {
+		if row, berr := repository.NewApplicationGitOpsBindingRepository(db).Find(context.Background(), saved.ApplicationID, saved.EnvironmentID); berr == nil && row != nil {
+			binding = row.ToBinding()
+		}
+	}
+	target, err := resolveDeploymentTarget(saved.Application, saved.Environment, stringValue(saved.Path), stringValue(saved.TargetRevision), binding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +350,13 @@ func pinExistingDeploymentFixture(t *testing.T, db *gorm.DB, record *model.Deplo
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := resolveDeploymentTarget(saved.Application, saved.Environment, stringValue(saved.Path), stringValue(saved.TargetRevision), saved.Application.GitOps)
+	binding := saved.Application.GitOps
+	if binding == nil {
+		if row, berr := repository.NewApplicationGitOpsBindingRepository(db).Find(context.Background(), saved.ApplicationID, saved.EnvironmentID); berr == nil && row != nil {
+			binding = row.ToBinding()
+		}
+	}
+	target, err := resolveDeploymentTarget(saved.Application, saved.Environment, stringValue(saved.Path), stringValue(saved.TargetRevision), binding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,7 +615,7 @@ func TestDeploymentAdmissionPinsArgoIdentity(t *testing.T) {
 			ctx := context.Background()
 			db := testServiceDB(t)
 			argo, keeper := newFakeArgoWriter(t, "current", "Healthy", "Synced")
-			git, gitState := newGitOpsFixtureRepo(t)
+			git, gitState := newKustomizeTestGitRepo(t)
 			var clusterRequests atomic.Int64
 			cluster := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				clusterRequests.Add(1)
@@ -619,8 +631,17 @@ func TestDeploymentAdmissionPinsArgoIdentity(t *testing.T) {
 			app, env := saved.Application, saved.Environment
 			repo := model.GitLabRepo{Name: "pin-config", URL: git.URL + "/team/config.git", Purpose: model.GitLabRepoPurposeTemplate, Token: "fixture-token", DefaultBranch: "master"}
 			createDeploymentFixtureRow(t, db, &repo)
-			app.GitOps = &model.GitOpsBinding{EnvironmentID: env.ID, RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/" + env.Name + "/" + app.Name + "/values.yaml", Namespace: "kr-local"}
-			gitState.setValues(app.GitOps.ValuesPath, strings.ReplaceAll(configFixture, "office-bpm", app.Name))
+			dir := gitState.seedDir(t, env.Name, app.Name, "kr-local", "registry.example.com/team/"+app.Name+":current", 1)
+			app.GitOps = &model.GitOpsBinding{EnvironmentID: env.ID, RepoURL: repo.URL, Revision: "master", KustomizePath: dir, ValuesPath: dir + "/kustomization.yaml", Namespace: "kr-local"}
+			bindingRow := &model.ApplicationGitOpsBinding{
+				ApplicationID: app.ID, EnvironmentID: env.ID, Namespace: "kr-local",
+				RepoURL: repo.URL, Revision: "master", KustomizePath: dir, ValuesPath: dir + "/kustomization.yaml",
+				ArgoCDApplication: seed.ArgoCDApplicationName, Project: env.Name,
+			}
+			if err := db.Create(bindingRow).Error; err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Unscoped().Delete(&model.ApplicationGitOpsBinding{}, "id = ?", bindingRow.ID) })
 			if tc.credential {
 				cred := model.RegistryCredential{Name: "pin-credential", Type: "harbor", RegistryURL: "https://registry.example.com", Username: "fixture", Secret: "fixture"}
 				createDeploymentFixtureRow(t, db, &cred)
@@ -642,7 +663,11 @@ func TestDeploymentAdmissionPinsArgoIdentity(t *testing.T) {
 			svc := newPollingTestService(t, db, nil)
 			svc.SetPollingGate(func() bool { return false })
 			svc.SetApplicationService(&ApplicationService{
-				apps: repository.NewApplicationRepository(db), gitlabs: repository.NewGitLabRepoRepository(db), creds: repository.NewRegistryCredentialRepository(db),
+				apps:           repository.NewApplicationRepository(db),
+				envs:           repository.NewEnvironmentRepository(db),
+				gitlabs:        repository.NewGitLabRepoRepository(db),
+				gitopsBindings: repository.NewApplicationGitOpsBindingRepository(db),
+				creds:          repository.NewRegistryCredentialRepository(db),
 			})
 			svc.SetMaxInflight(1)
 			registerDeploymentFixtureCleanup(t, db, svc, app.ID, env.ID)

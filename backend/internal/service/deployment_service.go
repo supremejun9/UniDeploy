@@ -3,14 +3,18 @@ package service
 import (
 	"context"
 	"errors"
+	"path"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/poller"
 	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
 )
@@ -49,8 +53,6 @@ type DeploymentService struct {
 	// 单实例/leader off 不装配，保持本地轮询现状。事件链路延迟最多让
 	// 终态收敛慢一拍，正确性由条件写 UpdateStatusIfActive 兜底
 	pollingGate func() bool
-	// graduator 接管毕业执行器（可选装配）：部署成功终态后自动归属转移
-	graduator TakeoverGraduator
 	// inflight 全局执行信号量（批次 3.5）：并发执行上限，超出的受理记录在后台链
 	// 排队等待槽位；进程级实现（单副本语义，多副本全局上限需 Redis 分布式信号量，
 	// 见 spec 风险对策）。通过 ensureInflight 单例懒初始化（默认不限流 cap=1<<30），
@@ -148,14 +150,180 @@ func (s *DeploymentService) SetEvents(e *repository.PlatformEventRepository) {
 // 单实例/leader off 不装配，行为不变
 func (s *DeploymentService) SetPollingGate(g func() bool) { s.pollingGate = g }
 
-// TakeoverGraduator 接管毕业执行器（ApplicationService 实现，main 装配）：
-// 接管应用部署成功后自动归属转移（毕业）
-type TakeoverGraduator interface {
-	GraduateDeployment(ctx context.Context, record *model.DeploymentRecord) (bool, error)
+// SubmitConfigChange 受理配置变更部署单（config / restart / drift_backfill）：
+//   - 生产或开启审批的环境：生成 pending_approval 记录与审批链，暂存 PendingFiles / BaseCommitSHA / RenderedDiff（批准前绝不写 GitLab）；
+//   - 免审批环境：校验乐观锁后原子提交 PendingFiles 到 GitLab，并落已完成的配置变更部署记录。
+func (s *DeploymentService) SubmitConfigChange(ctx context.Context, req ConfigChangeRequest) (*model.DeploymentRecord, error) {
+	if s.applicationSvc == nil {
+		return nil, errx.ServiceUnavailable("应用服务未装配，无法处理配置变更")
+	}
+	app, err := s.apps.FindByID(ctx, req.ApplicationID)
+	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在")
+		}
+		return nil, err
+	}
+	env, err := s.envs.FindByID(ctx, req.EnvironmentID)
+	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("环境不存在")
+		}
+		return nil, err
+	}
+	if !env.IsActive {
+		return nil, errx.Validation("环境已停用: " + env.Name)
+	}
+	if env.IsHost() {
+		return nil, errx.Validation("Docker 主机环境不支持 GitOps 配置变更")
+	}
+	if env.IsFrozen {
+		reason := strings.TrimSpace(env.FreezeReason)
+		if reason == "" {
+			reason = "环境已封网"
+		}
+		return nil, errx.Conflict("环境 " + env.Name + " 已封网，暂停配置变更：" + reason).WithDetail(map[string]any{
+			"is_frozen":     true,
+			"freeze_reason": env.FreezeReason,
+		})
+	}
+	if active, err := s.deploys.FindActiveByAppAndEnv(ctx, app.ID, env.ID); err != nil {
+		return nil, err
+	} else if active != nil {
+		return nil, errx.Conflict("该应用在此环境已有进行中的部署（" + active.Status + "），请等待其结束后再提交配置变更")
+	}
+	binding, err := s.envBinding(ctx, app, env.ID)
+	if err != nil {
+		return nil, err
+	}
+	target, err := resolveDeploymentTarget(app, env, "", "", binding)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(env.ArgoCDURL) != "" && s.argo != nil {
+		readCtx, cancel := context.WithTimeout(ctx, deploymentAdmissionReadTimeout)
+		live, lerr := s.argo(env).GetApplicationInProject(readCtx, target.Name, target.Project)
+		cancel()
+		if lerr == nil {
+			if _, serr := liveDeploymentSource(live, deploymentSpec(target, app, ""), true); serr != nil {
+				return nil, serr
+			}
+			uid, uerr := deploymentApplicationUID(live)
+			if uerr != nil {
+				return nil, uerr
+			}
+			target.ArgoUID = uid
+		} else if !errors.Is(lerr, argocd.ErrApplicationAbsent) {
+			return nil, deploymentArgoWriteError(lerr)
+		}
+	}
+	imageTag := extractPendingFilesImageTag(req.PendingFiles, effectiveWorkloadName(binding, app.Name), target.TargetContainer)
+	changeType := strings.TrimSpace(req.ChangeType)
+	if changeType == "" {
+		changeType = model.DeploymentChangeTypeConfig
+	}
+	operator := strings.TrimSpace(req.Operator)
+	if operator == "" {
+		operator = "system"
+	}
+
+	if env.IsProduction || env.RequireApproval {
+		if s.approvals == nil {
+			return nil, errx.ServiceUnavailable("审批服务未装配，无法创建配置变更审批单")
+		}
+		chainSteps := expandApprovalChain(env)
+		if len(chainSteps) == 0 && len(env.DefaultApprovers) == 0 {
+			return nil, errx.Validation("该环境要求变更审批，但未配置审批人（default_approvers 或审批链）")
+		}
+		approvers := chainApproverUnion(env, chainSteps)
+		record := &model.DeploymentRecord{
+			ApplicationID:         app.ID,
+			EnvironmentID:         env.ID,
+			ImageTag:              imageTag,
+			ChangeType:            changeType,
+			TriggerSource:         model.DeploymentTriggerManual,
+			BaseCommitSHA:         req.BaseCommitSHA,
+			PendingFiles:          req.PendingFiles,
+			RenderedDiff:          req.RenderedDiff,
+			Status:                model.DeploymentStatusPendingApproval,
+			Description:           req.Description,
+			Operator:              operator,
+			ArgoCDApplicationName: target.Name,
+			Namespace:             target.Namespace,
+			TargetRevision:        &target.Revision,
+			Path:                  &target.Path,
+			Target:                &target,
+		}
+		if err := s.approvals.CreateWithDeploymentTx(ctx, record, func(rec *model.DeploymentRecord) *model.DeploymentApproval {
+			return &model.DeploymentApproval{
+				DeploymentID: rec.ID,
+				Approvers:    approvers,
+				Status:       model.ApprovalStatusPending,
+				ExpiresAt:    time.Now().Add(s.approvalExpireWindow()),
+			}
+		}, app, env, chainSteps...); err != nil {
+			if repository.IsDuplicateActiveDeployment(err) {
+				return nil, errx.Conflict("该应用在此环境已有进行中的部署，请等待其结束后再提交")
+			}
+			return nil, err
+		}
+		return record, nil
+	}
+
+	sha, err := s.applicationSvc.CommitPendingFiles(ctx, app.ID, env.ID, req.PendingFiles, req.BaseCommitSHA, changeType, req.Description, operator)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	zero := 0
+	record := &model.DeploymentRecord{
+		ApplicationID:         app.ID,
+		EnvironmentID:         env.ID,
+		ImageTag:              imageTag,
+		GitCommitSHA:          sha,
+		ChangeType:            changeType,
+		TriggerSource:         model.DeploymentTriggerManual,
+		BaseCommitSHA:         req.BaseCommitSHA,
+		RenderedDiff:          req.RenderedDiff,
+		Status:                model.DeploymentStatusSuccess,
+		Description:           req.Description,
+		Operator:              operator,
+		StartedAt:             &now,
+		FinishedAt:            &now,
+		AppliedAt:             &now,
+		DurationSeconds:       &zero,
+		ArgoCDApplicationName: target.Name,
+		Namespace:             target.Namespace,
+		TargetRevision:        &target.Revision,
+		Path:                  &target.Path,
+		Target:                &target,
+	}
+	if err := s.deploys.Create(ctx, record); err != nil {
+		return nil, err
+	}
+	return record, nil
 }
 
-// SetTakeoverGraduator 装配毕业执行器（可选）：未装配时接管应用部署成功不自动毕业
-func (s *DeploymentService) SetTakeoverGraduator(g TakeoverGraduator) { s.graduator = g }
+func extractPendingFilesImageTag(pending []model.DeploymentPendingFile, workloadName, targetContainer string) string {
+	if len(pending) == 0 {
+		return ""
+	}
+	files := make(map[string]string, len(pending))
+	for _, f := range pending {
+		if f.Delete {
+			continue
+		}
+		files[path.Base(f.Path)] = f.Content
+	}
+	sum, err := kustomize.InspectManifests(files, workloadName, targetContainer)
+	if err != nil || sum.Image == "" {
+		return ""
+	}
+	if colon := strings.LastIndex(sum.Image, ":"); colon > strings.LastIndex(sum.Image, "/") {
+		return sum.Image[colon+1:]
+	}
+	return ""
+}
 
 // SetOnDriftChanged 装配漂移缓存失效回调（main 装配点）
 func (s *DeploymentService) SetOnDriftChanged(f func(envID string)) { s.onDriftChanged = f }

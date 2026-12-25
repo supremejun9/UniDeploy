@@ -206,13 +206,22 @@ func (r *TakeoverRepository) ClaimItemSync(ctx context.Context, seen *model.Take
 			}
 		}
 		if item.RegistrationReviewRequired {
-			return errx.Conflict("历史接管登记待核验，不能同步")
+			return errx.Conflict("历史导入登记待核验，不能同步")
 		}
-		if owner == nil || owner.GitOps != nil || owner.Takeover == nil || !owner.Takeover.Equal(binding) ||
-			!TakeoverItemBinding(item).Equal(binding) || item.ArgoUID == "" || item.ArgoUID != seen.ArgoUID || item.ArgoURL == "" || item.ArgoURL != seen.ArgoURL ||
-			item.GraduatedAt != nil || item.Status != model.TakeoverStatusSuccess || item.CleanupTarget != nil ||
+		if owner == nil || !TakeoverItemBinding(item).Equal(binding) || item.ArgoUID == "" || item.ArgoUID != seen.ArgoUID ||
+			item.ArgoURL == "" || item.ArgoURL != seen.ArgoURL || item.Status != model.TakeoverStatusSuccess || item.CleanupTarget != nil ||
 			(item.SyncStatus != model.TakeoverSyncPending && item.SyncStatus != model.TakeoverSyncFailed) {
-			return errx.Conflict("接管归属或同步状态已变化，请刷新后重试")
+			return errx.Conflict("导入归属或同步状态已变化，请刷新后重试")
+		}
+		var activeBinding model.ApplicationGitOpsBinding
+		if err := tx.Where("application_id = ? AND environment_id = ?", owner.ID, binding.EnvironmentID).First(&activeBinding).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errx.Conflict("该环境尚未建立有效 GitOps 绑定，请先完成应用登记")
+			}
+			return err
+		}
+		if activeBinding.Namespace != binding.Namespace || activeBinding.ArgoCDApplication != binding.ArgoCDApplication {
+			return errx.Conflict("导入绑定与当前环境 GitOps 绑定不一致，请刷新后重试")
 		}
 		if err := ensureTakeoverItemsIdle(tx, owner.ID, item.ID); err != nil {
 			return err

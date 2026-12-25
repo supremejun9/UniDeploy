@@ -4,215 +4,256 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/pkg/errx"
-	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
-// initializeGitOps creates only the application's values; the shared Chart is never overwritten.
-// A valid pre-existing values file can be reused after an ambiguous Git/DB result, without modifying it.
-func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Application, environmentID, namespace string) error {
-	return s.initializeGitOpsTx(ctx, nil, app, environmentID, namespace)
+// GreenfieldOptions 新建应用 / 无存量环境接入时初始化 envs/<env>/<app>/ 的选项。
+type GreenfieldOptions struct {
+	Namespace       string
+	WorkloadName    string
+	TargetContainer string
+	Replicas        int32
+	CPURequest      string
+	MemoryRequest   string
+	CPULimit        string
+	MemoryLimit     string
+	ServicePort     int32
+	CreateService   bool
+	// CloneFromEnvID 非空时从该环境已有清单克隆骨架（CloneEnvManifests）
+	CloneFromEnvID string
 }
 
-func (s *ApplicationService) initializeGitOpsTx(ctx context.Context, tx *gorm.DB, app *model.Application, environmentID, namespace string) error {
-	var env *model.Environment
-	if environmentID != "" {
-		found, err := s.envs.FindByID(ctx, environmentID)
-		if err != nil {
-			return err
-		}
-		env = found
+// initializeGitOpsTx 新建应用初始化目标环境 Kustomize 目录，并在同一创建事务内登记绑定行
+// （事务失败时绑定行随主记录回滚；Git 目录保留可被同名重建复用）。
+func (s *ApplicationService) initializeGitOpsTx(ctx context.Context, tx *gorm.DB, app *model.Application, env *model.Environment, opts GreenfieldOptions) error {
+	if env == nil {
+		return nil
 	}
-	created, err := s.initializeEnvGitOps(ctx, app, env, environmentID, namespace, app.CreatedBy)
+	row, err := s.initializeEnvGitOps(ctx, app, env, opts, app.CreatedBy)
 	if err != nil {
 		return err
 	}
-	app.GitOps = created
-	// 在同一创建事务内登记主绑定行到 application_gitops_bindings：
-	// 若后续 tx.Save(app) 或事务提交失败，绑定行随主记录一起回滚，不留孤儿绑定阻塞模板仓删除。
-	if environmentID != "" && s.gitopsBindings != nil {
-		row := &model.ApplicationGitOpsBinding{
-			ApplicationID: app.ID, EnvironmentID: environmentID, Namespace: created.Namespace,
-			RepoURL: created.RepoURL, Revision: created.Revision, ChartPath: created.ChartPath, ValuesPath: created.ValuesPath,
-		}
-		if tx != nil {
-			if err := s.gitopsBindings.UpsertTx(ctx, tx, row); err != nil {
-				return err
-			}
-		} else if err := s.gitopsBindings.Save(ctx, row); err != nil {
-			return err
-		}
+	row.ApplicationID = app.ID
+	if s.gitopsBindings == nil {
+		return nil
 	}
-	return nil
+	if err := s.ensureBindingUnique(ctx, env, row); err != nil {
+		return err
+	}
+	if tx != nil {
+		return s.gitopsBindings.UpsertTx(ctx, tx, row)
+	}
+	return s.gitopsBindings.Save(ctx, row)
 }
 
-// initializeEnvGitOps 在部署配置仓初始化指定环境的 values.yaml（不改写 app.GitOps，
-// 供新建应用与「接入环境」绑定新环境共用）。
-func (s *ApplicationService) initializeEnvGitOps(ctx context.Context, app *model.Application, env *model.Environment, environmentID, namespace, operator string) (*model.GitOpsBinding, error) {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	binding, err := s.defaultValuesBinding(ctx, app)
+// defaultImageRepository 由构建配置推导应用默认镜像仓库地址（不含 tag）。
+func defaultImageRepository(app *model.Application, registryType, imageURL string) (string, error) {
+	imageRepo := app.Name
+	if imageURL == "" {
+		return imageRepo, nil
+	}
+	raw := imageURL
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errx.Validation("镜像仓库地址无效")
+	}
+	prefix := strings.Trim(parsed.Path, "/")
+	if registryType == "dockerhub" {
+		return registry.JoinRepo(prefix, app.Name), nil
+	}
+	return parsed.Host + "/" + registry.JoinRepo(prefix, app.Name), nil
+}
+
+// envInitialImage 解析目标环境构建配置推导的初始镜像（latest 占位，首次部署写入真实 tag）与拉取 Secret 名。
+func (s *ApplicationService) envInitialImage(ctx context.Context, app *model.Application, env *model.Environment) (string, string, error) {
+	cfg, err := s.effectiveBuildConfig(ctx, app, env.ID)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	if namespace != "" {
-		binding.Namespace = namespace
+	imageURL := cfg.RegistryURL
+	credID := cfg.RegistryCredentialID
+	if credID == "" {
+		credID = strings.TrimSpace(env.DefaultRegistryCredentialID)
 	}
-	binding.EnvironmentID = environmentID
-	// 新建普通应用与新增环境接入的 values 落位 apps/<env>/<app>/，与接管三件套同目录规范，
-	// 避免同名应用跨环境共用一个 values 文件互相覆盖；
-	// 存量应用走已持久化的 GitOps.ValuesPath（旧路径），不在此改写
-	if env != nil && strings.TrimSpace(env.Name) != "" {
-		binding.ValuesPath = "apps/" + env.Name + "/" + app.Name + "/values.yaml"
-	}
-	copy := *app
-	copy.Takeover = binding
-	client, project, err := s.valuesClient(ctx, &copy)
-	if err != nil {
-		return nil, err
-	}
-	// 初始化写入纳入仓库锁：探测与 create 提交串行化，与部署 patch、接管写入互斥
-	lockCtx, release, lockErr := lockGitOpsRepo(ctx, s.gitOpsLocker, binding.RepoURL)
-	if lockErr != nil {
-		return nil, lockErr
-	}
-	defer release()
-	// A missing branch or shared Chart must fail before trying to create values.
-	// 锁内操作限时（与 saveValuesTarget/CommitImageTag 同款）：Redis 锁走自动续租，
-	// 续租丢失 lockCtx 立即取消；预算兜底防 GitLab 半挂起时无互斥提交
-	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
-	defer cancel()
-	if _, err = client.GetBranch(opCtx, project, binding.Revision); err != nil {
-		return nil, valuesGitError(err)
-	}
-	if _, err = client.GetFile(opCtx, project, binding.ChartPath+"/Chart.yaml", binding.Revision); err != nil {
-		return nil, valuesGitError(err)
-	}
-	file, err := client.GetFile(opCtx, project, binding.ValuesPath, binding.Revision)
-	if err == nil {
-		if err := validateBootstrapFile(file, app.Name, binding.Namespace); err != nil {
-			return nil, err
-		}
-	} else if errors.Is(err, gitlab.ErrNotFound) {
-		defaults, err := client.GetFile(opCtx, project, binding.ChartPath+"/values.yaml", binding.Revision)
+	if imageURL == "" && credID != "" && s.creds != nil {
+		cred, err := s.creds.FindByID(ctx, credID)
 		if err != nil {
-			return nil, valuesGitError(err)
+			return "", "", err
 		}
-		content, err := defaults.DecodedContent()
-		if err != nil {
-			return nil, errx.Validation("基础模板 values 无法解码")
-		}
-		// 镜像仓库按目标环境的构建配置解析（回退应用级初始值），各环境可用不同仓库
-		cfg, err := s.effectiveBuildConfig(ctx, app, environmentID)
-		if err != nil {
-			return nil, err
-		}
-		imageURL := cfg.RegistryURL
-		if imageURL == "" && cfg.RegistryCredentialID != "" && s.creds != nil {
-			cred, err := s.creds.FindByID(ctx, cfg.RegistryCredentialID)
-			if err != nil {
-				return nil, err
-			}
+		if cred.Type == model.CredentialTypeHuaweiCloudSWR && cred.Region != "" {
+			imageURL = "swr." + cred.Region + ".myhuaweicloud.com/" + strings.Trim(cfg.RegistryProject, "/")
+		} else {
 			imageURL = cred.RegistryURL
 		}
-		content, err = bootstrapValues(content, app, cfg.RegistryType, imageURL, binding.Namespace)
+	}
+	repo, err := defaultImageRepository(app, cfg.RegistryType, imageURL)
+	if err != nil {
+		return "", "", err
+	}
+	pullSecret := ""
+	if credID != "" {
+		pullSecret = registryPullSecretName(app.Name)
+	}
+	return repo + ":latest", pullSecret, nil
+}
+
+// initializeEnvGitOps 在环境 GitOps 配置仓初始化 envs/<env>/<app>/（新建 BuildGreenfieldManifests，
+// 或 clone_from_env_id 克隆已有环境骨架）；目录已存在且可渲染时复用不覆盖。返回待登记的绑定行。
+func (s *ApplicationService) initializeEnvGitOps(ctx context.Context, app *model.Application, env *model.Environment, opts GreenfieldOptions, operator string) (*model.ApplicationGitOpsBinding, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	namespace := strings.TrimSpace(opts.Namespace)
+	if namespace == "" {
+		namespace = app.Name
+	}
+	workload := strings.TrimSpace(opts.WorkloadName)
+	if workload == "" {
+		workload = app.Name
+	}
+	container := strings.TrimSpace(opts.TargetContainer)
+	if container == "" {
+		container = workload
+	}
+	repo, branch, err := resolveGitOpsRepoForEnv(ctx, s.gitlabs, env)
+	if err != nil {
+		return nil, errx.Conflict(err.Error())
+	}
+	project, err := gitlab.ParseProjectID(repo.URL)
+	if err != nil {
+		return nil, errx.Validation("GitOps 配置仓地址无效")
+	}
+	client := gitlab.NewClient(repo.URL, repo.Token, gitlab.WithRetries(1))
+	dir := kustomize.EnvAppDir(env.Name, app.Name)
+	header := kustomize.HeaderMeta{EnvName: env.Name, Namespace: namespace, AppName: app.Name, WorkloadKind: model.WorkloadKindDeployment, WorkloadName: workload}
+	image, pullSecret, err := s.envInitialImage(ctx, app, env)
+	if err != nil {
+		return nil, err
+	}
+	var files map[string]string
+	if strings.TrimSpace(opts.CloneFromEnvID) != "" {
+		files, err = s.cloneEnvFiles(ctx, app, strings.TrimSpace(opts.CloneFromEnvID), env, header, workload, container, pullSecret)
 		if err != nil {
 			return nil, err
 		}
-		commitMsg := "feat: initialize " + app.Name + " deployment values"
-		if op := strings.TrimSpace(operator); op != "" {
-			commitMsg += " by " + op
-		}
-		_, err = client.CommitFiles(opCtx, project, binding.Revision, commitMsg, []gitlab.CommitAction{{Action: "create", FilePath: binding.ValuesPath, Content: content}})
-		if err != nil {
-			// The request may have succeeded before a transport timeout; never overwrite or delete a file to retry.
-			existing, readErr := client.GetFile(opCtx, project, binding.ValuesPath, binding.Revision)
-			if readErr != nil {
-				return nil, valuesGitError(err)
-			}
-			if err := validateBootstrapFile(existing, app.Name, binding.Namespace); err != nil {
-				return nil, err
-			}
-		}
 	} else {
+		replicas := opts.Replicas
+		if replicas <= 0 {
+			replicas = int32(app.DefaultReplicas)
+		}
+		if replicas <= 0 {
+			replicas = 1
+		}
+		cpuLimit, memLimit := strings.TrimSpace(opts.CPULimit), strings.TrimSpace(opts.MemoryLimit)
+		if cpuLimit == "" {
+			cpuLimit = strings.TrimSpace(app.CPULimit)
+		}
+		if memLimit == "" {
+			memLimit = strings.TrimSpace(app.MemoryLimit)
+		}
+		for _, v := range []string{opts.CPURequest, opts.MemoryRequest, cpuLimit, memLimit} {
+			if strings.TrimSpace(v) != "" {
+				if err := validateResourceLimit(strings.TrimSpace(v)); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if err := validateRequestLimitPair("CPU", strings.TrimSpace(opts.CPURequest), cpuLimit); err != nil {
+			return nil, err
+		}
+		if err := validateRequestLimitPair("内存", strings.TrimSpace(opts.MemoryRequest), memLimit); err != nil {
+			return nil, err
+		}
+		if opts.ServicePort < 0 || opts.ServicePort > 65535 {
+			return nil, errx.Validation("service_port 必须在 1-65535 之间")
+		}
+		files, _, err = kustomize.BuildGreenfieldManifests(kustomize.GreenfieldInput{
+			Header: header, WorkloadName: workload, TargetContainer: container, InitialImage: image,
+			Replicas: replicas, PullSecretName: pullSecret,
+			CPURequest: strings.TrimSpace(opts.CPURequest), MemoryRequest: strings.TrimSpace(opts.MemoryRequest),
+			CPULimit: cpuLimit, MemoryLimit: memLimit,
+			ServicePort: opts.ServicePort, CreateService: opts.CreateService && opts.ServicePort > 0,
+		})
+		if err != nil {
+			return nil, errx.Validation("生成 Kustomize 清单失败: " + err.Error())
+		}
+	}
+	if _, err := renderGate(files); err != nil {
+		return nil, err
+	}
+	lockCtx, release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, gitopsLockTarget(repo.URL, branch))
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	opCtx, cancelOp := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
+	defer cancelOp()
+	if _, err := client.GetBranch(opCtx, project, branch); err != nil {
 		return nil, valuesGitError(err)
 	}
-	return &model.GitOpsBinding{
-		EnvironmentID: environmentID,
-		Namespace:     binding.Namespace,
-		RepoURL:       binding.RepoURL,
-		Revision:      binding.Revision,
-		ChartPath:     binding.ChartPath,
-		ValuesPath:    binding.ValuesPath,
+	existing, rerr := readEnvAppDir(opCtx, client, project, dir, branch)
+	switch {
+	case rerr == nil:
+		// 目录已存在（同名重建或网络超时后的重试）：可渲染则复用，绝不覆盖
+		if _, err := kustomize.RenderInMemory(existing.files, true); err != nil {
+			return nil, errx.Conflict("GitOps 仓库已存在 " + dir + " 但无法渲染，请核对后重试；未覆盖原文件")
+		}
+	case errors.Is(rerr, gitlab.ErrNotFound):
+		actions := make([]gitlab.CommitAction, 0, len(files))
+		for name, content := range files {
+			actions = append(actions, gitlab.CommitAction{Action: "create", FilePath: path.Join(dir, name), Content: content})
+		}
+		msg := kustomize.FormatCommitMessage("init", env.Name, app.Name, "initialize kustomize manifests", operator)
+		if _, err := client.CommitFiles(opCtx, project, branch, msg, actions); err != nil {
+			// 请求可能在传输超时前已成功：重读确认，绝不覆盖或删除重试
+			if again, readErr := readEnvAppDir(opCtx, client, project, dir, branch); readErr != nil || again == nil {
+				return nil, valuesGitError(err)
+			}
+		}
+	default:
+		return nil, valuesGitError(rerr)
+	}
+	return &model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID, EnvironmentID: env.ID, Namespace: namespace,
+		RepoURL: repo.URL, Revision: branch, KustomizePath: dir,
+		WorkloadKind: model.WorkloadKindDeployment, WorkloadName: workload, TargetContainer: container,
+		Origin: model.GitOpsOriginCreated, AutoSync: true, SelfHeal: true,
+		ArgoCDApplication: kustomize.ArgoCDApplicationName(app.Name, env.Name), Project: env.EffectiveArgoCDProject(),
+		IgnoreFields: model.StringList{},
 	}, nil
 }
 
-func validateBootstrapFile(file *gitlab.File, name, namespace string) error {
-	content, err := file.DecodedContent()
+// cloneEnvFiles 读取源环境绑定目录并克隆为目标环境骨架（替换 Namespace/Workload/横幅，剥离 restartedAt）。
+func (s *ApplicationService) cloneEnvFiles(ctx context.Context, app *model.Application, sourceEnvID string, target *model.Environment, header kustomize.HeaderMeta, workload, container, pullSecret string) (map[string]string, error) {
+	if sourceEnvID == target.ID {
+		return nil, errx.Validation("clone_from_env_id 不能是目标环境本身")
+	}
+	src, err := s.resolveEnvAppTarget(ctx, app.ID, sourceEnvID)
 	if err != nil {
-		return errx.Validation("已有部署模板无法解码，未覆盖")
+		return nil, err
 	}
-	if _, err := readDeploymentConfig(content, name, namespace); err != nil {
-		return errx.Conflict("已有 values 文件与此应用或所选名称空间不兼容，请核对模板；未覆盖原文件")
-	}
-	return nil
-}
-
-func bootstrapValues(defaults string, app *model.Application, registryType, imageURL, namespace string) (string, error) {
-	var values map[string]any
-	if err := yaml.Unmarshal([]byte(defaults), &values); err != nil || values == nil {
-		return "", errx.Validation("基础模板 values YAML 无效")
-	}
-	values["app"] = map[string]any{"name": app.Name, "namespace": namespace}
-	imageRepo := app.Name
-	if imageURL != "" {
-		raw := imageURL
-		if !strings.Contains(raw, "://") {
-			raw = "https://" + raw
-		}
-		parsed, err := url.Parse(raw)
-		if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-			return "", errx.Validation("镜像仓库地址无效")
-		}
-		prefix := strings.Trim(parsed.Path, "/")
-		if registryType == "dockerhub" {
-			imageRepo = registry.JoinRepo(prefix, app.Name)
-		} else {
-			imageRepo = parsed.Host + "/" + registry.JoinRepo(prefix, app.Name)
-		}
-	}
-	values["image"] = map[string]any{"repository": imageRepo, "tag": "latest", "pullPolicy": "IfNotPresent"}
-	replicas := app.DefaultReplicas
-	if replicas < 0 {
-		replicas = 1
-	}
-	values["replicas"] = replicas
-	container := map[string]any{"name": app.Name}
-	limits := map[string]any{}
-	if cpu := strings.TrimSpace(app.CPULimit); cpu != "" {
-		limits["cpu"] = cpu
-	}
-	if mem := strings.TrimSpace(app.MemoryLimit); mem != "" {
-		limits["memory"] = mem
-	}
-	if len(limits) > 0 {
-		container["resources"] = map[string]any{"limits": limits}
-	}
-	values["containers"] = []any{container}
-	content, err := yaml.Marshal(values)
+	snap, err := readEnvAppDir(ctx, src.client, src.project, src.dir, src.branch)
 	if err != nil {
-		return "", err
+		return nil, valuesGitError(err)
 	}
-	if _, err := readDeploymentConfig(string(content), app.Name, namespace); err != nil {
-		return "", err
+	files, _, err := kustomize.CloneEnvManifests(snap.files, kustomize.CloneEnvInput{
+		Header: header, TargetWorkloadName: workload, TargetContainer: container,
+		PullSecretName: pullSecret, HPAManaged: src.binding.HPAManaged,
+	})
+	if err != nil {
+		return nil, errx.Validation("克隆环境清单失败: " + err.Error())
 	}
-	return "# UniDeploy 自动初始化；部署时使用所选镜像 Tag。\n" + string(content), nil
+	return files, nil
 }

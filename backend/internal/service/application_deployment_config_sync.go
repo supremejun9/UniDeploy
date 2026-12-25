@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
@@ -63,45 +65,43 @@ func (s *ApplicationService) scheduleSnapshotRefresh(appID string) {
 	}()
 }
 
-// syncDeploymentConfigSnapshot 从 GitLab 读取 values 并持久化快照与派生三列,
-// 返回解析出的配置供调用方直接装配(免去 FindByID 回读)。
+// syncDeploymentConfigSnapshot 从首个（按环境排序）GitOps 绑定目录读取 Kustomize 清单渲染摘要并持久化快照,
+// 返回解析出的配置供调用方直接装配。
 func (s *ApplicationService) syncDeploymentConfigSnapshot(ctx context.Context, app *model.Application) (*model.ApplicationDeploymentConfig, error) {
-	target := *app
-	if target.Takeover == nil {
-		b, err := s.defaultValuesBinding(ctx, &target)
-		if err != nil {
-			return nil, err
-		}
-		target.Takeover = b
+	if s.gitopsBindings == nil {
+		return nil, errNoGitOpsBinding
 	}
-	c, project, err := s.valuesClient(ctx, &target)
+	rows, err := s.gitopsBindings.ListByApp(ctx, app.ID)
 	if err != nil {
 		return nil, err
 	}
-	f, err := c.GetFile(ctx, project, target.Takeover.ValuesPath, target.Takeover.Revision)
+	if len(rows) == 0 {
+		return nil, errNoGitOpsBinding
+	}
+	t, err := s.resolveEnvAppTarget(ctx, app.ID, rows[0].EnvironmentID)
 	if err != nil {
 		return nil, err
 	}
-	content, err := f.DecodedContent()
+	snap, err := readEnvAppDir(ctx, t.client, t.project, t.dir, t.branch)
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := readDeploymentConfig(content, app.Name, target.Takeover.Namespace)
+	sum, err := kustomize.InspectManifests(snap.files, t.binding.EffectiveWorkloadName(app.Name), t.binding.TargetContainer)
 	if err != nil {
 		return nil, err
 	}
+	cfg := deploymentConfigFromSummary(sum)
 	if err := s.apps.UpdateDeploymentConfigSnapshot(ctx, app.ID, cfg); err != nil {
 		return nil, err
 	}
 	return cfg, nil
 }
 
-// storeDeploymentConfigSnapshot 以已知 values 内容直接落快照(保存提交后调用,
-// 免二次 GitLab 往返);解析失败静默丢弃,由后台周期与下次读取兜底。
-// namespace 显式传入:按环境编辑路径不改写 app.Takeover(毕业应用为空)。
-func (s *ApplicationService) storeDeploymentConfigSnapshot(ctx context.Context, app *model.Application, namespace, content string) {
-	cfg, err := readDeploymentConfig(content, app.Name, namespace)
-	if err != nil {
+var errNoGitOpsBinding = errors.New("应用尚未接入任何 GitOps 环境")
+
+// storeDeploymentConfigSnapshotCfg 以已知配置直接落快照(提交后调用,免二次 GitLab 往返)。
+func (s *ApplicationService) storeDeploymentConfigSnapshotCfg(ctx context.Context, app *model.Application, cfg *model.ApplicationDeploymentConfig) {
+	if cfg == nil {
 		return
 	}
 	if err := s.apps.UpdateDeploymentConfigSnapshot(ctx, app.ID, cfg); err != nil {

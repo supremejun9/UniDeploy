@@ -25,6 +25,9 @@ func RenderApplicationManifest(spec ApplicationSpec) ([]byte, error) {
 	if spec.SystemNamespace == "" {
 		spec.SystemNamespace = "argocd"
 	}
+	if spec.DestinationServer == "" {
+		spec.DestinationServer = "https://kubernetes.default.svc"
+	}
 	tmpl, err := template.ParseFS(templateFS, "templates/application.yaml")
 	if err != nil {
 		return nil, fmt.Errorf("加载 Application 模板失败: %w", err)
@@ -45,10 +48,10 @@ func RenderApplicationMap(spec ApplicationSpec) (map[string]any, error) {
 	if err := yaml.Unmarshal(manifest, &out); err != nil {
 		return nil, fmt.Errorf("解析渲染后的 Application 失败: %w", err)
 	}
-	// 差异免管规则为任意 JSON 形态，程序化注入比模板内 range 更可靠
-	if len(spec.IgnoreDifferences) > 0 {
+	// 差异免管规则（含 HPA /spec/replicas 自动追加）程序化注入
+	if ig := spec.MergedIgnoreDifferences(); len(ig) > 0 {
 		if specMap, ok := out["spec"].(map[string]any); ok {
-			specMap["ignoreDifferences"] = spec.IgnoreDifferences
+			specMap["ignoreDifferences"] = ig
 		}
 	}
 	return out, nil

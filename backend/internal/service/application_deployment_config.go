@@ -1,287 +1,368 @@
 package service
 
 import (
-	"bytes"
 	"context"
-	"fmt"
-	"reflect"
-	"strconv"
+	"errors"
 	"strings"
 	"time"
 
+	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
-	"gopkg.in/yaml.v3"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
+// UpdateDeploymentConfig 结构化部署配置更新（PUT /deployment-config）：
+// 副本数、主容器成对 request/limit、环境变量覆盖、就绪探针，以及绑定级 auto_sync/self_heal。
 type UpdateDeploymentConfig struct {
-	Replicas     *int                   `json:"replicas"`
-	Containers   []UpdateContainerLimit `json:"containers"`
-	LastCommitID string                 `json:"last_commit_id"`
+	Replicas              *int                    `json:"replicas"`
+	CPURequest            *string                 `json:"cpu_request"`
+	MemoryRequest         *string                 `json:"memory_request"`
+	CPULimit              *string                 `json:"cpu_limit"`
+	MemoryLimit           *string                 `json:"memory_limit"`
+	Envs                  []kustomize.EnvOverride `json:"envs"`
+	ReplaceAllLiteralEnvs bool                    `json:"replace_all_literal_envs"`
+	ReadinessProbe        *kustomize.ProbeSpec    `json:"readiness_probe"`
+	AutoSync              *bool                   `json:"auto_sync"`
+	SelfHeal              *bool                   `json:"self_heal"`
+	// Containers 兼容按容器名修改配额（仅主容器生效）
+	Containers    []UpdateContainerLimit `json:"containers"`
+	LastCommitID  string                 `json:"last_commit_id"`
+	BaseCommitSHA string                 `json:"base_commit_sha"`
+	Description   string                 `json:"description"`
 }
 
 type UpdateContainerLimit struct {
-	Name        string  `json:"name"`
-	CPULimit    *string `json:"cpu_limit"`
-	MemoryLimit *string `json:"memory_limit"`
-}
-
-func readDeploymentConfig(content, name, namespace string) (*model.ApplicationDeploymentConfig, error) {
-	values, err := validateValues(content, name, namespace)
-	if err != nil {
-		return nil, err
-	}
-	// 所有接管模板的 replicas 缺省值为 1；显式 0 必须保留。
-	cfg := &model.ApplicationDeploymentConfig{Replicas: 1}
-	if value, exists := values["replicas"]; exists {
-		replicas, ok := value.(int)
-		if !ok || replicas < 0 {
-			return nil, errx.Validation("replicas 必须是非负整数")
-		}
-		cfg.Replicas = replicas
-	}
-	containers, ok := values["containers"].([]any)
-	if !ok || len(containers) == 0 {
-		return nil, errx.Validation("values 缺少有效的 containers 配置")
-	}
-	seen := map[string]bool{}
-	for _, value := range containers {
-		container, ok := value.(map[string]any)
-		if !ok {
-			return nil, errx.Validation("容器配置必须是 YAML 对象")
-		}
-		name, ok := container["name"].(string)
-		if !ok || name == "" || seen[name] {
-			return nil, errx.Validation("容器名称不能为空或重复")
-		}
-		seen[name] = true
-		limits := model.ApplicationContainerLimit{Name: name}
-		if value, exists := container["resources"]; exists && value != nil {
-			resources, ok := value.(map[string]any)
-			if !ok {
-				return nil, errx.Validation("resources 必须是 YAML 对象")
-			}
-			if value, exists := resources["limits"]; exists && value != nil {
-				limitMap, ok := value.(map[string]any)
-				if !ok {
-					return nil, errx.Validation("resources.limits 必须是 YAML 对象")
-				}
-				for key, dest := range map[string]*string{"cpu": &limits.CPULimit, "memory": &limits.MemoryLimit} {
-					if value, exists := limitMap[key]; exists {
-						*dest = fmt.Sprint(value)
-						if err := validateResourceLimit(*dest); err != nil {
-							return nil, err
-						}
-					}
-				}
-			}
-		}
-		cfg.Containers = append(cfg.Containers, limits)
-	}
-	return cfg, nil
+	Name          string  `json:"name"`
+	CPURequest    *string `json:"cpu_request"`
+	MemoryRequest *string `json:"memory_request"`
+	CPULimit      *string `json:"cpu_limit"`
+	MemoryLimit   *string `json:"memory_limit"`
 }
 
 func validateResourceLimit(value string) error {
 	q, err := resource.ParseQuantity(value)
 	if err != nil || q.Sign() < 0 {
-		return errx.Validation("资源限制须为非负 Kubernetes 数量，例如 500m、1Gi；留空可移除限制")
+		return errx.Validation("资源配置须为非负 Kubernetes 数量，例如 500m、1Gi；留空可移除")
 	}
 	return nil
 }
 
-// 使用 YAML 节点只改指定字段，保留注释、其他容器、requests 与额外资源。
-func patchDeploymentConfig(content, name, namespace string, in UpdateDeploymentConfig) (string, error) {
-	before, err := readDeploymentConfig(content, name, namespace)
-	if err != nil {
-		return "", err
-	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
-		return "", errx.Validation("values YAML 无效")
-	}
-	root := doc.Content[0]
-	if in.Replicas != nil {
-		if *in.Replicas < 0 {
-			return "", errx.Validation("副本数必须大于等于 0")
-		}
-		if *in.Replicas != before.Replicas {
-			if err := setYAMLScalar(root, "replicas", strconv.Itoa(*in.Replicas), "!!int"); err != nil {
-				return "", err
-			}
-		}
-	}
-	containers := yamlField(root, "containers")
-	if containers == nil || containers.Kind != yaml.SequenceNode {
-		return "", errx.Validation("containers 使用了 YAML 别名，请在部署模板中编辑")
-	}
-	seen := map[string]bool{}
-	for _, patch := range in.Containers {
-		if seen[patch.Name] {
-			return "", errx.Validation("不能重复修改同一个容器")
-		}
-		seen[patch.Name] = true
-		var target *yaml.Node
-		for _, node := range containers.Content {
-			if field := yamlField(node, "name"); field != nil && field.Value == patch.Name {
-				target = node
-				break
-			}
-		}
-		if target == nil {
-			return "", errx.Validation("待修改的容器不存在: " + patch.Name)
-		}
-		for key, value := range map[string]*string{"cpu": patch.CPULimit, "memory": patch.MemoryLimit} {
-			if value == nil {
-				continue
-			}
-			limit := strings.TrimSpace(*value)
-			if limit != "" {
-				if err := validateResourceLimit(limit); err != nil {
-					return "", err
-				}
-			}
-			resources, err := yamlMap(target, "resources")
-			if err != nil {
-				return "", err
-			}
-			// 不允许限制低于已有 request，避免提交无法调度的 Pod。
-			if requests := yamlField(resources, "requests"); requests != nil && limit != "" {
-				if requests.Kind != yaml.MappingNode {
-					return "", errx.Validation("resources.requests 使用了 YAML 别名，请在部署模板中编辑")
-				}
-				if request := yamlField(requests, key); request != nil {
-					rq, err := resource.ParseQuantity(request.Value)
-					lq, _ := resource.ParseQuantity(limit)
-					if err != nil || rq.Sign() < 0 || lq.Cmp(rq) < 0 {
-						return "", errx.Validation("容器 " + patch.Name + " 的 " + key + " 限制不能低于已有 requests")
-					}
-				}
-			}
-			limits, err := yamlMap(resources, "limits")
-			if err != nil {
-				return "", err
-			}
-			if limit == "" {
-				deleteYAMLField(limits, key)
-			} else if err := setYAMLScalar(limits, key, limit, "!!str"); err != nil {
-				return "", err
-			}
-		}
-	}
-	var out bytes.Buffer
-	encoder := yaml.NewEncoder(&out)
-	encoder.SetIndent(2)
-	if err := encoder.Encode(&doc); err != nil {
-		return "", err
-	}
-	if err := encoder.Close(); err != nil {
-		return "", err
-	}
-	after, err := readDeploymentConfig(out.String(), name, namespace)
-	if err != nil {
-		return "", err
-	}
-	if reflect.DeepEqual(before, after) {
-		return "", errx.Validation("副本数和资源限制没有变化，无需提交")
-	}
-	return out.String(), nil
-}
-
-func yamlField(node *yaml.Node, key string) *yaml.Node {
-	if node == nil || node.Kind != yaml.MappingNode {
+func trimmedPtr(v *string) *string {
+	if v == nil {
 		return nil
 	}
-	for i := 0; i < len(node.Content); i += 2 {
-		if node.Content[i].Value == key {
-			return node.Content[i+1]
+	t := strings.TrimSpace(*v)
+	return &t
+}
+
+// effectiveQuantity 合并「请求值优先、否则现值」后的数量（空串表示未设置）。
+func effectiveQuantity(patch *string, current string) string {
+	if patch != nil {
+		return *patch
+	}
+	return current
+}
+
+// validateRequestLimitPair 成对校验 request <= limit（任一侧为空不校验）。
+func validateRequestLimitPair(kind, request, limit string) error {
+	if request == "" || limit == "" {
+		return nil
+	}
+	rq, err1 := resource.ParseQuantity(request)
+	lq, err2 := resource.ParseQuantity(limit)
+	if err1 != nil || err2 != nil {
+		return errx.Validation(kind + " 资源配置格式不合法")
+	}
+	if lq.Cmp(rq) < 0 {
+		return errx.Validation(kind + " limit 不能低于 request")
+	}
+	return nil
+}
+
+// buildResourcePatch 汇总资源配置补丁并校验格式与成对关系。
+func buildResourcePatch(in UpdateDeploymentConfig, target *kustomize.ContainerSummary) (*kustomize.ResourceQuotaPatch, error) {
+	cpuReq, memReq, cpuLim, memLim := trimmedPtr(in.CPURequest), trimmedPtr(in.MemoryRequest), trimmedPtr(in.CPULimit), trimmedPtr(in.MemoryLimit)
+	for _, c := range in.Containers {
+		if target != nil && c.Name != "" && c.Name != target.Name {
+			return nil, errx.Validation("仅支持修改主容器 " + target.Name + " 的资源配置")
+		}
+		if c.CPURequest != nil {
+			cpuReq = trimmedPtr(c.CPURequest)
+		}
+		if c.MemoryRequest != nil {
+			memReq = trimmedPtr(c.MemoryRequest)
+		}
+		if c.CPULimit != nil {
+			cpuLim = trimmedPtr(c.CPULimit)
+		}
+		if c.MemoryLimit != nil {
+			memLim = trimmedPtr(c.MemoryLimit)
+		}
+	}
+	if cpuReq == nil && memReq == nil && cpuLim == nil && memLim == nil {
+		return nil, nil
+	}
+	for _, v := range []*string{cpuReq, memReq, cpuLim, memLim} {
+		if v != nil && *v != "" {
+			if err := validateResourceLimit(*v); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var cur kustomize.ContainerSummary
+	if target != nil {
+		cur = *target
+	}
+	if err := validateRequestLimitPair("CPU", effectiveQuantity(cpuReq, cur.CPURequest), effectiveQuantity(cpuLim, cur.CPULimit)); err != nil {
+		return nil, err
+	}
+	if err := validateRequestLimitPair("内存", effectiveQuantity(memReq, cur.MemoryRequest), effectiveQuantity(memLim, cur.MemoryLimit)); err != nil {
+		return nil, err
+	}
+	return &kustomize.ResourceQuotaPatch{CPURequest: cpuReq, MemoryRequest: memReq, CPULimit: cpuLim, MemoryLimit: memLim}, nil
+}
+
+func targetContainerSummary(sum *kustomize.ManifestSummary) *kustomize.ContainerSummary {
+	if sum == nil {
+		return nil
+	}
+	for i := range sum.Containers {
+		if sum.Containers[i].IsTarget || sum.Containers[i].Name == sum.TargetContainer {
+			return &sum.Containers[i]
 		}
 	}
 	return nil
 }
 
-func yamlMap(parent *yaml.Node, key string) (*yaml.Node, error) {
-	if parent.Anchor != "" || yamlField(parent, "<<") != nil {
-		return nil, errx.Validation("配置使用了 YAML 合并键，请在部署模板中编辑")
-	}
-	field := yamlField(parent, key)
-	if field == nil {
-		field = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		parent.Content = append(parent.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, field)
-	} else if field.Kind == yaml.ScalarNode && field.Tag == "!!null" {
-		field.Kind, field.Tag, field.Value = yaml.MappingNode, "!!map", ""
-	}
-	if field.Kind != yaml.MappingNode || field.Anchor != "" || yamlField(field, "<<") != nil {
-		return nil, errx.Validation(key + " 使用了非对象或 YAML 别名，请在部署模板中编辑")
-	}
-	return field, nil
-}
-
-func setYAMLScalar(parent *yaml.Node, key, value, tag string) error {
-	if parent.Anchor != "" {
-		return errx.Validation("配置使用了 YAML 锚点，请在部署模板中编辑")
-	}
-	field := yamlField(parent, key)
-	if field == nil {
-		field = &yaml.Node{Kind: yaml.ScalarNode}
-		parent.Content = append(parent.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, field)
-	}
-	if field.Kind != yaml.ScalarNode || field.Anchor != "" {
-		return errx.Validation(key + " 使用了 YAML 别名，请在部署模板中编辑")
-	}
-	field.Tag, field.Value = tag, value
-	return nil
-}
-
-func deleteYAMLField(parent *yaml.Node, key string) {
-	for i := 0; i < len(parent.Content); i += 2 {
-		if parent.Content[i].Value == key {
-			parent.Content = append(parent.Content[:i], parent.Content[i+2:]...)
-			return
-		}
-	}
-}
-
-func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string, in UpdateDeploymentConfig, operator, envID string) (string, error) {
+// SaveDeploymentConfig 结构化部署配置更新：清单变更走配置变更单（免审批直接提交 / 审批环境 pending_approval），
+// auto_sync/self_heal 仅更新绑定行并同步 ArgoCD syncPolicy。
+func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string, in UpdateDeploymentConfig, operator, envID string) (*ConfigChangeResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	snapshot, err := s.GetValues(ctx, id, envID)
+	t, err := s.resolveEnvAppTarget(ctx, id, envID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if snapshot.ReadOnlyReason != "" {
-		return "", errx.Forbidden(snapshot.ReadOnlyReason)
-	}
-	if in.LastCommitID == "" || snapshot.LastCommitID != in.LastCommitID {
-		return "", errx.Conflict("配置已被更新，请重新加载后合并修改")
-	}
-	var name, namespace string
-	if envID == "" {
-		app, _, _, err := s.valuesTarget(ctx, id)
-		if err != nil {
-			return "", err
-		}
-		name, namespace = app.Name, app.Takeover.Namespace
-	} else {
-		t, err := s.valuesTargetForEnv(ctx, id, envID)
-		if err != nil {
-			return "", err
-		}
-		name, namespace = t.app.Name, t.binding.Namespace
-	}
-	content, err := patchDeploymentConfig(snapshot.Content, name, namespace, in)
+	snap, err := readEnvAppDir(ctx, t.client, t.project, t.dir, t.branch)
 	if err != nil {
-		return "", err
+		return nil, valuesGitError(err)
 	}
-	return s.SaveValues(ctx, id, SaveApplicationValues{Content: content, LastCommitID: in.LastCommitID, Message: "Update " + name + " replicas and resource limits"}, operator, envID)
+	sum, err := kustomize.InspectManifests(snap.files, t.binding.EffectiveWorkloadName(t.app.Name), t.binding.TargetContainer)
+	if err != nil {
+		return nil, errx.Validation("Kustomize 清单无法渲染: " + err.Error())
+	}
+	req := kustomize.PatchUpdateRequest{
+		Header: t.header(), WorkloadKind: t.binding.EffectiveWorkloadKind(), WorkloadName: t.binding.EffectiveWorkloadName(t.app.Name),
+		TargetContainer: sum.TargetContainer, HPAManaged: t.binding.HPAManaged,
+	}
+	manifestChange := false
+	if in.Replicas != nil {
+		if *in.Replicas < 0 {
+			return nil, errx.Validation("副本数必须大于等于 0")
+		}
+		if t.binding.HPAManaged {
+			return nil, errx.Validation("该工作负载副本数由 HPA 托管，不能通过平台修改副本数")
+		}
+		if int32(*in.Replicas) != sum.Replicas {
+			r := int32(*in.Replicas)
+			req.Replicas = &r
+			manifestChange = true
+		}
+	}
+	resPatch, err := buildResourcePatch(in, targetContainerSummary(sum))
+	if err != nil {
+		return nil, err
+	}
+	if resPatch != nil {
+		req.Resources = resPatch
+		manifestChange = true
+	}
+	if len(in.Envs) > 0 || in.ReplaceAllLiteralEnvs {
+		for _, e := range in.Envs {
+			if strings.TrimSpace(e.Name) == "" {
+				return nil, errx.Validation("环境变量名不能为空")
+			}
+			if !e.Delete {
+				if err := kustomize.ValidatePlaintextEnv(e.Name, e.Value); err != nil {
+					return nil, errx.Validation(err.Error())
+				}
+			}
+		}
+		req.Envs = in.Envs
+		req.ReplaceAllLiteralEnvs = in.ReplaceAllLiteralEnvs
+		manifestChange = true
+	}
+	if in.ReadinessProbe != nil {
+		req.ReadinessProbe = in.ReadinessProbe
+		manifestChange = true
+	}
+	syncChange := (in.AutoSync != nil && *in.AutoSync != t.binding.AutoSync) || (in.SelfHeal != nil && *in.SelfHeal != t.binding.SelfHeal)
+	if !manifestChange && !syncChange {
+		return nil, errx.Validation("部署配置没有变化，无需提交")
+	}
+	var result *ConfigChangeResult
+	if manifestChange {
+		baseToken := effectiveBaseCommit(in.BaseCommitSHA, in.LastCommitID)
+		if baseToken == "" {
+			return nil, errx.Validation("缺少文件版本（last_commit_id）")
+		}
+		kust, _, _, err := kustomize.ApplyPatchUpdate(snap.files, req)
+		if err != nil {
+			return nil, errx.Validation("生成部署配置补丁失败: " + err.Error())
+		}
+		next := make(map[string]string, len(snap.files))
+		for k, v := range snap.files {
+			next[k] = v
+		}
+		next["kustomization.yaml"] = kust
+		summary := strings.TrimSpace(in.Description)
+		if summary == "" {
+			summary = "update deployment config"
+		}
+		result, err = s.submitConfigChange(ctx, t, snap, next, baseToken, model.DeploymentChangeTypeConfig, summary, operator)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if syncChange {
+		if err := s.updateBindingSyncPolicy(ctx, t, in.AutoSync, in.SelfHeal); err != nil {
+			return nil, err
+		}
+		if result == nil {
+			result = &ConfigChangeResult{}
+		}
+	}
+	return result, nil
 }
 
-// loadDeploymentConfig 装配展示用部署配置(4.2 stale-while-revalidate):
-// 只读库内快照即时返回,请求路径零 GitLab 往返——快照缺失时标记"尚未同步"并
-// 触发异步补齐,过期(超 deploymentConfigSnapshotTTL)时先返回旧值再异步刷新。
-// 此前缺失时同步拉 Git,不可达仓库把列表/详情拖满 10s 超时(k6 K2 p95 坑)。
-// 编辑表单不走本函数——ApplicationEditor 打开时经 GetValues 实时读 GitLab。
-// 快照与 DeploymentConfig 有意共享指针:model 无写回路径,不存在写穿风险。
+// RestartApplication 滚动重启：写入 kubectl.kubernetes.io/restartedAt 注解补丁，
+// 免审批环境直写 GitLab 并落 change_type="restart" 部署记录，生产/审批环境生成 pending_approval 审批单。
+func (s *ApplicationService) RestartApplication(ctx context.Context, appID, envID, reason, operator string) (*ConfigChangeResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	t, err := s.resolveEnvAppTarget(ctx, appID, envID)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := readEnvAppDir(ctx, t.client, t.project, t.dir, t.branch)
+	if err != nil {
+		return nil, valuesGitError(err)
+	}
+	sum, err := kustomize.InspectManifests(snap.files, t.binding.EffectiveWorkloadName(t.app.Name), t.binding.TargetContainer)
+	if err != nil {
+		return nil, errx.Validation("Kustomize 清单无法渲染: " + err.Error())
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	kust, _, _, err := kustomize.ApplyPatchUpdate(snap.files, kustomize.PatchUpdateRequest{
+		Header: t.header(), WorkloadKind: t.binding.EffectiveWorkloadKind(), WorkloadName: t.binding.EffectiveWorkloadName(t.app.Name),
+		TargetContainer: sum.TargetContainer, HPAManaged: t.binding.HPAManaged, RestartedAt: &now,
+	})
+	if err != nil {
+		return nil, errx.Validation("生成重启补丁失败: " + err.Error())
+	}
+	next := make(map[string]string, len(snap.files))
+	for k, v := range snap.files {
+		next[k] = v
+	}
+	next["kustomization.yaml"] = kust
+	summary := "rolling restart at " + now
+	if r := strings.TrimSpace(reason); r != "" {
+		summary = "rolling restart: " + r
+	}
+	return s.submitConfigChange(ctx, t, snap, next, snap.token, model.DeploymentChangeTypeRestart, summary, operator)
+}
+
+// UpdateGitOpsSyncPolicy 更新应用在指定环境的 auto_sync / self_heal 策略，并同步更新 ArgoCD Application syncPolicy.automated。
+func (s *ApplicationService) UpdateGitOpsSyncPolicy(ctx context.Context, appID, envID string, autoSync, selfHeal *bool) (*model.GitOpsBinding, error) {
+	envID = strings.TrimSpace(envID)
+	if envID == "" {
+		return nil, errx.Validation("environment_id 必填")
+	}
+	if autoSync == nil && selfHeal == nil {
+		return nil, errx.Validation("请至少指定 auto_sync 或 self_heal")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	t, err := s.resolveEnvAppTarget(ctx, appID, envID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.updateBindingSyncPolicy(ctx, t, autoSync, selfHeal); err != nil {
+		return nil, err
+	}
+	s.refreshArgoAppForGitOpsBinding(ctx, t.env, t.app, t.binding)
+	return t.binding.ToBinding(), nil
+}
+
+// updateBindingSyncPolicy 更新绑定行 auto_sync/self_heal 并同步 ArgoCD syncPolicy.automated（ArgoCD 写失败不落库）。
+func (s *ApplicationService) updateBindingSyncPolicy(ctx context.Context, t *envAppTarget, autoSync, selfHeal *bool) error {
+	row := *t.binding
+	if autoSync != nil {
+		row.AutoSync = *autoSync
+	}
+	if selfHeal != nil {
+		row.SelfHeal = *selfHeal
+	}
+	if !row.AutoSync {
+		row.SelfHeal = false
+	}
+	if strings.TrimSpace(t.env.ArgoCDURL) != "" {
+		client, err := s.driftArgoClient(t.env)
+		if err != nil {
+			return err
+		}
+		name := strings.TrimSpace(row.ArgoCDApplication)
+		if name == "" {
+			name = ArgoCDApplicationName(t.app.Name, t.env.Name)
+		}
+		project := strings.TrimSpace(row.Project)
+		if project == "" {
+			project = t.env.EffectiveArgoCDProject()
+		}
+		live, err := client.GetApplicationInProject(ctx, name, project)
+		if err != nil && !errors.Is(err, argocd.ErrApplicationNotFound) {
+			return errx.ServiceUnavailableDetail("读取 ArgoCD 应用失败: ", err)
+		}
+		if err == nil {
+			before := deepCloneAny(live["spec"])
+			setAutomatedPolicy(live, row.AutoSync, row.SelfHeal)
+			if perr := client.PatchApplicationSpecInProject(ctx, name, project, live, before, live["spec"]); perr != nil {
+				return errx.ServiceUnavailableDetail("写入 ArgoCD 同步策略失败: ", perr)
+			}
+		}
+	}
+	if err := s.gitopsBindings.Save(ctx, &row); err != nil {
+		return err
+	}
+	*t.binding = row
+	return nil
+}
+
+// setAutomatedPolicy 设置/移除 spec.syncPolicy.automated（prune 与 selfHeal 同步）。
+func setAutomatedPolicy(manifest map[string]any, autoSync, selfHeal bool) {
+	spec, _ := manifest["spec"].(map[string]any)
+	if spec == nil {
+		spec = map[string]any{}
+		manifest["spec"] = spec
+	}
+	policy, _ := spec["syncPolicy"].(map[string]any)
+	if policy == nil {
+		policy = map[string]any{}
+		spec["syncPolicy"] = policy
+	}
+	if !autoSync {
+		delete(policy, "automated")
+		return
+	}
+	policy["automated"] = map[string]any{"prune": true, "selfHeal": selfHeal}
+}
+
+// loadDeploymentConfig 装配展示用部署配置(stale-while-revalidate):只读库内快照即时返回，
+// 快照缺失时标记"尚未同步"并触发异步补齐，过期时先返回旧值再异步刷新。
 func (s *ApplicationService) loadDeploymentConfig(ctx context.Context, app *model.Application) {
 	if app.DeploymentConfigSnapshot != nil {
 		app.DeploymentConfig = app.DeploymentConfigSnapshot
@@ -293,10 +374,13 @@ func (s *ApplicationService) loadDeploymentConfig(ctx context.Context, app *mode
 	}
 }
 
-// loadDeploymentConfigs 装配列表部署配置:全部读库内快照(内存操作),
-// 缺失/过期的异步补齐由 scheduleSnapshotRefresh single-flight 去重
+// loadDeploymentConfigs 装配列表部署配置:全部读库内快照(内存操作)
 func (s *ApplicationService) loadDeploymentConfigs(ctx context.Context, apps []model.Application) {
 	for i := range apps {
 		s.loadDeploymentConfig(ctx, &apps[i])
 	}
+}
+
+func logSnapshotWarn(app *model.Application, msg string, err error) {
+	logger.L.Warn(msg, zap.String("application", app.Name), zap.Error(err))
 }

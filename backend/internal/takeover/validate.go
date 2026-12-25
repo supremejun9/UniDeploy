@@ -6,10 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"helm.sh/helm/v3/pkg/chart/loader"
-	"helm.sh/helm/v3/pkg/chartutil"
-	"helm.sh/helm/v3/pkg/engine"
-
 	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/yaml"
 )
@@ -37,31 +33,6 @@ type ValidationResult struct {
 	Severity   string       `json:"severity"`
 	Diff       string       `json:"diff"`
 	Details    []DiffDetail `json:"diff_details"`
-}
-
-// RenderChart 用 Helm 引擎渲染本地 chart 目录 + 覆盖 values（确定性：同输入同输出）。
-// releaseName/namespace 模拟 ArgoCD 渲染上下文（Release.Name=应用名）。
-func RenderChart(chartDir string, values map[string]any, releaseName, namespace string) (map[string]string, error) {
-	loaded, err := loader.Load(chartDir)
-	if err != nil {
-		return nil, fmt.Errorf("加载 chart 失败: %w", err)
-	}
-	if loaded.Metadata == nil || loaded.Metadata.APIVersion == "" {
-		return nil, fmt.Errorf("chart %s 缺少 Chart.yaml 或 apiVersion", chartDir)
-	}
-	renderValues, err := chartutil.ToRenderValues(loaded, values, chartutil.ReleaseOptions{
-		Name:      releaseName,
-		Namespace: namespace,
-		Revision:  1,
-	}, chartutil.DefaultCapabilities)
-	if err != nil {
-		return nil, fmt.Errorf("构造渲染值失败: %w", err)
-	}
-	files, err := engine.Render(loaded, renderValues)
-	if err != nil {
-		return nil, fmt.Errorf("Helm 渲染失败: %w", err)
-	}
-	return files, nil
 }
 
 // ExtractRenderedDeployment 从渲染产物中提取 kind=Deployment 的文档（含 name 过滤）
@@ -517,8 +488,8 @@ func isSystemMetadataKey(key string) bool {
 		"app.kubernetes.io/instance", "app.kubernetes.io/managed-by":
 		return true
 	}
-	// argocd.argoproj.io/：ArgoCD sync 运行时注入（如 tracking-id），渲染产物天然不含
-	for _, prefix := range []string{"deployment.kubernetes.io/", "kubectl.kubernetes.io/", "cattle.io/", "argocd.argoproj.io/"} {
+	// argocd.argoproj.io/ 与 unideploy.io/：平台与 ArgoCD 顶层托管元数据，不触发 Pod 重启
+	for _, prefix := range []string{"deployment.kubernetes.io/", "kubectl.kubernetes.io/", "cattle.io/", "argocd.argoproj.io/", "unideploy.io/"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}
@@ -639,30 +610,18 @@ func deepCopySlice(s []any) []any {
 	return out
 }
 
-// ValuesToMap ReversedValues 转渲染用 map（与 values.yaml 同构）
-func ValuesToMap(v *ReversedValues) (map[string]any, error) {
-	buf, err := yaml.Marshal(v)
-	if err != nil {
-		return nil, fmt.Errorf("序列化 values 失败: %w", err)
+// ValidateKustomizeRendering 对比现有 live Deployment 与 krusty 渲染产物，输出差异分级报告。
+func ValidateKustomizeRendering(renderedYAML string, workloadName string, existing *appsv1.Deployment) (*ValidationResult, error) {
+	if existing == nil {
+		return nil, fmt.Errorf("existing deployment 不能为空")
 	}
-	var m map[string]any
-	if err := yaml.Unmarshal(buf, &m); err != nil {
-		return nil, fmt.Errorf("解析 values 失败: %w", err)
+	if strings.TrimSpace(workloadName) == "" {
+		workloadName = existing.Name
 	}
-	return m, nil
-}
-
-// ValidateFromFiles 便捷入口：渲染 + 提取 + 对比
-func ValidateFromFiles(chartDir string, values map[string]any, existing *appsv1.Deployment) (*ValidationResult, error) {
-	files, err := RenderChart(chartDir, values, existing.Name, existing.Namespace)
+	rendered, err := ExtractRenderedDeployment(map[string]string{"rendered.yaml": renderedYAML}, workloadName)
 	if err != nil {
 		return nil, err
 	}
-	rendered, err := ExtractRenderedDeployment(files, existing.Name)
-	if err != nil {
-		return nil, err
-	}
-	// 与 live 同一 typed 表达（Quantity 规范化等），避免等价量值字面差异误判
 	rendered, err = NormalizeDeploymentTyped(rendered)
 	if err != nil {
 		return nil, err

@@ -59,12 +59,12 @@ func (h *ApplicationHandler) CommitDriftBackfill(c *gin.Context) {
 		return
 	}
 	user := middleware.GetUser(c)
-	commit, err := h.svc.DriftBackfillCommit(c.Request.Context(), in, user.Username, user.ID, user.IsAdmin())
+	res, err := h.svc.DriftBackfillCommit(c.Request.Context(), in, user.Username, user.ID, user.IsAdmin())
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	response.OK(c, gin.H{"commit_id": commit})
+	response.OK(c, res)
 }
 
 // GetDriftAttribution 漂移归因：按 managedFields 分析漂移应用工作负载的写入者（只读）
@@ -108,22 +108,7 @@ func (h *ApplicationHandler) GetDriftAttribution(c *gin.Context) {
 //	@Failure		401		{object}	response.ErrorEnvelope	"未认证"
 //	@Router			/api/v1/applications/{id}/takeover/ignore-fields [put]
 func (h *ApplicationHandler) PutTakeoverIgnoreFields(c *gin.Context) {
-	// 归属校验：免管字段改写他人应用等同篡改其 GitOps 漂移治理策略
-	if !h.requireVisible(c, c.Param("id")) {
-		return
-	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
-	var in service.TakeoverIgnoreFieldsRequest
-	if err := c.ShouldBindJSON(&in); err != nil {
-		response.Fail(c, errx.Validation("请求参数无效"))
-		return
-	}
-	binding, err := h.svc.UpdateTakeoverIgnoreFields(c.Request.Context(), c.Param("id"), in.Fields)
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, binding)
+	h.PutGitOpsIgnoreFields(c)
 }
 
 // GetGitOpsIgnoreFields 读取应用在指定环境的 ArgoCD 免管字段列表（支持接管与已毕业 GitOps 应用）

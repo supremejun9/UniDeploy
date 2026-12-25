@@ -71,11 +71,14 @@ func TestValidateNetworkTestTarget(t *testing.T) {
 
 func TestValidateLiveCleanupManifest(t *testing.T) {
 	target := LiveCleanupTarget{
-		ArgoApp:    "demo-dev",
-		Project:    "dev",
-		Namespace:  "demo",
-		RepoURL:    "https://gitlab.example.com/ops/templates.git",
-		ValuesPath: "apps/dev/demo/values.yaml",
+		EnvironmentName: "dev",
+		ArgoApp:         "demo-dev",
+		Project:         "dev",
+		Namespace:       "demo",
+		RepoURL:         "https://gitlab.example.com/ops/gitops.git",
+		KustomizePath:   "envs/dev/demo",
+		ValuesDir:       "envs/dev/demo",
+		ValuesPath:      "envs/dev/demo/kustomization.yaml",
 	}
 	validLive := func() map[string]any {
 		return map[string]any{
@@ -86,11 +89,8 @@ func TestValidateLiveCleanupManifest(t *testing.T) {
 			"spec": map[string]any{
 				"project": "dev",
 				"source": map[string]any{
-					"repoURL": "https://gitlab.example.com/ops/templates.git",
-					"path":    "templates/generic",
-					"helm": map[string]any{
-						"valueFiles": []any{"../../apps/dev/demo/values.yaml"},
-					},
+					"repoURL": "https://gitlab.example.com/ops/gitops.git",
+					"path":    "envs/dev/demo",
 				},
 				"destination": map[string]any{
 					"namespace": "demo",
@@ -99,37 +99,37 @@ func TestValidateLiveCleanupManifest(t *testing.T) {
 		}
 	}
 
-	// 1. 完全匹配应返回 UID
-	uid, err := validateLiveCleanupManifest(validLive(), target)
+	// 1. 完全匹配标准 envs/<env>/<app> Kustomize 目录应返回 UID
+	uid, err := validateLiveCleanupManifest(validLive(), target, "demo")
 	if err != nil || uid != "uid-1234" {
 		t.Fatalf("合法清单应通过并返回 UID，实际 uid=%q err=%v", uid, err)
 	}
 
-	// 2. 空 valueFiles 必须拒绝（原缺陷：len(valueFiles)==0 被放行）
-	emptyVF := validLive()
-	emptyVF["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valueFiles"] = []any{}
-	if _, err := validateLiveCleanupManifest(emptyVF, target); err == nil {
-		t.Fatal("空 valueFiles 必须拒绝删除，防止误删非绑定 ArgoCD 应用")
+	// 2. 非受管路径（非 envs/<env>/<app>）必须拒绝，防止误删非绑定 ArgoCD 应用
+	unmanagedPath := validLive()
+	unmanagedPath["spec"].(map[string]any)["source"].(map[string]any)["path"] = "envs/dev/other-app"
+	if _, err := validateLiveCleanupManifest(unmanagedPath, target, "demo"); err == nil {
+		t.Fatal("非受管 Kustomize 目录必须拒绝删除，防止误删非绑定 ArgoCD 应用")
 	}
 
 	// 3. 缺少 metadata.uid 必须拒绝
 	noUID := validLive()
 	delete(noUID["metadata"].(map[string]any), "uid")
-	if _, err := validateLiveCleanupManifest(noUID, target); err == nil {
+	if _, err := validateLiveCleanupManifest(noUID, target, "demo"); err == nil {
 		t.Fatal("缺少 metadata.uid 必须拒绝")
 	}
 
 	// 4. project 不一致必须拒绝
 	wrongProject := validLive()
 	wrongProject["spec"].(map[string]any)["project"] = "prod"
-	if _, err := validateLiveCleanupManifest(wrongProject, target); err == nil {
+	if _, err := validateLiveCleanupManifest(wrongProject, target, "demo"); err == nil {
 		t.Fatal("project 不一致必须拒绝")
 	}
 
 	// 5. namespace 不一致必须拒绝
 	wrongNS := validLive()
 	wrongNS["spec"].(map[string]any)["destination"].(map[string]any)["namespace"] = "other"
-	if _, err := validateLiveCleanupManifest(wrongNS, target); err == nil {
+	if _, err := validateLiveCleanupManifest(wrongNS, target, "demo"); err == nil {
 		t.Fatal("namespace 不一致必须拒绝")
 	}
 }
@@ -242,10 +242,10 @@ func TestResolveDeploymentTargetCrossEnvTakeoverCoexistence(t *testing.T) {
 
 	devBinding := &model.GitOpsBinding{
 		EnvironmentID:     devEnv.ID,
-		RepoURL:           "https://gitlab.example.com/ops/templates.git",
+		RepoURL:           "https://gitlab.example.com/ops/gitops.git",
 		Revision:          "main",
-		ChartPath:         "templates/generic",
-		ValuesPath:        "apps/dev/orders/values.yaml",
+		KustomizePath:     "envs/dev/orders",
+		ValuesPath:        "envs/dev/orders/kustomization.yaml",
 		Namespace:         "orders-dev",
 		Project:           "dev",
 		ArgoCDApplication: "orders-dev",
@@ -257,10 +257,10 @@ func TestResolveDeploymentTargetCrossEnvTakeoverCoexistence(t *testing.T) {
 		Takeover: &model.TakeoverBinding{
 			Status:            model.TakeoverBindingStatusRegistered,
 			EnvironmentID:     prodEnv.ID,
-			RepoURL:           "https://gitlab.example.com/ops/templates.git",
+			RepoURL:           "https://gitlab.example.com/ops/gitops.git",
 			Revision:          "main",
-			ChartPath:         "templates/generic",
-			ValuesPath:        "apps/prod/orders/values.yaml",
+			ChartPath:         "envs/prod/orders",
+			ValuesPath:        "envs/prod/orders/kustomization.yaml",
 			Namespace:         "orders-prod",
 			Project:           "prod",
 			ArgoCDApplication: "orders-prod",
@@ -276,13 +276,13 @@ func TestResolveDeploymentTargetCrossEnvTakeoverCoexistence(t *testing.T) {
 		t.Fatalf("接管环境目标不符: %+v", prodTarget)
 	}
 
-	// 2. 已毕业的 dev 环境与 prod 接管并存时，应走 GitOps 分支而非被接管分支拦截
+	// 2. 已绑定的 dev 环境与 prod 接管并存时，应走 GitOps 分支而非被接管分支拦截
 	devTarget, err := resolveDeploymentTarget(app, devEnv, "", "", devBinding)
 	if err != nil {
 		t.Fatalf("跨环境接管并存时已绑定 GitOps 环境应可解析: %v", err)
 	}
-	if devTarget.Namespace != "orders-dev" || devTarget.Name != "orders-dev" || devTarget.ValuesPath != "apps/dev/orders/values.yaml" {
-		t.Fatalf("已毕业环境目标不符: %+v", devTarget)
+	if devTarget.Namespace != "orders-dev" || devTarget.Name != "orders-dev" || devTarget.Path != "envs/dev/orders" || devTarget.ValuesPath != "envs/dev/orders/kustomization.yaml" {
+		t.Fatalf("已绑定环境目标不符: %+v", devTarget)
 	}
 
 	// 3. 未绑定的 staging 环境仍被拒绝
@@ -418,11 +418,12 @@ func TestWave1DBGuards(t *testing.T) {
 		}
 	})
 
-	// [B2] valuesApprovalFlags 跳过已软删除的历史环境，不返回 500
-	t.Run("ValuesApprovalFlagsSkipsDeletedHistoricalEnv", func(t *testing.T) {
+	// [B2] 目标环境已软删除时 GetValues 返回明确 404 NotFound，不返回 500
+	t.Run("GetValuesReturns404ForSoftDeletedEnv", func(t *testing.T) {
 		envRepo := repository.NewEnvironmentRepository(db)
 		appRepo := repository.NewApplicationRepository(db)
 		deployRepo := repository.NewDeploymentRepository(db)
+		bindingRepo := repository.NewApplicationGitOpsBindingRepository(db)
 		env := &model.Environment{Name: fmt.Sprintf("w1-del-env-%d", seq), K8sClusterURL: "https://k8s.local", ArgoCDURL: "https://argo.local", IsActive: true}
 		if err := db.Create(env).Error; err != nil {
 			t.Fatal(err)
@@ -431,12 +432,19 @@ func TestWave1DBGuards(t *testing.T) {
 		if err := db.Create(app).Error; err != nil {
 			t.Fatal(err)
 		}
-		rec := &model.DeploymentRecord{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "v1", Status: model.DeploymentStatusSuccess}
-		if err := db.Create(rec).Error; err != nil {
+		binding := &model.ApplicationGitOpsBinding{
+			ApplicationID: app.ID,
+			EnvironmentID: env.ID,
+			Namespace:     app.Name,
+			RepoURL:       "https://git.example.com/ops/gitops.git",
+			Revision:      "main",
+			KustomizePath: "envs/" + env.Name + "/" + app.Name,
+		}
+		if err := db.Create(binding).Error; err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			db.Unscoped().Delete(&model.DeploymentRecord{}, "id = ?", rec.ID)
+			db.Unscoped().Delete(&model.ApplicationGitOpsBinding{}, "id = ?", binding.ID)
 			db.Unscoped().Delete(&model.Application{}, "id = ?", app.ID)
 			db.Unscoped().Delete(&model.Environment{}, "id = ?", env.ID)
 		})
@@ -444,12 +452,10 @@ func TestWave1DBGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 		appSvc := NewApplicationService(appRepo, nil, nil, envRepo, deployRepo, nil, DefaultArgoCDClientFactory)
-		reqApproval, hasProd, err := appSvc.valuesApprovalFlags(ctx, app)
-		if err != nil {
-			t.Fatalf("历史环境已软删时 valuesApprovalFlags 不应报错，实际: %v", err)
-		}
-		if reqApproval || hasProd {
-			t.Fatalf("仅剩已软删历史环境时应返回 (false, false)，实际 (%v, %v)", reqApproval, hasProd)
+		appSvc.SetGitOpsBindingRepo(bindingRepo)
+		_, err := appSvc.GetValues(ctx, app.ID, env.ID)
+		if err == nil || errx.Code(err) != errx.Code(errx.NotFound("")) {
+			t.Fatalf("历史环境已软删时 GetValues 应返回 404 NotFound，实际: %v", err)
 		}
 	})
 

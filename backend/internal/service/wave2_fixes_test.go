@@ -125,8 +125,8 @@ func TestResolveDeploymentTargetAllowsBoundEnvAfterTakeoverRolledBack(t *testing
 		Namespace:     "new-ns",
 		RepoURL:       "https://git.example.com/team/gitops.git",
 		Revision:      "main",
-		ChartPath:     "templates/generic",
-		ValuesPath:    "apps/uat/orders/values.yaml",
+		KustomizePath: "envs/uat/orders",
+		ValuesPath:    "envs/uat/orders/kustomization.yaml",
 	}
 	target, err := resolveDeploymentTarget(app, env1, "", "", newBinding)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -228,11 +229,19 @@ func (s *ApplicationService) UpdateGitOpsIgnoreFields(ctx context.Context, appID
 	if pushErr != nil {
 		return nil, errx.ServiceUnavailableDetail("写入 ArgoCD 应用清单失败: ", pushErr)
 	}
-	if isTakeover && s.takeovers != nil {
-		if _, err := s.takeovers.UpdateTakeoverIgnoreFields(ctx, app.ID, finalUserFields); err != nil {
+	if s.gitopsBindings != nil {
+		row, err := s.gitopsBindings.Find(ctx, app.ID, env.ID)
+		if err != nil {
 			return nil, err
 		}
+		if row != nil {
+			row.IgnoreFields = model.StringList(finalUserFields)
+			if err := s.gitopsBindings.Save(ctx, row); err != nil {
+				return nil, err
+			}
+		}
 	}
+	_ = isTakeover
 	s.refreshArgoAppForBinding(ctx, env, app, binding)
 	return &GitOpsIgnoreFieldsResult{
 		EnvironmentID:     env.ID,
@@ -305,6 +314,34 @@ func (s *ApplicationService) UpdateTakeoverIgnoreFields(ctx context.Context, app
 		return nil, err
 	}
 	b := app.Takeover
+	if b == nil && s.gitopsBindings != nil {
+		if rows, lerr := s.gitopsBindings.ListByApp(ctx, app.ID); lerr == nil {
+			var picked *model.ApplicationGitOpsBinding
+			for i := range rows {
+				if rows[i].Origin == model.GitOpsOriginImported {
+					picked = &rows[i]
+					break
+				}
+			}
+			if picked == nil && len(rows) == 1 && rows[0].EnvironmentID != "" && (rows[0].RepoURL != "" || rows[0].ArgoCDApplication != "" || rows[0].KustomizePath != "") {
+				picked = &rows[0]
+			}
+			if picked != nil {
+				b = &model.TakeoverBinding{
+					Status:            model.TakeoverBindingStatusRegistered,
+					EnvironmentID:     picked.EnvironmentID,
+					Namespace:         picked.Namespace,
+					ArgoCDApplication: picked.ArgoCDApplication,
+					Project:           picked.Project,
+					RepoURL:           picked.RepoURL,
+					Revision:          picked.Revision,
+					ChartPath:         picked.KustomizePath,
+					ValuesPath:        picked.ValuesPath,
+					IgnoreFields:      append([]string(nil), picked.IgnoreFields...),
+				}
+			}
+		}
+	}
 	if b == nil || b.Status != model.TakeoverBindingStatusRegistered {
 		return nil, errx.Validation("该应用不是已登记接管状态，不能配置免管字段")
 	}
@@ -314,6 +351,9 @@ func (s *ApplicationService) UpdateTakeoverIgnoreFields(ctx context.Context, app
 	}
 	if env == nil {
 		return nil, errx.NotFound("接管绑定的环境不存在")
+	}
+	if b.ArgoCDApplication == "" {
+		b.ArgoCDApplication = kustomize.ArgoCDApplicationName(app.Name, env.Name)
 	}
 	deadline := time.Now().Add(60 * time.Second)
 	_, release, err := claimApplicationWrite(ctx, s.apps, app.ID, deadline, false)
@@ -363,12 +403,18 @@ func (s *ApplicationService) UpdateTakeoverIgnoreFields(ctx context.Context, app
 	if pushErr != nil {
 		return nil, errx.ServiceUnavailableDetail("写入 ArgoCD 应用清单失败: ", pushErr)
 	}
-	updated, err := s.takeovers.UpdateTakeoverIgnoreFields(ctx, app.ID, fields)
-	if err != nil {
-		return nil, err
+	if s.gitopsBindings != nil {
+		if row, rerr := s.gitopsBindings.Find(ctx, app.ID, env.ID); rerr == nil && row != nil {
+			row.IgnoreFields = model.StringList(fields)
+			if serr := s.gitopsBindings.Save(ctx, row); serr != nil {
+				return nil, serr
+			}
+		}
 	}
-	s.refreshArgoAppForBinding(ctx, env, app, b)
-	return updated, nil
+	updated := *b
+	updated.IgnoreFields = append([]string(nil), fields...)
+	s.refreshArgoAppForBinding(ctx, env, app, &updated)
+	return &updated, nil
 }
 
 // normalizeIgnoreFields 去空白、去空项；不排序去重（MergeIgnoreDifferences 统一处理）

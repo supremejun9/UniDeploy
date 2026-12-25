@@ -16,18 +16,28 @@ type DeploymentSummary struct {
 }
 
 type DeploymentContainerLimit struct {
-	Name        string `json:"name"`
-	CPULimit    string `json:"cpu_limit"`
-	MemoryLimit string `json:"memory_limit"`
+	Name          string `json:"name"`
+	CPURequest    string `json:"cpu_request,omitempty"`
+	MemoryRequest string `json:"memory_request,omitempty"`
+	CPULimit      string `json:"cpu_limit"`
+	MemoryLimit   string `json:"memory_limit"`
 }
 
 func summarizeDeployment(d *appsv1.Deployment) *DeploymentSummary {
 	out := &DeploymentSummary{Desired: 1, Ready: d.Status.ReadyReplicas}
 	if d.Spec.Replicas != nil {
 		out.Desired = *d.Spec.Replicas
+	} else if d.Status.Replicas > 0 {
+		out.Desired = d.Status.Replicas
 	}
 	for _, c := range d.Spec.Template.Spec.Containers {
 		item := DeploymentContainerLimit{Name: c.Name}
+		if q, ok := c.Resources.Requests[corev1.ResourceCPU]; ok {
+			item.CPURequest = q.String()
+		}
+		if q, ok := c.Resources.Requests[corev1.ResourceMemory]; ok {
+			item.MemoryRequest = q.String()
+		}
 		if q, ok := c.Resources.Limits[corev1.ResourceCPU]; ok {
 			item.CPULimit = q.String()
 		}

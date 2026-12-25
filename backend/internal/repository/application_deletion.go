@@ -63,44 +63,42 @@ func guardDeploymentAdmission(tx *gorm.DB, record *model.DeploymentRecord) error
 	if err := ensureTakeoverItemsIdle(tx, app.ID, ""); err != nil {
 		return err
 	}
-	b := app.Takeover
-	if b == nil {
-		return nil
-	}
-	// 跨环境接管并存：非接管环境存在有效 GitOps 绑定时，走正常 GitOps 部署准入，
-	// 不再被接管环境的绑定一致性校验误拒
-	if b.EnvironmentID != record.EnvironmentID {
-		if app.GitOps != nil && app.GitOps.EnvironmentID == record.EnvironmentID {
-			return nil
-		}
-		var cnt int64
-		if err := tx.Model(&model.ApplicationGitOpsBinding{}).
-			Where("application_id = ? AND environment_id = ?", app.ID, record.EnvironmentID).
-			Count(&cnt).Error; err != nil {
-			return err
-		}
-		if cnt > 0 {
-			return nil
-		}
-	}
-	t := record.Target
-	if b.Status != model.TakeoverBindingStatusRegistered || t == nil || t.ArgoUID == "" || b.EnvironmentID != record.EnvironmentID ||
-		b.Namespace != t.Namespace || b.ArgoCDApplication != t.Name || (b.Project != "" && b.Project != t.Project) ||
-		b.RepoURL != t.RepoURL || b.Revision != t.Revision || b.ChartPath != t.Path || b.ValuesPath != t.ValuesPath {
-		return errx.Conflict("原接管绑定与发布目标不一致，请重新核对")
-	}
 	var items []model.TakeoverItem
-	if err := tx.Where("application_id = ? AND status = ? AND graduated_at IS NULL", app.ID, model.TakeoverStatusSuccess).Find(&items).Error; err != nil {
+	if err := tx.Where("application_id = ? AND status = ? AND graduated_at IS NULL AND (environment_id = ? OR environment_id IS NULL)",
+		app.ID, model.TakeoverStatusSuccess, record.EnvironmentID).Find(&items).Error; err != nil {
 		return err
+	}
+	if len(items) == 0 {
+		return nil
 	}
 	for i := range items {
 		item := &items[i]
 		if item.RegistrationReviewRequired {
-			return errx.Conflict("历史接管登记待核验，请在接管任务详情中核对登记")
+			return errx.Conflict("历史导入登记待核验，请在导入任务详情中核对登记")
 		}
-		if !TakeoverBindingMatchesItem(*b, item) || (item.ArgoUID != "" && item.ArgoUID != t.ArgoUID) ||
+		// 配置变更待审批单在批准前尚未连接 ArgoCD 采集 live UID，跳过 live ArgoUID 强校验
+		if len(record.PendingFiles) > 0 && record.Status == model.DeploymentStatusPendingApproval {
+			continue
+		}
+		t := record.Target
+		if t == nil || t.ArgoUID == "" {
+			return errx.Conflict("原导入绑定与发布目标不一致，请重新核对")
+		}
+		itemPath := strings.TrimSpace(item.KustomizePath)
+		if itemPath == "" {
+			itemPath = strings.TrimSpace(item.ChartPath)
+		}
+		valuesMismatch := item.KustomizePath == "" && item.ValuesPath != "" && item.ValuesPath != t.ValuesPath
+		if (item.Namespace != "" && item.Namespace != t.Namespace) ||
+			(item.ArgoCDAppName != "" && item.ArgoCDAppName != t.Name) ||
+			(item.ArgoProject != "" && item.ArgoProject != t.Project) ||
+			(item.RepoURL != "" && item.RepoURL != t.RepoURL) ||
+			(item.Revision != "" && item.Revision != t.Revision) ||
+			(itemPath != "" && itemPath != t.Path) ||
+			valuesMismatch ||
+			(item.ArgoUID != "" && item.ArgoUID != t.ArgoUID) ||
 			(item.ArgoURL != "" && item.ArgoURL != t.ArgoURL) {
-			return errx.Conflict("发布目标与原接管登记的 ArgoCD 对象不同，未受理")
+			return errx.Conflict("发布目标与原导入登记的 ArgoCD 对象不同，未受理")
 		}
 	}
 	return nil
@@ -169,9 +167,13 @@ func DeletionPlanToken(appID string, plan []model.ApplicationDeletionTarget) str
 }
 
 func takeoverItemDeletionTarget(item *model.TakeoverItem, registered bool) model.ApplicationDeletionTarget {
+	path := strings.TrimSpace(item.KustomizePath)
+	if path == "" {
+		path = item.ChartPath
+	}
 	out := model.ApplicationDeletionTarget{EnvironmentID: item.EnvironmentID, Target: model.DeploymentTarget{
 		ArgoURL: item.ArgoURL, ArgoUID: item.ArgoUID, Name: item.ArgoCDAppName, Project: item.ArgoProject, Namespace: item.Namespace,
-		RepoURL: item.RepoURL, Revision: item.Revision, Path: item.ChartPath, ValuesPath: item.ValuesPath,
+		RepoURL: item.RepoURL, Revision: item.Revision, Path: path, ValuesPath: item.ValuesPath,
 		Server: "https://kubernetes.default.svc", ReleaseName: item.AppName,
 	}}
 	if registered {
@@ -221,8 +223,8 @@ func checkApplicationDeleteWorkloadsIdle(tx *gorm.DB, app *model.Application, ex
 	return nil
 }
 
-// ClaimLiveCleanup 实时清理前置领取：在触碰 ArgoCD/Git 前单事务校验应用空闲（无在途部署/流水线/外部写）
-// 且非接管/历史清单应用，并占位 external_write_until 阻止并发部署与配置写入
+// ClaimLiveCleanup 实时清理前置领取：在触碰 ArgoCD/Git 前单事务校验应用空闲（无在途部署/流水线/外部写），
+// 并占位 external_write_until 阻止并发部署与配置写入（v2.0 自建与导入应用同等支持安全清理）。
 func (r *ApplicationRepository) ClaimLiveCleanup(ctx context.Context, id string, until time.Time) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		app, err := lockApplication(tx, id)
@@ -231,9 +233,6 @@ func (r *ApplicationRepository) ClaimLiveCleanup(ctx context.Context, id string,
 		}
 		if err := checkApplicationNotDeleting(app); err != nil {
 			return err
-		}
-		if app.Takeover != nil {
-			return errx.Conflict("接管应用不能通过实时清理删除，请走接管回滚与原清单核验收尾")
 		}
 		if err := checkApplicationDeleteIdle(tx, app, ""); err != nil {
 			return err
@@ -255,9 +254,6 @@ func (r *ApplicationRepository) FinishLiveCleanupDelete(ctx context.Context, id 
 		}
 		if err := checkApplicationNotDeleting(app); err != nil {
 			return err
-		}
-		if app.Takeover != nil {
-			return errx.Conflict("接管应用不能通过实时清理删除，请走接管回滚与原清单核验收尾")
 		}
 		if app.ExternalWriteUntil == nil || !app.ExternalWriteUntil.Equal(until) || !unexpired(app.ExternalWriteUntil) {
 			return errx.Conflict("应用删除清理租约已变化或过期，请重试")

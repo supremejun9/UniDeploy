@@ -2,330 +2,280 @@ package service
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"os"
-	"path/filepath"
-	"reflect"
+	"path"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/unideploy/unideploy/internal/gitlab"
+	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
 )
 
-const configFixture = `# retained comment
-app:
-  name: office-bpm
-  namespace: kr-local
-replicas: 0 # scaled down
-image:
-  repository: example.com/office-bpm
-  tag: current
-containers:
-  - name: office-bpm
-    env:
-      - name: KEEP
-        value: unchanged
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: 500m # CPU comment
-        memory: 1Gi
-        ephemeral-storage: 2Gi
-  - name: sidecar
-    image: example.com/sidecar:current
-    resources:
-      limits:
-        cpu: 0.1
-        memory: 64Mi
-service:
-  enabled: false
-`
-
-func TestReadDeploymentConfig(t *testing.T) {
-	cfg, err := readDeploymentConfig(configFixture, "office-bpm", "kr-local")
-	if err != nil || cfg.Replicas != 0 || len(cfg.Containers) != 2 || cfg.Containers[1].CPULimit != "0.1" {
-		t.Fatalf("configuration not read from YAML: %+v %v", cfg, err)
-	}
-	minimal := "app: {name: office-bpm, namespace: kr-local}\ncontainers: [{name: office-bpm}]\n"
-	cfg, err = readDeploymentConfig(minimal, "office-bpm", "kr-local")
-	if err != nil || cfg.Replicas != 1 || cfg.Containers[0].CPULimit != "" || cfg.Containers[0].MemoryLimit != "" {
-		t.Fatalf("missing limits must remain unlimited: %+v %v", cfg, err)
-	}
-	for _, invalid := range []string{
-		strings.Replace(configFixture, "replicas: 0", "replicas: -1", 1),
-		strings.Replace(configFixture, "replicas: 0", "replicas: '3'", 1),
-		strings.Replace(configFixture, "500m", "bad-cpu", 1),
-		configFixture + "replicas: 2\n",
-	} {
-		if _, err := readDeploymentConfig(invalid, "office-bpm", "kr-local"); err == nil {
-			t.Fatal("invalid YAML configuration accepted")
-		}
-	}
-}
-
-func TestPatchDeploymentConfigPreservesOtherFields(t *testing.T) {
-	replicas, cpu, memory := 3, "750m", ""
-	out, err := patchDeploymentConfig(configFixture, "office-bpm", "kr-local", UpdateDeploymentConfig{
-		Replicas:   &replicas,
-		Containers: []UpdateContainerLimit{{Name: "office-bpm", CPULimit: &cpu, MemoryLimit: &memory}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, comment := range []string{"# retained comment", "# scaled down", "# CPU comment"} {
-		if !strings.Contains(out, comment) {
-			t.Fatalf("comment lost: %s\n%s", comment, out)
-		}
-	}
-	before, _ := validateValues(configFixture, "office-bpm", "kr-local")
-	after, _ := validateValues(out, "office-bpm", "kr-local")
-	before["replicas"] = replicas
-	limits := before["containers"].([]any)[0].(map[string]any)["resources"].(map[string]any)["limits"].(map[string]any)
-	limits["cpu"] = cpu
-	delete(limits, "memory")
-	if !reflect.DeepEqual(before, after) {
-		t.Fatalf("unrequested YAML fields changed: %s", out)
-	}
-	// 从未配置限制的容器添加限制，不影响另一个容器。
-	minimal := "app: {name: office-bpm, namespace: kr-local}\ncontainers: [{name: office-bpm}, {name: sidecar}]\n"
-	out, err = patchDeploymentConfig(minimal, "office-bpm", "kr-local", UpdateDeploymentConfig{Containers: []UpdateContainerLimit{{Name: "sidecar", CPULimit: &cpu}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, _ := readDeploymentConfig(out, "office-bpm", "kr-local")
-	if cfg.Containers[0].CPULimit != "" || cfg.Containers[1].CPULimit != cpu {
-		t.Fatalf("wrong container modified: %+v", cfg)
-	}
-}
-
-func TestPatchDeploymentConfigRejectsUnsafeChanges(t *testing.T) {
-	negative, bad, small, cpu := -1, "invalid", "50m", "750m"
-	for _, tc := range []struct {
-		name string
-		body string
-		in   UpdateDeploymentConfig
-	}{
-		{"no changes", configFixture, UpdateDeploymentConfig{}},
-		{"negative replicas", configFixture, UpdateDeploymentConfig{Replicas: &negative}},
-		{"invalid quantity", configFixture, UpdateDeploymentConfig{Containers: []UpdateContainerLimit{{Name: "office-bpm", CPULimit: &bad}}}},
-		{"less than request", configFixture, UpdateDeploymentConfig{Containers: []UpdateContainerLimit{{Name: "office-bpm", CPULimit: &small}}}},
-		{"unknown container", configFixture, UpdateDeploymentConfig{Containers: []UpdateContainerLimit{{Name: "missing", CPULimit: &cpu}}}},
-		{"duplicate container", configFixture, UpdateDeploymentConfig{Containers: []UpdateContainerLimit{{Name: "office-bpm", CPULimit: &cpu}, {Name: "office-bpm", CPULimit: &cpu}}}},
-		{"shared resources alias", "app: {name: office-bpm, namespace: kr-local}\nshared: &shared {limits: {cpu: 500m}}\ncontainers: [{name: office-bpm, resources: *shared}]\n", UpdateDeploymentConfig{Containers: []UpdateContainerLimit{{Name: "office-bpm", CPULimit: &cpu}}}},
-		{"shared CPU anchor", strings.Replace(configFixture, "cpu: 500m", "cpu: &shared 500m", 1), UpdateDeploymentConfig{Containers: []UpdateContainerLimit{{Name: "office-bpm", CPULimit: &cpu}}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := patchDeploymentConfig(tc.body, "office-bpm", "kr-local", tc.in); err == nil {
-				t.Fatal("unsafe or empty change accepted")
-			}
-		})
-	}
-}
-
-func TestApplicationGitConfigSourceAndApproval(t *testing.T) {
+func TestSaveDeploymentConfigContainersEnvsHPAGuardAndOptimisticLock(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}, &model.Environment{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}, &model.Environment{}, &model.ApplicationGitOpsBinding{}, &model.DeploymentRecord{}); err != nil {
 		t.Fatal(err)
 	}
-	// 4.2 SWR:Get 只读快照,缺失异步补齐 —— goroutine 走库,须用连接池而非单连接 tx
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/repository/branches/") {
-			_, _ = w.Write([]byte(`{"name":"master"}`))
-			return
-		}
-		if r.Method != http.MethodGet {
-			t.Errorf("unexpected write: %s", r.Method)
-		}
-		content := strings.ReplaceAll(configFixture, "office-bpm", "ordinary-app")
-		content = strings.Replace(content, "namespace: kr-local", "namespace: ordinary-app", 1)
-		if strings.Contains(r.URL.Path, "adopted-app") {
-			content = strings.ReplaceAll(configFixture, "office-bpm", "adopted-app")
-		}
-		_ = json.NewEncoder(w).Encode(gitlab.File{Content: base64.StdEncoding.EncodeToString([]byte(content)), LastCommitID: "file-sha", CommitID: "repo-sha"})
-	}))
-	defer server.Close()
-	repo := model.GitLabRepo{Name: "config", URL: server.URL + "/team/config.git", DefaultBranch: "master", Purpose: model.GitLabRepoPurposeTemplate, Token: "test-token"}
-	if err := db.Create(&repo).Error; err != nil {
-		t.Fatal(err)
-	}
-	env := model.Environment{Name: "approval-env", ArgoCDURL: "https://unused", RequireApproval: true}
-	if err := db.Create(&env).Error; err != nil {
-		t.Fatal(err)
-	}
-	ordinary := model.Application{Name: "ordinary-app", GitRepo: "https://source/repo.git", DefaultReplicas: 99, CPULimit: "wrong", MemoryLimit: "wrong", CreatedBy: "admin"}
-	adopted := model.Application{Name: "adopted-app", CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/adopted-app/values.yaml", Namespace: "kr-local", EnvironmentID: env.ID}}
-	for _, app := range []*model.Application{&ordinary, &adopted} {
-		if err := db.Create(app).Error; err != nil {
+	ctx := context.Background()
+	suffix := model.NewUUID()[:6]
+	appName := "cfg-app-" + suffix
+	envName := "dev-" + suffix
+
+	gitSrv, gitRepo := newKustomizeTestGitRepo(t)
+	dir := gitRepo.seedDir(t, envName, appName, "kr-local", "example.com/"+appName+":v1", 2)
+
+	repo := model.GitLabRepo{Name: "cfg-repo-" + suffix, URL: gitSrv.URL + "/team/config.git", DefaultBranch: "master", Purpose: model.GitLabRepoPurposeTemplate, Token: "tok"}
+	env := model.Environment{Name: envName, IsActive: true}
+	app := model.Application{Name: appName, CreatedBy: "admin"}
+	for _, row := range []any{&repo, &env, &app} {
+		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() {
-		db.Unscoped().Where("id IN ?", []string{ordinary.ID, adopted.ID}).Delete(&model.Application{})
-		db.Unscoped().Where("id = ?", env.ID).Delete(&model.Environment{})
-		db.Unscoped().Where("id IN ?", []string{repo.ID}).Delete(&model.GitLabRepo{})
-	})
-	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), gitlabs: repository.NewGitLabRepoRepository(db), envs: repository.NewEnvironmentRepository(db)}
-	for _, app := range []*model.Application{&ordinary, &adopted} {
-		// 快照缺失时请求不阻塞,轮询等待异步补齐后验证 YAML 来源
-		deadline := time.Now().Add(5 * time.Second)
-		var read *model.Application
-		for {
-			var err error
-			read, err = svc.Get(context.Background(), app.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if read.DeploymentConfig != nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("snapshot not backfilled: %+v", read)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		if read.DefaultReplicas != 0 || read.CPULimit != "500m" {
-			t.Fatalf("did not use YAML: %+v", read)
-		}
-		if (read.Takeover == nil) != (app.Takeover == nil) {
-			t.Fatal("repository resolution changed application type")
-		}
+	binding := model.ApplicationGitOpsBinding{
+		ApplicationID:   app.ID,
+		EnvironmentID:   env.ID,
+		Namespace:       "kr-local",
+		RepoURL:         repo.URL,
+		Revision:        "master",
+		KustomizePath:   dir,
+		WorkloadKind:    model.WorkloadKindDeployment,
+		WorkloadName:    appName,
+		TargetContainer: appName,
 	}
-	values, err := svc.GetValues(context.Background(), ordinary.ID, "")
-	if err != nil || values.RepoURL != repo.URL || values.FilePath != "apps/ordinary-app/values.yaml" || values.ReadOnlyReason != "" {
-		t.Fatalf("ordinary source incorrect: %+v %v", values, err)
-	}
-	replicas := 2
-	if _, err := svc.SaveDeploymentConfig(context.Background(), adopted.ID, UpdateDeploymentConfig{Replicas: &replicas, LastCommitID: "file-sha"}, "admin", ""); errx.Code(err) != 40301 {
-		t.Fatalf("approval bypassed: %v", err)
-	}
-	if _, err := svc.SaveDeploymentConfig(context.Background(), ordinary.ID, UpdateDeploymentConfig{Replicas: &replicas, LastCommitID: "stale-sha"}, "admin", ""); errx.Code(err) != 40901 {
-		t.Fatalf("stale snapshot accepted: %v", err)
-	}
-	secondRepo := model.GitLabRepo{Name: "second-config", URL: server.URL + "/team/other.git", Purpose: model.GitLabRepoPurposeTemplate}
-	if err := db.Create(&secondRepo).Error; err != nil {
+	if err := db.Create(&binding).Error; err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		db.Unscoped().Where("id = ?", secondRepo.ID).Delete(&model.GitLabRepo{})
+		db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.DeploymentRecord{})
+		db.Unscoped().Where("id = ?", binding.ID).Delete(&model.ApplicationGitOpsBinding{})
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+		db.Unscoped().Where("id = ?", env.ID).Delete(&model.Environment{})
+		db.Unscoped().Where("id = ?", repo.ID).Delete(&model.GitLabRepo{})
 	})
-	if _, err := svc.GetValues(context.Background(), ordinary.ID, ""); errx.Code(err) != 40901 {
-		t.Fatalf("ambiguous normal repository selected: %v", err)
+
+	svc := &ApplicationService{
+		apps:           repository.NewApplicationRepository(db),
+		gitlabs:        repository.NewGitLabRepoRepository(db),
+		envs:           repository.NewEnvironmentRepository(db),
+		deploys:        repository.NewDeploymentRepository(db),
+		gitopsBindings: repository.NewApplicationGitOpsBindingRepository(db),
+	}
+
+	view, err := svc.GetValues(ctx, app.ID, env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. CPU request > limit 非法组合必须被拒绝
+	badReq, badLim := "800m", "200m"
+	if _, err := svc.SaveDeploymentConfig(ctx, app.ID, UpdateDeploymentConfig{
+		Containers:    []UpdateContainerLimit{{Name: appName, CPURequest: &badReq, CPULimit: &badLim}},
+		BaseCommitSHA: view.LastCommitID,
+	}, "admin", env.ID); errx.Code(err) != 40001 {
+		t.Fatalf("expected request > limit validation failure, got %v", err)
+	}
+
+	// 2. 乐观锁冲突：过期 base_commit_sha 拒绝提交
+	three := 3
+	if _, err := svc.SaveDeploymentConfig(ctx, app.ID, UpdateDeploymentConfig{
+		Replicas:      &three,
+		BaseCommitSHA: "stale-sha",
+	}, "admin", env.ID); errx.Code(err) != 40901 {
+		t.Fatalf("expected 409 conflict on stale base_commit_sha, got %v", err)
+	}
+
+	// 3. 合法 containers + replace_all_literal_envs 写入并落库快照
+	cpuReq, cpuLim := "200m", "1000m"
+	memReq, memLim := "256Mi", "2Gi"
+	res, err := svc.SaveDeploymentConfig(ctx, app.ID, UpdateDeploymentConfig{
+		Replicas: &three,
+		Containers: []UpdateContainerLimit{{
+			Name:          appName,
+			CPURequest:    &cpuReq,
+			CPULimit:      &cpuLim,
+			MemoryRequest: &memReq,
+			MemoryLimit:   &memLim,
+		}},
+		Envs:                  []kustomize.EnvOverride{{Name: "LOG_LEVEL", Value: "info"}},
+		ReplaceAllLiteralEnvs: true,
+		BaseCommitSHA:         view.LastCommitID,
+	}, "admin", env.ID)
+	if err != nil || res.CommitID == "" {
+		t.Fatalf("SaveDeploymentConfig failed: res=%+v err=%v", res, err)
+	}
+
+	updatedView, err := svc.GetValues(ctx, app.ID, env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedView.DeploymentConfig == nil || updatedView.DeploymentConfig.Replicas != 3 ||
+		updatedView.DeploymentConfig.Containers[0].CPURequest != "200m" ||
+		updatedView.DeploymentConfig.Containers[0].CPULimit != "1" ||
+		!strings.Contains(updatedView.RenderedYAML, "LOG_LEVEL") {
+		t.Fatalf("unexpected updated deployment config: %+v\n%s", updatedView.DeploymentConfig, updatedView.RenderedYAML)
+	}
+
+	// 4. HPA 接管副本数时禁止在平台修改 replicas
+	if err := db.Model(&binding).Update("hpa_managed", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	five := 5
+	if _, err := svc.SaveDeploymentConfig(ctx, app.ID, UpdateDeploymentConfig{
+		Replicas:      &five,
+		BaseCommitSHA: updatedView.LastCommitID,
+	}, "admin", env.ID); errx.Code(err) != 40001 {
+		t.Fatalf("HPA-managed binding must reject manual replica change with 40001, got %v", err)
 	}
 }
 
-func TestSaveConfigYAMLWithGitVersionAndChartValidation(t *testing.T) {
-	for _, scenario := range []string{"success", "stale version", "commit conflict", "render failure"} {
-		t.Run(scenario, func(t *testing.T) {
-			cpu := "750m"
-			content, err := patchDeploymentConfig(configFixture, "office-bpm", "kr-local", UpdateDeploymentConfig{Containers: []UpdateContainerLimit{{Name: "office-bpm", CPULimit: &cpu}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			commits := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				path, _ := url.PathUnescape(r.URL.EscapedPath())
-				switch {
-				case strings.Contains(path, "/repository/branches/"):
-					json.NewEncoder(w).Encode(map[string]any{"name": "master"})
-				case strings.HasSuffix(path, "/repository/commits"):
-					commits++
-					var payload struct {
-						Branch, CommitMessage string
-						Actions               []map[string]string
-					}
-					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-						t.Error(err)
-					}
-					if len(payload.Actions) != 1 {
-						t.Errorf("expected single file commit: %+v", payload)
-						w.WriteHeader(500)
-						return
-					}
-					a := payload.Actions[0]
-					decoded, _ := base64.StdEncoding.DecodeString(a["content"])
-					if payload.Branch != "master" || a["last_commit_id"] != "old-sha" || a["file_path"] != "apps/office-bpm/values.yaml" || string(decoded) != content {
-						t.Errorf("unsafe commit: %+v", payload)
-					}
-					if scenario == "commit conflict" {
-						w.WriteHeader(http.StatusConflict)
-						return
-					}
-					json.NewEncoder(w).Encode(map[string]any{"id": "new-sha"})
-				case strings.HasSuffix(path, "/repository/tree"):
-					if r.URL.Query().Get("ref") != "repo-sha" {
-						t.Error("chart not pinned to repository version")
-					}
-					files := []map[string]string{}
-					filepath.WalkDir("../../../templates-seed/generic", func(p string, d os.DirEntry, err error) error {
-						if err != nil {
-							return err
-						}
-						if d.IsDir() {
-							return nil
-						}
-						rel, _ := filepath.Rel("../../../templates-seed/generic", p)
-						files = append(files, map[string]string{"type": "blob", "path": "templates/generic/" + filepath.ToSlash(rel)})
-						return nil
-					})
-					json.NewEncoder(w).Encode(files)
-				case strings.Contains(path, "/repository/files/"):
-					filePath := strings.SplitN(path, "/repository/files/", 2)[1]
-					body, last := configFixture, "old-sha"
-					if filePath != "apps/office-bpm/values.yaml" {
-						if r.URL.Query().Get("ref") != "repo-sha" {
-							t.Error("chart file not pinned")
-						}
-						b, err := os.ReadFile("../../../templates-seed/generic/" + strings.TrimPrefix(filePath, "templates/generic/"))
-						if err != nil {
-							t.Error(err)
-							w.WriteHeader(404)
-							return
-						}
-						body = string(b)
-						if scenario == "render failure" && strings.HasSuffix(filePath, "templates/deployment.yaml") {
-							body = "{{ fail \"invalid config\" }}"
-						}
-					} else if scenario == "stale version" {
-						last = "other-sha"
-					}
-					json.NewEncoder(w).Encode(gitlab.File{Content: base64.StdEncoding.EncodeToString([]byte(body)), LastCommitID: last, CommitID: "repo-sha"})
-				default:
-					t.Errorf("unexpected Git request: %s", path)
-					w.WriteHeader(404)
-				}
-			}))
-			defer server.Close()
-			app := &model.Application{Name: "office-bpm", Takeover: &model.TakeoverBinding{Namespace: "kr-local", Revision: "master", ValuesPath: "apps/office-bpm/values.yaml", ChartPath: "templates/generic"}}
-			commit, err := saveValuesTarget(context.Background(), app, app.Takeover, gitlab.NewClient(server.URL, "token", gitlab.WithRetries(1)), "team/config", SaveApplicationValues{Content: content, LastCommitID: "old-sha"}, "admin", nil)
-			switch scenario {
-			case "success":
-				if err != nil || commit != "new-sha" || commits != 1 {
-					t.Fatalf("commit=%s err=%v calls=%d", commit, err, commits)
-				}
-			case "stale version":
-				if errx.Code(err) != 40901 || commits != 0 {
-					t.Fatalf("stale commit accepted: %v calls=%d", err, commits)
-				}
-			case "commit conflict":
-				if errx.Code(err) != 40901 || commits != 1 {
-					t.Fatalf("conflict not reported: %v calls=%d", err, commits)
-				}
-			case "render failure":
-				if errx.Code(err) != 40001 || commits != 0 {
-					t.Fatalf("invalid chart committed: %v calls=%d", err, commits)
-				}
-			}
+func TestRestartApplicationAndUpdateGitOpsSyncPolicy(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}, &model.Environment{},
+		&model.ApplicationGitOpsBinding{}, &model.DeploymentRecord{}, &model.DeploymentApproval{}, &model.ApprovalStep{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	suffix := model.NewUUID()[:6]
+	appName := "restart-app-" + suffix
+	devName := "dev-" + suffix
+	prodName := "prod-" + suffix
+
+	gitSrv, gitRepo := newKustomizeTestGitRepo(t)
+	devDir := gitRepo.seedDir(t, devName, appName, "kr-local", "example.com/"+appName+":v1", 1)
+	prodDir := gitRepo.seedDir(t, prodName, appName, "kr-prod", "example.com/"+appName+":v1", 2)
+
+	argoSrv, argoState := newFakeArgoWriter(t, "v1", "Healthy", "Synced")
+	for _, pair := range []struct{ envName, ns, dir string }{
+		{devName, "kr-local", devDir},
+		{prodName, "kr-prod", prodDir},
+	} {
+		autoSync, selfHeal := true, true
+		m, err := argocd.RenderApplicationMap(argocd.ApplicationSpec{
+			Kustomize:            true,
+			Name:                 kustomize.ArgoCDApplicationName(appName, pair.envName),
+			Project:              pair.envName,
+			DestinationNamespace: pair.ns,
+			DestinationServer:    "https://kubernetes.default.svc",
+			RepoURL:              gitSrv.URL + "/team/config.git",
+			TargetRevision:       "main",
+			Path:                 pair.dir,
+			AutoSync:             &autoSync,
+			SelfHeal:             &selfHeal,
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		argoState.mu.Lock()
+		argoState.save(kustomize.ArgoCDApplicationName(appName, pair.envName), m)
+		argoState.mu.Unlock()
+	}
+
+	repo := model.GitLabRepo{Name: "restart-repo-" + suffix, URL: gitSrv.URL + "/team/config.git", DefaultBranch: "main", Purpose: model.GitLabRepoPurposeTemplate, Token: "tok"}
+	devEnv := model.Environment{Name: devName, IsActive: true, ArgoCDURL: argoSrv.URL, K8sClusterURL: "https://k8s.dev.local"}
+	prodEnv := model.Environment{Name: prodName, IsActive: true, IsProduction: true, RequireApproval: true, DefaultApprovers: model.StringList{"ops-approver"}, ArgoCDURL: argoSrv.URL, K8sClusterURL: "https://k8s.prod.local"}
+	app := model.Application{Name: appName, CreatedBy: "admin"}
+	for _, row := range []any{&repo, &devEnv, &prodEnv, &app} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	devBinding := model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID, EnvironmentID: devEnv.ID, Namespace: "kr-local",
+		RepoURL: repo.URL, Revision: "main", KustomizePath: devDir,
+		WorkloadKind: model.WorkloadKindDeployment, WorkloadName: appName, TargetContainer: appName,
+		ArgoCDApplication: kustomize.ArgoCDApplicationName(appName, devName), Project: devName,
+		AutoSync: true, SelfHeal: true,
+	}
+	prodBinding := model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID, EnvironmentID: prodEnv.ID, Namespace: "kr-prod",
+		RepoURL: repo.URL, Revision: "main", KustomizePath: prodDir,
+		WorkloadKind: model.WorkloadKindDeployment, WorkloadName: appName, TargetContainer: appName,
+		ArgoCDApplication: kustomize.ArgoCDApplicationName(appName, prodName), Project: prodName,
+		AutoSync: true, SelfHeal: true,
+	}
+	for _, b := range []*model.ApplicationGitOpsBinding{&devBinding, &prodBinding} {
+		if err := db.Create(b).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	appsRepo := repository.NewApplicationRepository(db)
+	envsRepo := repository.NewEnvironmentRepository(db)
+	deploysRepo := repository.NewDeploymentRepository(db)
+	approvalsRepo := repository.NewApprovalRepository(db)
+	bindingsRepo := repository.NewApplicationGitOpsBindingRepository(db)
+
+	appSvc := &ApplicationService{
+		apps:           appsRepo,
+		gitlabs:        repository.NewGitLabRepoRepository(db),
+		envs:           envsRepo,
+		deploys:        deploysRepo,
+		gitopsBindings: bindingsRepo,
+		argo:           DefaultArgoCDClientFactory,
+	}
+	deploySvc := NewDeploymentService(appsRepo, envsRepo, deploysRepo, DefaultArgoCDClientFactory, approvalsRepo, nil, time.Hour)
+	deploySvc.SetApplicationService(appSvc)
+	deploySvc.SetPollingGate(func() bool { return false })
+	appSvc.SetConfigChangeSubmitter(deploySvc)
+
+	t.Cleanup(func() {
+		waitUntil(t, 3*time.Second, func() bool {
+			empty := true
+			deploySvc.executing.Range(func(_, _ any) bool { empty = false; return false })
+			return empty
+		}, "restart background goroutines drained")
+		db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.DeploymentRecord{})
+		db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.ApplicationGitOpsBinding{})
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+		db.Unscoped().Where("id IN ?", []string{devEnv.ID, prodEnv.ID}).Delete(&model.Environment{})
+		db.Unscoped().Where("id = ?", repo.ID).Delete(&model.GitLabRepo{})
+	})
+
+	// 1. 免审批环境 RestartApplication：直写 GitLab restartedAt 并落 change_type="restart" 记录
+	devRes, err := appSvc.RestartApplication(ctx, app.ID, devEnv.ID, "refresh configmap", "alice")
+	if err != nil {
+		t.Fatalf("dev RestartApplication failed: %v", err)
+	}
+	if devRes.PendingApproval || devRes.DeploymentID == "" || devRes.Record == nil || devRes.Record.ChangeType != model.DeploymentChangeTypeRestart {
+		t.Fatalf("unexpected dev restart result: %+v", devRes)
+	}
+	waitForBackgroundChain(t, deploySvc, devRes.DeploymentID)
+	if !strings.Contains(gitRepo.fileContent(path.Join(devDir, "kustomization.yaml")), "kubectl.kubernetes.io/restartedAt") {
+		t.Fatalf("dev kustomization.yaml missing restartedAt:\n%s", gitRepo.fileContent(path.Join(devDir, "kustomization.yaml")))
+	}
+
+	// 2. 生产环境 RestartApplication：生成 pending_approval 的 change_type="restart" 审批单且暂不写 prod 目录
+	commitsBeforeProd := len(gitRepo.commits())
+	prodRes, err := appSvc.RestartApplication(ctx, app.ID, prodEnv.ID, "prod rolling restart", "alice")
+	if err != nil {
+		t.Fatalf("prod RestartApplication failed: %v", err)
+	}
+	if !prodRes.PendingApproval || prodRes.DeploymentID == "" || prodRes.Record == nil ||
+		prodRes.Record.ChangeType != model.DeploymentChangeTypeRestart || prodRes.RenderedDiff == "" {
+		t.Fatalf("unexpected prod restart result: %+v", prodRes)
+	}
+	if len(gitRepo.commits()) != commitsBeforeProd {
+		t.Fatal("prod RestartApplication must not commit GitLab before approval")
+	}
+
+	// 3. UpdateGitOpsSyncPolicy：关闭 autoSync 并同步更新绑定行与 ArgoCD Application syncPolicy
+	off := false
+	updatedBinding, err := appSvc.UpdateGitOpsSyncPolicy(ctx, app.ID, devEnv.ID, &off, &off)
+	if err != nil {
+		t.Fatalf("UpdateGitOpsSyncPolicy failed: %v", err)
+	}
+	if updatedBinding.AutoSync || updatedBinding.SelfHeal {
+		t.Fatalf("expected auto_sync=false self_heal=false, got %+v", updatedBinding)
+	}
+	liveManifest, err := DefaultArgoCDClientFactory(&devEnv).GetApplicationInProject(ctx, devBinding.ArgoCDApplication, devName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if liveHasAutomatedSync(liveManifest) {
+		t.Fatalf("ArgoCD Application should have automated sync disabled after UpdateGitOpsSyncPolicy: %+v", liveManifest["spec"])
 	}
 }

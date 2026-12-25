@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"net/http"
 	"os"
 	"strings"
@@ -254,6 +255,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	}
 
 	deploySvc.SetApplicationService(appSvc)
+	appSvc.SetConfigChangeSubmitter(deploySvc)
 	appSvc.SetPullSecretRefresher(deploySvc.RefreshRegistryPullSecrets)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, takeoverRepo)
 	takeoverSvc.SetApplicationRepository(appRepo)
@@ -297,7 +299,6 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo, appRepo, gitopsBindingRepo)
 	gitlabRepoSvc.SetGitOpsLocker(gitOpsLocker)
-	gitlabRepoSvc.SetOnTemplatesSynced(takeoverSvc.InvalidateChartCache)
 	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
 	baseImageRepo := repository.NewBaseImageRepository(db)
 	baseImageSvc := service.NewBaseImageService(baseImageRepo)
@@ -320,7 +321,6 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	appSvc.SetBuildTemplateRepository(buildTemplateRepo)
 	appSvc.SetTakeoverRepository(takeoverRepo)
 	appSvc.SetPlatformEvents(eventRepo)
-	deploySvc.SetTakeoverGraduator(appSvc)
 
 	sqlDB, sqlDBErr := db.DB()
 	if sqlDBErr != nil {
@@ -431,15 +431,20 @@ func initArtifactStorage(cfg *config.Config) (artifact.Storage, artifact.UsageRe
 func initRedisClient(cfg *config.Config, rootCtx context.Context) *redis.Client {
 	var redisClient *redis.Client
 	if cfg.Redis.Addr != "" {
-		candidate := redis.NewClient(&redis.Options{
+		redisOpts := &redis.Options{
 			Addr:         cfg.Redis.Addr,
+			Username:     cfg.Redis.Username,
 			Password:     cfg.Redis.Password,
 			DB:           cfg.Redis.DB,
 			DialTimeout:  2 * time.Second,
 			ReadTimeout:  2 * time.Second,
 			WriteTimeout: 2 * time.Second,
 			MaxRetries:   2,
-		})
+		}
+		if cfg.Redis.TLSEnabled {
+			redisOpts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		candidate := redis.NewClient(redisOpts)
 		pingCtx, pingCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		pingErr := candidate.Ping(pingCtx).Err()
 		pingCancel()
@@ -492,14 +497,20 @@ func initWorkspaceStore(cfg *config.Config) *storage.Client {
 		SecretKey:       cfg.S3.SecretKey,
 		Bucket:          cfg.S3.BucketWorkspace,
 		Secure:          cfg.S3.Secure,
+		Region:          cfg.S3.Region,
+		BucketLookup:    cfg.S3.BucketLookup,
+		SkipMakeBucket:  cfg.S3.SkipMakeBucket,
 	})
 	if err != nil {
 		logger.L.Warn("对象存储初始化失败，git_clone 节点不可用", zap.Error(err))
 		storeClient = &storage.Client{}
 	}
 	if storeClient.Enabled() {
-		if err := storeClient.EnsureBucket(context.Background()); err != nil {
+		ctx := context.Background()
+		if err := storeClient.EnsureBucket(ctx); err != nil {
 			logger.L.Warn("工作区桶不可用（git_clone 执行时将失败）", zap.String("bucket", storeClient.Bucket()), zap.Error(err))
+		} else if err := storeClient.EnsureWorkspaceLifecycle(ctx, 3); err != nil {
+			logger.L.Warn("配置工作区桶生命周期失败（由后台补偿 GC 兜底）", zap.String("bucket", storeClient.Bucket()), zap.Error(err))
 		}
 	}
 	return storeClient

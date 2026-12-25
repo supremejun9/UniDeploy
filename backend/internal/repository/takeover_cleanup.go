@@ -69,21 +69,29 @@ func ensureNoActiveAppDeployments(tx *gorm.DB, appID string) error {
 }
 
 func TakeoverItemBinding(item *model.TakeoverItem) model.TakeoverBinding {
+	chartPath := item.ChartPath
+	if chartPath == "" {
+		chartPath = item.KustomizePath
+	}
 	return model.TakeoverBinding{
 		Status: model.TakeoverBindingStatusRegistered, EnvironmentID: item.EnvironmentID, Namespace: item.Namespace,
 		ArgoCDApplication: item.ArgoCDAppName, Project: item.ArgoProject, RepoURL: item.RepoURL, Revision: item.Revision,
-		ChartPath: item.ChartPath, ValuesPath: item.ValuesPath,
+		ChartPath: chartPath, ValuesPath: item.ValuesPath,
 	}
 }
 
 // 存量快照可能缺字段，但已记录的值不可由外部回读覆盖。
 func TakeoverBindingMatchesItem(binding model.TakeoverBinding, item *model.TakeoverItem) bool {
+	itemPath := item.ChartPath
+	if itemPath == "" {
+		itemPath = item.KustomizePath
+	}
 	return binding.Namespace == item.Namespace && binding.ArgoCDApplication == item.ArgoCDAppName &&
 		(item.EnvironmentID == "" || binding.EnvironmentID == item.EnvironmentID) &&
 		(item.ArgoProject == "" || binding.Project == item.ArgoProject) &&
 		(item.RepoURL == "" || binding.RepoURL == item.RepoURL) &&
 		(item.Revision == "" || binding.Revision == item.Revision) &&
-		(item.ChartPath == "" || binding.ChartPath == item.ChartPath) &&
+		(itemPath == "" || binding.ChartPath == itemPath) &&
 		(item.ValuesPath == "" || binding.ValuesPath == item.ValuesPath)
 }
 
@@ -127,15 +135,9 @@ func (r *TakeoverRepository) ConfirmCleanup(ctx context.Context, seen *model.Tak
 			return errx.Conflict("原接管清理快照已变化，请重新核验")
 		}
 		if owner != nil {
-			binding := target.Binding
-			if item.Status == model.TakeoverStatusRolledBack {
-				binding.Status = model.TakeoverBindingStatusRolledBack
-			}
-			// GitOps 既有毕业绑定指向本条目环境才视为已毕业冲突（跨环境挂靠应用允许在
-			// 保留其他环境毕业绑定的同时回滚本环境接管）；DeletionPlan 非本条目目标即拒
-			if (owner.GitOps != nil && owner.GitOps.EnvironmentID == binding.EnvironmentID) || owner.Takeover == nil || !owner.Takeover.Equal(binding) || unexpired(owner.DeletionClaimUntil) ||
+			if unexpired(owner.DeletionClaimUntil) ||
 				(owner.DeletionPlan != nil && (len(owner.DeletionPlan) != 1 || owner.DeletionPlan[0] != takeoverItemDeletionTargetWithState(item, owner.DeletionPlan[0].State))) {
-				return errx.Conflict("应用归属或原清理清单已变化，保留接管记录")
+				return errx.Conflict("应用归属或原清理清单已变化，保留导入记录")
 			}
 			if err := checkApplicationDeleteIdle(tx, owner, item.ID); err != nil {
 				return err
@@ -153,8 +155,9 @@ func (r *TakeoverRepository) ConfirmCleanup(ctx context.Context, seen *model.Tak
 			return err
 		}
 		if owner != nil && item.Status != model.TakeoverStatusRolledBack {
-			owner.Takeover.Status = model.TakeoverBindingStatusRolledBack
-			if err := tx.Model(owner).Select("Takeover", "UpdatedAt").Updates(owner).Error; err != nil {
+			if err := tx.Where("application_id = ? AND environment_id = ? AND origin = ?",
+				owner.ID, item.EnvironmentID, model.GitOpsOriginImported).
+				Delete(&model.ApplicationGitOpsBinding{}).Error; err != nil {
 				return err
 			}
 		}

@@ -3,8 +3,6 @@ package takeover
 import (
 	"context"
 	"errors"
-	"path"
-	"strings"
 	"testing"
 )
 
@@ -69,12 +67,15 @@ func testCfg() ArgoAppConfig {
 		Name:                 "office-bpm-dev",
 		Project:              "dev",
 		SystemNamespace:      "argocd",
+		DestinationServer:    "https://k8s-dev.internal:6443",
 		DestinationNamespace: "kr-local",
 		RepoURL:              "https://gitlab.example.com/team/gitops.git",
 		Branch:               "main",
-		TemplateName:         "java-springboot",
+		KustomizePath:        "envs/dev/office-bpm",
 		AppName:              "office-bpm",
-		ValuesPath:           "apps/dev/office-bpm/values.yaml",
+		ApplicationID:        "app-uuid-1",
+		EnvironmentID:        "env-uuid-dev",
+		EnvironmentName:      "dev",
 	}
 }
 
@@ -88,169 +89,72 @@ func TestRenderTakeoverApplication(t *testing.T) {
 		t.Fatalf("metadata 错误: %v", meta)
 	}
 	if _, has := meta["finalizers"]; has {
-		t.Fatalf("接管应用不应带级联删除 finalizer")
+		t.Fatalf("v2.0 应用默认不应带级联删除 finalizer")
 	}
 	labels, _ := meta["labels"].(map[string]any)
 	if labels[LabelTakeover] != "true" || labels[LabelSourceDeployment] != "office-bpm" || labels[LabelManagedBy] != "unideploy" {
 		t.Fatalf("标签错误: %v", labels)
+	}
+	if labels["unideploy.io/application-id"] != "app-uuid-1" || labels["unideploy.io/environment-id"] != "env-uuid-dev" || labels["unideploy.io/environment-name"] != "dev" {
+		t.Fatalf("环境归属标签缺失: %v", labels)
 	}
 	spec, _ := m["spec"].(map[string]any)
 	if spec["project"] != "dev" {
 		t.Fatalf("project 错误: %v", spec["project"])
 	}
 	if _, multi := spec["sources"]; multi {
-		t.Fatalf("接管应用应为单 source 形态")
+		t.Fatalf("应为单 source 形态")
 	}
 	source, _ := spec["source"].(map[string]any)
-	if source["path"] != "templates/java-springboot" {
-		t.Fatalf("source path 错误: %v", source["path"])
+	if source["path"] != "envs/dev/office-bpm" {
+		t.Fatalf("source path 应为 envs/dev/office-bpm，实际: %v", source["path"])
 	}
 	if source["repoURL"] != "https://gitlab.example.com/team/gitops.git" || source["targetRevision"] != "main" {
 		t.Fatalf("source repoURL/revision 错误: %v", source)
 	}
-	helm, _ := source["helm"].(map[string]any)
-	if helm["releaseName"] != "office-bpm" {
-		t.Fatalf("helm releaseName 错误: %v", helm)
-	}
-	valueFiles, _ := helm["valueFiles"].([]any)
-	if len(valueFiles) != 1 || valueFiles[0] != "../../apps/dev/office-bpm/values.yaml" {
-		t.Fatalf("valueFiles 错误: %v", valueFiles)
-	}
-	if _, has := helm["parameters"]; has {
-		t.Fatalf("接管应用不得注入 image.tag 等 Helm 参数")
+	if _, hasHelm := source["helm"]; hasHelm {
+		t.Fatalf("v2.0 Kustomize 模式严禁输出 helm 块: %v", source)
 	}
 	dest, _ := spec["destination"].(map[string]any)
-	if dest["namespace"] != "kr-local" || dest["server"] != "https://kubernetes.default.svc" {
+	if dest["namespace"] != "kr-local" || dest["server"] != "https://k8s-dev.internal:6443" {
 		t.Fatalf("destination 错误: %v", dest)
 	}
 	policy, _ := spec["syncPolicy"].(map[string]any)
 	if _, has := policy["automated"]; has {
-		t.Fatalf("接管形态必须关闭 automated")
+		t.Fatalf("接管默认观察态应关闭 automated")
+	}
+	syncOpts, _ := policy["syncOptions"].([]any)
+	foundPruneLast, foundRespectIgnore := false, false
+	for _, opt := range syncOpts {
+		switch opt {
+		case "PruneLast=true":
+			foundPruneLast = true
+		case "RespectIgnoreDifferences=true":
+			foundRespectIgnore = true
+		case "ServerSideApply=true":
+			t.Fatalf("不得全局开启 ServerSideApply=true")
+		}
+	}
+	if !foundPruneLast || !foundRespectIgnore {
+		t.Fatalf("syncOptions 缺少标配项: %v", syncOpts)
 	}
 }
 
-// legacyDualSourceManifest 重构前的双 source 渲染（$values ref 形态），
-// 作为渲染等价性对比基线
-func legacyDualSourceManifest(cfg ArgoAppConfig) map[string]any {
-	return map[string]any{
-		"apiVersion": "argoproj.io/v1alpha1",
-		"kind":       "Application",
-		"metadata": map[string]any{
-			"name":      cfg.Name,
-			"namespace": cfg.SystemNamespace,
-			"labels": map[string]any{
-				LabelManagedBy:        LabelManagedByValue,
-				LabelTakeover:         "true",
-				LabelSourceDeployment: cfg.AppName,
-			},
-		},
-		"spec": map[string]any{
-			"project": cfg.Project,
-			"sources": []any{
-				map[string]any{
-					"repoURL":        cfg.RepoURL,
-					"targetRevision": cfg.Branch,
-					"path":           "templates/" + cfg.TemplateName,
-					"helm": map[string]any{
-						"valueFiles": []any{"$values/" + cfg.ValuesPath},
-					},
-				},
-				map[string]any{
-					"repoURL":        cfg.RepoURL,
-					"targetRevision": cfg.Branch,
-					"ref":            "values",
-				},
-			},
-			"destination": map[string]any{
-				"server":    "https://kubernetes.default.svc",
-				"namespace": cfg.DestinationNamespace,
-			},
-			"syncPolicy": map[string]any{
-				"syncOptions": []any{"CreateNamespace=true", "RespectIgnoreDifferences=true"},
-			},
-		},
-	}
-}
-
-// resolveValuesFile 把两种形态的 valueFiles 条目归一到 values 仓内路径：
-// 双 source 的 "$values/<path>" 去掉 ref 前缀；单 source 的相对路径
-// 以 chart path 为基准解析。两者必须指向同一个 values 文件
-func resolveValuesFile(chartPath, entry string) string {
-	if ref, ok := strings.CutPrefix(entry, "$"); ok {
-		_, rest, _ := strings.Cut(ref, "/")
-		return rest
-	}
-	return path.Clean(path.Join(chartPath, entry))
-}
-
-func TestRenderTakeoverSingleSourceEquivalentToDualSource(t *testing.T) {
+func TestRenderTakeoverApplicationHPAManagedAddsReplicasIgnore(t *testing.T) {
 	cfg := testCfg()
-	legacy := legacyDualSourceManifest(cfg)
-	unified, err := RenderTakeoverApplication(cfg)
+	cfg.HPAManaged = true
+	m, err := RenderTakeoverApplication(cfg)
 	if err != nil {
 		t.Fatalf("渲染失败: %v", err)
 	}
-
-	legacySpec, _ := legacy["spec"].(map[string]any)
-	legacySources, _ := legacySpec["sources"].([]any)
-	legacyChart, _ := legacySources[0].(map[string]any)
-	legacyHelm, _ := legacyChart["helm"].(map[string]any)
-	legacyFiles, _ := legacyHelm["valueFiles"].([]any)
-
-	spec, _ := unified["spec"].(map[string]any)
-	source, _ := spec["source"].(map[string]any)
-	helm, _ := source["helm"].(map[string]any)
-	files, _ := helm["valueFiles"].([]any)
-
-	// source.path 一致（同 chart）
-	if source["path"] != legacyChart["path"] {
-		t.Fatalf("chart path 不一致: 单 source %v 双 source %v", source["path"], legacyChart["path"])
+	spec, _ := m["spec"].(map[string]any)
+	ig, ok := spec["ignoreDifferences"].([]map[string]any)
+	if !ok || len(ig) != 1 {
+		t.Fatalf("HPAManaged=true 应自动注入 ignoreDifferences: %v", spec["ignoreDifferences"])
 	}
-	// valueFiles 指向同一个 values 文件（$values ref 与相对路径等价）
-	if len(files) != 1 || len(legacyFiles) != 1 ||
-		resolveValuesFile(source["path"].(string), files[0].(string)) !=
-			resolveValuesFile(legacyChart["path"].(string), legacyFiles[0].(string)) {
-		t.Fatalf("values 文件不一致: 单 source %v 双 source %v", files, legacyFiles)
-	}
-	// repoURL/revision 一致（同仓库同分支）
-	if source["repoURL"] != legacyChart["repoURL"] || source["targetRevision"] != legacyChart["targetRevision"] {
-		t.Fatalf("repoURL/revision 不一致: %v vs %v", source, legacyChart)
-	}
-	// destination 一致
-	legacyDest, _ := legacySpec["destination"].(map[string]any)
-	dest, _ := spec["destination"].(map[string]any)
-	if dest["server"] != legacyDest["server"] || dest["namespace"] != legacyDest["namespace"] {
-		t.Fatalf("destination 不一致: %v vs %v", dest, legacyDest)
-	}
-	// project 一致
-	if spec["project"] != legacySpec["project"] {
-		t.Fatalf("project 不一致: %v vs %v", spec["project"], legacySpec["project"])
-	}
-	// 接管标签保留
-	legacyLabels, _ := legacy["metadata"].(map[string]any)["labels"].(map[string]any)
-	labels, _ := unified["metadata"].(map[string]any)["labels"].(map[string]any)
-	for _, key := range []string{LabelManagedBy, LabelTakeover, LabelSourceDeployment} {
-		if labels[key] != legacyLabels[key] {
-			t.Fatalf("标签 %s 不一致: %v vs %v", key, labels[key], legacyLabels[key])
-		}
-	}
-	// 两形态均无 automated、无 Helm 参数 → 首次 Sync 对工作负载无操作
-	for name, m := range map[string]map[string]any{"单source": unified, "双source": legacy} {
-		s, _ := m["spec"].(map[string]any)
-		policy, _ := s["syncPolicy"].(map[string]any)
-		if _, has := policy["automated"]; has {
-			t.Fatalf("%s 不应带 automated", name)
-		}
-		var h map[string]any
-		if src, ok := s["source"].(map[string]any); ok {
-			h, _ = src["helm"].(map[string]any)
-		} else if sources, ok := s["sources"].([]any); ok {
-			first, _ := sources[0].(map[string]any)
-			h, _ = first["helm"].(map[string]any)
-		}
-		if _, has := h["parameters"]; has {
-			t.Fatalf("%s 不应带 Helm 参数", name)
-		}
+	ptrs, _ := ig[0]["jsonPointers"].([]string)
+	if len(ptrs) != 1 || ptrs[0] != "/spec/replicas" {
+		t.Fatalf("应包含 /spec/replicas，实际: %v", ptrs)
 	}
 }
 

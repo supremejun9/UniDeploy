@@ -163,7 +163,23 @@ func (p *NativeProvider) BuildEnvID(ctx context.Context, pipeline *model.Pipelin
 	if err != nil {
 		return "", errx.NotFound("应用不存在")
 	}
-	return appBuildEnvID(app), nil
+	return p.resolveAppBuildEnvID(ctx, app), nil
+}
+
+func (p *NativeProvider) resolveAppBuildEnvID(ctx context.Context, app *model.Application) string {
+	if id := appBuildEnvID(app); id != "" {
+		return id
+	}
+	if p.apps != nil && p.apps.DB() != nil && app != nil {
+		var row model.ApplicationGitOpsBinding
+		if berr := p.apps.DB().WithContext(ctx).
+			Where("application_id = ? AND environment_id IS NOT NULL", app.ID).
+			Order("created_at ASC").
+			First(&row).Error; berr == nil {
+			return strings.TrimSpace(row.EnvironmentID)
+		}
+	}
+	return ""
 }
 
 // appBuildEnvID 从应用绑定读取构建集群环境 ID：普通应用取 GitOps 绑定，
@@ -288,7 +304,7 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	// 构建配置按环境解析：流水线所属环境优先，其次应用主绑定环境，无独立配置行回退应用级初始值
 	envID := pipeline.EnvID()
 	if envID == "" {
-		envID = appBuildEnvID(app)
+		envID = p.resolveAppBuildEnvID(ctx, app)
 	}
 	buildCfg := appLevelBuildConfig(app)
 	if p.buildConfigs != nil && envID != "" {
