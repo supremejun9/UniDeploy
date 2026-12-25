@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"path"
 	"regexp"
 	"strconv"
@@ -89,6 +90,8 @@ type ApplicationService struct {
 	// gitopsBindings 按环境 GitOps 绑定仓储（可选装配）：部署源按 (应用×环境) 多行，
 	// 根治跨环境毕业「无格子转正」；未装配时解析回退 applications.gitops 主绑定（兼容旧路径）
 	gitopsBindings *repository.ApplicationGitOpsBindingRepository
+	// configChanges 配置变更单受理器（DeploymentService 实现，main 装配）
+	configChanges ConfigChangeSubmitter
 	// pipelines 流水线仓储（可选装配）：接入 Host 型环境时自动初始化该环境的 DAG 流水线
 	pipelines *repository.PipelineRepository
 	// audits 审计仓储（可选装配）：实时清理动作留痕；未装配时仅记日志不落审计表
@@ -139,7 +142,7 @@ func (s *ApplicationService) refreshArgoAppForBinding(ctx context.Context, env *
 		return
 	}
 	argoName := ""
-	argoProject := env.Name
+	argoProject := env.EffectiveArgoCDProject()
 	if b != nil {
 		argoName = strings.TrimSpace(b.ArgoCDApplication)
 		if strings.TrimSpace(b.Project) != "" {
@@ -162,6 +165,15 @@ func (s *ApplicationService) refreshArgoAppForBinding(ctx context.Context, env *
 			zap.String("environment", env.Name),
 			zap.Error(err))
 	}
+}
+
+// refreshArgoAppForGitOpsBinding 绑定行形态的硬刷新入口
+func (s *ApplicationService) refreshArgoAppForGitOpsBinding(ctx context.Context, env *model.Environment, app *model.Application, b *model.ApplicationGitOpsBinding) {
+	var tb *model.TakeoverBinding
+	if b != nil {
+		tb = &model.TakeoverBinding{ArgoCDApplication: b.ArgoCDApplication, Project: b.Project}
+	}
+	s.refreshArgoAppForBinding(ctx, env, app, tb)
 }
 
 // SetPullSecretRefresher 装配换绑凭证后的拉取 Secret 刷新回调（main 装配点）
@@ -233,6 +245,10 @@ type CreateApplicationInput struct {
 	DefaultReplicas      int
 	CPULimit             string
 	MemoryLimit          string
+	CPURequest           string
+	MemoryRequest        string
+	ServicePort          int
+	CreateService        bool
 	RegistryType         string
 	RegistryURL          string
 	RegistryProject      string
@@ -400,7 +416,13 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 			}
 		}
 		if !found {
-			return nil, errx.Validation("所选名称空间不存在或正在删除，请刷新后重新选择")
+			// 环境允许自动创建命名空间时接受尚不存在的合法 RFC1123 名称（由 ArgoCD CreateNamespace=true 创建）
+			if targetEnv == nil || !targetEnv.AllowCreateNamespace {
+				return nil, errx.Validation("所选名称空间不存在或正在删除，请刷新后重新选择")
+			}
+			if errs := validation.IsDNS1123Label(in.Namespace); len(errs) > 0 {
+				return nil, errx.Validation("名称空间不合法（须符合 RFC1123）: " + strings.Join(errs, "; "))
+			}
 		}
 	}
 	app := &model.Application{
@@ -472,7 +494,11 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 		if s.gitlabs == nil {
 			return nil
 		}
-		if err := s.initializeGitOpsTx(ctx, tx, app, in.EnvironmentID, in.Namespace); err != nil {
+		if err := s.initializeGitOpsTx(ctx, tx, app, targetEnv, GreenfieldOptions{
+			Namespace: in.Namespace, CPURequest: in.CPURequest, MemoryRequest: in.MemoryRequest,
+			CPULimit: in.CPULimit, MemoryLimit: in.MemoryLimit,
+			ServicePort: int32(in.ServicePort), CreateService: in.CreateService,
+		}); err != nil {
 			return err
 		}
 		// S16：同步初始化 K8s 标准 3 节点 DAG 流水线（git_clone → buildkit → argocd_deploy），
@@ -729,7 +755,17 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id, envID string
 	probe.RegistryURL = cfg.RegistryURL
 	probe.RegistryProject = cfg.RegistryProject
 	probe.RegistryCredentialID = cfg.RegistryCredentialID
-	if probe.RegistryType == "" && probe.Takeover == nil {
+	// 绑定环境优先按 GitOps 清单主容器实际镜像仓库拉取远端 Tag（不可达时回退构建配置）
+	var envClient registry.Client
+	var envRepo string
+	if strings.TrimSpace(envID) != "" && s.gitopsBindings != nil {
+		if row, berr := s.gitopsBindings.Find(ctx, app.ID, envID); berr == nil && row != nil {
+			if c, r, cerr := s.envImageClient(ctx, app, envID); cerr == nil && c != nil && r != "" {
+				envClient, envRepo = c, r
+			}
+		}
+	}
+	if probe.RegistryType == "" && envClient == nil {
 		return nil, errx.Validation("应用未配置镜像仓库类型，请先在环境构建配置中设置 registry_type")
 	}
 	if limit <= 0 {
@@ -741,9 +777,9 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id, envID string
 	// 即使派生 repo 名相同（如组织名未变），也绝不复用旧后端的 Tag 列表
 	var clientKey string
 	// 优先使用应用关联的凭证；未关联时回退到全局仓库配置
-	if probe.Takeover != nil {
-		client, prefix, err = s.takeoverImageClient(ctx, &probe)
-		clientKey = "takeover|" + probe.Takeover.RepoURL
+	if envClient != nil {
+		client, prefix = envClient, envRepo
+		clientKey = "env|" + envID + "|" + envRepo
 	} else if probe.RegistryCredentialID != "" {
 		cred, credErr := s.creds.FindByID(ctx, probe.RegistryCredentialID)
 		if credErr != nil {
@@ -773,7 +809,7 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id, envID string
 		return nil, errx.Validation(err.Error())
 	}
 	repo := registry.JoinRepo(prefix, probe.Name)
-	if probe.Takeover != nil {
+	if envClient != nil {
 		repo = prefix
 	}
 	cacheKey := probe.ID + "|" + envID + "|" + clientKey + "|" + repo + "|" + strconv.Itoa(limit)

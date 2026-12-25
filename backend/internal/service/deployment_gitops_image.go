@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -10,110 +9,20 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/pkg/errx"
-	"gopkg.in/yaml.v3"
 )
 
 var imageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 
-// Select the named application container; never change an unrelated sidecar.
-func primaryImageNode(content, name, namespace string) (*yaml.Node, *yaml.Node, string, error) {
-	if _, err := validateValues(content, name, namespace); err != nil {
-		return nil, nil, "", err
+// imageRefTagPattern 镜像版本：普通 tag，或 tag@sha256:<digest> 固定摘要引用。
+func imageRefTagPattern(tag string) bool {
+	tag = strings.TrimSpace(tag)
+	if name, digest, ok := strings.Cut(tag, "@"); ok {
+		return imageTagPattern.MatchString(name) && imageDigestPattern.MatchString(digest)
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
-		// validateValues 已做过一遍强校验，此处为防御分支；同样带上下文避免裸 err
-		return nil, nil, "", errx.Validation(fmt.Sprintf("应用 %s 的 values YAML 解析失败：%s", name, err.Error()))
-	}
-	root := doc.Content[0]
-	containers := yamlField(root, "containers")
-	if containers == nil || containers.Kind != yaml.SequenceNode || len(containers.Content) == 0 {
-		return nil, nil, "", errx.Validation("values 缺少可识别的应用容器")
-	}
-	var primary *yaml.Node
-	for _, c := range containers.Content {
-		if n := yamlField(c, "name"); n != nil && n.Value == name {
-			if primary != nil {
-				return nil, nil, "", errx.Validation("values 存在重复的应用容器")
-			}
-			primary = c
-		}
-	}
-	if primary == nil && len(containers.Content) == 1 {
-		primary = containers.Content[0]
-	}
-	// 兼容多容器存量纳管形态（reverse.go 约定 Containers[0] 为主容器且省略其 image 以继承顶层 image.repository/tag，
-	// 其余 sidecar 容器均显式声明各自 image）：唯一省略 image 的首容器可无歧义识别为主容器。
-	if primary == nil && len(containers.Content) > 1 {
-		first := containers.Content[0]
-		firstImg := yamlField(first, "image")
-		if firstImg == nil || firstImg.Value == "" {
-			allOthersExplicit := true
-			for _, c := range containers.Content[1:] {
-				otherImg := yamlField(c, "image")
-				if otherImg == nil || otherImg.Value == "" {
-					allOthersExplicit = false
-					break
-				}
-			}
-			if allOthersExplicit {
-				primary = first
-			}
-		}
-	}
-	// 兜底 2：多容器且自定义了容器名、但用户在在线编辑中给主容器显式填了 image 时，
-	// 若顶层存在 image.repository 且仅唯一一个容器的 image 与顶层仓库同源（或首容器同源且无其他同源容器），无歧义识别为主容器。
-	if primary == nil && len(containers.Content) > 1 {
-		if topImg := yamlField(root, "image"); topImg != nil && topImg.Kind == yaml.MappingNode {
-			if topRepo := yamlField(topImg, "repository"); topRepo != nil && topRepo.Kind == yaml.ScalarNode && topRepo.Value != "" {
-				var matched []*yaml.Node
-				for _, c := range containers.Content {
-					if cImg := yamlField(c, "image"); cImg != nil && cImg.Kind == yaml.ScalarNode && cImg.Value != "" {
-						if sameImageRepository(cImg.Value, topRepo.Value) {
-							matched = append(matched, c)
-						}
-					}
-				}
-				if len(matched) == 1 {
-					primary = matched[0]
-				}
-			}
-		}
-	}
-	if primary == nil || primary.Kind != yaml.MappingNode || primary.Anchor != "" || yamlField(primary, "<<") != nil {
-		return nil, nil, "", errx.Validation("无法确定主容器，请在部署模板中配置容器名称")
-	}
-	if img := yamlField(primary, "image"); img != nil && img.Value != "" {
-		if img.Kind != yaml.ScalarNode || img.Tag != "!!str" || img.Anchor != "" {
-			return nil, nil, "", errx.Validation("主容器镜像必须为字符串，不能使用 YAML 别名")
-		}
-		return &doc, primary, img.Value, nil
-	}
-	img := yamlField(root, "image")
-	for _, c := range containers.Content {
-		if c != primary {
-			other := yamlField(c, "image")
-			if other == nil || other.Value == "" {
-				return nil, nil, "", errx.Validation("多个容器共用默认镜像，请在部署模板中为各容器单独配置镜像")
-			}
-		}
-	}
-	if img == nil || img.Kind != yaml.MappingNode || img.Anchor != "" || yamlField(img, "<<") != nil {
-		return nil, nil, "", errx.Validation("values 未配置应用镜像仓库")
-	}
-	repo, tag := yamlField(img, "repository"), yamlField(img, "tag")
-	if repo == nil || repo.Kind != yaml.ScalarNode || repo.Tag != "!!str" || repo.Anchor != "" || repo.Value == "" {
-		return nil, nil, "", errx.Validation("values 镜像仓库必须为字符串")
-	}
-	image := repo.Value
-	if tag != nil {
-		if tag.Kind != yaml.ScalarNode || tag.Anchor != "" {
-			return nil, nil, "", errx.Validation("values 镜像版本不受支持")
-		}
-		image += ":" + tag.Value
-	}
-	return &doc, img, image, nil
+	return imageTagPattern.MatchString(tag)
 }
+
+var imageDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
 func imageRepository(image string) string {
 	image = strings.SplitN(strings.TrimSpace(image), "@", 2)[0]
@@ -172,25 +81,13 @@ func credentialRegistryHost(c model.RegistryCredential) string {
 }
 
 // Only a credential explicitly associated with this host may be sent to it.
-func (s *ApplicationService) takeoverImageClient(ctx context.Context, app *model.Application) (registry.Client, string, error) {
-	bound, c, project, err := s.valuesTarget(ctx, app.ID)
+// envImageClient 按目标环境 GitOps 清单主容器实际镜像地址定位仓库与凭证（绑定环境镜像远端 Tag 列表）。
+func (s *ApplicationService) envImageClient(ctx context.Context, app *model.Application, envID string) (registry.Client, string, error) {
+	cfg, err := s.effectiveBuildConfig(ctx, app, envID)
 	if err != nil {
 		return nil, "", err
 	}
-	// 接管应用的镜像仓库/凭证按绑定环境的构建配置解析（回退应用级初始值）
-	cfg, err := s.effectiveBuildConfig(ctx, app, bound.Takeover.EnvironmentID)
-	if err != nil {
-		return nil, "", err
-	}
-	f, err := c.GetFile(ctx, project, bound.Takeover.ValuesPath, bound.Takeover.Revision)
-	if err != nil {
-		return nil, "", valuesGitError(err)
-	}
-	content, err := f.DecodedContent()
-	if err != nil {
-		return nil, "", errx.Validation("values 文件无法解码")
-	}
-	_, _, image, err := primaryImageNode(content, app.Name, bound.Takeover.Namespace)
+	image, err := s.currentEnvImage(ctx, app.ID, envID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -241,19 +138,11 @@ func (s *ApplicationService) takeoverImageClient(ctx context.Context, app *model
 	return nil, "", errx.Validation("未找到 values 镜像仓库对应的凭证，请在编辑应用中配置")
 }
 
-// isTakeoverEnv 判断应用在目标环境是否处于进行中的接管绑定（跨环境接管并存时，
-// 仅接管环境本身走接管分支，其他已毕业/GitOps 绑定环境走标准 GitOps 路径）
+// isTakeoverEnv v2.0 起导入即落绑定表（origin=imported），不再存在“接管中”专属分支，恒返回 false。
 func isTakeoverEnv(app *model.Application, envID string) bool {
-	if app == nil || app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered {
-		return false
-	}
-	return app.Takeover.EnvironmentID == "" || (envID != "" && app.Takeover.EnvironmentID == envID)
+	return false
 }
 
 func validateTakeoverEnvironment(app *model.Application, env *model.Environment) error {
-	b := app.Takeover
-	if b == nil || b.Status != "registered" || b.EnvironmentID != env.ID || b.Namespace == "" || b.ArgoCDApplication == "" || !env.IsActive {
-		return errx.Validation("只能发布到此应用已绑定的活跃环境")
-	}
-	return nil
+	return errx.Validation("只能发布到此应用已绑定的活跃环境")
 }

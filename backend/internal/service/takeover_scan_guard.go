@@ -3,12 +3,10 @@ package service
 import (
 	"context"
 	"fmt"
-	"path"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -19,11 +17,6 @@ func (s *TakeoverService) Preview(ctx context.Context, envID string, appNames []
 	if err != nil {
 		return nil, err
 	}
-	chartSource, releaseChart, err := s.chartSourceFor(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer releaseChart()
 	selected, err := resolveTakeoverTargets(discovered, appNames)
 	if err != nil {
 		return nil, err
@@ -48,15 +41,19 @@ func (s *TakeoverService) Preview(ctx context.Context, envID string, appNames []
 			return nil, fmt.Errorf("反推 %s/%s 失败: %w", d.Info.Namespace, d.Info.Name, err)
 		}
 		item := takeover.PreviewItem{
-			App:        d.Info.Name,
-			Namespace:  d.Info.Namespace,
-			Template:   d.Info.MatchedTemplate,
-			Confidence: d.Info.Confidence,
-			ChartYAML:  files.ChartYAML,
-			ValuesYAML: files.ValuesYAML,
-			MetaYAML:   files.MetaYAML,
+			App:               d.Info.Name,
+			WorkloadName:      files.WorkloadName,
+			Namespace:         d.Info.Namespace,
+			KustomizePath:     files.KustomizePath,
+			TargetContainer:   files.TargetContainer,
+			HPAManaged:        files.HPAManaged,
+			DeploymentYAML:    files.DeploymentYAML,
+			KustomizationYAML: files.KustomizationYAML,
+			Files:             files.LocalFiles,
+			RenderedYAML:      files.RenderedYAML,
+			ValuesYAML:        files.KustomizationYAML,
 		}
-		validation, err := s.validateItem(ctx, chartSource, d)
+		validation, err := validateTakeoverFiles(files, d)
 		if err != nil {
 			return nil, fmt.Errorf("渲染验证 %s/%s 失败: %w", d.Info.Namespace, d.Info.Name, err)
 		}
@@ -73,85 +70,12 @@ func (s *TakeoverService) Preview(ctx context.Context, envID string, appNames []
 	return previews, nil
 }
 
-// validateItem 渲染通用模板 + 反推 values，与现有 Deployment 对比
-func (s *TakeoverService) validateItem(ctx context.Context, chartSource takeover.ChartSource, d *takeover.DiscoveredDeployment) (*takeover.ValidationResult, error) {
-	chartDir, err := chartSource.ChartDir(ctx, d.Info.MatchedTemplate)
-	if err != nil {
-		return nil, err
-	}
-	values, err := takeover.ReverseDeployment(d.Deployment)
-	if err != nil {
-		return nil, err
-	}
-	valuesMap, err := takeover.ValuesToMap(values)
-	if err != nil {
-		return nil, err
-	}
-	rendered, err := takeover.RenderChart(chartDir, valuesMap, d.Info.Name, d.Info.Namespace)
-	if err != nil {
-		return nil, err
-	}
-	renderedDeployment, err := takeover.ExtractRenderedDeployment(rendered, d.Info.Name)
-	if err != nil {
-		return nil, err
-	}
-	// 与 live 同一 typed 表达（Quantity 规范化等），避免等价量值（0.1 vs 100m）误判 major
-	renderedDeployment, err = takeover.NormalizeDeploymentTyped(renderedDeployment)
-	if err != nil {
-		return nil, err
-	}
-	existingMap, err := takeover.DeploymentToMap(d.Deployment)
-	if err != nil {
-		return nil, err
-	}
-	return takeover.ValidateRendering(existingMap, renderedDeployment), nil
+// validateTakeoverFiles 以 krusty 内存渲染结果与现网 live Deployment 对比（v2.0 Kustomize 零差异校验）
+func validateTakeoverFiles(files *takeover.TakeoverFiles, d *takeover.DiscoveredDeployment) (*takeover.ValidationResult, error) {
+	return takeover.ValidateKustomizeRendering(files.RenderedYAML, files.WorkloadName, d.Deployment)
 }
 
 func appNamesCount(names []string) int { return len(names) }
-
-// gitlabChartFetcher GitLab 模板仓拉取适配器（满足 takeover.ChartFetcher）
-type gitlabChartFetcher struct {
-	client    *gitlab.Client
-	projectID string
-	branch    string
-}
-
-func (f *gitlabChartFetcher) chartRoot(templateName string) string {
-	return path.Join("templates", templateName)
-}
-
-func (f *gitlabChartFetcher) ListFiles(ctx context.Context, templateName string) ([]string, error) {
-	tree, err := f.client.GetTree(ctx, f.projectID, f.chartRoot(templateName), f.branch, true)
-	if err != nil {
-		return nil, err
-	}
-	files := make([]string, 0, len(tree))
-	prefix := f.chartRoot(templateName) + "/"
-	for _, node := range tree {
-		if node.Type != "blob" {
-			continue
-		}
-		rel := strings.TrimPrefix(node.Path, prefix)
-		if rel == "" || strings.Contains(rel, "..") {
-			continue
-		}
-		files = append(files, rel)
-	}
-	return files, nil
-}
-
-func (f *gitlabChartFetcher) Download(ctx context.Context, templateName, relPath string) ([]byte, error) {
-	fullPath := path.Join(f.chartRoot(templateName), relPath)
-	file, err := f.client.GetFile(ctx, f.projectID, fullPath, f.branch)
-	if err != nil {
-		return nil, err
-	}
-	content, err := file.DecodedContent()
-	if err != nil {
-		return nil, err
-	}
-	return []byte(content), nil
-}
 
 // Requests use namespace/name. Legacy names remain accepted only when unique.
 // ensureRequestedResolved 校验每个请求 key 都解析到了扫描结果（兜底防静默少预览）。
