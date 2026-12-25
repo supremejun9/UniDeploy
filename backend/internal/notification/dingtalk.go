@@ -25,9 +25,10 @@ const dingtalkHTTPTimeout = 10 * time.Second
 
 // DingTalkNotifier 钉钉群机器人（自定义机器人 Webhook）
 type DingTalkNotifier struct {
-	WebhookURL string
-	Secret     string
-	client     *http.Client
+	WebhookURL  string
+	Secret      string
+	ExternalURL string
+	client      *http.Client
 }
 
 func NewDingTalkNotifier(webhookURL string, secret string) *DingTalkNotifier {
@@ -54,13 +55,22 @@ func (d *DingTalkNotifier) sign() (string, string) {
 // Send 按载荷主题发送钉钉通知：
 // 编码失败 / 网络错误 / HTTP 非 200 / 业务 errcode 非 0 均返回 error
 func (d *DingTalkNotifier) Send(ctx context.Context, payload NotificationPayload) error {
+	baseURL := effectiveExternalURL(d.ExternalURL, payload.ExternalURL)
 	if payload.Deployment == nil {
-		// 流水线审批/漂移旁路通知无部署记录，按各自维度渲染
+		// 流水线审批 / 漂移旁路 / 凭证到期通知无部署记录，按各自维度渲染
 		switch {
 		case payload.Pipeline != nil:
-			return d.send(ctx, d.pipelineApprovalRequestMsg(payload.Pipeline, payload.Approvers))
+			msg := attachDingTalkDeepLink(d.pipelineApprovalRequestMsg(payload.Pipeline, payload.Approvers), baseURL, payload)
+			return d.send(ctx, msg)
 		case payload.Drift != nil:
-			return d.send(ctx, d.driftBypassMsg(payload.Drift, payload.Approvers))
+			msg := attachDingTalkDeepLink(d.driftBypassMsg(payload.Drift, payload.Approvers), baseURL, payload)
+			return d.send(ctx, msg)
+		case payload.CredentialExpiry != nil:
+			msg := attachDingTalkDeepLink(d.credentialExpiryMsg(payload.CredentialExpiry), baseURL, payload)
+			return d.send(ctx, msg)
+		}
+		if payload.Topic == model.OutboxTopicCredentialExpiry {
+			return fmt.Errorf("dingtalk 通知缺少凭证到期数据 (topic=%s)", payload.Topic)
 		}
 		return fmt.Errorf("dingtalk 通知缺少部署记录 (topic=%s)", payload.Topic)
 	}
@@ -75,6 +85,7 @@ func (d *DingTalkNotifier) Send(ctx context.Context, payload NotificationPayload
 	default:
 		return fmt.Errorf("dingtalk 通知未知主题: %s", payload.Topic)
 	}
+	msg = attachDingTalkDeepLink(msg, baseURL, payload)
 	return d.send(ctx, msg)
 }
 
@@ -262,4 +273,36 @@ func (d *DingTalkNotifier) deploymentStatusMsg(deployment *model.DeploymentRecor
 			"text":  text,
 		},
 	}
+}
+
+// credentialExpiryMsg 基础设施凭证到期预警通知
+func (d *DingTalkNotifier) credentialExpiryMsg(n *CredentialExpiryNotice) map[string]any {
+	title := "【凭证预警】凭证即将到期"
+	statusLine := fmt.Sprintf("剩余 **%d** 天", n.DaysRemaining)
+	if n.Expired {
+		title = "【凭证预警】凭证已过期"
+		statusLine = "**已过期**"
+	}
+	text := fmt.Sprintf("### %s\n\n资源类型: **%s** · 名称: **%s**\n\n到期时间: **%s**\n\n状态: %s\n\n请及时前往 UniDeploy 平台「系统设置」更新凭证，避免影响发布与拉取。",
+		title, n.ResourceType, n.Name, n.ExpiresAt, statusLine)
+	return map[string]any{
+		"msgtype": "markdown",
+		"markdown": map[string]any{
+			"title": title + " - " + n.Name,
+			"text":  text,
+		},
+	}
+}
+
+func attachDingTalkDeepLink(msg map[string]any, baseURL string, payload NotificationPayload) map[string]any {
+	label, link := resolveDeepLink(baseURL, payload)
+	if link == "" || msg == nil {
+		return msg
+	}
+	if md, ok := msg["markdown"].(map[string]any); ok {
+		if text, ok := md["text"].(string); ok {
+			md["text"] = text + fmt.Sprintf("\n\n[%s](%s)", label, link)
+		}
+	}
+	return msg
 }

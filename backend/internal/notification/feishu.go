@@ -24,9 +24,10 @@ const feishuHTTPTimeout = 10 * time.Second
 
 // FeishuNotifier 飞书群机器人（自定义机器人 Webhook）
 type FeishuNotifier struct {
-	WebhookURL string
-	Secret     string
-	client     *http.Client
+	WebhookURL  string
+	Secret      string
+	ExternalURL string
+	client      *http.Client
 }
 
 func NewFeishuNotifier(webhookURL string, secret string) *FeishuNotifier {
@@ -53,13 +54,22 @@ func (f *FeishuNotifier) sign() (ts string, sign string, err error) {
 // Send 按载荷主题发送飞书通知：
 // 编码失败 / 加签失败 / 网络错误 / HTTP 非 200 / 业务 code 非 0 均返回 error
 func (f *FeishuNotifier) Send(ctx context.Context, payload NotificationPayload) error {
+	baseURL := effectiveExternalURL(f.ExternalURL, payload.ExternalURL)
 	if payload.Deployment == nil {
-		// 流水线审批/漂移旁路通知无部署记录，按各自维度渲染
+		// 流水线审批 / 漂移旁路 / 凭证到期通知无部署记录，按各自维度渲染
 		switch {
 		case payload.Pipeline != nil:
-			return f.send(ctx, f.pipelineApprovalRequestCard(payload.Pipeline, payload.Approvers))
+			card := attachFeishuDeepLink(f.pipelineApprovalRequestCard(payload.Pipeline, payload.Approvers), baseURL, payload)
+			return f.send(ctx, card)
 		case payload.Drift != nil:
-			return f.send(ctx, f.driftBypassCard(payload.Drift, payload.Approvers))
+			card := attachFeishuDeepLink(f.driftBypassCard(payload.Drift, payload.Approvers), baseURL, payload)
+			return f.send(ctx, card)
+		case payload.CredentialExpiry != nil:
+			card := attachFeishuDeepLink(f.credentialExpiryCard(payload.CredentialExpiry), baseURL, payload)
+			return f.send(ctx, card)
+		}
+		if payload.Topic == model.OutboxTopicCredentialExpiry {
+			return fmt.Errorf("feishu 通知缺少凭证到期数据 (topic=%s)", payload.Topic)
 		}
 		return fmt.Errorf("feishu 通知缺少部署记录 (topic=%s)", payload.Topic)
 	}
@@ -74,6 +84,7 @@ func (f *FeishuNotifier) Send(ctx context.Context, payload NotificationPayload) 
 	default:
 		return fmt.Errorf("feishu 通知未知主题: %s", payload.Topic)
 	}
+	card = attachFeishuDeepLink(card, baseURL, payload)
 	return f.send(ctx, card)
 }
 
@@ -267,4 +278,59 @@ func (f *FeishuNotifier) deploymentStatusCard(deployment *model.DeploymentRecord
 		fmt.Sprintf("**应用:** %s  **镜像:** %s", deployment.AppName(), deployment.ImageTag),
 		fmt.Sprintf("**环境:** %s  **发起人:** %s", deployment.EnvName(), deployment.Operator),
 	})
+}
+
+// credentialExpiryCard 基础设施凭证到期预警卡片
+func (f *FeishuNotifier) credentialExpiryCard(n *CredentialExpiryNotice) map[string]any {
+	title := "【凭证预警】凭证即将到期 " + n.Name
+	color := "orange"
+	statusLine := fmt.Sprintf("**状态:** 剩余 %d 天", n.DaysRemaining)
+	if n.Expired {
+		title = "【凭证预警】凭证已过期 " + n.Name
+		color = "red"
+		statusLine = "**状态:** 已过期"
+	}
+	return feishuCard(title, color, []string{
+		fmt.Sprintf("**资源类型:** %s  **名称:** %s", n.ResourceType, n.Name),
+		fmt.Sprintf("**到期时间:** %s", n.ExpiresAt),
+		statusLine,
+		"请及时前往 UniDeploy 平台「系统设置」更新凭证，避免影响发布与拉取。",
+	})
+}
+
+func attachFeishuDeepLink(card map[string]any, baseURL string, payload NotificationPayload) map[string]any {
+	label, link := resolveDeepLink(baseURL, payload)
+	if link == "" {
+		return card
+	}
+	return appendFeishuCardLink(card, label, link)
+}
+
+func appendFeishuCardLink(card map[string]any, label, link string) map[string]any {
+	if card == nil || link == "" {
+		return card
+	}
+	elements, _ := card["elements"].([]any)
+	if len(elements) > 0 {
+		if first, ok := elements[0].(map[string]any); ok {
+			if textObj, ok := first["text"].(map[string]any); ok {
+				if content, ok := textObj["content"].(string); ok {
+					textObj["content"] = content + fmt.Sprintf("\n[%s](%s)", label, link)
+				}
+			}
+		}
+	}
+	elements = append(elements, map[string]any{
+		"tag": "action",
+		"actions": []any{
+			map[string]any{
+				"tag":  "button",
+				"text": map[string]any{"tag": "plain_text", "content": label},
+				"type": "primary",
+				"url":  link,
+			},
+		},
+	})
+	card["elements"] = elements
+	return card
 }

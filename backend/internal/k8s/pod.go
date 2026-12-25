@@ -20,17 +20,25 @@ var ErrPodNotOwnedByDeployment = errors.New("目标 Pod 不属于当前应用工
 
 // PodInfo Pod 列表项
 type PodInfo struct {
-	Name           string             `json:"name"`
-	Namespace      string             `json:"namespace"`
-	Status         string             `json:"status"` // Running / Pending / Failed / Succeeded / Unknown
-	Reason         string             `json:"reason,omitempty"`
-	IP             string             `json:"ip,omitempty"`
-	Node           string             `json:"node"`
-	Restarts       int32              `json:"restarts"`
-	CreatedAt      time.Time          `json:"created_at"`
-	Containers     []ContainerSummary `json:"containers"`
-	InitContainers []ContainerSummary `json:"init_containers"`
-	Labels         map[string]string  `json:"labels,omitempty"`
+	Name               string             `json:"name"`
+	Namespace          string             `json:"namespace"`
+	Status             string             `json:"status"` // Running / Pending / Failed / Succeeded / Unknown
+	Reason             string             `json:"reason,omitempty"`
+	IP                 string             `json:"ip,omitempty"`
+	Node               string             `json:"node"`
+	Restarts           int32              `json:"restarts"`
+	CreatedAt          time.Time          `json:"created_at"`
+	Containers         []ContainerSummary `json:"containers"`
+	InitContainers     []ContainerSummary `json:"init_containers"`
+	Labels             map[string]string  `json:"labels,omitempty"`
+	CPUUsageMilli      *int64             `json:"cpu_usage_milli,omitempty"`
+	MemoryUsageBytes   *int64             `json:"memory_usage_bytes,omitempty"`
+	CPURequestMilli    *int64             `json:"cpu_request_milli,omitempty"`
+	MemoryRequestBytes *int64             `json:"memory_request_bytes,omitempty"`
+	CPULimitMilli      *int64             `json:"cpu_limit_milli,omitempty"`
+	MemoryLimitBytes   *int64             `json:"memory_limit_bytes,omitempty"`
+	CPUUsagePercent    *float64           `json:"cpu_usage_percent,omitempty"`
+	MemoryUsagePercent *float64           `json:"memory_usage_percent,omitempty"`
 }
 
 // ListPods 列出命名空间内的 Pod（namespace 为空串时查询全部命名空间；
@@ -40,6 +48,12 @@ func ListPods(ctx context.Context, kubeconfig []byte, namespace string, labelSel
 	if err != nil {
 		return nil, err
 	}
+	return ListPodsWithClient(ctx, clientset, namespace, labelSelector...)
+}
+
+// ListPodsWithClient 使用指定 kubernetes.Interface 列出命名空间内的 Pod，
+// 并最佳努力读取 metrics-server 实时水位（<=1.5s 超时，缺失/无权限时优雅降级不报错）。
+func ListPodsWithClient(ctx context.Context, clientset kubernetes.Interface, namespace string, labelSelector ...string) ([]PodInfo, error) {
 	opts := metav1.ListOptions{}
 	if len(labelSelector) > 0 && labelSelector[0] != "" {
 		opts.LabelSelector = labelSelector[0]
@@ -48,7 +62,11 @@ func ListPods(ctx context.Context, kubeconfig []byte, namespace string, labelSel
 	if err != nil {
 		return nil, fmt.Errorf("列出 Pod 失败: %w", err)
 	}
-	return podInfos(pods.Items), nil
+	var metrics map[string]PodUsageMetrics
+	if len(pods.Items) > 0 {
+		metrics, _ = FetchNamespacePodMetrics(ctx, clientset, namespace)
+	}
+	return podInfosWithMetrics(pods.Items, metrics), nil
 }
 
 // ListDeploymentPods follows Deployment → ReplicaSet → Pod controller ownership.
@@ -60,6 +78,15 @@ func ListDeploymentPods(ctx context.Context, kubeconfig []byte, namespace, deplo
 	clientset, err := newClientset(kubeconfig)
 	if err != nil {
 		return nil, err
+	}
+	return ListDeploymentPodsWithClient(ctx, clientset, namespace, deployment)
+}
+
+// ListDeploymentPodsWithClient 使用指定 kubernetes.Interface 按 Deployment → ReplicaSet → Pod 归属链列出 Pod，
+// 并最佳努力附加 metrics-server 实时 CPU/内存水位。
+func ListDeploymentPodsWithClient(ctx context.Context, clientset kubernetes.Interface, namespace, deployment string) ([]PodInfo, error) {
+	if namespace == "" || deployment == "" {
+		return nil, fmt.Errorf("工作负载命名空间和名称不能为空")
 	}
 	dep, err := clientset.AppsV1().Deployments(namespace).Get(ctx, deployment, metav1.GetOptions{})
 	if err != nil {
@@ -103,14 +130,22 @@ func ListDeploymentPods(ctx context.Context, kubeconfig []byte, namespace, deplo
 			items = append(items, pod)
 		}
 	}
-	return podInfos(items), nil
+	var metrics map[string]PodUsageMetrics
+	if len(items) > 0 {
+		metrics, _ = FetchNamespacePodMetrics(ctx, clientset, namespace)
+	}
+	return podInfosWithMetrics(items, metrics), nil
 }
 
 func podInfos(pods []corev1.Pod) []PodInfo {
+	return podInfosWithMetrics(pods, nil)
+}
+
+func podInfosWithMetrics(pods []corev1.Pod, metrics map[string]PodUsageMetrics) []PodInfo {
 	out := make([]PodInfo, 0, len(pods))
 	for _, pod := range pods {
 		status, reason := podPhase(pod)
-		out = append(out, PodInfo{
+		info := PodInfo{
 			Name:           pod.Name,
 			Namespace:      pod.Namespace,
 			Status:         status,
@@ -122,7 +157,9 @@ func podInfos(pods []corev1.Pod) []PodInfo {
 			Containers:     podContainers(pod),
 			InitContainers: podInitContainers(pod),
 			Labels:         pod.Labels,
-		})
+		}
+		applyPodResourcesAndMetrics(pod, &info, metrics)
+		out = append(out, info)
 	}
 	return out
 }
