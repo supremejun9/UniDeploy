@@ -381,7 +381,8 @@ func (s *DeploymentService) readArgoWriteEvidence(ctx context.Context, dispatche
 }
 
 func (s *DeploymentService) mirrorConfirmedDeploymentImage(ctx context.Context, dispatched *model.DeploymentRecord, uid string) {
-	if s.applicationSvc == nil || dispatched.Target.ValuesPath == "" || ctx.Err() != nil {
+	if s.applicationSvc == nil || dispatched.Target == nil || dispatched.Target.ValuesPath == "" ||
+		strings.TrimSpace(dispatched.GitCommitSHA) != "" || ctx.Err() != nil {
 		return
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)

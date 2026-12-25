@@ -43,7 +43,7 @@ func waitDeploymentApplied(t *testing.T, id string) model.DeploymentRecord {
 			return rec
 		}
 		if rec.FinishedAt != nil || time.Now().After(deadline) {
-			t.Fatalf("部署写入未确认: %s (状态 %s，详情 %s)", id, rec.Status, rec.Description)
+			t.Fatalf("部署写入未确认: %s (状态 %s，错误 %s，详情 %s)", id, rec.Status, rec.ErrorMessage, rec.Description)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

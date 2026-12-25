@@ -466,3 +466,21 @@ func TestWrite_ConcurrentCreateRejected(t *testing.T) {
 		t.Errorf("并发创建的内容不应被静默覆盖: %q", got)
 	}
 }
+
+func TestRequiredBoundAppFilePaths(t *testing.T) {
+	req, err := RequiredBoundAppFilePaths("dev", "office-bpm", "envs/dev/office-bpm")
+	if err != nil {
+		t.Fatalf("Kustomize 目录解析应成功: %v", err)
+	}
+	if len(req) != 2 || req[0] != "envs/dev/office-bpm/deployment.yaml" || req[1] != "envs/dev/office-bpm/kustomization.yaml" {
+		t.Fatalf("Kustomize 必选文件应仅含 deployment.yaml 与 kustomization.yaml，实际: %v", req)
+	}
+	all, err := BoundAppFilePaths("dev", "office-bpm", "envs/dev/office-bpm")
+	if err != nil || len(all) != 4 {
+		t.Fatalf("Kustomize 全量候选文件应含 4 项（含伴生 service/ingress），实际: %v (%v)", all, err)
+	}
+	legacyReq, err := RequiredBoundAppFilePaths("dev", "office-bpm", "apps/dev/office-bpm/values.yaml")
+	if err != nil || len(legacyReq) != 3 {
+		t.Fatalf("存量 v1 Helm 目录必选文件应保持 3 项，实际: %v (%v)", legacyReq, err)
+	}
+}

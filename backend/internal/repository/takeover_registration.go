@@ -200,6 +200,18 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 			if err := tx.Create(bindingRow).Error; err != nil {
 				return err
 			}
+			// GORM 对带 default:true 的布尔列在 Create 时会忽略零值 false 退回列默认 true；
+			// 观察态导入（AutoSync=false）必须显式写回 false，与实际 ArgoCD Application 策略保持一致。
+			if !task.Options.AutoSync {
+				if err := tx.Model(bindingRow).Updates(map[string]any{
+					"auto_sync": false,
+					"self_heal": false,
+				}).Error; err != nil {
+					return err
+				}
+				bindingRow.AutoSync = false
+				bindingRow.SelfHeal = false
+			}
 		}
 
 		if err := tx.Model(&item).Updates(map[string]any{

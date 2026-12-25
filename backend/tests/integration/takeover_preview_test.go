@@ -56,27 +56,30 @@ func TestTakeoverPreviewConsistent(t *testing.T) {
 		if p["severity"] != "none" {
 			t.Fatalf("%s severity 应为 none: %v", name, p["severity"])
 		}
-		if p["template"] != "java-springboot" {
-			t.Fatalf("%s 应匹配 java-springboot: %v", name, p["template"])
+		if p["kustomize_path"] != "envs/"+fx.envName+"/"+name {
+			t.Fatalf("%s kustomize_path 应为 envs/%s/%s: %v", name, fx.envName, name, p["kustomize_path"])
 		}
-		valuesYAML, _ := p["values_yaml"].(string)
-		if !strings.Contains(valuesYAML, "name: "+name) {
-			t.Fatalf("%s values.yaml 缺少应用名:\n%s", name, valuesYAML)
+		if p["workload_name"] != name || p["target_container"] != "app" {
+			t.Fatalf("%s workload_name/target_container 不正确: %v", name, p)
 		}
-		chartYAML, _ := p["chart_yaml"].(string)
-		if !strings.Contains(chartYAML, "name: "+name) || !strings.Contains(chartYAML, "java-springboot") {
-			t.Fatalf("%s Chart.yaml 内容不正确:\n%s", name, chartYAML)
+		deploymentYAML, _ := p["deployment_yaml"].(string)
+		if !strings.Contains(deploymentYAML, "kind: Deployment") || !strings.Contains(deploymentYAML, "name: "+name) {
+			t.Fatalf("%s deployment.yaml 内容不正确:\n%s", name, deploymentYAML)
 		}
-		metaYAML, _ := p["meta_yaml"].(string)
-		if !strings.Contains(metaYAML, "sourceDeployment: "+name) || !strings.Contains(metaYAML, "createdBy: admin-user") {
-			t.Fatalf("%s meta.yaml 内容不正确:\n%s", name, metaYAML)
+		kustomizationYAML, _ := p["kustomization_yaml"].(string)
+		if !strings.Contains(kustomizationYAML, "kind: Kustomization") || !strings.Contains(kustomizationYAML, "deployment.yaml") {
+			t.Fatalf("%s kustomization.yaml 内容不正确:\n%s", name, kustomizationYAML)
+		}
+		renderedYAML, _ := p["rendered_yaml"].(string)
+		if !strings.Contains(renderedYAML, "kind: Deployment") {
+			t.Fatalf("%s rendered_yaml 内容不正确:\n%s", name, renderedYAML)
 		}
 	}
 
 	t.Run("预览不产生任何写入", func(t *testing.T) {
 		for path := range fx.gl.Files() {
-			if strings.HasPrefix(path, "apps/") {
-				t.Fatalf("预览不应写入模板仓应用目录，发现 %s", path)
+			if strings.HasPrefix(path, "envs/") || strings.HasPrefix(path, "apps/") {
+				t.Fatalf("预览不应写入 GitOps 仓目录，发现 %s", path)
 			}
 		}
 		if fx.gl.CommitCount() != 0 {
@@ -107,44 +110,30 @@ func TestTakeoverPreviewConsistent(t *testing.T) {
 }
 
 func TestTakeoverPreviewDiffClassification(t *testing.T) {
-	// major：静态 Helm Deployment 模板不应表达的临时调试容器（ephemeralContainers）
-	majorDep := tkJavaApp("major-app", "kr-local", "harbor.example.com:8443/dist/major-app-jdk11:1.0.0")
-	majorDep.Spec.Template.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
+	// v2.0 原生 Kustomize Brownfield 导入原样保留 spec.template（含 ephemeralContainers / sidecar）
+	// 与自定义顶层元数据标签（biz=office），krusty 渲染零 Pod 模板差异（不再因静态 Helm 模板丢失字段）
+	complexDep := tkJavaApp("complex-app", "kr-local", "harbor.example.com:8443/dist/complex-app-jdk11:1.0.0")
+	complexDep.Spec.Template.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
 		EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "busybox:1.36"},
 	}}
-	// 仅 Deployment 元数据 labels 差异（biz 只在元数据、不在 Pod 模板）：
-	// extraMetaLabels 反推后渲染回元数据，差异被消化为 none（曾为 minor）
-	minorDep := tkJavaApp("minor-app", "kr-local", "harbor.example.com:8443/dist/minor-app-jdk11:1.0.0")
-	minorDep.Labels["biz"] = "office"
+	metaDep := tkJavaApp("meta-app", "kr-local", "harbor.example.com:8443/dist/meta-app-jdk11:1.0.0")
+	metaDep.Labels["biz"] = "office"
 
-	fx := newTakeoverFixture(t, "tk-preview-diff", majorDep, minorDep)
+	fx := newTakeoverFixture(t, "tk-preview-diff", complexDep, metaDep)
 
-	previews := previewTakeover(t, fx, []string{"major-app", "minor-app"})
+	previews := previewTakeover(t, fx, []string{"complex-app", "meta-app"})
 
-	major := previewByName(previews, "major-app")
-	if major == nil || major["render_consistent"] != false || major["severity"] != "major" {
-		t.Fatalf("major-app 应判定 major: %v", major)
+	complexPreview := previewByName(previews, "complex-app")
+	if complexPreview == nil || complexPreview["render_consistent"] != true || complexPreview["severity"] != "none" {
+		t.Fatalf("v2.0 Kustomize 原样保留 spec.template，complex-app 应零差异一致: %v", complexPreview)
 	}
-	details, _ := major["diff_details"].([]any)
-	if len(details) == 0 {
-		t.Fatalf("major 差异应有 diff_details")
-	}
-	found := false
-	for _, d := range details {
-		dm, _ := d.(map[string]any)
-		if path, _ := dm["path"].(string); strings.Contains(path, "ephemeralContainers") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("diff_details 应包含 ephemeralContainers 差异: %v", details)
-	}
-	if diff, _ := major["diff"].(string); diff == "" {
-		t.Fatalf("major 差异应有 diff 文本")
+	depYAML, _ := complexPreview["deployment_yaml"].(string)
+	if !strings.Contains(depYAML, "ephemeralContainers") {
+		t.Fatalf("deployment.yaml 应完整保留 ephemeralContainers:\n%s", depYAML)
 	}
 
-	metaOnly := previewByName(previews, "minor-app")
+	metaOnly := previewByName(previews, "meta-app")
 	if metaOnly == nil || metaOnly["render_consistent"] != true || metaOnly["severity"] != "none" {
-		t.Fatalf("仅元数据标签差异应被 extraMetaLabels 消化为 none: %v", metaOnly)
+		t.Fatalf("自定义元数据标签应完整保留且零差异一致: %v", metaOnly)
 	}
 }

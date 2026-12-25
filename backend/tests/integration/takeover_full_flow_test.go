@@ -77,21 +77,21 @@ func TestTakeoverFullFlow(t *testing.T) {
 		t.Fatalf("已纳管应用应跳过: %+v", skipped)
 	}
 
-	// 5. GitLab 断言：两个应用三件套齐全（按环境目录 apps/<env>/<app>/）
+	// 5. GitLab 断言：两个应用 Kustomize 清单齐全（按环境目录 envs/<env>/<app>/）
 	files := fx.gl.Files()
 	for _, app := range []string{"office-bpm", "another-app"} {
-		for _, suffix := range []string{"Chart.yaml", "values.yaml", "meta.yaml"} {
-			path := "apps/" + fx.envName + "/" + app + "/" + suffix
+		for _, suffix := range []string{"deployment.yaml", "kustomization.yaml"} {
+			path := "envs/" + fx.envName + "/" + app + "/" + suffix
 			if files[path] == "" {
 				t.Fatalf("缺少 %s", path)
 			}
 		}
-		if !strings.Contains(files["apps/"+fx.envName+"/"+app+"/meta.yaml"], "createdBy: admin-user") {
-			t.Fatalf("%s meta.yaml 审计字段不正确", app)
+		if !strings.Contains(files["envs/"+fx.envName+"/"+app+"/deployment.yaml"], "unideploy.io/application: "+app) {
+			t.Fatalf("%s deployment.yaml 平台应用元数据不正确:\n%s", app, files["envs/"+fx.envName+"/"+app+"/deployment.yaml"])
 		}
 	}
-	if files["apps/"+fx.envName+"/already-managed-app/values.yaml"] != "" {
-		t.Fatal("已纳管应用不应写入模板仓")
+	if files["envs/"+fx.envName+"/already-managed-app/kustomization.yaml"] != "" {
+		t.Fatal("已纳管应用不应写入 GitOps 仓")
 	}
 
 	// 6. ArgoCD 断言：Application 已创建，尚未同步。
@@ -139,6 +139,8 @@ func registerLifecycleTakeover(t *testing.T, fx *takeoverFixture, names ...strin
 		if len(ids) == 0 {
 			return
 		}
+		_ = testDB.Unscoped().Where("application_id IN ?", ids).Delete(&model.ApplicationGitOpsBinding{}).Error
+		_ = testDB.Unscoped().Where("application_id IN ?", ids).Delete(&model.ApplicationBuildConfig{}).Error
 		if err := testDB.Where("aggregate_id IN ?", ids).Delete(&model.PlatformEvent{}).Error; err != nil {
 			t.Errorf("清理应用事件: %v", err)
 		}
@@ -156,10 +158,7 @@ func registerLifecycleTakeover(t *testing.T, fx *takeoverFixture, names ...strin
 		if item.Status != model.TakeoverStatusSuccess {
 			t.Fatalf("接管未成功: %+v", item)
 		}
-		var app model.Application
-		if err := testDB.Where("name = ? AND takeover->>'environment_id' = ?", name, fx.envID).Take(&app).Error; err != nil {
-			t.Fatalf("读取接管应用 %s: %v", name, err)
-		}
+		app, _ := findImportedApp(t, fx.envID, name)
 		apps[name] = app
 	}
 	return taskID, apps
@@ -199,11 +198,25 @@ func TestTakeoverManualGraduationPermissionsAndDeletion(t *testing.T) {
 	fx := newTakeoverFixtureForServer(t, server, "tk-lifecycle-manual", "ok",
 		tkJavaApp(ownerApp, "kr-local", "harbor.example.com:8443/dist/"+ownerApp+":v1"),
 		tkJavaApp(adminApp, "kr-local", "harbor.example.com:8443/dist/"+adminApp+":v1"))
-	taskID, apps := registerLifecycleTakeover(t, fx, ownerApp, adminApp)
+	_, apps := registerLifecycleTakeover(t, fx, ownerApp, adminApp)
 	ownerID, adminAppID := apps[ownerApp].ID, apps[adminApp].ID
+	_, ownerBinding := findImportedApp(t, fx.envID, ownerApp)
+	_, adminBinding := findImportedApp(t, fx.envID, adminApp)
 	path := "/api/v1/applications/" + ownerID
 
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, path+"/graduate", adminTok, nil), http.StatusBadRequest, 40001)
+	// v2.0 废弃的 /graduate 与 /sync-templates 路由已移除（返回 404）
+	if w := doRequest(t, server, http.MethodPost, path+"/graduate", adminTok, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("v2.0 废弃的 /graduate 路由应返回 404，实际 %d: %s", w.Code, w.Body.String())
+	}
+	if w := doRequest(t, server, http.MethodPost, "/api/v1/settings/gitlab/repos/00000000-0000-0000-0000-000000000001/sync-templates", adminTok, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("v2.0 废弃的 /sync-templates 路由应返回 404，实际 %d: %s", w.Code, w.Body.String())
+	}
+	// 导入即一等公民：直接落 application_gitops_bindings (origin=imported)，初始观察态 auto_sync=false
+	if ownerBinding.Origin != model.GitOpsOriginImported || ownerBinding.AutoSync ||
+		ownerBinding.KustomizePath != "envs/"+fx.envName+"/"+ownerApp {
+		t.Fatalf("导入应用应直接落观察态 Kustomize 绑定: %+v", ownerBinding)
+	}
+
 	bindLifecycleRegistry(t, fx, ownerID, adminAppID)
 	viewer := model.User{Username: "lifecycle-manual-viewer", Role: model.RoleDeveloper, AuthSource: model.AuthSourceLocal}
 	role := model.Role{Name: "lifecycle-view-only", Permissions: model.StringList{model.PermApplicationsView}}
@@ -236,24 +249,21 @@ func TestTakeoverManualGraduationPermissionsAndDeletion(t *testing.T) {
 	addMemberAs(t, server, adminTok, ownerID, viewer.ID, model.AppMemberRoleOwner)
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, path, viewerTok, nil), http.StatusOK, 0)
 	addMemberAs(t, server, adminTok, ownerID, devID, model.AppMemberRoleMember)
+	policyBody := map[string]any{"environment_id": fx.envID, "auto_sync": true, "self_heal": true}
 	for _, tc := range []struct {
 		name, token  string
 		status, code int
 	}{
 		{"非成员不可见", newSecondDeveloperToken(t), http.StatusNotFound, 40401},
-		{"普通成员不可毕业", developerTok, http.StatusForbidden, 40301},
+		{"普通成员不可修改同步策略", developerTok, http.StatusForbidden, 40301},
 		{"owner仍需编辑权限", viewerTok, http.StatusForbidden, 40301},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			requireEnvelope(t, doRequest(t, server, http.MethodPost, path+"/graduate", tc.token, nil), tc.status, tc.code)
+			requireEnvelope(t, doRequest(t, server, http.MethodPut, path+"/gitops/sync-policy", tc.token, policyBody), tc.status, tc.code)
 		})
 	}
-	var registered model.Application
-	if err := testDB.Take(&registered, "id = ?", ownerID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if registered.GitOps != nil || registered.Takeover == nil || !registered.Takeover.Equal(*apps[ownerApp].Takeover) {
-		t.Fatal("拒绝毕业不得修改接管归属")
+	if _, currentBinding := findImportedApp(t, fx.envID, ownerApp); currentBinding.AutoSync || fx.argo.AutoSyncEnabled(ownerBinding.ArgoCDApplication) {
+		t.Fatal("拒绝授权不得修改 GitOps 同步策略或 ArgoCD Application")
 	}
 
 	addMemberAs(t, server, adminTok, ownerID, devID, model.AppMemberRoleOwner)
@@ -265,47 +275,35 @@ func TestTakeoverManualGraduationPermissionsAndDeletion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := apps[tc.appName]
-			binding := *app.Takeover
 			appPath := "/api/v1/applications/" + app.ID
-			result := requireEnvelope(t, doRequest(t, server, http.MethodPost, appPath+"/graduate", tc.token, nil), http.StatusOK, 0)
-			var graduated model.Application
-			if err := json.Unmarshal(result.Data, &graduated); err != nil {
+			result := requireEnvelope(t, doRequest(t, server, http.MethodPut, appPath+"/gitops/sync-policy", tc.token, policyBody), http.StatusOK, 0)
+			var updated model.GitOpsBinding
+			if err := json.Unmarshal(result.Data, &updated); err != nil {
 				t.Fatal(err)
 			}
-			if graduated.Takeover != nil || graduated.GitOps == nil || !graduated.GitOps.Equal(model.GitOpsBinding{
-				EnvironmentID: binding.EnvironmentID, Namespace: binding.Namespace, ArgoCDApplication: binding.ArgoCDApplication,
-				Project: binding.Project, RepoURL: binding.RepoURL, Revision: binding.Revision, ChartPath: binding.ChartPath, ValuesPath: binding.ValuesPath,
-			}) {
-				t.Fatalf("毕业应完整迁移原绑定: %+v", graduated.GitOps)
+			if !updated.AutoSync || !updated.SelfHeal || updated.KustomizePath != "envs/"+fx.envName+"/"+tc.appName {
+				t.Fatalf("同步策略更新结果不符: %+v", updated)
 			}
-			var item model.TakeoverItem
-			if err := testDB.Take(&item, "task_id = ? AND application_id = ?", taskID, app.ID).Error; err != nil || item.GraduatedAt == nil {
-				t.Fatalf("缺少原登记的毕业留痕: %v", err)
-			}
-			waitDeploymentEvent(t, app.ID, model.TopicTakeoverGraduated)
 			var records int64
 			if err := testDB.Model(&model.DeploymentRecord{}).Where("application_id = ?", app.ID).Count(&records).Error; err != nil || records != 0 {
-				t.Fatalf("手动毕业不得生成发布记录: count=%d err=%v", records, err)
+				t.Fatalf("开启同步策略不得生成发布记录: count=%d err=%v", records, err)
 			}
-			if fx.argo.AutoSyncEnabled(binding.ArgoCDApplication) {
-				t.Fatal("手动毕业只转移归属，不应开启自动同步")
+			if !fx.argo.AutoSyncEnabled(updated.ArgoCDApplication) {
+				t.Fatal("开启同步策略应同步更新 ArgoCD Application automated")
 			}
 		})
 	}
-	if creates, puts, patches := fx.argo.writeCounts(); creates != 2 || puts != 0 || patches != 0 || fx.argo.SyncCount() != 0 {
-		t.Fatalf("手动毕业不应写入 ArgoCD: create=%d put=%d patch=%d sync=%d", creates, puts, patches, fx.argo.SyncCount())
-	}
 	preview := readApplicationDeletionPreview(t, fx, ownerID)
-	argoName := apps[ownerApp].Takeover.ArgoCDApplication
+	argoName := ownerBinding.ArgoCDApplication
 	if preview.CleanupGitFiles || preview.InProgress || len(preview.Items) != 0 || preview.Confirmation != "" {
-		t.Fatalf("毕业快照不得生成外部删除清单: %+v", preview)
+		t.Fatalf("无清理计划的导入应用不得生成外部删除清单: %+v", preview)
 	}
 	assertReadOnlyTakeover(t, fx)
 	requireEnvelope(t, doRequest(t, server, http.MethodDelete, path, adminTok, nil), http.StatusOK, 0)
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, path, adminTok, nil), http.StatusNotFound, 40401)
-	if !fx.argo.Has(argoName) || !fx.argo.Has(apps[adminApp].Takeover.ArgoCDApplication) ||
+	if !fx.argo.Has(argoName) || !fx.argo.Has(adminBinding.ArgoCDApplication) ||
 		!maps.Equal(beforeGit, fx.gl.Files()) || !reflect.DeepEqual(beforeWorkloads, fx.k8s.snapshot()) {
-		t.Fatal("手动毕业后只软删平台登记，保留全部 Argo 对象、Git 与工作负载")
+		t.Fatal("默认软删平台登记应保留全部 Argo 对象、Git 与工作负载")
 	}
 }
 
@@ -327,12 +325,15 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 		tkJavaApp(name, ns, oldImage), tkJavaApp(other, ns, "harbor.example.com:8443/dist/lifecycle-registered-app:v1.0.0"))
 	taskID, apps := registerLifecycleTakeover(t, fx, name, other)
 	app := apps[name]
-	bound := *app.Takeover
+	_, bound := findImportedApp(t, fx.envID, name)
+	_, otherBound := findImportedApp(t, fx.envID, other)
 	bindLifecycleRegistry(t, fx, app.ID)
 	argoName := bound.ArgoCDApplication
+	kustFile := bound.KustomizePath + "/kustomization.yaml"
 	originalArgo := fx.argo.Manifest(argoName)
 	fx.argo.setObservation(t, argoName, "Healthy", "Synced", oldImage)
 
+	// v2.0 导入应用即一等公民：无需毕业即可直接发起纯 GitOps 部署
 	created := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", adminTok, map[string]any{
 		"application_id": app.ID, "environment_id": fx.envID, "image_tag": newTag,
 	}), http.StatusCreated, 0)
@@ -344,22 +345,15 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 	applied := waitDeploymentApplied(t, accepted.ID)
 	if applied.Target == nil || applied.Target.ArgoUID != originalArgo["metadata"].(map[string]any)["uid"] ||
 		applied.Target.RepoURL != bound.RepoURL || applied.Target.Namespace != ns || applied.ArgoCDApplicationName != argoName {
-		t.Fatalf("发布未复用原接管目标: %+v", applied.Target)
+		t.Fatalf("发布未复用原导入目标: %+v", applied.Target)
 	}
 	manifest := fx.argo.Manifest(argoName)
-	// S5 纯 GitOps：部署优先提交 Git values.yaml，不再向 ArgoCD 写入 image.tag 参数覆盖
-	if !fx.argo.AutoSyncEnabled(argoName) || argocd.HelmParameterValue(manifest, "image.tag") != "" ||
-		argocd.HelmParameterValue(manifest, argocd.ImagePullSecretParamKeyAt(1)) != "unideploy-regcred-"+name {
-		t.Fatal("发布未启用自动同步、残留 image.tag 覆盖或未注入拉取凭证")
+	// v2.0 纯 GitOps Kustomize：部署将新镜像提交到 envs/<env>/<app>/kustomization.yaml，不向 ArgoCD 写入 image.tag 参数覆盖
+	if argocd.HelmParameterValue(manifest, "image.tag") != "" {
+		t.Fatal("v2.0 Kustomize 纯 GitOps 部署不得向 ArgoCD 写入 image.tag 参数覆盖")
 	}
-	if committed := fx.gl.Files()[bound.ValuesPath]; !strings.Contains(committed, "tag: "+newTag) {
-		t.Fatalf("S5 纯 GitOps 应将新 tag=%s 写入 Git values.yaml，实际:\n%s", newTag, committed)
-	}
-	if argocd.HelmParameterValue(manifest, argocd.ImagePullSecretParamKey) != "" {
-		t.Fatal("平台拉取凭证不得顶替 values 原有第一项 imagePullSecrets[0]")
-	}
-	if creates, puts, patches := fx.argo.writeCounts(); creates != 2 || puts != 0 || patches != 1 {
-		t.Fatalf("应复用原 Argo 对象且仅 PATCH 一次: create=%d put=%d patch=%d", creates, puts, patches)
+	if committed := fx.gl.Files()[kustFile]; !strings.Contains(committed, newImage) {
+		t.Fatalf("v2.0 纯 GitOps 应将新镜像 %s 写入 %s，实际:\n%s", newImage, kustFile, committed)
 	}
 	secret := fx.k8s.pullSecret(ns, "unideploy-regcred-"+name)
 	if secret == nil || secret.Type != corev1.SecretTypeDockerConfigJson || !json.Valid(secret.Data[corev1.DockerConfigJsonKey]) {
@@ -376,20 +370,11 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 		}, token)
 		requireEnvelope(t, doRawRequest(t, server, req), http.StatusOK, 0)
 	}
-	loadApp := func() model.Application {
-		t.Helper()
-		var current model.Application
-		if err := testDB.Take(&current, "id = ?", app.ID).Error; err != nil {
-			t.Fatalf("读取应用归属: %v", err)
-		}
-		return current
-	}
+	// sync 可能把 fakeArgo 置为 Healthy/Synced，先将观测镜像锁回 oldImage 验证旧镜像防误收敛护栏
+	fx.argo.setObservation(t, argoName, "Healthy", "Synced", oldImage)
 	sendWebhook()
 	if rec := deploymentStatusByID(t, accepted.ID); rec.Status != model.DeploymentStatusRunning || rec.FinishedAt != nil {
 		t.Fatalf("旧镜像仍为 Healthy/Synced，不应完成发布: %s", rec.Status)
-	}
-	if current := loadApp(); current.Takeover == nil || !current.Takeover.Equal(bound) || current.GitOps != nil {
-		t.Fatal("观察到旧镜像时不得迁移应用归属")
 	}
 
 	mutateFakeDeployment(t, fx.k8s, name, func(d *appsv1.Deployment) { d.Spec.Template.Spec.Containers[0].Image = newImage })
@@ -398,16 +383,7 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 	if rec := deploymentStatusByID(t, accepted.ID); rec.Status != model.DeploymentStatusSuccess || rec.FinishedAt == nil {
 		t.Fatalf("目标镜像已确认，应完成发布: %s", rec.Status)
 	}
-	graduated := loadApp()
-	if graduated.Takeover != nil || graduated.GitOps == nil || !graduated.GitOps.Equal(model.GitOpsBinding{
-		EnvironmentID: bound.EnvironmentID, Namespace: bound.Namespace, Project: bound.Project, ArgoCDApplication: argoName,
-		RepoURL: bound.RepoURL, Revision: bound.Revision, ChartPath: bound.ChartPath, ValuesPath: bound.ValuesPath,
-	}) {
-		t.Fatalf("成功发布后应按原位置毕业: %+v", graduated.GitOps)
-	}
-	sendWebhook()
 	waitDeploymentEvent(t, accepted.ID, model.TopicDeploymentSucceeded)
-	waitDeploymentEvent(t, app.ID, model.TopicTakeoverGraduated)
 
 	history := deploymentStatusByID(t, accepted.ID)
 	assertRollbackRequiresOriginalUID(t, server, adminTok, history, func(uid string) {
@@ -436,7 +412,7 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 		t.Fatalf("后续发布应成功: %s", rec.Status)
 	}
 	rolled := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+history.ID+"/rollback", adminTok,
-		map[string]any{"reason": "回滚已毕业应用到原对象上的已知镜像"}), http.StatusCreated, 0)
+		map[string]any{"reason": "回滚导入应用到原对象上的已知历史 Commit 快照"}), http.StatusCreated, 0)
 	var rollback model.DeploymentRecord
 	if err := json.Unmarshal(rolled.Data, &rollback); err != nil || rollback.ID == "" {
 		t.Fatalf("无效的回滚受理响应: %v", err)
@@ -445,14 +421,14 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 	rec := waitDeploymentApplied(t, rollback.ID)
 	live := fx.argo.Manifest(argoName)
 	if rec.Target == nil || rec.Target.ArgoUID != history.Target.ArgoUID || live["metadata"].(map[string]any)["uid"] != history.Target.ArgoUID ||
-		argocd.HelmParameterValue(live, "image.tag") != "" || !strings.Contains(fx.gl.Files()[bound.ValuesPath], "tag: "+newTag) {
-		t.Fatal("已毕业应用必须以纯 GitOps 回滚原 UID 上的镜像")
+		argocd.HelmParameterValue(live, "image.tag") != "" || !strings.Contains(fx.gl.Files()[kustFile], newImage) {
+		t.Fatalf("导入应用必须以纯 GitOps Kustomize 回滚原 UID 上的镜像，实际 kustomization.yaml:\n%s", fx.gl.Files()[kustFile])
 	}
 	mutateFakeDeployment(t, fx.k8s, name, func(d *appsv1.Deployment) { d.Spec.Template.Spec.Containers[0].Image = newImage })
 	fx.argo.setObservation(t, argoName, "Healthy", "Synced", newImage)
 	sendWebhook()
 	if rec := deploymentStatusByID(t, rollback.ID); rec.Status != model.DeploymentStatusSuccess {
-		t.Fatalf("原对象镜像确认后，已毕业应用回滚应成功: %s", rec.Status)
+		t.Fatalf("原对象镜像确认后，导入应用回滚应成功: %s", rec.Status)
 	}
 
 	beforeTask := getTaskView(t, server, taskID)
@@ -462,18 +438,18 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 		t.Fatalf("废弃的整批回滚路由应已下线(404)，实际 %d", w.Code)
 	}
 	if !reflect.DeepEqual(beforeTask, getTaskView(t, server, taskID)) {
-		t.Fatal("暂停整批外部回滚后，毕业项和仍登记项都应保持原状")
+		t.Fatal("暂停整批外部回滚后，导入项都应保持原状")
 	}
 	preview := readApplicationDeletionPreview(t, fx, app.ID)
 	if preview.CleanupGitFiles || preview.InProgress || len(preview.Items) != 0 || preview.Confirmation != "" {
-		t.Fatalf("成功发布及毕业不应生成外部删除清单: %+v", preview)
+		t.Fatalf("成功发布不应生成外部删除清单: %+v", preview)
 	}
 	appPath := "/api/v1/applications/" + app.ID
 	requireEnvelope(t, doRequest(t, server, http.MethodDelete, appPath, adminTok, nil), http.StatusOK, 0)
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, appPath, adminTok, nil), http.StatusNotFound, 40401)
-	if !fx.argo.Has(argoName) || !fx.argo.Has(apps[other].Takeover.ArgoCDApplication) ||
+	if !fx.argo.Has(argoName) || !fx.argo.Has(otherBound.ArgoCDApplication) ||
 		!maps.Equal(beforeGit, fx.gl.Files()) || !reflect.DeepEqual(beforeWorkloads, fx.k8s.snapshot()) {
-		t.Fatal("软删毕业应用应保留全部 Argo 对象、Git 文件和工作负载")
+		t.Fatal("软删导入应用应保留全部 Argo 对象、Git 文件和工作负载")
 	}
 	if rec := deploymentStatusByID(t, accepted.ID); rec.Status != model.DeploymentStatusSuccess {
 		t.Fatalf("软删应用后应保留成功发布历史: %s", rec.Status)

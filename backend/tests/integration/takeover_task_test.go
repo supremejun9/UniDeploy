@@ -150,9 +150,12 @@ func seedCleanupReceipt(t *testing.T, fx *takeoverFixture, itemID, state string)
 	t.Helper()
 	item := loadCleanupItem(t, itemID)
 	files := map[string]string{}
-	dir := strings.TrimSuffix(item.ValuesPath, "values.yaml")
+	dir := strings.TrimSuffix(item.KustomizePath, "/") + "/"
+	if item.KustomizePath == "" {
+		dir = strings.TrimSuffix(item.ValuesPath, "values.yaml")
+	}
 	fx.gl.mu.Lock()
-	for _, file := range []string{"values.yaml", "Chart.yaml", "meta.yaml"} {
+	for _, file := range []string{"deployment.yaml", "kustomization.yaml"} {
 		files[dir+file] = fx.gl.versions[dir+file]
 	}
 	fx.gl.mu.Unlock()
@@ -228,8 +231,9 @@ func TestTakeoverCleanupRetainsUnverifiedTargets(t *testing.T) {
 			}
 			fx.gl.mu.Unlock()
 			if scenario == "file-on-later-page" {
-				fx.gl.seed(strings.TrimSuffix(item.ValuesPath, "values.yaml")+"README", "unrelated")
-				fx.gl.seed(item.ValuesPath, "replacement values")
+				kustDir := strings.TrimSuffix(item.KustomizePath, "/")
+				fx.gl.seed(kustDir+"/README", "unrelated")
+				fx.gl.seed(kustDir+"/kustomization.yaml", "replacement kustomization")
 			}
 
 			assertReadOnlyTakeover(t, fx)
@@ -244,14 +248,15 @@ func TestTakeoverCleanupRetainsUnverifiedTargets(t *testing.T) {
 			if scenario == "file-on-later-page" {
 				_, queries := fx.gl.readbackRequests()
 				if !slices.ContainsFunc(queries, func(q string) bool {
-					return strings.Contains(q, "page=2&path=apps%2Ftk-file-on-later-page%2Foffice-bpm&")
+					return strings.Contains(q, "page=2&path=envs%2Ftk-file-on-later-page%2Foffice-bpm&")
 				}) {
 					t.Fatalf("未读到目标目录第二页：%v", queries)
 				}
 			}
-			var app model.Application
-			if err := testDB.Take(&app, "id = ?", apps["office-bpm"].ID).Error; err != nil {
-				t.Fatal(err)
+			_, importedBinding := findImportedApp(t, fx.envID, "office-bpm")
+			if importedBinding.ApplicationID != apps["office-bpm"].ID || importedBinding.Origin != model.GitOpsOriginImported ||
+				importedBinding.KustomizePath != item.KustomizePath {
+				t.Fatalf("核验失败必须保留 imported GitOps 绑定: %+v", importedBinding)
 			}
 			got := loadCleanupItem(t, item.ID)
 			var audits int64
@@ -259,8 +264,7 @@ func TestTakeoverCleanupRetainsUnverifiedTargets(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(before, getTaskView(t, fx.server, taskID)) || !maps.Equal(files, fx.gl.Files()) ||
-				got.CleanupArgoDeleteState != state || !reflect.DeepEqual(got.CleanupTarget, item.CleanupTarget) ||
-				app.Takeover == nil || !app.Takeover.Equal(item.CleanupTarget.Binding) || audits != 0 {
+				got.CleanupArgoDeleteState != state || !reflect.DeepEqual(got.CleanupTarget, item.CleanupTarget) || audits != 0 {
 				t.Fatal("核验失败必须保留原任务、快照和应用绑定，且不写成功审计")
 			}
 		})
@@ -425,10 +429,14 @@ func TestDeleteRegisteredTakeoverCleanup(t *testing.T) {
 	taskID, apps := registerLifecycleTakeover(t, fx, name)
 	app := apps[name]
 	item := seedCleanupReceipt(t, fx, getTaskView(t, fx.server, taskID).Items[0].ID, model.TakeoverArgoDeleteAcknowledged)
+	kustPath := strings.TrimSpace(item.KustomizePath)
+	if kustPath == "" {
+		kustPath = item.ChartPath
+	}
 	target := model.ApplicationDeletionTarget{EnvironmentID: item.EnvironmentID, TakeoverItemID: item.ID, State: model.ApplicationDeleteDone,
 		Target: model.DeploymentTarget{ArgoURL: item.ArgoURL, ArgoUID: item.ArgoUID, Name: item.ArgoCDAppName,
 			Project: item.ArgoProject, Namespace: item.Namespace, RepoURL: item.RepoURL, Revision: item.Revision,
-			Path: item.ChartPath, ValuesPath: item.ValuesPath, Server: "https://kubernetes.default.svc", ReleaseName: item.AppName}}
+			Path: kustPath, ValuesPath: item.ValuesPath, Server: "https://kubernetes.default.svc", ReleaseName: item.AppName}}
 	app.DeletionPlan = []model.ApplicationDeletionTarget{target}
 	if err := testDB.Model(&app).Select("DeletionPlan").Updates(&app).Error; err != nil {
 		t.Fatal(err)
@@ -476,10 +484,10 @@ func TestTakeoverCleanupUsesOriginalRepositoryAndDirectory(t *testing.T) {
 	const name = "original-repo-app"
 	ctx := context.Background()
 	fx := newTakeoverFixture(t, "tk-original-repo", tkJavaApp(name, "kr-local", "harbor.example.com:8443/dist/"+name+":v1"))
-	taskID, apps := registerLifecycleTakeover(t, fx, name)
-	binding := apps[name].Takeover
-	if binding == nil || binding.ValuesPath != "apps/"+fx.envName+"/"+name+"/values.yaml" {
-		t.Fatalf("登记未落环境目录绑定: %+v", binding)
+	taskID, _ := registerLifecycleTakeover(t, fx, name)
+	_, binding := findImportedApp(t, fx.envID, name)
+	if binding.KustomizePath != "envs/"+fx.envName+"/"+name {
+		t.Fatalf("登记未落 envs/<env>/<app> 目录绑定: %+v", binding)
 	}
 	gitRepos := repository.NewGitLabRepoRepository(testDB)
 	original, err := gitRepos.FindFirstByPurpose(ctx, model.GitLabRepoPurposeTemplate)
@@ -504,8 +512,8 @@ func TestTakeoverCleanupUsesOriginalRepositoryAndDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dir := strings.TrimSuffix(binding.ValuesPath, "values.yaml")
-	for _, file := range []string{"Chart.yaml", "values.yaml", "meta.yaml"} {
+	dir := binding.KustomizePath + "/"
+	for _, file := range []string{"deployment.yaml", "kustomization.yaml"} {
 		legacy := "apps/" + name + "/" + file
 		fx.gl.seed(legacy, "preserve the legacy directory")
 		other.seed(legacy, "preserve the new repository legacy directory")
@@ -557,12 +565,12 @@ func TestDeleteRegisteredTakeoverKeepOrphan(t *testing.T) {
 	}
 	found := false
 	for path := range fx.gl.Files() {
-		if strings.HasPrefix(path, "apps/"+fx.envName+"/office-bpm/") {
+		if strings.HasPrefix(path, "envs/"+fx.envName+"/office-bpm/") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatal("cleanup=false 不应删除模板仓接管文件")
+		t.Fatal("cleanup=false 不应删除 GitOps 仓接管文件")
 	}
 }
 
@@ -573,29 +581,13 @@ func TestTakeoverCleanupRejectsGraduated(t *testing.T) {
 	taskID := postExecute(t, fx, []string{"office-bpm"}, false)
 	waitTaskDone(t, fx.server, taskID)
 
-	// 模拟毕业（批次 A 执行器结果）：绑定迁 GitOps、清 takeover、item 置 graduated_at
-	var app model.Application
-	if err := testDB.Where("name = ?", "office-bpm").First(&app).Error; err != nil {
-		t.Fatalf("读取接管应用失败: %v", err)
-	}
-	app.GitOps = &model.GitOpsBinding{
-		EnvironmentID:     app.Takeover.EnvironmentID,
-		Namespace:         app.Takeover.Namespace,
-		RepoURL:           app.Takeover.RepoURL,
-		Revision:          app.Takeover.Revision,
-		ChartPath:         app.Takeover.ChartPath,
-		ValuesPath:        app.Takeover.ValuesPath,
-		ArgoCDApplication: app.Takeover.ArgoCDApplication,
-	}
-	app.Takeover = nil
-	if err := testDB.Model(&app).Select("GitOps", "Takeover").Updates(app).Error; err != nil {
-		t.Fatalf("模拟毕业失败: %v", err)
-	}
+	// 历史迁移条目若带 graduated_at 标记，ConfirmCleanup 必须拒绝清理回滚
+	findImportedApp(t, fx.envID, "office-bpm")
 	itemID := getTaskView(t, fx.server, taskID).Items[0].ID
 	seedCleanupReceipt(t, fx, itemID, model.TakeoverArgoDeleteSent)
 	if err := testDB.Model(&model.TakeoverItem{}).Where("id = ?", itemID).
 		Update("graduated_at", time.Now()).Error; err != nil {
-		t.Fatalf("标记毕业失败: %v", err)
+		t.Fatalf("标记毕业时间戳失败: %v", err)
 	}
 
 	assertReadOnlyTakeover(t, fx)
@@ -603,18 +595,18 @@ func TestTakeoverCleanupRejectsGraduated(t *testing.T) {
 	after := getTaskView(t, fx.server, taskID)
 	item := after.Items[itemByName(t, after, "office-bpm")]
 	if item.Status != "success" {
-		t.Fatalf("已毕业项应保持 success 不被回滚: %+v", item)
+		t.Fatalf("已固化项应保持 success 不被回滚: %+v", item)
 	}
 	if !fx.argo.Has("office-bpm-tk-grad-skip") {
-		t.Fatal("已毕业应用的 ArgoCD Application 应保留")
+		t.Fatal("已固化应用的 ArgoCD Application 应保留")
 	}
 	found := false
 	for path := range fx.gl.Files() {
-		if strings.HasPrefix(path, "apps/"+fx.envName+"/office-bpm/") {
+		if strings.HasPrefix(path, "envs/"+fx.envName+"/office-bpm/") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatal("已毕业应用的模板仓文件应保留")
+		t.Fatal("已固化应用的 GitOps 仓文件应保留")
 	}
 }
