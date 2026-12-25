@@ -55,6 +55,12 @@ func (f *FeishuNotifier) sign() (ts string, sign string, err error) {
 // 编码失败 / 加签失败 / 网络错误 / HTTP 非 200 / 业务 code 非 0 均返回 error
 func (f *FeishuNotifier) Send(ctx context.Context, payload NotificationPayload) error {
 	baseURL := effectiveExternalURL(f.ExternalURL, payload.ExternalURL)
+	if payload.Topic == model.OutboxTopicPostDeployWatch || payload.PostDeployWatch != nil {
+		if payload.PostDeployWatch == nil {
+			return fmt.Errorf("feishu 通知缺少发版观察窗告警数据 (topic=%s)", payload.Topic)
+		}
+		return f.send(ctx, feishuPostDeployWatchCard(*payload.PostDeployWatch, baseURL))
+	}
 	if payload.Deployment == nil {
 		// 流水线审批 / 漂移旁路 / 凭证到期通知无部署记录，按各自维度渲染
 		switch {
@@ -85,6 +91,12 @@ func (f *FeishuNotifier) Send(ctx context.Context, payload NotificationPayload) 
 		return fmt.Errorf("feishu 通知未知主题: %s", payload.Topic)
 	}
 	card = attachFeishuDeepLink(card, baseURL, payload)
+	return f.send(ctx, card)
+}
+
+// SendPostDeployWatchAlert 发送发版后 5 分钟稳定观察窗异常高优先级卡片告警（红色标题 + 一键回滚按钮）。
+func (f *FeishuNotifier) SendPostDeployWatchAlert(ctx context.Context, notice PostDeployWatchNotice) error {
+	card := feishuPostDeployWatchCard(notice, f.ExternalURL)
 	return f.send(ctx, card)
 }
 

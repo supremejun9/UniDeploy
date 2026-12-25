@@ -29,6 +29,10 @@ const (
 	BuildProfileMedium = "medium" // 默认：1C/2Gi -> 2C/4Gi
 	BuildProfileLarge  = "large"  // 2C/4Gi -> 2C/8Gi
 
+	// BuildKit 执行模式：job（默认，单次 Job 内部拉起 buildkitd）| daemon（连接常驻 buildkitd 守护池，主容器完全非特权）
+	BuildkitModeJob    = "job"
+	BuildkitModeDaemon = "daemon"
+
 	nonRootBuildUID = int64(1000)
 	nonRootBuildGID = int64(1000)
 )
@@ -153,6 +157,11 @@ type BuildInput struct {
 	RegistrySecretName string
 	// BuildkitImage 构建镜像（空 → DefaultBuildkitImage）
 	BuildkitImage string
+	// BuildkitMode 构建执行模式："job"（默认，单次 Job 内运行 buildctl-daemonless.sh）|
+	// "daemon"（连接常驻 buildkitd 守护池，主构建容器以非特权 buildctl 运行）
+	BuildkitMode string
+	// BuildkitDaemonAddr daemon 模式下 buildkitd 守护池地址（如 tcp://buildkitd.unideploy-builds.svc.cluster.local:1234）
+	BuildkitDaemonAddr string
 	// BuildkitdToml buildkitd 守护进程配置整段注入（registry http/mirror），
 	// 空则不注入（使用 buildkitd 默认配置）
 	BuildkitdToml string
@@ -280,6 +289,11 @@ func (in BuildInput) namespace() string {
 	return in.Namespace
 }
 
+func (in BuildInput) isDaemonMode() bool {
+	return strings.EqualFold(strings.TrimSpace(in.BuildkitMode), BuildkitModeDaemon) &&
+		strings.TrimSpace(in.BuildkitDaemonAddr) != ""
+}
+
 func deadlineSeconds(in BuildInput) int64 {
 	if in.TimeoutSeconds > activeDeadlineSecondsValue {
 		return in.TimeoutSeconds
@@ -321,6 +335,14 @@ func validateInput(in BuildInput) error {
 	if _, err := ResolveBuildResources(in.ResourceProfile); err != nil {
 		return err
 	}
+	switch strings.ToLower(strings.TrimSpace(in.BuildkitMode)) {
+	case "", BuildkitModeJob, BuildkitModeDaemon:
+	default:
+		return fmt.Errorf("BuildkitMode 非法（仅支持 job / daemon）: %s", in.BuildkitMode)
+	}
+	if addr := in.BuildkitDaemonAddr; addr != "" && (strings.TrimSpace(addr) != addr || strings.ContainsAny(addr, " \t\n\"'")) {
+		return fmt.Errorf("BuildkitDaemonAddr 非法（不允许空白或引号）: %s", addr)
+	}
 	for _, m := range in.DependencyMounts {
 		switch {
 		case m.Key == "":
@@ -340,17 +362,21 @@ func buildVolumes(in BuildInput) []corev1.Volume {
 				EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: resource.NewQuantity(workspaceSizeLimit.Value(), resource.BinarySI)},
 			},
 		},
-		{
+	}
+	if !in.isDaemonMode() {
+		volumes = append(volumes, corev1.Volume{
 			Name: cacheVolumeName,
 			VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: resource.NewQuantity(cacheSizeLimit.Value(), resource.BinarySI)},
 			},
-		},
-		{
+		})
+	}
+	volumes = append(volumes,
+		corev1.Volume{
 			Name:         tmpVolumeName,
 			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
 		},
-		{
+		corev1.Volume{
 			Name: dockerConfigVolume,
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
@@ -362,7 +388,7 @@ func buildVolumes(in BuildInput) []corev1.Volume {
 				},
 			},
 		},
-	}
+	)
 	if in.DependencySecretName != "" && len(in.DependencyMounts) > 0 {
 		volumes = append(volumes, corev1.Volume{
 			Name: dependencyVolumeName,
@@ -446,15 +472,19 @@ func buildMainContainer(in BuildInput, resources corev1.ResourceRequirements) co
 	}
 	mounts := []corev1.VolumeMount{
 		{Name: workspaceVolumeName, MountPath: workspaceMountPath},
-		{Name: cacheVolumeName, MountPath: buildkitCachePath},
-		{Name: tmpVolumeName, MountPath: "/tmp"},
-		{
+	}
+	if !in.isDaemonMode() {
+		mounts = append(mounts, corev1.VolumeMount{Name: cacheVolumeName, MountPath: buildkitCachePath})
+	}
+	mounts = append(mounts,
+		corev1.VolumeMount{Name: tmpVolumeName, MountPath: "/tmp"},
+		corev1.VolumeMount{
 			Name:      dockerConfigVolume,
 			MountPath: dockerConfigMountPath,
 			SubPath:   "config.json",
 			ReadOnly:  true,
 		},
-	}
+	)
 	for _, m := range in.DependencyMounts {
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      dependencyVolumeName,
@@ -463,6 +493,31 @@ func buildMainContainer(in BuildInput, resources corev1.ResourceRequirements) co
 			ReadOnly:  true,
 		})
 	}
+
+	if in.isDaemonMode() {
+		addr := strings.TrimSpace(in.BuildkitDaemonAddr)
+		args := append([]string{"--addr", addr}, buildctlArgs(in)...)
+		return corev1.Container{
+			Name:         buildkitContainer,
+			Image:        image,
+			Command:      []string{"buildctl"},
+			Args:         args,
+			Env:          buildkitDaemonEnv(in),
+			Resources:    resources,
+			VolumeMounts: mounts,
+			SecurityContext: &corev1.SecurityContext{
+				Privileged:               boolPtr(false),
+				RunAsNonRoot:             boolPtr(true),
+				RunAsUser:                int64Ptr(nonRootBuildUID),
+				RunAsGroup:               int64Ptr(nonRootBuildGID),
+				AllowPrivilegeEscalation: boolPtr(false),
+				Capabilities: &corev1.Capabilities{
+					Drop: []corev1.Capability{"ALL"},
+				},
+			},
+		}
+	}
+
 	return corev1.Container{
 		Name:         buildkitContainer,
 		Image:        image,
@@ -474,6 +529,13 @@ func buildMainContainer(in BuildInput, resources corev1.ResourceRequirements) co
 		SecurityContext: &corev1.SecurityContext{
 			Privileged: boolPtr(true),
 		},
+	}
+}
+
+func buildkitDaemonEnv(in BuildInput) []corev1.EnvVar {
+	return []corev1.EnvVar{
+		{Name: envImageRef, Value: in.ImageRef},
+		{Name: "DOCKER_CONFIG", Value: "/home/user/.docker"},
 	}
 }
 

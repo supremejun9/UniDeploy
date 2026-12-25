@@ -56,6 +56,12 @@ func (d *DingTalkNotifier) sign() (string, string) {
 // 编码失败 / 网络错误 / HTTP 非 200 / 业务 errcode 非 0 均返回 error
 func (d *DingTalkNotifier) Send(ctx context.Context, payload NotificationPayload) error {
 	baseURL := effectiveExternalURL(d.ExternalURL, payload.ExternalURL)
+	if payload.Topic == model.OutboxTopicPostDeployWatch || payload.PostDeployWatch != nil {
+		if payload.PostDeployWatch == nil {
+			return fmt.Errorf("dingtalk 通知缺少发版观察窗告警数据 (topic=%s)", payload.Topic)
+		}
+		return d.send(ctx, dingTalkPostDeployWatchMsg(*payload.PostDeployWatch, baseURL))
+	}
 	if payload.Deployment == nil {
 		// 流水线审批 / 漂移旁路 / 凭证到期通知无部署记录，按各自维度渲染
 		switch {
@@ -86,6 +92,12 @@ func (d *DingTalkNotifier) Send(ctx context.Context, payload NotificationPayload
 		return fmt.Errorf("dingtalk 通知未知主题: %s", payload.Topic)
 	}
 	msg = attachDingTalkDeepLink(msg, baseURL, payload)
+	return d.send(ctx, msg)
+}
+
+// SendPostDeployWatchAlert 发送发版后 5 分钟稳定观察窗异常高优先级 Markdown 告警（含一键回滚深链）。
+func (d *DingTalkNotifier) SendPostDeployWatchAlert(ctx context.Context, notice PostDeployWatchNotice) error {
+	msg := dingTalkPostDeployWatchMsg(notice, d.ExternalURL)
 	return d.send(ctx, msg)
 }
 

@@ -55,6 +55,7 @@ type NotificationPayload struct {
 	Pipeline         *PipelineApprovalNotice
 	Drift            *DriftBypassNotice
 	CredentialExpiry *CredentialExpiryNotice
+	PostDeployWatch  *PostDeployWatchNotice
 	Status           string
 	Comment          string
 	// ExternalURL 可选覆盖渠道默认的平台访问前缀（自动去除末尾 '/'），用于生成卡片直达深链
@@ -66,6 +67,8 @@ type NotificationPayload struct {
 type Notifier interface {
 	// Send 按载荷主题发送一条通知；下游网络错误/HTTP 非 200/业务拒绝均返回 error
 	Send(ctx context.Context, payload NotificationPayload) error
+	// SendPostDeployWatchAlert 发送发版后 5 分钟稳定观察窗异常高优先级告警（含一键回滚深链）
+	SendPostDeployWatchAlert(ctx context.Context, notice PostDeployWatchNotice) error
 }
 
 // Config 通知配置（来自环境变量）
@@ -167,6 +170,23 @@ func (m *MultiNotifier) Send(ctx context.Context, payload NotificationPayload) e
 	return errors.Join(errs...)
 }
 
+func (m *MultiNotifier) SendPostDeployWatchAlert(ctx context.Context, notice PostDeployWatchNotice) error {
+	if len(m.notifiers) == 0 {
+		return nil
+	}
+	errs := make([]error, len(m.notifiers))
+	var wg sync.WaitGroup
+	for i, n := range m.notifiers {
+		wg.Add(1)
+		go func(idx int, target Notifier) {
+			defer wg.Done()
+			errs[idx] = target.SendPostDeployWatchAlert(ctx, notice)
+		}(i, n)
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
 // NewNotifierFromSettings 从持久化系统通知配置构造通知器（启用时并发投递全部已配置渠道并注入 ExternalURL）。
 func NewNotifierFromSettings(s model.NotificationSettings) Notifier {
 	return Build(ChannelConfig{
@@ -191,6 +211,15 @@ func (n *NoopNotifier) Send(ctx context.Context, payload NotificationPayload) er
 	logger.L.Info("通知未配置，跳过通知发送",
 		zap.String("topic", payload.Topic),
 		zap.String("deployment", deploymentID),
+	)
+	return nil
+}
+
+func (n *NoopNotifier) SendPostDeployWatchAlert(ctx context.Context, notice PostDeployWatchNotice) error {
+	logger.L.Info("通知未配置，跳过发版观察窗告警发送",
+		zap.String("deployment", notice.DeploymentID),
+		zap.String("app", notice.AppName),
+		zap.String("env", notice.EnvName),
 	)
 	return nil
 }

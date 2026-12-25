@@ -58,6 +58,12 @@ build:
   default_profile: "medium"
   cache_enabled: true
 
+buildkit:
+  # 构建执行模式：job（默认，每次构建独立 Job Pod）| daemon（连接常驻 buildkitd 守护池，Job Pod 完全非特权）
+  mode: "job"
+  # daemon 模式连接地址（先执行 ./deploy/unideployctl.sh install-buildkitd 部署常驻守护池）
+  daemon_addr: "tcp://buildkitd.unideploy-builds.svc.cluster.local:1234"
+
 postgres:
   # false = 自动部署内置强制 TLS PostgreSQL + 每日定时备份；true = 直连外部 RDS / 存量 PG
   external: false

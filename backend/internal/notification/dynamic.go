@@ -82,3 +82,10 @@ func (d *DynamicNotifier) Send(ctx context.Context, payload NotificationPayload)
 	d.mu.RUnlock()
 	return current.Send(ctx, payload)
 }
+
+func (d *DynamicNotifier) SendPostDeployWatchAlert(ctx context.Context, notice PostDeployWatchNotice) error {
+	d.mu.RLock()
+	current := d.current
+	d.mu.RUnlock()
+	return current.SendPostDeployWatchAlert(ctx, notice)
+}

@@ -38,6 +38,7 @@ usage() {
   backup [output-bundle.tar.gz]     将 PostgreSQL 数据与 .unideploy.secrets 加密种子捆绑打包备份
   restore <bundle.tar.gz> --yes     从捆绑备份包校验并恢复 .unideploy.secrets 与 PostgreSQL 数据
   offline-bundle [images.tar.gz]    按当前配置打包离线镜像归档（或 --load <images.tar.gz> 导入）
+  install-buildkitd                 可选：在 unideploy-builds 命名空间部署常驻 buildkitd 守护池（50Gi 缓存 PVC）
 
 快速上手:
   cp deploy/unideploy.yaml.example deploy/unideploy.yaml
@@ -164,6 +165,8 @@ load_config() {
   ALPINE_IMAGE="$(yaml_get build.alpine_image "alpine:3.20")"
   BUILD_PROFILE="$(yaml_get build.default_profile "medium")"
   BUILD_CACHE_ENABLED="$(bool_str "$(yaml_get build.cache_enabled true)")"
+  BUILDKIT_MODE="$(yaml_get buildkit.mode "job")"
+  BUILDKIT_DAEMON_ADDR="$(yaml_get buildkit.daemon_addr "")"
 
   PG_EXTERNAL="$(bool_str "$(yaml_get postgres.external false)")"
   PG_HOST="$(yaml_get postgres.host "postgres")"
@@ -359,6 +362,14 @@ validate_semantic_rules() {
   if [ "$K8S_NAMESPACE" = "unideploy-builds" ] || [ "$K8S_NAMESPACE" = "unideploy-system" ]; then
     die "k8s.namespace 严禁与构建隔离命名空间 unideploy-builds 或目标集群 RBAC 命名空间 unideploy-system 共用"
   fi
+
+  case "$(printf '%s' "$BUILDKIT_MODE" | tr '[:upper:]' '[:lower:]')" in
+    job|daemon) ;;
+    *) die "buildkit.mode='${BUILDKIT_MODE}' 非法（仅支持 job | daemon）" ;;
+  esac
+  if [ "$(printf '%s' "$BUILDKIT_MODE" | tr '[:upper:]' '[:lower:]')" = "daemon" ] && [ -z "$BUILDKIT_DAEMON_ADDR" ]; then
+    die "buildkit.mode=daemon 时必须填写 buildkit.daemon_addr（如 tcp://buildkitd.unideploy-builds.svc.cluster.local:1234）"
+  fi
 }
 
 ensure_postgres_tls() {
@@ -522,6 +533,8 @@ GIT_CLONE_IMAGE=${GIT_CLONE_IMAGE}
 ALPINE_IMAGE=${ALPINE_IMAGE}
 BUILD_RESOURCE_PROFILE=${BUILD_PROFILE}
 BUILD_CACHE_ENABLED=${BUILD_CACHE_ENABLED}
+BUILDKIT_MODE=${BUILDKIT_MODE}
+BUILDKIT_DAEMON_ADDR=${BUILDKIT_DAEMON_ADDR}
 
 ALERTMANAGER_WEBHOOK_URL=${AM_WEBHOOK_URL}
 ALERTMANAGER_ONCALL_WEBHOOK_URL=${AM_ONCALL_URL}
@@ -595,6 +608,8 @@ stringData:
   ALPINE_IMAGE: "${ALPINE_IMAGE}"
   BUILD_RESOURCE_PROFILE: "${BUILD_PROFILE}"
   BUILD_CACHE_ENABLED: "${BUILD_CACHE_ENABLED}"
+  BUILDKIT_MODE: "${BUILDKIT_MODE}"
+  BUILDKIT_DAEMON_ADDR: "${BUILDKIT_DAEMON_ADDR}"
 EOF
   if [ "$PG_EXTERNAL" = "false" ]; then
     cat >> "${kdir}/secrets-patch.yaml" <<EOF
@@ -949,6 +964,20 @@ cmd_offline_bundle() {
   log_ok "离线镜像归档已生成: ${out_archive}"
 }
 
+cmd_install_buildkitd() {
+  command -v kubectl >/dev/null 2>&1 || die "install-buildkitd 需要本机安装 kubectl"
+  if [ -f "$CONFIG_FILE" ]; then
+    K8S_CONTEXT="$(yaml_get k8s.context "")"
+  else
+    K8S_CONTEXT=""
+  fi
+  log_info "在 unideploy-builds 命名空间部署可选常驻 buildkitd 守护池（50Gi 缓存 PVC）..."
+  kubectl_cmd apply -f "${SCRIPT_DIR}/k8s/native-builder-rbac.yaml"
+  kubectl_cmd apply -f "${SCRIPT_DIR}/k8s/buildkitd-daemon.yaml"
+  kubectl_cmd -n unideploy-builds rollout status statefulset/buildkitd --timeout=180s
+  log_ok "buildkitd 守护池已就绪；请在 unideploy.yaml 中设置 buildkit.mode=daemon 及 buildkit.daemon_addr=tcp://buildkitd.unideploy-builds.svc.cluster.local:1234"
+}
+
 # ---- CLI 入口解析 ----
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -995,6 +1024,9 @@ case "$SUBCMD" in
     ;;
   offline-bundle)
     cmd_offline_bundle "$@"
+    ;;
+  install-buildkitd)
+    cmd_install_buildkitd "$@"
     ;;
   *)
     log_err "未知子命令: ${SUBCMD}"

@@ -34,6 +34,12 @@ func NewWecomNotifier(webhookURL string) *WecomNotifier {
 // 编码失败 / 网络错误 / HTTP 非 200 / 业务 errcode 非 0 均返回 error
 func (w *WecomNotifier) Send(ctx context.Context, payload NotificationPayload) error {
 	baseURL := effectiveExternalURL(w.ExternalURL, payload.ExternalURL)
+	if payload.Topic == model.OutboxTopicPostDeployWatch || payload.PostDeployWatch != nil {
+		if payload.PostDeployWatch == nil {
+			return fmt.Errorf("wecom 通知缺少发版观察窗告警数据 (topic=%s)", payload.Topic)
+		}
+		return w.send(ctx, wecomPostDeployWatchContent(*payload.PostDeployWatch, baseURL), payload.Approvers)
+	}
 	if payload.Deployment == nil {
 		// 流水线审批 / 漂移旁路 / 凭证到期通知无部署记录，按各自维度渲染
 		switch {
@@ -68,6 +74,12 @@ func (w *WecomNotifier) Send(ctx context.Context, payload NotificationPayload) e
 	}
 	content = appendMarkdownDeepLink(content, baseURL, payload)
 	return w.send(ctx, content, mentioned)
+}
+
+// SendPostDeployWatchAlert 发送发版后 5 分钟稳定观察窗异常高优先级告警（含回滚深链）。
+func (w *WecomNotifier) SendPostDeployWatchAlert(ctx context.Context, notice PostDeployWatchNotice) error {
+	content := wecomPostDeployWatchContent(notice, w.ExternalURL)
+	return w.send(ctx, content, nil)
 }
 
 func (w *WecomNotifier) send(ctx context.Context, content string, mentioned []string) error {
