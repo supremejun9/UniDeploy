@@ -15,12 +15,22 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// 构建镜像默认值（可经 BuildInput 覆盖，config 化在 service 接线时做）。
-// BuildkitImage 仍用 rootless 变体：特权模式下其内置用户 uid 1000 运行，
-// 因此 Harbor 凭证必须挂载 /home/user/.docker/config.json（而非 /root/.docker/）
+// 构建镜像默认值（无私有开发域名硬编码；企业内网/离线环境经 BUILDKIT_IMAGE / GIT_CLONE_IMAGE 覆盖）。
+// BuildkitImage 使用 rootless 变体：内置用户 uid 1000 运行，
+// 因此仓库凭证挂载 /home/user/.docker/config.json（而非 /root/.docker/）
 const (
-	DefaultBuildkitImage = "zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless"
-	DefaultGitCloneImage = "zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1"
+	DefaultBuildkitImage = "moby/buildkit:buildx-stable-1-rootless"
+	DefaultGitCloneImage = "alpine/git:latest"
+)
+
+// 构建资源规格三档常量（对齐 deploy/k8s/native-builder.yaml ResourceQuota，避免单次硬编码 8Gi 触发拒绝）
+const (
+	BuildProfileSmall  = "small"  // 500m/1Gi -> 1C/2Gi
+	BuildProfileMedium = "medium" // 默认：1C/2Gi -> 2C/4Gi
+	BuildProfileLarge  = "large"  // 2C/4Gi -> 2C/8Gi
+
+	nonRootBuildUID = int64(1000)
+	nonRootBuildGID = int64(1000)
 )
 
 // Job 生命周期：失败不重试（重试语义归平台）、超时与轮询超时对齐、
@@ -65,30 +75,58 @@ const (
 	workspaceArchivePath   = "/tmp/workspace.tar.gz"
 
 	// 平台托管 Dockerfile（template/inline 模式）：内容 base64 经 env 注入，
-	// 主容器启动时解码落 workspace 内独立目录，--local=dockerfile 指向该目录
+	// init 容器启动时解码落 workspace 内独立目录，--local=dockerfile 指向该目录
 	envPlatformDockerfileB64 = "PLATFORM_DOCKERFILE_B64"
 	platformDockerfileDir    = workspaceMountPath + "/.unideploy"
 	platformDockerfileName   = "Dockerfile"
 )
 
-// 资源配额：单次构建的用量上限，防止构建挤占平台负载
 var (
-	buildResourceRequests = corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("500m"),
-			corev1.ResourceMemory: resource.MustParse("4Gi"),
-		},
-		Limits: corev1.ResourceList{
-			corev1.ResourceCPU: resource.MustParse("2"),
-			// 2Gi/4Gi 实测均被 OOMKilled：buildkitd 与内层打包进程共用容器 cgroup，
-			// 前端 Vite/sass 构建峰值即超限
-			corev1.ResourceMemory: resource.MustParse("8Gi"),
-		},
-	}
 	workspaceSizeLimit = resource.MustParse("2Gi")
 	// 5Gi 实测不够一次冷缓存构建（基础镜像解压+依赖缓存即超限，kubelet 会驱逐 Pod）
 	cacheSizeLimit = resource.MustParse("15Gi")
 )
+
+// ResolveBuildResources 按档位解析主构建容器的资源配额（空串默认 medium）
+func ResolveBuildResources(profile string) (corev1.ResourceRequirements, error) {
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "", BuildProfileMedium:
+		return corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("1"),
+				corev1.ResourceMemory: resource.MustParse("2Gi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("2"),
+				corev1.ResourceMemory: resource.MustParse("4Gi"),
+			},
+		}, nil
+	case BuildProfileSmall:
+		return corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("500m"),
+				corev1.ResourceMemory: resource.MustParse("1Gi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("1"),
+				corev1.ResourceMemory: resource.MustParse("2Gi"),
+			},
+		}, nil
+	case BuildProfileLarge:
+		return corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("2"),
+				corev1.ResourceMemory: resource.MustParse("4Gi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("2"),
+				corev1.ResourceMemory: resource.MustParse("8Gi"),
+			},
+		}, nil
+	default:
+		return corev1.ResourceRequirements{}, fmt.Errorf("ResourceProfile 非法（仅支持 small / medium / large）: %s", profile)
+	}
+}
 
 // BuildInput 一次构建的完整输入；Secret 由平台在创建 Job 前另行生成
 // （registry 的 dockerconfigjson 与 git 的 GIT_URL），本结构只引用其名字
@@ -120,25 +158,36 @@ type BuildInput struct {
 	BuildkitdToml string
 	// ImageRef 必填：完整镜像引用（harbor/project/app:tag），构建成功即推送
 	ImageRef string
+	// RegistryType 可选目标仓库类型（harbor / dockerhub / huaweicloud_swr）；
+	// 为空时自动根据 ImageRef 域名识别华为云 SWR（swr.*.myhuaweicloud.com）
+	RegistryType string
+	// DisableCache 是否禁用 BuildKit 远端镜像层缓存（默认 false = 开启 Harbor/SWR 自适应远端缓存）
+	DisableCache bool
+	// CacheImportRef 可选显式指定 SWR inline 缓存模式的导入参考镜像（如 <repo>:latest）；
+	// 为空时 SWR 模式默认导入目标镜像（无 tag 时回退 :latest）
+	CacheImportRef string
+	// ResourceProfile 构建资源规格档位：small | medium（默认）| large
+	ResourceProfile string
+	// NodeSelector 可选构建专用节点选择器
+	NodeSelector map[string]string
+	// Tolerations 可选构建专用节点污点容忍
+	Tolerations []corev1.Toleration
 	// DockerfilePath 仓库内 Dockerfile 绝对路径（应用 dockerfile_path，如 /Dockerfile）；
 	// DockerfileInline 非空时忽略本字段（平台托管模式）
 	DockerfilePath string
 	// DockerfileInline 平台托管的 Dockerfile 全文（template 渲染产物或应用自定义内容）。
-	// 非空时经 base64 env 注入、主容器落盘到 workspace/.unideploy/Dockerfile，
+	// 非空时经 base64 env 注入、init 容器落盘到 workspace/.unideploy/Dockerfile，
 	// 不再依赖仓库内文件；与 DockerfilePath 二选一必填
 	DockerfileInline string
 	// ContextDir 构建上下文相对仓库根的子目录（空 = 仓库根）
 	ContextDir string
 	// BuildArgs 额外构建参数（--opt build-arg:KEY=VALUE，按键排序保证渲染确定性）
 	BuildArgs map[string]string
-	// BaseImage 平台指定编译镜像（非空时注入 build-arg BUILD_BASE_IMAGE，
-	// Dockerfile 编译阶段首行须为 FROM ${BUILD_BASE_IMAGE} 才能生效；空则不注入）
+	// BaseImage 平台指定编译镜像（非空时注入 build-arg BUILD_BASE_IMAGE）
 	BaseImage string
-	// RuntimeBaseImage 平台指定运行镜像（非空时注入 build-arg RUNTIME_BASE_IMAGE，
-	// Dockerfile 运行阶段首行须为 FROM ${RUNTIME_BASE_IMAGE} 才能生效；空则不注入）
+	// RuntimeBaseImage 平台指定运行镜像（非空时注入 build-arg RUNTIME_BASE_IMAGE）
 	RuntimeBaseImage string
-	// DependencySecretName 私有依赖库凭证 Secret（maven settings.xml / npmrc 等，
-	// 由平台按 build_credentials 渲染）；空表示不挂载（向后兼容）
+	// DependencySecretName 私有依赖库凭证 Secret（maven settings.xml / npmrc 等）；空表示不挂载
 	DependencySecretName string
 	// DependencyMounts 凭证挂载清单：与 DependencySecretName 同时为空或同时非空
 	DependencyMounts []DependencyMount
@@ -146,10 +195,7 @@ type BuildInput struct {
 	TimeoutSeconds int64
 }
 
-// DependencyMount 构建容器内的单条凭证挂载：Secret key 经 SubPath 只读挂到
-// 标准路径（如 settings.xml → /home/user/.m2/settings.xml）。
-// MountPath 必须位于 /home/user/ 下——特权模式下镜像内置用户仍为 uid 1000，
-// Maven/NPM 等工具按该 home 读取配置
+// DependencyMount 构建容器内的单条凭证挂载：Secret key 经 SubPath 只读挂到标准路径
 type DependencyMount struct {
 	// Key Secret 中的键名（同时作为 SubPath）
 	Key string
@@ -157,8 +203,7 @@ type DependencyMount struct {
 	MountPath string
 }
 
-// DeriveJobName 由 runID 派生 Job 名：build-<runID前8位>-<unix秒>。
-// 秒级后缀避免同 run 重复创建时的名字冲突；at 由调用方传入保持可测
+// DeriveJobName 由 runID 派生 Job 名：build-<runID前8位>-<unix秒>
 func DeriveJobName(runID string, at time.Time) string {
 	id := strings.ToLower(runID)
 	id = strings.Map(func(r rune) rune {
@@ -175,13 +220,29 @@ func DeriveJobName(runID string, at time.Time) string {
 
 var jobNamePattern = regexp.MustCompile(jobNamePatternReg)
 
-// BuildJobSpec 纯函数渲染构建 Job：init 容器拉代码 → 主容器 BuildKit 构建推送。
-// 特权模式（实机验证结论：部分宿主机内核不支持 rootless user namespaces，
-// Rootless 方案已废弃）
+// BuildJobSpec 纯函数渲染构建 Job：非特权 init 容器拉代码（uid/fsGroup 1000）→ 主容器 BuildKit 构建推送
 func BuildJobSpec(in BuildInput) (*batchv1.Job, error) {
 	if err := validateInput(in); err != nil {
 		return nil, err
 	}
+	res, err := ResolveBuildResources(in.ResourceProfile)
+	if err != nil {
+		return nil, err
+	}
+
+	var nodeSelector map[string]string
+	if len(in.NodeSelector) > 0 {
+		nodeSelector = make(map[string]string, len(in.NodeSelector))
+		for k, v := range in.NodeSelector {
+			nodeSelector[k] = v
+		}
+	}
+	var tolerations []corev1.Toleration
+	if len(in.Tolerations) > 0 {
+		tolerations = make([]corev1.Toleration, len(in.Tolerations))
+		copy(tolerations, in.Tolerations)
+	}
+
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      in.JobName,
@@ -195,13 +256,16 @@ func BuildJobSpec(in BuildInput) (*batchv1.Job, error) {
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: BuildResourceLabels(in.PipelineID, in.RunID)},
 				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyNever,
-					// 构建 Pod 不挂载 ServiceAccount Token：特权容器持 K8s API
-					// 凭据等于把节点级权限放大到集群控制面（生产就绪第 17 项）
+					RestartPolicy:                corev1.RestartPolicyNever,
 					AutomountServiceAccountToken: boolPtr(false),
-					Volumes:                      buildVolumes(in),
-					InitContainers:               []corev1.Container{buildInitContainer(in)},
-					Containers:                   []corev1.Container{buildMainContainer(in)},
+					SecurityContext: &corev1.PodSecurityContext{
+						FSGroup: int64Ptr(nonRootBuildGID),
+					},
+					NodeSelector:   nodeSelector,
+					Tolerations:    tolerations,
+					Volumes:        buildVolumes(in),
+					InitContainers: []corev1.Container{buildInitContainer(in)},
+					Containers:     []corev1.Container{buildMainContainer(in, res)},
 				},
 			},
 		},
@@ -216,8 +280,6 @@ func (in BuildInput) namespace() string {
 	return in.Namespace
 }
 
-// deadlineSeconds Job 超时：未配置时回落到与平台轮询超时对齐的默认值。
-// 配置值小于默认时仍按默认执行——超短超时只会产生必然失败的构建
 func deadlineSeconds(in BuildInput) int64 {
 	if in.TimeoutSeconds > activeDeadlineSecondsValue {
 		return in.TimeoutSeconds
@@ -251,8 +313,13 @@ func validateInput(in BuildInput) error {
 		return fmt.Errorf("BaseImage 非法（镜像引用不允许空白或引号）: %s", in.BaseImage)
 	case in.RuntimeBaseImage != "" && (strings.TrimSpace(in.RuntimeBaseImage) != in.RuntimeBaseImage || strings.ContainsAny(in.RuntimeBaseImage, " \t\n\"'")):
 		return fmt.Errorf("RuntimeBaseImage 非法（镜像引用不允许空白或引号）: %s", in.RuntimeBaseImage)
+	case in.CacheImportRef != "" && (strings.TrimSpace(in.CacheImportRef) != in.CacheImportRef || strings.ContainsAny(in.CacheImportRef, " \t\n\"'")):
+		return fmt.Errorf("CacheImportRef 非法（镜像引用不允许空白或引号）: %s", in.CacheImportRef)
 	case (in.DependencySecretName == "") != (len(in.DependencyMounts) == 0):
 		return fmt.Errorf("DependencySecretName 与 DependencyMounts 必须同时配置或同时为空")
+	}
+	if _, err := ResolveBuildResources(in.ResourceProfile); err != nil {
+		return err
 	}
 	for _, m := range in.DependencyMounts {
 		switch {
@@ -265,9 +332,6 @@ func validateInput(in BuildInput) error {
 	return nil
 }
 
-// buildVolumes emptyDir 共享分工：workspace 传代码（init 写 → main 读）、
-// cache 为 buildkit 数据目录、tmp 供运行时临时文件、docker-config 挂 Harbor 凭证、
-// dependency-config 挂私有依赖库凭证（仅配置时追加，向后兼容）
 func buildVolumes(in BuildInput) []corev1.Volume {
 	volumes := []corev1.Volume{
 		{
@@ -310,12 +374,8 @@ func buildVolumes(in BuildInput) []corev1.Volume {
 	return volumes
 }
 
-// buildInitContainer 源码就绪容器，双模式：
-//   - git 模式（SourceArchiveURL 为空）：浅克隆，GIT_URL 经 Secret 注入
-//   - upstream 模式：wget 下载上游工作区压缩包并解包（presigned URL 经 env
-//     注入，不进命令行；alpine 基底 busybox wget 即可，无需装 curl）
-//
-// 特权模式（实机验证结论：部分宿主机内核不支持 rootless user namespaces）
+// buildInitContainer 源码就绪容器（去特权化：以 uid/gid 1000 + Pod fsGroup 1000 非特权运行，
+// 移除多余的 Privileged: true，进一步收敛攻击面）。
 func buildInitContainer(in BuildInput) corev1.Container {
 	image := in.GitCloneImage
 	if image == "" {
@@ -327,11 +387,8 @@ func buildInitContainer(in BuildInput) corev1.Container {
 	if in.SourceArchiveURL != "" {
 		script = upstreamFetchScript()
 		env = []corev1.EnvVar{{Name: envSourceArchiveURLVar, Value: in.SourceArchiveURL}}
-		envFrom = nil // 上游模式无 Git 凭证
+		envFrom = nil
 	}
-	// 平台托管 Dockerfile 在本容器落盘（root 特权）而非主容器：工作区卷由本容器
-	// 以 root 写入，主容器（uid 1000）对根目录无写权限，mkdir 会 Permission denied；
-	// 主容器仅读取该目录（root 属主 755/644 可读）
 	if strings.TrimSpace(in.DockerfileInline) != "" {
 		script += fmt.Sprintf(" && mkdir -p %s && printf '%%s' \"$%s\" | base64 -d > %s/%s",
 			platformDockerfileDir, envPlatformDockerfileB64, platformDockerfileDir, platformDockerfileName)
@@ -350,19 +407,23 @@ func buildInitContainer(in BuildInput) corev1.Container {
 		EnvFrom:      envFrom,
 		VolumeMounts: []corev1.VolumeMount{{Name: workspaceVolumeName, MountPath: workspaceMountPath}},
 		SecurityContext: &corev1.SecurityContext{
-			Privileged: boolPtr(true),
+			Privileged:               boolPtr(false),
+			RunAsNonRoot:             boolPtr(true),
+			RunAsUser:                int64Ptr(nonRootBuildUID),
+			RunAsGroup:               int64Ptr(nonRootBuildGID),
+			AllowPrivilegeEscalation: boolPtr(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
 		},
 	}
 }
 
-// upstreamFetchScript 下载解包脚本：先落盘再解压（流式解压失败会留半截
-// 工作区；落盘校验完整后才展开），失败即退出由 Job 终态暴露
 func upstreamFetchScript() string {
 	return fmt.Sprintf("set -e && wget -q -O %s \"$%s\" && tar -xzf %s -C %s && rm -f %s",
 		workspaceArchivePath, envSourceArchiveURLVar, workspaceArchivePath, workspaceMountPath, workspaceArchivePath)
 }
 
-// gitCloneScript 浅克隆脚本：%q 转义分支名（service 层已白名单校验，此处双保险）
 func gitCloneScript(gitRef string) string {
 	script := "git clone --depth 1"
 	if gitRef != "" {
@@ -378,11 +439,7 @@ func gitCloneEnv(gitRef string) []corev1.EnvVar {
 	return []corev1.EnvVar{{Name: envGitRefVar, Value: gitRef}}
 }
 
-// buildMainContainer BuildKit 构建推送容器：buildctl-daemonless.sh 前台跑
-// daemon + build，日志即容器日志。特权模式（实机验证结论：部分宿主机内核
-// 不支持 rootless user namespaces）；镜像内置用户仍为 uid 1000，
-// Harbor 凭证挂载点保持 /home/user/.docker/config.json
-func buildMainContainer(in BuildInput) corev1.Container {
+func buildMainContainer(in BuildInput, resources corev1.ResourceRequirements) corev1.Container {
 	image := in.BuildkitImage
 	if image == "" {
 		image = DefaultBuildkitImage
@@ -398,7 +455,6 @@ func buildMainContainer(in BuildInput) corev1.Container {
 			ReadOnly:  true,
 		},
 	}
-	// 私有依赖库凭证：逐条 SubPath 只读挂载（validateInput 已保证路径在 /home/user/ 下）
 	for _, m := range in.DependencyMounts {
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      dependencyVolumeName,
@@ -413,7 +469,7 @@ func buildMainContainer(in BuildInput) corev1.Container {
 		Command:      buildkitCommand(in),
 		Args:         buildctlArgs(in),
 		Env:          buildkitEnv(in),
-		Resources:    buildResourceRequests,
+		Resources:    resources,
 		VolumeMounts: mounts,
 		SecurityContext: &corev1.SecurityContext{
 			Privileged: boolPtr(true),
@@ -421,8 +477,6 @@ func buildMainContainer(in BuildInput) corev1.Container {
 	}
 }
 
-// buildkitEnv 构建容器环境：镜像引用与可选的 buildkitd 配置整段注入；
-// 平台托管 Dockerfile 由源码就绪容器落盘（见 buildInitContainer），此处不再注入
 func buildkitEnv(in BuildInput) []corev1.EnvVar {
 	env := []corev1.EnvVar{{Name: envImageRef, Value: in.ImageRef}}
 	if strings.TrimSpace(in.BuildkitdToml) != "" {
@@ -431,28 +485,85 @@ func buildkitEnv(in BuildInput) []corev1.EnvVar {
 	return env
 }
 
-// buildkitCommand 构建容器入口：注入 BUILDKITD_TOML 时先落盘为临时配置，
-// 经 BUILDKITD_FLAGS 传给 buildkitd（registry http/insecure 场景）；
-// 参数经 "$@" 透传避免二次转义。
-// 平台托管 Dockerfile 已由源码就绪容器落盘，主容器仅以 --local 只读引用
 func buildkitCommand(in BuildInput) []string {
 	script := "exec buildctl-daemonless.sh \"$@\""
 	if strings.TrimSpace(in.BuildkitdToml) != "" {
-		// %b 解释字面 \n（env 链路可能未还原换行）；已是真实换行时原样保留
 		script = "printf '%b' \"$BUILDKITD_TOML\" > /tmp/buildkitd.toml && " +
 			"BUILDKITD_FLAGS=\"${BUILDKITD_FLAGS:-} --config /tmp/buildkitd.toml\" " + script
 	}
 	return []string{"sh", "-c", script, "buildctl-daemonless.sh"}
 }
 
-// buildctlArgs dockerfile.v0 前端构建：context 与 dockerfile 目录均定位到 workspace，
-// filename 仅在非默认值时显式传递；build-arg（含平台注入的 BUILD_BASE_IMAGE）
-// 按键排序保证渲染输出确定
+// isHuaweiCloudSWRTarget 判断目标仓库是否为华为云 SWR（显式类型或 swr.*.myhuaweicloud.com 域名）
+func isHuaweiCloudSWRTarget(registryType, imageRef string) bool {
+	if strings.EqualFold(strings.TrimSpace(registryType), "huaweicloud_swr") {
+		return true
+	}
+	ref := strings.TrimSpace(imageRef)
+	ref = strings.TrimPrefix(strings.TrimPrefix(ref, "https://"), "http://")
+	host := ref
+	if slash := strings.Index(ref, "/"); slash >= 0 {
+		host = ref[:slash]
+	}
+	if colon := strings.Index(host, ":"); colon >= 0 {
+		host = host[:colon]
+	}
+	host = strings.ToLower(host)
+	return strings.HasPrefix(host, "swr.") && strings.HasSuffix(host, ".myhuaweicloud.com")
+}
+
+// splitImageRepoAndHasTag 从镜像引用中安全剥离末尾 :tag 与 @digest，保留 host:port/ns/repo
+func splitImageRepoAndHasTag(imageRef string) (repo string, hasTag bool) {
+	ref := strings.TrimSpace(imageRef)
+	if at := strings.Index(ref, "@"); at >= 0 {
+		ref = ref[:at]
+	}
+	lastSlash := strings.LastIndex(ref, "/")
+	if colon := strings.Index(ref[lastSlash+1:], ":"); colon >= 0 {
+		return ref[:lastSlash+1+colon], true
+	}
+	return ref, false
+}
+
+// buildCacheArgs 按目标镜像仓库类型生成自适应 BuildKit 远端层缓存参数：
+//   - DisableCache=true：返回空切片（降级关闭远端缓存）
+//   - 华为云 SWR（经典版不支持独立 OCI Cache Manifest）：
+//     --export-cache=type=inline + --import-cache=type=registry,ref=<targetImageOrLatest>
+//   - Harbor / DockerHub 等标准仓库：
+//     --export-cache=type=registry,ref=<repo>:buildcache,mode=max + --import-cache=type=registry,ref=<repo>:buildcache
+func buildCacheArgs(in BuildInput) []string {
+	if in.DisableCache {
+		return nil
+	}
+	repo, hasTag := splitImageRepoAndHasTag(in.ImageRef)
+	if repo == "" {
+		return nil
+	}
+	if isHuaweiCloudSWRTarget(in.RegistryType, in.ImageRef) {
+		importRef := strings.TrimSpace(in.CacheImportRef)
+		if importRef == "" {
+			if hasTag {
+				importRef = strings.TrimSpace(in.ImageRef)
+			} else {
+				importRef = repo + ":latest"
+			}
+		}
+		return []string{
+			"--export-cache=type=inline",
+			fmt.Sprintf("--import-cache=type=registry,ref=%s", importRef),
+		}
+	}
+	cacheRef := repo + ":buildcache"
+	return []string{
+		fmt.Sprintf("--export-cache=type=registry,ref=%s,mode=max", cacheRef),
+		fmt.Sprintf("--import-cache=type=registry,ref=%s", cacheRef),
+	}
+}
+
 func buildctlArgs(in BuildInput) []string {
 	dockerfileDir := path.Join(workspaceMountPath, path.Dir(in.DockerfilePath))
 	filename := path.Base(in.DockerfilePath)
 	if strings.TrimSpace(in.DockerfileInline) != "" {
-		// 平台托管模式：Dockerfile 由主容器落盘到独立目录，与仓库内容解耦
 		dockerfileDir = platformDockerfileDir
 		filename = platformDockerfileName
 	}
@@ -465,7 +576,7 @@ func buildctlArgs(in BuildInput) []string {
 	if filename != defaultDockerfile {
 		args = append(args, fmt.Sprintf("--opt=filename=%s", filename))
 	}
-	buildArgs := make(map[string]string, len(in.BuildArgs)+1)
+	buildArgs := make(map[string]string, len(in.BuildArgs)+2)
 	for k, v := range in.BuildArgs {
 		buildArgs[k] = v
 	}
@@ -483,11 +594,11 @@ func buildctlArgs(in BuildInput) []string {
 	for _, k := range keys {
 		args = append(args, fmt.Sprintf("--opt=build-arg:%s=%s", k, buildArgs[k]))
 	}
+	args = append(args, buildCacheArgs(in)...)
 	args = append(args, fmt.Sprintf("--output=type=image,name=%s,push=true", in.ImageRef))
 	return args
 }
 
-// normalizeSubDir 上下文子目录统一为 "/<dir>" 形态（空输入返回空串）
 func normalizeSubDir(dir string) string {
 	dir = strings.Trim(path.Clean("/"+strings.TrimSpace(dir)), "/")
 	if dir == "" {
@@ -496,9 +607,6 @@ func normalizeSubDir(dir string) string {
 	return "/" + dir
 }
 
-// hasDotDotSegment 路径含 ".." 段即拒绝：normalizeSubDir 的 Clean 会把越界 ".."
-// 折叠回挂载根（ContextDir 实际不可逃逸），但 DockerfilePath 经 path.Dir+Join
-// 直拼，"../.." 形态可指向工作区挂载外的容器路径——入口统一拒绝而非依赖下游
 func hasDotDotSegment(p string) bool {
 	for _, seg := range strings.Split(p, "/") {
 		if seg == ".." {

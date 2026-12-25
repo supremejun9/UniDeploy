@@ -63,7 +63,11 @@ if ! "$docker_bin" info >/dev/null 2>&1; then
   fi
 fi
 
+export COMPOSE_PROFILES="${COMPOSE_PROFILES:-builtin-postgres,builtin-redis,builtin-s3}"
 compose=("$docker_bin" compose -p unideploy-original -f docker-compose.yml -f compose.local.yml)
+if [ -f ./builder-kubeconfig.local ] && "$docker_bin" network inspect unideploy-mgmt >/dev/null 2>&1; then
+  compose+=(-f compose.dev.override.yml)
+fi
 if [ "$mode" = rebuild ]; then
   echo "正在从 UniDeploy 当前本地代码构建，首次填充编译缓存可能需要几分钟……"
   # 本地 Docker 内存有限，依次构建避免 Go 与 Node 同时争用内存。
@@ -91,7 +95,7 @@ else
 fi
 
 echo "正在启动本地发布平台……"
-"${compose[@]}" up -d --no-build unideploy-backend unideploy-frontend
+"${compose[@]}" up -d --no-build postgres redis minio unideploy-backend unideploy-frontend
 echo "正在检查页面资源与数据库连接……"
 frontend_error=""
 for ((attempt=0; attempt<60; attempt++)); do

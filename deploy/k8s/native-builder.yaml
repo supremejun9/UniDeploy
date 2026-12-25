@@ -6,9 +6,9 @@
 # unideploy-builds 的资源全部改写到 unideploy。
 # 部署方式：kubectl apply -f deploy/k8s/native-builder.yaml
 #
-# 爆炸半径隔离：特权构建容器等同节点 root，必须用配额封顶整个命名空间的用量，
-# 防止失控构建挤占平台负载或打爆节点。单次构建用量见 internal/native/job.go
-# （request 500m/512Mi、limit 2C/2Gi），以下配额按 4 并发构建预留。
+# 爆炸半径隔离：集中承接多环境（含生产借用构建集群）并发构建时，单次构建按三档分档
+# （small 1C/2Gi、medium 默认 2C/4Gi、large 2C/8Gi，见 internal/native/job.go），
+# 以下配额支撑 8~16 并发构建，并通过 ephemeral-storage 硬上限保护宿主机磁盘免受 DiskPressure。
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -18,15 +18,17 @@ metadata:
     app.kubernetes.io/part-of: unideploy
 spec:
   hard:
-    pods: "8"
-    requests.cpu: "8"
-    requests.memory: 8Gi
-    limits.cpu: "16"
-    limits.memory: 16Gi
-    persistentvolumeclaims: "0" # 构建只用 emptyDir，禁止持久卷挂载
+    pods: "20"
+    requests.cpu: "16"
+    requests.memory: 32Gi
+    limits.cpu: "32"
+    limits.memory: 64Gi
+    requests.ephemeral-storage: 100Gi
+    limits.ephemeral-storage: 200Gi
+    persistentvolumeclaims: "0" # 单次 Job Pod 模式只用 emptyDir，禁止持久卷挂载
 ---
-# 兜底默认值：未声明资源的容器（如自定义 GIT_CLONE_IMAGE 侧的 Pod 模板）
-# 自动获得默认 request/limit，避免裸容器无限占用
+# 兜底默认值：未显式声明资源的容器（如 init 容器 git-clone 或 DAG shell/git_clone 任务 Pod）
+# 自动补齐默认 cpu / memory / ephemeral-storage request & limit，满足 ResourceQuota 准入要求
 apiVersion: v1
 kind: LimitRange
 metadata:
@@ -40,6 +42,8 @@ spec:
       default:
         cpu: "1"
         memory: 1Gi
+        ephemeral-storage: 10Gi
       defaultRequest:
         cpu: 250m
         memory: 256Mi
+        ephemeral-storage: 2Gi

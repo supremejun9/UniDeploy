@@ -1,0 +1,287 @@
+# 内置轻量监控告警栈（Prometheus + Alertmanager + Grafana）：
+# 全部采用 K8s 标准原生 API 资源（不引入第三方 Operator CRD），开箱即用并通过 kubeconform -strict 校验。
+# 当平台对接外部已有 kube-prometheus-stack 时（monitoring.external: true），不挂载本 Component。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unideploy-prometheus
+  labels:
+    app.kubernetes.io/name: unideploy-prometheus
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/part-of: unideploy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-prometheus
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: unideploy-prometheus
+        app.kubernetes.io/component: monitoring
+        app.kubernetes.io/part-of: unideploy
+    spec:
+      serviceAccountName: unideploy-prometheus
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.14.0@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0
+          imagePullPolicy: IfNotPresent
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=15d
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 9090
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: metrics-token
+              mountPath: /etc/prometheus/metrics_token
+              subPath: metrics_token
+              readOnly: true
+            - name: data
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: unideploy-prometheus-config
+        - name: metrics-token
+          secret:
+            secretName: unideploy-secrets
+            items:
+              - key: METRICS_TOKEN
+                path: metrics_token
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: unideploy-prometheus
+  labels:
+    app.kubernetes.io/name: unideploy-prometheus
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/part-of: unideploy
+spec:
+  selector:
+    app.kubernetes.io/name: unideploy-prometheus
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unideploy-alertmanager
+  labels:
+    app.kubernetes.io/name: unideploy-alertmanager
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/part-of: unideploy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-alertmanager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: unideploy-alertmanager
+        app.kubernetes.io/component: monitoring
+        app.kubernetes.io/part-of: unideploy
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.34.1@sha256:e9733bafb1bdef9b00e25a21f8f99dc26a22224bf16641ad754d1649f4c3357a
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              WH="${ALERTMANAGER_WEBHOOK_URL:-127.0.0.1:5001}"
+              ONCALL="${ALERTMANAGER_ONCALL_WEBHOOK_URL:-$WH}"
+              sed -e "s|__ALERTMANAGER_WEBHOOK_URL__|${WH}|g" \
+                  -e "s|__ALERTMANAGER_ONCALL_WEBHOOK_URL__|${ONCALL}|g" \
+                  /etc/alertmanager-tpl/alertmanager.yml.example > /tmp/alertmanager.yml
+              exec /bin/alertmanager --config.file=/tmp/alertmanager.yml --storage.path=/alertmanager
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 9093
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: config-tpl
+              mountPath: /etc/alertmanager-tpl
+              readOnly: true
+            - name: data
+              mountPath: /alertmanager
+      volumes:
+        - name: config-tpl
+          configMap:
+            name: unideploy-alertmanager-config
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: unideploy-alertmanager
+  labels:
+    app.kubernetes.io/name: unideploy-alertmanager
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/part-of: unideploy
+spec:
+  selector:
+    app.kubernetes.io/name: unideploy-alertmanager
+  ports:
+    - name: http
+      port: 9093
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unideploy-grafana
+  labels:
+    app.kubernetes.io/name: unideploy-grafana
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/part-of: unideploy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-grafana
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: unideploy-grafana
+        app.kubernetes.io/component: monitoring
+        app.kubernetes.io/part-of: unideploy
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 472
+        runAsGroup: 472
+        fsGroup: 472
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: grafana
+          image: grafana/grafana:13.3.0@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: GF_SECURITY_ADMIN_USER
+              value: admin
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: GRAFANA_ADMIN_PASSWORD
+                  optional: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 3000
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/grafana
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: unideploy-grafana
+  labels:
+    app.kubernetes.io/name: unideploy-grafana
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/part-of: unideploy
+spec:
+  selector:
+    app.kubernetes.io/name: unideploy-grafana
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

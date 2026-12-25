@@ -4,6 +4,12 @@ kind: Kustomization
 resources:
   - ../../k8s
 
+components:
+  - ../../components/postgres
+  - ../../components/redis
+  - ../../components/minio
+  - ../../components/monitoring
+
 namespace: unideploy-dev
 
 # dev 跟随 main 分支镜像别名（CI 推送）

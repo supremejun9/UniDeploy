@@ -1,0 +1,113 @@
+# ==============================================================================
+# UniDeploy v2.0 唯一主配置文件模板（单机 Docker Compose / Kubernetes 双形态任选）
+#
+# 两步一键装机：
+#   1. cp deploy/unideploy.yaml.example deploy/unideploy.yaml  # 按需修改 mode 与内外置参数
+#   2. ./deploy/unideployctl.sh install
+#
+# 核心原则：
+#   - 首次 install 自动生成 32B AES-256-GCM 密钥、JWT 签名密钥与内置随机强口令并持久化至
+#     deploy/.unideploy.secrets（upgrade 只读复用不覆盖，确保数据库加密列永久可解）；
+#   - 四大基础设施（postgres / redis / s3 / monitoring）默认 external: false 自动创建，
+#     改为 external: true 即零冗余直连外部已有中间件。
+# ==============================================================================
+
+# 部署形态：compose（单机 Docker Compose）| k8s（Kubernetes 高可用集群）
+mode: compose
+
+platform:
+  # 平台对外访问根地址（用于生成前端 CORS_ORIGINS / OAuth2 回调 / IM 告警卡片深链）
+  external_url: "http://127.0.0.1"
+  # 平台前后端镜像版本（mode=compose 设为 local 时支持从当前仓库源码现场构建）
+  image_tag: "local"
+  backend_image: "unideploy/backend"
+  frontend_image: "unideploy/frontend"
+  # mode=compose 宿主机监听端口
+  frontend_port: 80
+  backend_port: 8080
+  # 初始管理员账号（密码首次自动生成并保存在 deploy/.unideploy.secrets 的 INIT_ADMIN_PASSWORD）
+  admin_username: "admin"
+  # 是否允许连接内网私有 IP 镜像仓库（对接企业内网自建 Harbor 时须设为 true）
+  registry_allow_private_endpoints: true
+  # 反向代理信任网段（逗号分隔 IP/CIDR，部署在 LB/Ingress 后按实际入口填写，默认空）
+  trusted_proxies: ""
+  # 出站内网 IM / Webhook 放行白名单（逗号分隔 IP/CIDR/主机名，默认空）
+  outbound_webhook_allowlist: ""
+
+k8s:
+  # kubectl 上下文（留空使用当前默认 context）
+  context: ""
+  # 平台核心安装命名空间（注意：构建池固定独立在 unideploy-builds，目标集群 RBAC 独立在 unideploy-system）
+  namespace: "unideploy"
+  ingress_host: "unideploy.example.com"
+  ingress_class: "nginx"
+  tls_secret_name: "unideploy-tls"
+  # 内置有状态组件（PostgreSQL / Redis / MinIO）PVC StorageClass（留空使用集群默认 SC）
+  storage_class: ""
+  backend_replicas: 2
+  frontend_replicas: 2
+  # 是否在当前 K8s 集群同步初始化 unideploy-builds 原生构建命名空间、配额与网络围栏
+  deploy_native_builder: true
+
+build:
+  namespace: "unideploy-builds"
+  buildkit_image: "moby/buildkit:buildx-stable-1-rootless"
+  git_clone_image: "alpine/git:latest"
+  alpine_image: "alpine:3.20"
+  # 默认构建资源规格：small (1C/2Gi) | medium (2C/4Gi) | large (2C/8Gi)
+  default_profile: "medium"
+  cache_enabled: true
+
+postgres:
+  # false = 自动部署内置强制 TLS PostgreSQL + 每日定时备份；true = 直连外部 RDS / 存量 PG
+  external: false
+  host: "postgres"
+  port: 5432
+  user: "unideploy"
+  # external=false 时留空由 .unideploy.secrets 自动生成强口令；external=true 时必填
+  password: ""
+  database: "unideploy"
+  # require | verify-ca | verify-full（仅当 external=true 且 allow_insecure_ssl=true 时允许 disable）
+  sslmode: "require"
+  sslrootcert: ""
+  allow_insecure_ssl: false
+
+redis:
+  # false = 自动部署内置 Redis；true = 直连外部企业 Redis
+  external: false
+  addr: "redis:6379"
+  # Redis 6+ ACL 用户名（可选，外置云 Redis 常用）
+  username: ""
+  # external=false 时留空自动生成；external=true 时按外部实例填写
+  password: ""
+  db: 0
+  tls_enabled: false
+
+s3:
+  # false = 自动部署内置 MinIO；true = 直连外部阿里云 OSS / 腾讯云 COS / AWS S3 / 企业 MinIO
+  external: false
+  endpoint: "minio:9000"
+  # 重要架构约束：内置 MinIO 供远端 K8s 构建 Pod 上传最大 2Gi 工作区压缩包时，
+  # 必须通过宿主机独立端口（如 http://<宿主机内网IP>:9000）或无路径改写独立域名直通，
+  # 严禁走前端 Nginx /s3/ 子路径重写反代（会破坏 SigV4 签名并受限于前端反代请求体积）！
+  presign_endpoint: "http://127.0.0.1:9000"
+  minio_api_port: 9000
+  minio_console_port: 9001
+  region: "us-east-1"
+  # auto | dns | path（对接阿里云 OSS / 腾讯云 COS 等强制 Virtual-Hosted 寻址时设为 dns）
+  bucket_lookup: "auto"
+  secure: false
+  # external=true 时建议设为 true（跳过账号级 MakeBucket，直接使用云管预建桶）
+  skip_make_bucket: false
+  access_key: ""
+  secret_key: ""
+  bucket_workspace: "unideploy-workspace"
+  bucket_artifacts: "unideploy-artifacts"
+  # 可选：填写独立备份桶名后，数据库每日定时备份将自动加密上传至对象存储（留空仅保留本地 7 份备份）
+  bucket_backup: ""
+
+monitoring:
+  # false = 自动部署内置 Prometheus + Alertmanager + Grafana；true = 对接外部监控栈
+  external: false
+  alertmanager_webhook_url: "alertgw:8080"
+  alertmanager_oncall_webhook_url: "alertgw:8080"

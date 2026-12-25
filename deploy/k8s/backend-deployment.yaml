@@ -94,15 +94,15 @@ spec:
             #   value: "false"
             # - name: ARTIFACTS_ENABLED
             #   value: "false"
-            # Native Builder 构建命名空间与任务镜像覆盖（默认指向内置 Harbor 镜像，离网/自建仓库可覆盖）
+            # Native Builder 构建命名空间与任务镜像覆盖（离网/自建私有仓库可覆盖）
             # - name: BUILD_NAMESPACE
             #   value: "unideploy-builds"
             # - name: BUILDKIT_IMAGE
-            #   value: "zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless"
+            #   value: "moby/buildkit:buildx-stable-1-rootless"
             # - name: ALPINE_IMAGE
-            #   value: "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh"
+            #   value: "alpine:3.20"
             # - name: GIT_CLONE_IMAGE
-            #   value: "zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1"
+            #   value: "alpine/git:latest"
             - name: DB_HOST
               value: unideploy-postgres
             - name: DB_PORT

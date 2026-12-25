@@ -132,6 +132,11 @@ func (c *HarborClient) TagExists(ctx context.Context, repo, tag string) (bool, e
 	}
 }
 
+// CheckManifest 通过 Docker Registry V2 HEAD Manifest 校验 Harbor 镜像存在性并返回 sha256 Digest
+func (c *HarborClient) CheckManifest(ctx context.Context, repo, reference string) (bool, string, error) {
+	return checkRegistryV2Manifest(ctx, c.http, c.baseURL, repo, reference, c.username, c.password)
+}
+
 // Ping 验证 Harbor 凭证：请求当前用户信息，认证失败返回 ErrUnauthorized
 func (c *HarborClient) Ping(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v2.0/users/current", nil)

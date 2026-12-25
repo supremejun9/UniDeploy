@@ -69,7 +69,12 @@ type DatabaseConfig struct {
 	// sslmode=verify-full 时 libpq 据此校验服务器证书链与主机名；
 	// require 模式加密但不校验证书，留空即可
 	SSLRootCert string
-	AutoMigrate bool
+	// External 是否使用外部 PostgreSQL（DB_EXTERNAL，默认 false）
+	External bool
+	// AllowInsecureSSL 外置数据库（DB_EXTERNAL=true）时是否允许 disable/allow/prefer 非 TLS 连接
+	// （DB_ALLOW_INSECURE_SSL，默认 false；开启后输出安全告警，内置 PG 恒禁止非 TLS）
+	AllowInsecureSSL bool
+	AutoMigrate      bool
 	// SQL 迁移默认启用；仅由外部管理 schema 时显式关闭。
 	MigrateEnabled bool
 }
@@ -210,10 +215,11 @@ type BuildConfig struct {
 	BuildkitdToml string
 	// TimeoutMinutes 构建超时（分钟，BUILD_TIMEOUT_MINUTES，默认 30）：
 	// 同步约束 K8s Job activeDeadlineSeconds 与平台轮询超时。
-	// TODO（步骤 6 运维文档）：调整本值超过 30 时必须同步调大
-	// PipelineService.pollTimeout（当前硬编码 30min），否则轮询先于 Job 超时，
-	// 平台会把仍在运行的构建误判为 failed
 	TimeoutMinutes int
+	// ResourceProfile 默认构建资源档位（BUILD_RESOURCE_PROFILE：small | medium | large，默认 medium）
+	ResourceProfile string
+	// CacheEnabled 是否默认开启 BuildKit 自适应远端缓存（BUILD_CACHE_ENABLED，默认 true）
+	CacheEnabled bool
 }
 
 type GitHookConfig struct {
@@ -272,10 +278,14 @@ type RedisConfig struct {
 	// 为空保持进程内存实现（单副本模式）。多副本部署必须配置，否则 GitOps
 	// 并发写入退化为单副本语义（跨副本互斥失效）
 	Addr string
+	// Username REDIS_USERNAME：Redis 6+ ACL 用户名（可选，外置企业云 Redis 常用）
+	Username string
 	// Password REDIS_PASSWORD：Redis 认证密码（可选）
 	Password string
 	// DB REDIS_DB：Redis 逻辑库编号（默认 0）
 	DB int
+	// TLSEnabled REDIS_TLS_ENABLED：是否启用 Redis TLS 传输加密（默认 false）
+	TLSEnabled bool
 }
 
 type GitOpsConfig struct {
@@ -311,6 +321,14 @@ type S3Config struct {
 	// Secure 是否 TLS（S3_SECURE，默认 false——compose/集群内网明文；
 	// endpoint 显式带 https:// 前缀时强制 true）
 	Secure bool
+	// Region 对象存储区域（S3_REGION，默认 us-east-1）
+	Region string
+	// BucketLookup 寻址风格（S3_BUCKET_LOOKUP：auto | dns | path，默认 auto；兼容 OSS/COS Virtual-Hosted）
+	BucketLookup string
+	// External 是否使用外部对象存储（S3_EXTERNAL，默认 false）
+	External bool
+	// SkipMakeBucket 启动时是否跳过账号级 MakeBucket（S3_SKIP_MAKE_BUCKET，未显式配置时默认跟随 S3_EXTERNAL）
+	SkipMakeBucket bool
 }
 
 // ArtifactConfig 制品库配置
@@ -406,6 +424,14 @@ func (c *Config) checkEncryptKey() error {
 func Load() *Config {
 	mode := getEnvString("APP_MODE", "debug")
 	release := mode == "release"
+	dbExternal := getEnvBool("DB_EXTERNAL", false, release)
+	dbAllowInsecureSSL := getEnvBool("DB_ALLOW_INSECURE_SSL", false, release)
+	dbSSLMode := ResolveDBSSLMode(os.Getenv("DB_SSLMODE"), release)
+	if strings.TrimSpace(os.Getenv("DB_SSLMODE")) == "" && dbExternal && dbAllowInsecureSSL {
+		dbSSLMode = "disable"
+	}
+	s3External := getEnvBool("S3_EXTERNAL", false, release)
+	s3SkipMakeBucket := getEnvBool("S3_SKIP_MAKE_BUCKET", s3External, release)
 	cfg := &Config{
 		Server: ServerConfig{
 			Port:           getEnvString("SERVER_PORT", "8080"),
@@ -419,15 +445,17 @@ func Load() *Config {
 			ArtifactsEnabled: getEnvBool("ARTIFACTS_ENABLED", false, release),
 		},
 		Database: DatabaseConfig{
-			Host:           getEnvString("DB_HOST", "localhost"),
-			Port:           getEnvString("DB_PORT", "5432"),
-			User:           getEnvString("DB_USER", "unideploy"),
-			Password:       getEnvString("DB_PASSWORD", "unideploy"),
-			Name:           getEnvString("DB_NAME", "unideploy"),
-			SSLMode:        ResolveDBSSLMode(os.Getenv("DB_SSLMODE"), release),
-			SSLRootCert:    getEnvString("DB_SSLROOT_CERT", ""),
-			AutoMigrate:    getEnvBool("DB_AUTO_MIGRATE", false, release),
-			MigrateEnabled: getEnvBool("DB_MIGRATE_ENABLED", true, release),
+			Host:             getEnvString("DB_HOST", "localhost"),
+			Port:             getEnvString("DB_PORT", "5432"),
+			User:             getEnvString("DB_USER", "unideploy"),
+			Password:         getEnvString("DB_PASSWORD", "unideploy"),
+			Name:             getEnvString("DB_NAME", "unideploy"),
+			SSLMode:          dbSSLMode,
+			SSLRootCert:      getEnvString("DB_SSLROOT_CERT", ""),
+			External:         dbExternal,
+			AllowInsecureSSL: dbAllowInsecureSSL,
+			AutoMigrate:      getEnvBool("DB_AUTO_MIGRATE", false, release),
+			MigrateEnabled:   getEnvBool("DB_MIGRATE_ENABLED", true, release),
 		},
 		JWT: JWTConfig{
 			Secret: getEnvString("JWT_SECRET", ""),
@@ -478,12 +506,14 @@ func Load() *Config {
 			WebhookToken: getEnvString("JENKINS_WEBHOOK_TOKEN", ""),
 		},
 		Build: BuildConfig{
-			Namespace:      getEnvString("BUILD_NAMESPACE", "unideploy-builds"),
-			BuildkitImage:  getEnvString("BUILDKIT_IMAGE", "zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless"),
-			AlpineImage:    getEnvString("ALPINE_IMAGE", "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh"),
-			GitCloneImage:  getEnvString("GIT_CLONE_IMAGE", "zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1"),
-			BuildkitdToml:  getEnvString("BUILDKITD_TOML", ""),
-			TimeoutMinutes: getEnvInt("BUILD_TIMEOUT_MINUTES", 30, release),
+			Namespace:       getEnvString("BUILD_NAMESPACE", "unideploy-builds"),
+			BuildkitImage:   getEnvString("BUILDKIT_IMAGE", "moby/buildkit:buildx-stable-1-rootless"),
+			AlpineImage:     getEnvString("ALPINE_IMAGE", "alpine:3.20"),
+			GitCloneImage:   getEnvString("GIT_CLONE_IMAGE", "alpine/git:latest"),
+			BuildkitdToml:   getEnvString("BUILDKITD_TOML", ""),
+			TimeoutMinutes:  getEnvInt("BUILD_TIMEOUT_MINUTES", 30, release),
+			ResourceProfile: strings.ToLower(getEnvString("BUILD_RESOURCE_PROFILE", "medium")),
+			CacheEnabled:    getEnvBool("BUILD_CACHE_ENABLED", true, release),
 		},
 		GitHook: GitHookConfig{
 			Secret: getEnvString("GIT_WEBHOOK_SECRET", ""),
@@ -516,9 +546,11 @@ func Load() *Config {
 			WorkspaceDays:     getEnvInt("RETENTION_WORKSPACE_DAYS", 7, release),
 		},
 		Redis: RedisConfig{
-			Addr:     getEnvString("REDIS_ADDR", ""),
-			Password: getEnvString("REDIS_PASSWORD", ""),
-			DB:       getEnvInt("REDIS_DB", 0, release),
+			Addr:       getEnvString("REDIS_ADDR", ""),
+			Username:   getEnvString("REDIS_USERNAME", ""),
+			Password:   getEnvString("REDIS_PASSWORD", ""),
+			DB:         getEnvInt("REDIS_DB", 0, release),
+			TLSEnabled: getEnvBool("REDIS_TLS_ENABLED", false, release),
 		},
 		GitOps: GitOpsConfig{
 			LockTTL: getEnvDurationSeconds("GITOPS_LOCK_TIMEOUT", 30*time.Second, release),
@@ -535,6 +567,10 @@ func Load() *Config {
 			BucketWorkspace: getEnvString("S3_BUCKET_WORKSPACE", "unideploy-workspace"),
 			BucketArtifacts: getEnvString("S3_BUCKET_ARTIFACTS", "unideploy-artifacts"),
 			Secure:          getEnvBool("S3_SECURE", false, release),
+			Region:          getEnvString("S3_REGION", "us-east-1"),
+			BucketLookup:    strings.ToLower(getEnvString("S3_BUCKET_LOOKUP", "auto")),
+			External:        s3External,
+			SkipMakeBucket:  s3SkipMakeBucket,
 		},
 		Artifact: ArtifactConfig{
 			StorageBackend: strings.ToLower(strings.TrimSpace(getEnvString("ARTIFACT_STORAGE_BACKEND", "local"))),
@@ -638,9 +674,9 @@ func checkStrongSecret(name, value string) error {
 }
 
 // ValidateDatabaseSecurity release 模式数据库连接安全：
-//   - sslmode 仅接受 require/verify-ca/verify-full；disable/allow/prefer 不强制加密
-//     （prefer 在服务端不支持时会静默明文回退），生产一律拒绝
-//   - verify-ca/verify-full 必须配置 DB_SSLROOT_CERT，否则 libpq 无法校验证书链
+//   - 默认 sslmode 仅接受 require/verify-ca/verify-full；
+//   - 仅当外置数据库（DB_EXTERNAL=true）且显式声明 DB_ALLOW_INSECURE_SSL=true 时，允许 disable/allow/prefer 兼容内网非 SSL 存量库并打印安全告警；
+//   - verify-ca/verify-full 必须配置 DB_SSLROOT_CERT，否则 libpq 无法校验证书链；
 //   - DB_PASSWORD 非空且非默认/占位值
 func (c *Config) ValidateDatabaseSecurity() error {
 	if !c.IsRelease() {
@@ -650,15 +686,29 @@ func (c *Config) ValidateDatabaseSecurity() error {
 	switch mode {
 	case "require", "verify-ca", "verify-full":
 	case "disable", "allow", "prefer":
-		return fmt.Errorf("DB_SSLMODE=%s 禁止在 release 模式使用：连接可能明文传输或明文回退；"+
-			"请配置 require（强制加密）或 verify-full（加密+证书/主机名校验，需 DB_SSLROOT_CERT）", mode)
+		if c.Database.External && c.Database.AllowInsecureSSL {
+			log.Printf("安全告警: 外置数据库（DB_EXTERNAL=true）已显式开启 DB_ALLOW_INSECURE_SSL=true（DB_SSLMODE=%s），数据库连接未强制 TLS 加密，请确保处于受控内网", mode)
+		} else {
+			return fmt.Errorf("DB_SSLMODE=%s 禁止在 release 模式使用：连接可能明文传输或明文回退；"+
+				"请配置 require（强制加密）或 verify-full（加密+证书/主机名校验，需 DB_SSLROOT_CERT）；若为内网非 TLS 外置库需同时显式配置 DB_EXTERNAL=true 与 DB_ALLOW_INSECURE_SSL=true", mode)
+		}
 	default:
 		return fmt.Errorf("DB_SSLMODE=%q 非法：release 模式仅接受 require/verify-ca/verify-full", c.Database.SSLMode)
 	}
-	if mode != "require" && strings.TrimSpace(c.Database.SSLRootCert) == "" {
+	if (mode == "verify-ca" || mode == "verify-full") && strings.TrimSpace(c.Database.SSLRootCert) == "" {
 		return fmt.Errorf("DB_SSLMODE=%s 必须配置 DB_SSLROOT_CERT（CA 证书路径），否则无法校验服务端证书", mode)
 	}
 	return checkStrongSecret("DB_PASSWORD", c.Database.Password)
+}
+
+// ValidateS3BucketLookup 校验 S3 寻址风格枚举（auto / dns / path）
+func (c *Config) ValidateS3BucketLookup() error {
+	switch strings.ToLower(strings.TrimSpace(c.S3.BucketLookup)) {
+	case "", "auto", "dns", "path":
+		return nil
+	default:
+		return fmt.Errorf("S3_BUCKET_LOOKUP=%q 非法（仅支持 auto / dns / path）", c.S3.BucketLookup)
+	}
 }
 
 // ValidateS3Credentials release 模式 S3 凭据非默认/占位值：
@@ -724,7 +774,14 @@ func (c *Config) validate() {
 	if err := c.ValidateDatabaseSecurity(); err != nil {
 		log.Fatal(err)
 	}
-	// S3 凭据：release 启用对象存储时拒绝默认/占位凭据
+	// S3 凭据与寻址风格：release 启用对象存储时拒绝默认/占位凭据与非法 BucketLookup
+	if err := c.ValidateS3BucketLookup(); err != nil {
+		if c.IsRelease() {
+			log.Fatal(err)
+		}
+		log.Println("警告: " + err.Error() + "，已回退 auto")
+		c.S3.BucketLookup = "auto"
+	}
 	if err := c.ValidateS3Credentials(); err != nil {
 		log.Fatal(err)
 	}
