@@ -239,6 +239,12 @@ export default function ApplicationDetailPage() {
           open={k8sPublishOpen}
           app={app}
           env={activeEnv}
+          workloadKind={
+            valuesQuery.data?.manifest_summary?.workload_kind ||
+            (detail.envBinding && 'workload_kind' in detail.envBinding
+              ? detail.envBinding.workload_kind
+              : undefined)
+          }
           currentImageTag={detail.deploymentsStale ? undefined : detail.envLatestDeployment?.image_tag}
           onClose={() => setK8sPublishOpen(false)}
           onOpenPipeline={detail.onOpenPipeline}

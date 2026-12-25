@@ -606,6 +606,8 @@ interface EnvironmentFormValues extends ApprovalFormValues {
   allowed_deploy_roles?: string[]
   require_promoted_artifact?: boolean
   kubeconfig_expires_at?: Dayjs | null
+  buildkit_mode?: 'job' | 'daemon'
+  buildkit_daemon_addr?: string
   default_registry_credential_id?: string
   default_registry_project?: string
   default_namespace?: string
@@ -626,6 +628,7 @@ function EnvironmentFormBody({
   currentEnvId?: string
 }) {
   const isCreate = mode === 'create'
+  const buildkitMode = Form.useWatch('buildkit_mode') ?? 'job'
   return (
     <>
       <Divider plain orientation="left">
@@ -754,6 +757,28 @@ function EnvironmentFormBody({
             <DatePicker style={{ width: '100%' }} placeholder="留空表示不提醒" />
           </Form.Item>
           <BuildClusterField enabled={active} currentEnvId={currentEnvId} />
+          <Form.Item
+            name="buildkit_mode"
+            label="BuildKit 构建执行模式（可选）"
+            extra="默认按次创建特权 Job Pod；高频构建环境可切换为常驻 buildkitd 服务池以复用热缓存并加快构建速度"
+          >
+            <Radio.Group
+              options={[
+                { value: 'job', label: '单次特权 Job Pod (job)' },
+                { value: 'daemon', label: '常驻 buildkitd 服务池 (daemon)' },
+              ]}
+            />
+          </Form.Item>
+          {buildkitMode === 'daemon' && (
+            <Form.Item
+              name="buildkit_daemon_addr"
+              label="常驻 buildkitd 服务地址"
+              rules={[{ required: true, message: '请填写常驻 buildkitd 服务地址' }]}
+              extra="填写集群内 buildkitd Service TCP 地址（如 tcp://buildkitd.unideploy-builds.svc:1234）"
+            >
+              <Input placeholder="tcp://buildkitd.unideploy-builds.svc:1234" />
+            </Form.Item>
+          )}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <Form.Item
               name="allow_create_namespace"
@@ -878,6 +903,11 @@ export function CreateEnvironmentModal({
             : values.kubeconfig_expires_at
               ? values.kubeconfig_expires_at.toISOString()
               : null,
+        buildkit_mode: values.env_type === 'host' ? undefined : (values.buildkit_mode || 'job'),
+        buildkit_daemon_addr:
+          values.env_type === 'host' || values.buildkit_mode !== 'daemon'
+            ? undefined
+            : values.buildkit_daemon_addr?.trim() || undefined,
         approval_steps_config: normalizeApprovalChain(values),
       }),
     onSuccess: async () => {
@@ -919,6 +949,8 @@ export function CreateEnvironmentModal({
           allowed_deploy_roles: [],
           require_promoted_artifact: false,
           kubeconfig_expires_at: null,
+          buildkit_mode: 'job',
+          buildkit_daemon_addr: '',
           is_active: true,
           is_production: false,
           require_approval: false,
@@ -978,6 +1010,8 @@ function envToFormValues(env: Environment): EnvironmentFormValues {
     allowed_deploy_roles: env.allowed_deploy_roles ?? [],
     require_promoted_artifact: env.require_promoted_artifact ?? false,
     kubeconfig_expires_at: env.kubeconfig_expires_at ? dayjs(env.kubeconfig_expires_at) : null,
+    buildkit_mode: env.buildkit_mode || 'job',
+    buildkit_daemon_addr: env.buildkit_daemon_addr || '',
     default_registry_credential_id: env.default_registry_credential_id || undefined,
     default_registry_project: env.default_registry_project || undefined,
     default_namespace: env.default_namespace || undefined,
@@ -1037,6 +1071,12 @@ export function EditEnvironmentModal({
           : values.kubeconfig_expires_at
             ? values.kubeconfig_expires_at.toISOString()
             : null,
+        buildkit_mode: isHost ? undefined : (values.buildkit_mode || 'job'),
+        buildkit_daemon_addr: isHost
+          ? undefined
+          : values.buildkit_mode === 'daemon'
+            ? values.buildkit_daemon_addr?.trim() || ''
+            : '',
         require_approval: values.require_approval,
         rollback_require_approval: values.rollback_require_approval,
         default_approvers: values.default_approvers ?? [],

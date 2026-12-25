@@ -29,10 +29,12 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import {
+  abortCanary,
   cancelDeployment,
   confirmDeploymentWrite,
   getDeploymentApproval,
   getDeploymentStatus,
+  promoteCanary,
 } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
 import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
@@ -40,6 +42,7 @@ import { useAuthStore } from '../../stores/authStore'
 import type { ResourceNode } from '../../types/deployment'
 import { deploymentActive, queuePositionText } from '../../types/deployment'
 import FailedDeploymentPanel from './FailedDeploymentPanel'
+import DeploymentDiagnosisAlert, { PostWatchStatusTag } from './DeploymentDiagnosisAlert'
 import DeploymentDiagnosticsModal from './DeploymentDiagnosticsModal'
 import type { DiagnosticsMode } from './DeploymentDiagnosticsModal'
 import DeploymentSnapshotSection from './DeploymentSnapshotSection'
@@ -171,6 +174,33 @@ export default function DeploymentDetailPanel({ deploymentId, onClose, onRecordL
         message.success('已取消部署')
       }
       refetchStatus()
+      void queryClient.invalidateQueries({ queryKey: ['deployments'] })
+      void queryClient.invalidateQueries({ queryKey: ['applications'] })
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const promoteCanaryMutation = useMutation({
+    mutationFn: () => promoteCanary(deploymentId),
+    onSuccess: (res) => {
+      message.success('金丝雀验证通过，已触发全量放行发布')
+      void queryClient.invalidateQueries({ queryKey: ['deployment-status', deploymentId] })
+      void queryClient.invalidateQueries({ queryKey: ['deployments'] })
+      void queryClient.invalidateQueries({ queryKey: ['applications'] })
+      if (res.rollout_deployment?.id) {
+        navigate(`/deployments/${res.rollout_deployment.id}`)
+      } else {
+        void refetchStatus()
+      }
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const abortCanaryMutation = useMutation({
+    mutationFn: () => abortCanary(deploymentId),
+    onSuccess: () => {
+      message.success('已中止金丝雀验证并清理金丝雀工作负载')
+      void refetchStatus()
       void queryClient.invalidateQueries({ queryKey: ['deployments'] })
       void queryClient.invalidateQueries({ queryKey: ['applications'] })
     },
@@ -414,6 +444,76 @@ export default function DeploymentDetailPanel({ deploymentId, onClose, onRecordL
         )}
         {record && (
           <>
+            {record.canary_enabled && record.canary_status === 'verifying' && (
+              <Alert
+                type="info"
+                showIcon
+                data-testid="canary-verification-banner"
+                style={{ marginBottom: 16 }}
+                message="1 台金丝雀实例验证中"
+                description={
+                  <span>
+                    临时金丝雀工作负载{' '}
+                    <Typography.Text code>
+                      {record.canary_workload_name || `${record.application?.name || 'app'}-canary`}
+                    </Typography.Text>{' '}
+                    已就绪，请核验业务日志与监控指标后决定全量放行或中止回退。
+                  </span>
+                }
+                action={
+                  canCancelDeploy ? (
+                    <Space>
+                      <Popconfirm
+                        title="确认全量放行？"
+                        description="将清理临时金丝雀实例，并正式向主工作负载推送本次验证镜像。"
+                        okText="确认全量放行"
+                        cancelText="取消"
+                        onConfirm={() => promoteCanaryMutation.mutate()}
+                      >
+                        <Button
+                          size="small"
+                          type="primary"
+                          loading={promoteCanaryMutation.isPending}
+                          disabled={abortCanaryMutation.isPending}
+                        >
+                          全量放行
+                        </Button>
+                      </Popconfirm>
+                      <Popconfirm
+                        title="确认中止回退？"
+                        description="将立即清理金丝雀工作负载，主工作负载保持原有版本不受影响。"
+                        okText="确认中止"
+                        okButtonProps={{ danger: true }}
+                        cancelText="取消"
+                        onConfirm={() => abortCanaryMutation.mutate()}
+                      >
+                        <Button
+                          size="small"
+                          danger
+                          loading={abortCanaryMutation.isPending}
+                          disabled={promoteCanaryMutation.isPending}
+                        >
+                          中止回退
+                        </Button>
+                      </Popconfirm>
+                    </Space>
+                  ) : undefined
+                }
+              />
+            )}
+            {record.post_watch_status === 'alerted' && (
+              <Alert
+                type="error"
+                showIcon
+                data-testid="post-watch-alert"
+                style={{ marginBottom: 16 }}
+                message="上线后 5 分钟观察期异常告警"
+                description={
+                  record.post_watch_message ||
+                  '上线后 5 分钟观察期内检测到 Pod 异常重启、OOM 或健康检查失败，请立即排查或回滚。'
+                }
+              />
+            )}
             <Steps
               size="small"
               current={stepIndex}
@@ -423,8 +523,37 @@ export default function DeploymentDetailPanel({ deploymentId, onClose, onRecordL
             />
             <div style={metaGridStyle}>
               <MetaItem label="状态">
-                <StatusTag status={record.status} text={queuePositionText(record)} />
+                <Space size={6} wrap>
+                  <StatusTag status={record.status} text={queuePositionText(record)} />
+                  {record.canary_enabled && (
+                    <Tag
+                      color={
+                        record.canary_status === 'promoted'
+                          ? 'success'
+                          : record.canary_status === 'aborted'
+                            ? 'default'
+                            : 'gold'
+                      }
+                      style={{ marginInlineEnd: 0 }}
+                    >
+                      {record.canary_status === 'promoted'
+                        ? '金丝雀已放行'
+                        : record.canary_status === 'aborted'
+                          ? '金丝雀已中止'
+                          : '金丝雀验证'}
+                    </Tag>
+                  )}
+                </Space>
               </MetaItem>
+              {record.post_watch_status && (
+                <MetaItem label="5 分钟上线观察">
+                  <PostWatchStatusTag
+                    status={record.post_watch_status}
+                    until={record.post_watch_until}
+                    message={record.post_watch_message}
+                  />
+                </MetaItem>
+              )}
               <MetaItem label="应用">
                 {record.application?.name ?? (
                   <Tooltip title={record.application_id}>
@@ -534,6 +663,17 @@ export default function DeploymentDetailPanel({ deploymentId, onClose, onRecordL
               )}
               <MetaItem label="描述">{record.description || '-'}</MetaItem>
             </div>
+
+            {record.status === 'failed' && (
+              <DeploymentDiagnosisAlert
+                deploymentId={record.id}
+                diagnosis={record.diagnosis}
+                onDiagnosed={() => {
+                  void queryClient.invalidateQueries({ queryKey: ['deployment-status', deploymentId] })
+                }}
+                style={{ marginTop: 14 }}
+              />
+            )}
 
             {approval && !awaitingApproval && (
               <div
@@ -657,6 +797,8 @@ export default function DeploymentDetailPanel({ deploymentId, onClose, onRecordL
                   <FailedDeploymentPanel
                     deploymentId={record.id}
                     errorMessage={record.error_message}
+                    diagnosis={record.diagnosis}
+                    hideServerDiagnosis
                     applicationId={record.application_id}
                     environmentId={record.environment_id}
                     onNavigate={(path) => navigate(path)}

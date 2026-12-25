@@ -19,6 +19,7 @@ import {
   Segmented,
   Skeleton,
   Space,
+  Switch,
   Tag,
   Typography,
   message,
@@ -42,6 +43,7 @@ interface UnifiedPublishModalProps {
   open: boolean
   app: Application
   env?: Environment
+  workloadKind?: string
   currentImageTag?: string
   onClose: () => void
   onOpenPipeline: () => void
@@ -106,6 +108,7 @@ export default function UnifiedPublishModal({
   open,
   app,
   env,
+  workloadKind,
   currentImageTag,
   onClose,
   onOpenPipeline,
@@ -118,6 +121,7 @@ export default function UnifiedPublishModal({
   const [prodConfirmed, setProdConfirmed] = useState(false)
   const [freezeOverrideConfirmed, setFreezeOverrideConfirmed] = useState(false)
   const [forceRepull, setForceRepull] = useState(false)
+  const [canaryEnabled, setCanaryEnabled] = useState(false)
   const [workloadDetail, setWorkloadDetail] = useState<WorkloadChangeDetail | null>(null)
   const [pendingValues, setPendingValues] = useState<ImagePublishFormValues | null>(null)
   const [imageForm] = Form.useForm<ImagePublishFormValues>()
@@ -125,6 +129,10 @@ export default function UnifiedPublishModal({
 
   const isProd = !!env?.is_production
   const isFrozen = !!env?.is_frozen
+  const canUseCanary =
+    mode === 'image' &&
+    env?.env_type !== 'host' &&
+    (!workloadKind || workloadKind === 'Deployment')
   const watchedImageTag = Form.useWatch('image_tag', imageForm) ?? ''
   const watchedBuildTag = Form.useWatch('image_tag', buildForm) ?? ''
   const activeTag = mode === 'image' ? watchedImageTag : watchedBuildTag
@@ -180,6 +188,7 @@ export default function UnifiedPublishModal({
     setProdConfirmed(false)
     setFreezeOverrideConfirmed(false)
     setForceRepull(false)
+    setCanaryEnabled(false)
     setWorkloadDetail(null)
     setPendingValues(null)
     imageForm.resetFields()
@@ -200,6 +209,7 @@ export default function UnifiedPublishModal({
       image_tag: values.image_tag.trim(),
       description: values.description?.trim() || undefined,
       ...(force ? { force: true } : {}),
+      ...(canUseCanary && canaryEnabled ? { canary: true } : {}),
     })
     message.success(
       rec.status === 'pending_approval'
@@ -454,6 +464,32 @@ export default function UnifiedPublishModal({
                   强制滚动重拉最新镜像（<Typography.Text code>force: true</Typography.Text>，更新{' '}
                   <Typography.Text code>restartedAt</Typography.Text> 重新拉取同名浮动 Tag）
                 </Checkbox>
+              </div>
+            )}
+            {canUseCanary && (
+              <div
+                data-testid="publish-canary-option"
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid var(--ud-border-soft)',
+                  background: 'var(--ud-bg-faint)',
+                  marginBottom: 14,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <Typography.Text strong style={{ fontSize: 13 }}>
+                    先发 1 台金丝雀验证
+                  </Typography.Text>
+                  <Switch
+                    checked={canaryEnabled}
+                    onChange={setCanaryEnabled}
+                    aria-label="先发 1 台金丝雀验证"
+                  />
+                </div>
+                <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+                  先在集群拉起 1 副本金丝雀实例验证新镜像，确认健康后再一键全量放行或中止回退。
+                </Typography.Text>
               </div>
             )}
             <Form.Item name="description" label="本次发布说明（可选）">

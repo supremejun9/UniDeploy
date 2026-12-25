@@ -5,6 +5,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DetailHeader from './DetailHeader'
 import { restartApplication, scaleApplication, unbindApplicationEnvironment } from '../../api/applications'
+import { triggerCronJob } from '../../api/secrets'
 import { useAuthStore } from '../../stores/authStore'
 import type {
   Application,
@@ -19,6 +20,9 @@ vi.mock('../../api/applications', () => ({
   restartApplication: vi.fn(),
   scaleApplication: vi.fn(),
   unbindApplicationEnvironment: vi.fn(),
+}))
+vi.mock('../../api/secrets', () => ({
+  triggerCronJob: vi.fn(),
 }))
 vi.mock('./ApplicationEditor', () => ({ default: () => <div /> }))
 
@@ -350,6 +354,64 @@ describe('DetailHeader v2.0 头部交互、滚动重启与访问入口', () => {
       }),
     )
     expect(onUnbound).toHaveBeenCalledWith('env-dev')
+  })
+
+  it('Batch 3：StatefulSet / CronJob 展示工作负载类型标签，CronJob 支持一键「立即触发一次 Job」', async () => {
+    const user = userEvent.setup()
+    vi.mocked(triggerCronJob).mockResolvedValue({
+      job_name: 'nightly-report-manual-abc12',
+      namespace: 'batch',
+      cronjob_name: 'nightly-report',
+      created_at: '2026-12-25T10:00:00Z',
+    })
+
+    const { unmount } = renderHeader(
+      app({
+        gitops_bindings: [
+          {
+            environment_id: 'env-dev',
+            namespace: 'db',
+            repo_url: 'https://git.example.com/ops.git',
+            revision: 'main',
+            workload_kind: 'StatefulSet',
+          },
+        ],
+      }),
+      deployment,
+      {
+        environmentId: 'env-dev',
+        environmentName: 'dev',
+        environments: [{ id: 'env-dev', name: 'dev', is_production: false } as Environment],
+      },
+    )
+
+    expect(screen.getByTestId('workload-kind-tag')).toHaveTextContent('StatefulSet')
+    expect(screen.queryByTestId('trigger-cronjob-btn')).not.toBeInTheDocument()
+    unmount()
+
+    renderHeader(
+      app({
+        gitops_bindings: [
+          {
+            environment_id: 'env-dev',
+            namespace: 'batch',
+            repo_url: 'https://git.example.com/ops.git',
+            revision: 'main',
+            workload_kind: 'CronJob',
+          },
+        ],
+      }),
+      deployment,
+      {
+        environmentId: 'env-dev',
+        environmentName: 'dev',
+        environments: [{ id: 'env-dev', name: 'dev', is_production: false } as Environment],
+      },
+    )
+
+    expect(screen.getByTestId('workload-kind-tag')).toHaveTextContent('CronJob')
+    await user.click(screen.getByTestId('trigger-cronjob-btn'))
+    await waitFor(() => expect(triggerCronJob).toHaveBeenCalledWith('a1', 'env-dev'))
   })
 })
 

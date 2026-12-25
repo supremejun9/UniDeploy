@@ -5,6 +5,7 @@ import type { ApiErrorEnvelope, Paged } from '../types/api'
 import type {
   CreateDeploymentPayload,
   DeploymentApproval,
+  DeploymentDiagnosis,
   DeploymentListParams,
   DeploymentRecord,
   DeploymentStatusResult,
@@ -223,5 +224,29 @@ export async function getDeploymentStatus(id: string): Promise<DeploymentStatusR
   const res = await apiGet<DeploymentStatusResult>(
     `/v1/deployments/${id}/status`,
   )
+  return res.data
+}
+
+export async function getDeploymentDiagnosis(id: string): Promise<DeploymentDiagnosis> {
+  const res = await apiGet<DeploymentDiagnosis>(`/v1/deployments/${id}/diagnosis`)
+  return res.data
+}
+
+export interface CanaryPromoteResult {
+  canary_record: DeploymentRecord
+  rollout_deployment: DeploymentRecord
+}
+
+export interface CanaryAbortResult {
+  canary_record: DeploymentRecord
+}
+
+export async function promoteCanary(id: string): Promise<CanaryPromoteResult> {
+  const res = await apiPost<CanaryPromoteResult>(`/v1/deployments/${id}/canary/promote`)
+  return res.data
+}
+
+export async function abortCanary(id: string): Promise<CanaryAbortResult> {
+  const res = await apiPost<CanaryAbortResult>(`/v1/deployments/${id}/canary/abort`)
   return res.data
 }

@@ -2,15 +2,22 @@ import { describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import FailedDeploymentPanel from './FailedDeploymentPanel'
-import { getDeploymentEvents, getDeploymentPodLog, getDeploymentResources } from '../../api/deployments'
+import {
+  getDeploymentDiagnosis,
+  getDeploymentEvents,
+  getDeploymentPodLog,
+  getDeploymentResources,
+} from '../../api/deployments'
 import type { PodEvent, WorkloadDeployment } from '../../api/deployments'
 
 vi.mock('../../api/deployments', () => ({
+  getDeploymentDiagnosis: vi.fn(),
   getDeploymentEvents: vi.fn(),
   getDeploymentResources: vi.fn(),
   getDeploymentPodLog: vi.fn(),
 }))
 
+const mockedDiagnosis = vi.mocked(getDeploymentDiagnosis)
 const mockedEvents = vi.mocked(getDeploymentEvents)
 const mockedResources = vi.mocked(getDeploymentResources)
 const mockedPodLog = vi.mocked(getDeploymentPodLog)
@@ -146,5 +153,27 @@ describe('FailedDeploymentPanel', () => {
     const user = (await import('@testing-library/user-event')).default.setup()
     await user.click(screen.getByRole('button', { name: '查看 Pod 日志' }))
     expect(await screen.findByText(/fatal: missing DB_PASSWORD/)).toBeInTheDocument()
+  })
+
+  it('支持通过「刷新根因诊断」拉取服务端一句话根因诊断并展开依据', async () => {
+    mockedEvents.mockResolvedValue([])
+    mockedResources.mockResolvedValue([])
+    mockedDiagnosis.mockResolvedValue({
+      category: 'image_pull',
+      summary: '无法拉取镜像 registry.example.com/app:v9.9.9，仓库返回 manifest unknown',
+      evidence: 'Failed to pull image: manifest unknown',
+      suggestion: '请检查镜像版本号或仓库凭证',
+      diagnosed_at: '2026-12-25T10:00:00Z',
+    })
+    renderPanel()
+
+    const user = (await import('@testing-library/user-event')).default.setup()
+    await user.click(await screen.findByRole('button', { name: /刷新根因诊断/ }))
+    await waitFor(() => expect(mockedDiagnosis).toHaveBeenCalledWith('d1'))
+
+    expect(await screen.findByTestId('diagnosis-category-tag')).toHaveTextContent('镜像拉取失败')
+    expect(screen.getByText(/manifest unknown/)).toBeInTheDocument()
+    await user.click(screen.getByText('查看诊断依据（原始证据）'))
+    expect(await screen.findByText('Failed to pull image: manifest unknown')).toBeInTheDocument()
   })
 })
