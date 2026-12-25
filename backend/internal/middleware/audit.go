@@ -150,6 +150,21 @@ var auditRoutes = map[string]struct {
 	// SSO 身份绑定/解绑（存量账号迁移路径，issuer/subject 由 handler 经 CtxAuditDetail 补入）
 	"POST /api/v1/users/:id/oauth-identity":   {"user.bind_oauth_identity", "user"},
 	"DELETE /api/v1/users/:id/oauth-identity": {"user.unbind_oauth_identity", "user"},
+	// Batch 3：受管配置文件（configMapGenerator）、加密业务 Secret、CronJob 触发、轻量金丝雀与多服务组合发版单
+	"PUT /api/v1/applications/:id/config-files":            {"application.upsert_config_file", "application"},
+	"DELETE /api/v1/applications/:id/config-files/:name":   {"application.delete_config_file", "application"},
+	"POST /api/v1/applications/:id/secrets":                {"application.create_secret", "application_secret"},
+	"PUT /api/v1/applications/:id/secrets/:secretId":       {"application.update_secret", "application_secret"},
+	"DELETE /api/v1/applications/:id/secrets/:secretId":    {"application.delete_secret", "application_secret"},
+	"POST /api/v1/applications/:id/secrets/:secretId/sync": {"application.sync_secret", "application_secret"},
+	"POST /api/v1/applications/:id/cronjobs/trigger":       {"application.trigger_cronjob", "application"},
+	"POST /api/v1/deployments/:id/canary/promote":          {"deployment.canary_promote", "deployment"},
+	"POST /api/v1/deployments/:id/canary/abort":            {"deployment.canary_abort", "deployment"},
+	"POST /api/v1/release-trains":                          {"release_train.create", "release_train"},
+	"DELETE /api/v1/release-trains/:id":                    {"release_train.delete", "release_train"},
+	"POST /api/v1/release-trains/:id/start":                {"release_train.start", "release_train"},
+	"POST /api/v1/release-trains/:id/advance":              {"release_train.advance", "release_train"},
+	"POST /api/v1/release-trains/:id/rollback":             {"release_train.rollback", "release_train"},
 }
 
 // auditIgnoredWriteRoutes 显式豁免审计的写路由（键与 auditRoutes 同格式）：
@@ -343,6 +358,11 @@ func Audit(rec AuditRecorder) gin.HandlerFunc {
 		}
 		if len(body) > 0 {
 			entry.Detail = sanitizeForAudit(body)
+			if rule.ResourceType == "application_secret" && entry.Detail != nil {
+				if _, hasData := entry.Detail["data"]; hasData {
+					entry.Detail["data"] = redactedValue
+				}
+			}
 		}
 		// B11 environment_id 审计留痕：query 中的环境 ID 一并写入 Detail，
 		// 同名应用多环境 values/构建配置变更可按环境区分（应用级 :id 无法区分）。

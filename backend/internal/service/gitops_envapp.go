@@ -237,14 +237,19 @@ type envAppSnapshot struct {
 
 const maxEnvAppFileSize = 1 << 20
 
-// readEnvAppDir 读取 envs/<env>/<app>/ 目录下全部 YAML（仅一层，不跟随子目录）。
+// readEnvAppDir 读取 envs/<env>/<app>/ 目录下全部顶层 YAML 以及 configs/* 受管配置文件。
 func readEnvAppDir(ctx context.Context, c *gitlab.Client, project, dir, ref string) (*envAppSnapshot, error) {
 	nodes, err := c.ListTreeEntries(ctx, project, dir, ref)
 	if err != nil {
 		return nil, err
 	}
 	snap := &envAppSnapshot{files: map[string]string{}, versions: map[string]string{}}
+	hasConfigsDir := false
 	for _, n := range nodes {
+		if n.Type == "tree" && path.Base(n.Path) == "configs" {
+			hasConfigsDir = true
+			continue
+		}
 		if n.Type != "blob" {
 			continue
 		}
@@ -265,6 +270,35 @@ func readEnvAppDir(ctx context.Context, c *gitlab.Client, project, dir, ref stri
 		}
 		snap.files[name] = content
 		snap.versions[name] = strings.TrimSpace(f.LastCommitID)
+	}
+	if hasConfigsDir {
+		cfgNodes, cerr := c.ListTreeEntries(ctx, project, path.Join(dir, "configs"), ref)
+		if cerr != nil {
+			return nil, cerr
+		}
+		for _, cn := range cfgNodes {
+			if cn.Type != "blob" {
+				continue
+			}
+			cfgName := path.Base(cn.Path)
+			if _, verr := kustomize.ValidateConfigFileName(cfgName); verr != nil {
+				continue
+			}
+			relPath := "configs/" + cfgName
+			f, ferr := c.GetFile(ctx, project, path.Join(dir, relPath), ref)
+			if ferr != nil {
+				return nil, ferr
+			}
+			content, derr := f.DecodedContent()
+			if derr != nil {
+				return nil, errx.Validation("GitLab 配置文件 " + relPath + " 无法解码")
+			}
+			if len(content) > maxEnvAppFileSize {
+				return nil, errx.Validation("配置文件 " + relPath + " 超过 1 MiB")
+			}
+			snap.files[relPath] = content
+			snap.versions[relPath] = strings.TrimSpace(f.LastCommitID)
+		}
 	}
 	if len(snap.files) == 0 {
 		return nil, gitlab.ErrNotFound
@@ -309,13 +343,22 @@ func isEnvAppYAMLName(name string) bool {
 	return strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml")
 }
 
-// normalizeEnvAppFiles 校验并规范化提交文件集（目录内相对文件名，仅 YAML，必须含 kustomization.yaml 与 deployment.yaml）。
+func isManagedConfigFileRelPath(rel string) bool {
+	rel = strings.TrimSpace(rel)
+	if !strings.HasPrefix(rel, "configs/") {
+		return false
+	}
+	_, err := kustomize.ValidateConfigFileName(strings.TrimPrefix(rel, "configs/"))
+	return err == nil
+}
+
+// normalizeEnvAppFiles 校验并规范化提交文件集（目录内相对文件名，仅顶层 YAML 与 configs/*，必须含 kustomization.yaml 与主工作负载清单）。
 func normalizeEnvAppFiles(files map[string]string) (map[string]string, error) {
 	out := make(map[string]string, len(files))
 	for name, content := range files {
 		name = strings.TrimSpace(name)
-		if !isEnvAppYAMLName(name) {
-			return nil, errx.Validation("不支持的文件名: " + name + "（仅允许目录内 .yaml/.yml 文件）")
+		if !isEnvAppYAMLName(name) && !isManagedConfigFileRelPath(name) {
+			return nil, errx.Validation("不支持的文件名: " + name + "（仅允许目录内 .yaml/.yml 或 configs/* 受管配置文件）")
 		}
 		if len(content) > maxEnvAppFileSize {
 			return nil, errx.Validation("文件 " + name + " 超过 1 MiB")
@@ -325,8 +368,10 @@ func normalizeEnvAppFiles(files map[string]string) (map[string]string, error) {
 	if strings.TrimSpace(out["kustomization.yaml"]) == "" {
 		return nil, errx.Validation("缺少 kustomization.yaml")
 	}
-	if strings.TrimSpace(out["deployment.yaml"]) == "" {
-		return nil, errx.Validation("缺少 deployment.yaml")
+	if strings.TrimSpace(out["deployment.yaml"]) == "" &&
+		strings.TrimSpace(out["statefulset.yaml"]) == "" &&
+		strings.TrimSpace(out["cronjob.yaml"]) == "" {
+		return nil, errx.Validation("缺少工作负载清单（deployment.yaml / statefulset.yaml / cronjob.yaml）")
 	}
 	return out, nil
 }
@@ -595,10 +640,7 @@ func (s *ApplicationService) submitConfigChange(ctx context.Context, t *envAppTa
 		if err != nil {
 			return nil, err
 		}
-		res := &ConfigChangeResult{DeploymentID: record.ID, RenderedDiff: diff}
-		if changeType == model.DeploymentChangeTypeRestart {
-			res.Record = record
-		}
+		res := &ConfigChangeResult{DeploymentID: record.ID, RenderedDiff: diff, Record: record}
 		if record.Status == model.DeploymentStatusPendingApproval {
 			res.PendingApproval = true
 		} else {
@@ -685,16 +727,21 @@ func (s *ApplicationService) CommitPendingFiles(ctx context.Context, appID, envI
 	for k, v := range snap.files {
 		next[k] = v
 	}
+	prefix := strings.TrimSuffix(t.dir, "/") + "/"
 	for _, f := range files {
-		dir, name := path.Split(strings.TrimSpace(f.Path))
-		if strings.TrimSuffix(dir, "/") != t.dir || !isEnvAppYAMLName(name) {
+		cleanPath := strings.TrimLeft(path.Clean(strings.TrimSpace(f.Path)), "/")
+		if !strings.HasPrefix(cleanPath, prefix) {
 			return "", errx.Conflict("待提交文件 " + f.Path + " 不属于应用目录 " + t.dir)
 		}
+		rel := strings.TrimPrefix(cleanPath, prefix)
+		if !isEnvAppYAMLName(rel) && !isManagedConfigFileRelPath(rel) {
+			return "", errx.Conflict("待提交文件 " + f.Path + " 不符合受管目录文件契约")
+		}
 		if f.Delete {
-			delete(next, name)
+			delete(next, rel)
 			continue
 		}
-		next[name] = f.Content
+		next[rel] = f.Content
 	}
 	msg := kustomize.FormatCommitMessage(changeType, t.env.Name, t.app.Name, summary, operator)
 	sha, _, err := s.commitEnvAppFiles(ctx, t, next, baseToken, msg)

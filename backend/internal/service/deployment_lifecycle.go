@@ -157,6 +157,9 @@ func (s *DeploymentService) failApprovalExecution(ctx context.Context, recordID,
 	}
 	if updated {
 		logger.L.Warn("审批通过的部署执行失败", zap.String("deployment", recordID), zap.String("message", message))
+		if rec, rerr := s.deploys.FindByID(ctx, recordID); rerr == nil && rec != nil {
+			s.computeAndPersistFailureDiagnosis(ctx, rec)
+		}
 		s.publishTerminalEvent(recordID, model.DeploymentStatusFailed)
 	}
 	return updated

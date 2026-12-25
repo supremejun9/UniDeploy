@@ -67,6 +67,8 @@ type CreateEnvironmentRequest struct {
 	AllowedDeployRoles          []string   `json:"allowed_deploy_roles"`
 	RequirePromotedArtifact     bool       `json:"require_promoted_artifact"`
 	KubeconfigExpiresAt         *time.Time `json:"kubeconfig_expires_at"`
+	BuildkitMode                string     `json:"buildkit_mode"`
+	BuildkitDaemonAddr          string     `json:"buildkit_daemon_addr"`
 }
 
 type UpdateEnvironmentRequest struct {
@@ -104,6 +106,8 @@ type UpdateEnvironmentRequest struct {
 	AllowedDeployRoles          *[]string  `json:"allowed_deploy_roles"`
 	RequirePromotedArtifact     *bool      `json:"require_promoted_artifact"`
 	KubeconfigExpiresAt         *time.Time `json:"kubeconfig_expires_at"`
+	BuildkitMode                *string    `json:"buildkit_mode"`
+	BuildkitDaemonAddr          *string    `json:"buildkit_daemon_addr"`
 }
 
 // List
@@ -194,6 +198,8 @@ func (h *EnvironmentHandler) Create(c *gin.Context) {
 		AllowedDeployRoles:          req.AllowedDeployRoles,
 		RequirePromotedArtifact:     req.RequirePromotedArtifact,
 		KubeconfigExpiresAt:         req.KubeconfigExpiresAt,
+		BuildkitMode:                req.BuildkitMode,
+		BuildkitDaemonAddr:          req.BuildkitDaemonAddr,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -274,6 +280,8 @@ func (h *EnvironmentHandler) Update(c *gin.Context) {
 		RequirePromotedArtifact:     req.RequirePromotedArtifact,
 		KubeconfigExpiresAt:         req.KubeconfigExpiresAt,
 		ClearKubeconfigExpiresAt:    clearExpires,
+		BuildkitMode:                req.BuildkitMode,
+		BuildkitDaemonAddr:          req.BuildkitDaemonAddr,
 	})
 	if err != nil {
 		response.Fail(c, err)

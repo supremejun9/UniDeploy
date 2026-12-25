@@ -99,6 +99,8 @@ type CreateDeploymentInput struct {
 	PromotedFromID string
 	// 零等待节点不能先成功、再让尚可执行的审批脱离该次运行。
 	DisallowPendingApproval bool
+	// Canary 为 true 时先下发 1 台轻量金丝雀验证 Pod，不立即改写正式 GitOps 清单
+	Canary bool
 }
 
 // idempotencyKeyPtr 幂等键入参 → 模型指针：空串落 NULL（人工部署不受唯一索引约束）
@@ -254,6 +256,10 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	var promotedFromPtr *string
 	if pid := strings.TrimSpace(in.PromotedFromID); pid != "" {
 		promotedFromPtr = &pid
+	}
+
+	if in.Canary {
+		return s.createCanaryDeployment(ctx, app, env, binding, target, imageTag, imageDigest, in, user)
 	}
 
 	// 需要审批的环境：developer 发起后进入审批流，由审批人放行。

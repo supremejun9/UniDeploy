@@ -21,7 +21,9 @@ import (
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/kubernetes"
 )
 
 const (
@@ -60,7 +62,9 @@ type BindEnvironmentInput struct {
 	Mode string `json:"mode"`
 	// CloneFromEnvID mode=init 时可选：从已接入环境克隆清单骨架
 	CloneFromEnvID string `json:"clone_from_env_id"`
-	// WorkloadName / TargetContainer mode=adopt 时指定存量 Deployment（支持与应用异名）与主容器
+	// WorkloadKind 支持 Deployment（默认）| StatefulSet | CronJob
+	WorkloadKind string `json:"workload_kind"`
+	// WorkloadName / TargetContainer mode=adopt 时指定存量工作负载（支持与应用异名）与主容器
 	WorkloadName     string `json:"workload_name"`
 	TargetContainer  string `json:"target_container"`
 	IncludeServices  bool   `json:"include_services"`
@@ -466,9 +470,29 @@ func (s *ApplicationService) initEnvBuildConfigFromDefaults(ctx context.Context,
 	}
 }
 
-// adoptEnvWorkload mode=adopt 原地收编：读取存量 Deployment（支持异名）及伴生 Service/Ingress，
-// BuildBrownfieldManifests 生成零 spec.template 差异清单写入 envs/<env>/<app>/，创建 Kustomize ArgoCD Application。
+// IsValidWorkloadKind 校验受管工作负载类型：支持 Deployment | StatefulSet | CronJob。
+func IsValidWorkloadKind(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case "", model.WorkloadKindDeployment, model.WorkloadKindStatefulSet, model.WorkloadKindCronJob:
+		return true
+	default:
+		return false
+	}
+}
+
+// adoptEnvWorkload mode=adopt 原地收编：支持 Deployment / StatefulSet / CronJob（支持异名）及伴生 Service/Ingress，
+// 生成零 spec.template 差异清单写入 envs/<env>/<app>/，创建 Kustomize ArgoCD Application。
 func (s *ApplicationService) adoptEnvWorkload(ctx context.Context, app *model.Application, env *model.Environment, in BindEnvironmentInput, operator string) (*model.ApplicationGitOpsBinding, error) {
+	if !IsValidWorkloadKind(in.WorkloadKind) {
+		return nil, errx.Validation("workload_kind 仅支持 Deployment、StatefulSet 或 CronJob")
+	}
+	kind := strings.TrimSpace(in.WorkloadKind)
+	if kind == "" {
+		kind = model.WorkloadKindDeployment
+	}
+	if kind == model.WorkloadKindStatefulSet || kind == model.WorkloadKindCronJob {
+		return s.adoptExtendedEnvWorkload(ctx, app, env, kind, in, operator)
+	}
 	namespace := strings.TrimSpace(in.Namespace)
 	workload := strings.TrimSpace(in.WorkloadName)
 	if workload == "" {
@@ -556,6 +580,138 @@ func (s *ApplicationService) adoptEnvWorkload(ctx context.Context, app *model.Ap
 			return nil, errx.Conflict("ArgoCD Application " + row.ArgoCDApplication + " 已存在，未覆盖")
 		}
 		if err := client.PostApplicationOnce(ctx, manifest); err != nil {
+			return nil, errx.ServiceUnavailableDetail("创建 ArgoCD Application 失败: ", err)
+		}
+	}
+	return row, nil
+}
+
+// adoptExtendedEnvWorkload 原地收编存量 StatefulSet / CronJob（首同步零差异写入 GitOps 仓并创建 ArgoCD Application）。
+func (s *ApplicationService) adoptExtendedEnvWorkload(ctx context.Context, app *model.Application, env *model.Environment, kind string, in BindEnvironmentInput, operator string) (*model.ApplicationGitOpsBinding, error) {
+	namespace := strings.TrimSpace(in.Namespace)
+	workload := strings.TrimSpace(in.WorkloadName)
+	if workload == "" {
+		workload = app.Name
+	}
+	var client kubernetes.Interface
+	var err error
+	if s.clientsets != nil {
+		client, err = s.clientsets.Get(env.ID, []byte(env.K8sKubeconfig))
+	} else {
+		restCfg, rerr := k8s.RESTConfigFromCleanKubeconfig([]byte(env.K8sKubeconfig))
+		if rerr != nil {
+			err = rerr
+		} else {
+			restCfg.Timeout = 15 * time.Second
+			client, err = kubernetes.NewForConfig(restCfg)
+		}
+	}
+	if err != nil {
+		return nil, errx.ServiceUnavailableDetail("连接目标 K8s 集群失败: ", err)
+	}
+
+	header := kustomize.HeaderMeta{
+		EnvName:      env.Name,
+		Namespace:    namespace,
+		AppName:      app.Name,
+		WorkloadKind: kind,
+		WorkloadName: workload,
+	}
+	var out *kustomize.BrownfieldOutput
+	switch kind {
+	case model.WorkloadKindStatefulSet:
+		liveSts, gerr := client.AppsV1().StatefulSets(namespace).Get(ctx, workload, metav1.GetOptions{})
+		if gerr != nil {
+			return nil, errx.Validation(fmt.Sprintf("读取存量 StatefulSet %s/%s 失败: %v", namespace, workload, gerr))
+		}
+		out, err = kustomize.BuildBrownfieldStatefulSet(kustomize.BrownfieldStatefulSetInput{
+			Header:          header,
+			LiveStatefulSet: liveSts,
+			TargetContainer: strings.TrimSpace(in.TargetContainer),
+		})
+	case model.WorkloadKindCronJob:
+		liveCJ, gerr := client.BatchV1().CronJobs(namespace).Get(ctx, workload, metav1.GetOptions{})
+		if gerr != nil {
+			return nil, errx.Validation(fmt.Sprintf("读取存量 CronJob %s/%s 失败: %v", namespace, workload, gerr))
+		}
+		out, err = kustomize.BuildBrownfieldCronJob(kustomize.BrownfieldCronJobInput{
+			Header:          header,
+			LiveCronJob:     liveCJ,
+			TargetContainer: strings.TrimSpace(in.TargetContainer),
+		})
+	default:
+		return nil, errx.Validation("不支持的工作负载类型: " + kind)
+	}
+	if err != nil {
+		return nil, errx.Validation(fmt.Sprintf("生成 %s 收编清单失败: %v", kind, err))
+	}
+
+	repo, branch, err := resolveGitOpsRepoForEnv(ctx, s.gitlabs, env)
+	if err != nil {
+		return nil, errx.Conflict(err.Error())
+	}
+	kustomizeDir := kustomize.EnvAppDir(env.Name, app.Name)
+	row := &model.ApplicationGitOpsBinding{
+		ApplicationID:     app.ID,
+		EnvironmentID:     env.ID,
+		Namespace:         namespace,
+		RepoURL:           repo.URL,
+		Revision:          branch,
+		KustomizePath:     kustomizeDir,
+		WorkloadKind:      kind,
+		WorkloadName:      out.WorkloadName,
+		TargetContainer:   out.TargetContainer,
+		Origin:            model.GitOpsOriginImported,
+		AutoSync:          true,
+		SelfHeal:          true,
+		IgnoreFields:      model.StringList{},
+		ArgoCDApplication: kustomize.ArgoCDApplicationName(app.Name, env.Name),
+		Project:           env.EffectiveArgoCDProject(),
+	}
+	if err := s.ensureBindingUnique(ctx, env, row); err != nil {
+		return nil, err
+	}
+	writer, err := s.envTemplateWriter(repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	repoFiles := make(map[string]string, len(out.Files))
+	for rel, content := range out.Files {
+		repoFiles[kustomizeDir+"/"+rel] = content
+	}
+	if _, err := writer.Write(ctx, takeover.AppTemplateFiles{
+		AppName: app.Name, EnvName: env.Name, WorkloadName: out.WorkloadName, Namespace: namespace, Operator: operator,
+		Files: repoFiles, LocalFiles: out.Files,
+	}, takeover.WriteOptions{}); err != nil {
+		if errors.Is(err, takeover.ErrFileConflict) {
+			return nil, errx.Conflict("GitOps 仓库已存在 " + kustomizeDir + " 且内容不同，未覆盖: " + err.Error())
+		}
+		return nil, errx.ServiceUnavailableDetail("写入 GitOps 配置仓失败: ", err)
+	}
+	if strings.TrimSpace(env.ArgoCDURL) != "" {
+		argoClient, err := s.driftArgoClient(env)
+		if err != nil {
+			return nil, err
+		}
+		autoSync, selfHeal, allowNS := row.AutoSync, row.SelfHeal, env.AllowCreateNamespace
+		manifest, err := argocd.RenderApplicationMap(argocd.ApplicationSpec{
+			Kustomize: true, Name: row.ArgoCDApplication, Project: row.Project, SystemNamespace: "argocd",
+			RepoURL: row.RepoURL, TargetRevision: row.Revision, Path: row.KustomizePath,
+			DestinationServer: env.EffectiveArgoCDDestinationServer(), DestinationNamespace: namespace,
+			AutoSync: &autoSync, SelfHeal: &selfHeal, AllowCreateNamespace: &allowNS,
+			ApplicationID: app.ID, EnvironmentID: env.ID, EnvironmentName: env.Name,
+		})
+		if err != nil {
+			return nil, err
+		}
+		exists, herr := argoClient.HasApplication(ctx, row.ArgoCDApplication, row.Project)
+		if herr != nil {
+			return nil, errx.ServiceUnavailableDetail("查询 ArgoCD Application 失败: ", herr)
+		}
+		if exists {
+			return nil, errx.Conflict("ArgoCD Application " + row.ArgoCDApplication + " 已存在，未覆盖")
+		}
+		if err := argoClient.PostApplicationOnce(ctx, manifest); err != nil {
 			return nil, errx.ServiceUnavailableDetail("创建 ArgoCD Application 失败: ", err)
 		}
 	}

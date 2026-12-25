@@ -64,6 +64,29 @@ func (r *OutboxRepository) EnqueueDriftBypass(ctx context.Context, aggregate str
 	return r.enqueue(ctx, model.OutboxTopicDriftBypass, model.NewUUID(), payload)
 }
 
+// EnqueuePostDeployWatchOnce 幂等写入上线后 5 分钟稳定观察窗异常告警（同部署仅入队一次，聚合键 "post_watch:<deployment_id>"）。
+func (r *OutboxRepository) EnqueuePostDeployWatchOnce(ctx context.Context, deploymentID string, payload model.JSONValue) (bool, error) {
+	key := "post_watch:" + deploymentID
+	var count int64
+	if err := r.db.WithContext(ctx).
+		Model(&model.NotificationOutbox{}).
+		Where("topic = ? AND deployment_id = ?", model.OutboxTopicPostDeployWatch, key).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return false, nil
+	}
+	if payload == nil {
+		payload = model.JSONValue{}
+	}
+	payload["deployment_id"] = deploymentID
+	if err := r.enqueue(ctx, model.OutboxTopicPostDeployWatch, key, payload); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ListDriftBypassSignatures 已入箱（非 failed）漂移通知的去重签名集合:
 // 签名 = 环境|应用|写入者|操作|写入时间,写入者再次直发会推进 managedFields 时间自然产生新签名;
 // failed 通知允许同签名重入(下游故障不应吞掉后续告警)。

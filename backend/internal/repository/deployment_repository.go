@@ -588,6 +588,64 @@ func (r *DeploymentRepository) UpdateGitCommitSHA(ctx context.Context, id, commi
 		Update("git_commit_sha", sha).Error
 }
 
+// SaveDiagnosis 落库部署失败根因诊断结果。
+func (r *DeploymentRepository) SaveDiagnosis(ctx context.Context, id string, diag *model.DeploymentDiagnosis) error {
+	if diag == nil {
+		return nil
+	}
+	return r.db.WithContext(ctx).
+		Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"diagnosis":  diag,
+			"updated_at": time.Now(),
+		}).Error
+}
+
+// UpdateCanaryStatus 更新金丝雀发布记录的验证状态（verifying -> promoted | aborted）。
+func (r *DeploymentRepository) UpdateCanaryStatus(ctx context.Context, id, canaryStatus string) error {
+	return r.db.WithContext(ctx).
+		Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"canary_status": canaryStatus,
+			"updated_at":    time.Now(),
+		}).Error
+}
+
+// UpdatePostWatch 更新上线后 5 分钟稳定观察窗状态、截止时间与告警摘要。
+func (r *DeploymentRepository) UpdatePostWatch(ctx context.Context, id, status string, until *time.Time, message string) error {
+	updates := map[string]any{
+		"post_watch_status":  status,
+		"post_watch_message": message,
+		"updated_at":         time.Now(),
+	}
+	if until != nil {
+		updates["post_watch_until"] = *until
+	}
+	return r.db.WithContext(ctx).
+		Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Updates(updates).Error
+}
+
+// FindLatestSuccessByAppAndEnv 查找应用在指定环境最近一次成功上线的部署记录（供组合发版单记录回滚基线）。
+func (r *DeploymentRepository) FindLatestSuccessByAppAndEnv(ctx context.Context, appID, envID string) (*model.DeploymentRecord, error) {
+	var record model.DeploymentRecord
+	err := r.db.WithContext(ctx).
+		Where("application_id = ? AND environment_id = ? AND status = ? AND canary_enabled = ?",
+			appID, envID, model.DeploymentStatusSuccess, false).
+		Order("created_at DESC").
+		First(&record).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &record, nil
+}
+
 func (r *DeploymentRepository) ClaimArgoApplicationCreate(ctx context.Context, id, helmDigest string) (bool, error) {
 	res := r.activeUnappliedDeployment(ctx, id).
 		Where("rollback_from IS NULL AND rollback_sync_sent_at IS NULL AND target->>'argo_create_state' = ? AND target->>'argo_uid' IS NULL", model.ArgoCreateAllowed).
