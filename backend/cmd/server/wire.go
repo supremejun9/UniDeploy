@@ -70,6 +70,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	auditRepo := repository.NewAuditRepository(db)
 	auditOutboxRepo := repository.NewAuditOutboxRepository(db)
 	memberRepo := repository.NewApplicationMemberRepository(db)
+	projectGroupRepo := repository.NewProjectGroupRepository(db)
 
 	jenkinsClient := jenkins.NewClient(cfg.Jenkins.URL, cfg.Jenkins.Username, cfg.Jenkins.APIToken)
 	jwtMgr := jwtx.NewManager(cfg.JWT.Secret, cfg.JWT.Issuer, cfg.JWT.TTL)
@@ -97,14 +98,18 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	tokenSvc.SetAudit(auditOutboxRepo)
 	tokenSvc.SetRoleRepository(roleRepo)
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
+	memberSvc.SetProjectGroupRepository(projectGroupRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
 	appSvc.SetBuildConfigRepo(buildConfigRepo)
 	appSvc.SetGitOpsBindingRepo(gitopsBindingRepo)
+	appSvc.SetProjectGroupRepository(projectGroupRepo)
 	appSvc.SetAudits(auditRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo, userRepo)
 	appSvc.SetOnEnvCountsChanged(envSvc.InvalidateCountsCache)
 	userSvc := service.NewUserService(userRepo, roleRepo)
 	permSvc := service.NewPermissionService(roleRepo)
+	appSvc.SetPermissionService(permSvc)
+	projectGroupSvc := service.NewProjectGroupService(projectGroupRepo, userRepo, permSvc)
 	roleSvc := service.NewRoleService(roleRepo)
 	settingSvc := service.NewSettingService(settingRepo, dynamicNotifier, jenkinsClient)
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
@@ -124,6 +129,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	takeoverRepo := repository.NewTakeoverRepository(db)
 	takeoverRepo.SetGitOpsBindingRepository(gitopsBindingRepo)
 	deploySvc.SetPermissionService(permSvc)
+	deploySvc.SetMemberService(memberSvc)
 	deploySvc.SetProdOpsEnabled(cfg.Pod.ProdOperationsEnabled)
 	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
 
@@ -135,6 +141,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	podSvc.SetApplicationService(appSvc)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	credentialSvc.SetBuildConfigRepo(buildConfigRepo)
+	credentialSvc.SetGovernanceDeps(envRepo, gitopsBindingRepo, deploySvc.PushPullSecretForAppEnv)
 	dashboardSvc := dashboard.NewService(db, envRepo)
 	appSvc.SetOnDriftChanged(dashboardSvc.InvalidateDriftCache)
 	deploySvc.SetOnDriftChanged(dashboardSvc.InvalidateDriftCache)
@@ -299,7 +306,9 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo, appRepo, gitopsBindingRepo)
 	gitlabRepoSvc.SetGitOpsLocker(gitOpsLocker)
+	gitlabRepoSvc.SetEnvironments(envRepo)
 	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
+	settingSvc.SetExpiringCredentialRepos(credentialRepo, gitlabRepoRepo, buildCredentialRepo, envRepo)
 	baseImageRepo := repository.NewBaseImageRepository(db)
 	baseImageSvc := service.NewBaseImageService(baseImageRepo)
 	buildTemplateSvc := service.NewBuildTemplateService(buildTemplateRepo)
@@ -365,6 +374,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 		DeployHost:       handler.NewDeployHostHandler(deployHostSvc),
 		PipelineTemplate: handler.NewPipelineTemplateHandler(pipelineTemplateSvc, memberSvc),
 		HostDocker:       handler.NewHostDockerHandler(hostDockerSvc, memberSvc, permGuard),
+		ProjectGroup:     handler.NewProjectGroupHandler(projectGroupSvc, permSvc),
 		AuditRecorder:    auditOutboxRepo,
 		Permission:       permSvc,
 		WSTickets:        wsTickets,

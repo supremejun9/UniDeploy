@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -50,12 +51,14 @@ type CreateApplicationRequest struct {
 	BuildTemplateVersion int                     `json:"build_template_version" example:"1"`
 	BuildTemplateParams  map[string]string       `json:"build_template_params"`
 	DockerfileInline     string                  `json:"dockerfile_inline"`
+	ProjectID            *string                 `json:"project_id"`
 	HostDeployConfig     *service.HostDeployInit `json:"host_deploy_config,omitempty"`
 }
 
 type UpdateApplicationRequest struct {
 	Name            *string `json:"name" example:"user-service"`
 	GitRepo         *string `json:"git_repo" example:"https://git.example.com/team/user-service.git"`
+	ProjectID       *string `json:"project_id"`
 	DefaultReplicas *int    `json:"default_replicas" example:"2"`
 	CPURequest      *string `json:"cpu_request" example:"100m"`
 	MemoryRequest   *string `json:"memory_request" example:"256Mi"`
@@ -162,19 +165,28 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 	page, pageSize := parsePagination(c, 10)
 	user := middleware.GetUser(c)
 	isAdmin := user.IsAdmin()
+	projectID := strings.TrimSpace(c.Query("project_id"))
+	if projectID != "" && projectID != "unassigned" {
+		if _, err := uuid.Parse(projectID); err != nil {
+			response.Fail(c, errx.Validation("project_id 参数格式非法"))
+			return
+		}
+	}
 	filter := repository.ApplicationListFilter{
 		Query:         c.Query("q"),
 		EnvironmentID: c.Query("environment_id"),
 		Namespace:     c.Query("namespace"),
+		ProjectID:     projectID,
 		Page:          page,
 		PageSize:      pageSize,
 	}
-	// 非 admin 只能看到自己参与的应用（R01 归属过滤）
+	// 非 admin 只能看到自己参与（直属或项目组继承）的应用（R01 归属过滤）
 	if !isAdmin {
 		filter.MemberUserID = user.ID
 	}
 	withRuntime, _ := strconv.ParseBool(c.DefaultQuery("with_runtime", "false"))
-	opts := service.ApplicationListOptions{WithRuntime: withRuntime, Status: c.Query("status")}
+	withMatrix, _ := strconv.ParseBool(c.DefaultQuery("with_matrix", "false"))
+	opts := service.ApplicationListOptions{WithRuntime: withRuntime, WithMatrix: withMatrix, Status: c.Query("status")}
 	result, err := h.svc.List(c.Request.Context(), filter, opts)
 	if err != nil {
 		response.Fail(c, err)
@@ -270,6 +282,7 @@ func (h *ApplicationHandler) Create(c *gin.Context) {
 		BuildTemplateVersion: req.BuildTemplateVersion,
 		BuildTemplateParams:  req.BuildTemplateParams,
 		DockerfileInline:     req.DockerfileInline,
+		ProjectID:            req.ProjectID,
 		HostDeployConfig:     req.HostDeployConfig,
 	}, user.Username, user.ID)
 	if err != nil {
@@ -350,9 +363,17 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 			return
 		}
 	}
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(body, &rawFields)
+	clearProjectID := false
+	if v, ok := rawFields["project_id"]; ok && strings.TrimSpace(string(v)) == "null" {
+		clearProjectID = true
+	}
 	app, err := h.svc.Update(c.Request.Context(), c.Param("id"), service.UpdateApplicationInput{
 		Name:            req.Name,
 		GitRepo:         req.GitRepo,
+		ProjectID:       req.ProjectID,
+		ClearProjectID:  clearProjectID,
 		DefaultReplicas: req.DefaultReplicas,
 		CPURequest:      req.CPURequest,
 		MemoryRequest:   req.MemoryRequest,

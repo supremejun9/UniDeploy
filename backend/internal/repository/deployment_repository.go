@@ -56,6 +56,19 @@ func NewDeploymentRepository(db *gorm.DB) *DeploymentRepository {
 	return &DeploymentRepository{db: db}
 }
 
+// ExistsByAppEnvCommitSHA 检查部署记录中是否已存在指定 (app_id, env_id, git_commit_sha)，
+// 用于外部 GitLab 直改溯源（external_git）去重。
+func (r *DeploymentRepository) ExistsByAppEnvCommitSHA(ctx context.Context, appID, envID, commitSHA string) (bool, error) {
+	if commitSHA == "" {
+		return false, nil
+	}
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("application_id = ? AND environment_id = ? AND git_commit_sha = ?", appID, envID, commitSHA).
+		Count(&n).Error
+	return n > 0, err
+}
+
 func (r *DeploymentRepository) Create(ctx context.Context, record *model.DeploymentRecord) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockCurrentDAGDeploymentAttempt(tx, record.IdempotencyKey); err != nil {
@@ -163,12 +176,20 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 		query = query.Where("deployment_records.created_at <= ?", filter.EndTime)
 	}
 	if filter.MemberUserID != "" && !filter.MemberIsAdmin {
-		// 归属过滤：仅返回用户参与应用的部署记录（成员表软删记录被排除），
+		// 归属过滤：仅返回用户直属或项目组继承参与应用的部署记录，
 		// 或该用户被指派审批的待审批记录
 		memberClause := "EXISTS (SELECT 1 FROM application_members am " +
 			"WHERE am.application_id = deployment_records.application_id " +
 			"AND am.user_id = ? AND am.deleted_at IS NULL)"
 		args := []any{filter.MemberUserID}
+		if r.db.Migrator().HasTable(&model.ProjectGroup{}) && r.db.Migrator().HasTable(&model.ProjectGroupMember{}) {
+			memberClause = "(" + memberClause + " OR EXISTS (" +
+				"SELECT 1 FROM applications a_pg " +
+				"JOIN project_groups pg ON pg.id = a_pg.project_id AND pg.deleted_at IS NULL " +
+				"JOIN project_group_members pgm ON pgm.project_group_id = pg.id AND pgm.user_id = ? AND pgm.deleted_at IS NULL " +
+				"WHERE a_pg.id = deployment_records.application_id AND a_pg.project_id IS NOT NULL))"
+			args = append(args, filter.MemberUserID)
+		}
 		var approverChecks []string
 		var approverArgs []any
 		seenApproverKey := map[string]struct{}{}

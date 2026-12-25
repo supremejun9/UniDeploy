@@ -422,7 +422,12 @@ func (s *ApplicationService) commitEnvAppFiles(ctx context.Context, t *envAppTar
 	if err != nil {
 		return "", false, valuesGitError(err)
 	}
-	return strings.TrimSpace(sha), true, nil
+	trimmedSHA := strings.TrimSpace(sha)
+	if trimmedSHA != "" && t.binding != nil && t.binding.ID != "" && s.gitopsBindings != nil {
+		_ = s.gitopsBindings.UpdateLastSyncedCommitSHA(opCtx, t.binding.ID, trimmedSHA)
+		t.binding.LastSyncedCommitSHA = trimmedSHA
+	}
+	return trimmedSHA, true, nil
 }
 
 func envAppCommitActions(dir string, cur *envAppSnapshot, next map[string]string) []gitlab.CommitAction {
@@ -895,6 +900,9 @@ func (s *ApplicationService) CommitValuesFromCommit(ctx context.Context, appID s
 	}
 	restored, _, err := patchEnvAppImage(t, hist.files, imageTag, "")
 	if err != nil {
+		return false, "", err
+	}
+	if _, err := renderGate(restored); err != nil {
 		return false, "", err
 	}
 	lockCtx, release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, gitopsLockTarget(t.repoURL, t.branch))

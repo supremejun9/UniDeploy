@@ -101,6 +101,11 @@ func (s *DeploymentService) ensureRegistryPullSecret(ctx context.Context, app *m
 	return name, nil
 }
 
+// PushPullSecretForAppEnv 对外暴露单（应用×环境）PullSecret 下发能力，供镜像凭证批量重推回执调用。
+func (s *DeploymentService) PushPullSecretForAppEnv(ctx context.Context, app *model.Application, env *model.Environment, namespace string) (string, error) {
+	return s.ensureRegistryPullSecret(ctx, app, env, namespace)
+}
+
 // RefreshRegistryPullSecrets 换绑镜像凭证后刷新该应用各已绑定环境的拉取 Secret：
 // 优先遍历 application_gitops_bindings（并合并历史部署记录命名空间兜底），
 // 按环境 AllowCreateNamespace 选项通过 EnsurePullSecretWithOptions 下发。

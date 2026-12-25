@@ -303,6 +303,28 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 		}
 	}
 	for i, rs := range agg {
+		if rs.Status == model.RuntimeHealthy && len(rs.Locations) > 0 {
+			hasActiveWorkload := false
+			allZero := true
+			for _, loc := range rs.Locations {
+				if loc.Error != "" {
+					allZero = false
+					break
+				}
+				if loc.NotFound {
+					continue
+				}
+				hasActiveWorkload = true
+				if loc.DesiredReplicas != 0 || loc.ReadyReplicas != 0 {
+					allZero = false
+					break
+				}
+			}
+			if hasActiveWorkload && allZero {
+				rs.Status = model.RuntimeSleeping
+				rs.Sleeping = true
+			}
+		}
 		apps[i].RuntimeStatus = rs
 	}
 }

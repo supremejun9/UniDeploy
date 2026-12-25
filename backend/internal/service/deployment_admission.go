@@ -160,15 +160,21 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if env.IsHost() {
 		return nil, errx.Validation("Docker 主机环境不支持直接发起 ArgoCD 部署，请通过流水线执行 SSH 部署节点")
 	}
+	if err := EnforceAppEnvPermission(ctx, s.members, s.perms, user, app, env, EnvActionDeploy, EnvPermissionOptions{
+		Force:      in.Force,
+		IsPromoted: strings.TrimSpace(in.PromotedFromID) != "",
+	}); err != nil {
+		return nil, err
+	}
 	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
 	}
-	if env.IsFrozen && !in.Force {
+	if env.IsFrozen && !(in.Force && user.IsAdmin()) {
 		reason := strings.TrimSpace(env.FreezeReason)
 		if reason == "" {
 			reason = "环境已进入封网窗口"
 		}
-		return nil, errx.Conflict("目标环境 " + env.Name + " 已封网，暂停常规发版（" + reason + "）；紧急修复可开启强制发版或使用回滚").WithDetail(map[string]any{
+		return nil, errx.Conflict("目标环境 " + env.Name + " 已封网，暂停常规发版（" + reason + "）；紧急修复可由管理员开启强制发版或使用回滚").WithDetail(map[string]any{
 			"is_frozen":     true,
 			"freeze_reason": env.FreezeReason,
 		})

@@ -1,6 +1,10 @@
 package handler
 
 import (
+	"encoding/json"
+	"strings"
+	"time"
+
 	"github.com/gin-gonic/gin"
 
 	"github.com/unideploy/unideploy/internal/middleware"
@@ -19,19 +23,21 @@ func NewBuildCredentialHandler(svc *service.BuildCredentialService) *BuildCreden
 }
 
 type CreateBuildCredentialRequest struct {
-	Name    string `json:"name" binding:"required" example:"nexus-maven"`
-	Type    string `json:"type" binding:"required" example:"maven_settings"`
-	Secret  string `json:"secret" binding:"required" example:"<settings>...</settings>"`
-	Host    string `json:"host" example:"gitlab.example.com"`
-	Remarks string `json:"remarks" example:"公司 Nexus 私服账号"`
+	Name      string     `json:"name" binding:"required" example:"nexus-maven"`
+	Type      string     `json:"type" binding:"required" example:"maven_settings"`
+	Secret    string     `json:"secret" binding:"required" example:"<settings>...</settings>"`
+	Host      string     `json:"host" example:"gitlab.example.com"`
+	Remarks   string     `json:"remarks" example:"公司 Nexus 私服账号"`
+	ExpiresAt *time.Time `json:"expires_at"`
 }
 
 type UpdateBuildCredentialRequest struct {
-	Name    *string `json:"name" example:"nexus-maven"`
-	Type    *string `json:"type" example:"maven_settings"`
-	Secret  *string `json:"secret" example:"<settings>...</settings>"`
-	Host    *string `json:"host" example:"gitlab.example.com"`
-	Remarks *string `json:"remarks" example:"公司 Nexus 私服账号"`
+	Name      *string    `json:"name" example:"nexus-maven"`
+	Type      *string    `json:"type" example:"maven_settings"`
+	Secret    *string    `json:"secret" example:"<settings>...</settings>"`
+	Host      *string    `json:"host" example:"gitlab.example.com"`
+	Remarks   *string    `json:"remarks" example:"公司 Nexus 私服账号"`
+	ExpiresAt *time.Time `json:"expires_at"`
 }
 
 // List
@@ -73,11 +79,12 @@ func (h *BuildCredentialHandler) Create(c *gin.Context) {
 		return
 	}
 	cred, err := h.svc.Create(c.Request.Context(), service.SaveBuildCredentialInput{
-		Name:    req.Name,
-		Type:    req.Type,
-		Secret:  req.Secret,
-		Host:    req.Host,
-		Remarks: req.Remarks,
+		Name:      req.Name,
+		Type:      req.Type,
+		Secret:    req.Secret,
+		Host:      req.Host,
+		Remarks:   req.Remarks,
+		ExpiresAt: req.ExpiresAt,
 	}, c.GetString(middleware.CtxUserID))
 	if err != nil {
 		response.Fail(c, err)
@@ -100,17 +107,30 @@ func (h *BuildCredentialHandler) Create(c *gin.Context) {
 //	@Failure	404		{object}	response.ErrorEnvelope	"凭证不存在"
 //	@Router		/api/v1/settings/build-credentials/{id} [put]
 func (h *BuildCredentialHandler) Update(c *gin.Context) {
+	rawBody, err := c.GetRawData()
+	if err != nil {
+		response.Fail(c, errx.Validation("请求体读取失败"))
+		return
+	}
 	var req UpdateBuildCredentialRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := json.Unmarshal(rawBody, &req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
 		return
 	}
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(rawBody, &rawFields)
+	clearExpires := false
+	if v, ok := rawFields["expires_at"]; ok && strings.TrimSpace(string(v)) == "null" {
+		clearExpires = true
+	}
 	cred, err := h.svc.Update(c.Request.Context(), c.Param("id"), service.UpdateBuildCredentialInput{
-		Name:    req.Name,
-		Type:    req.Type,
-		Secret:  req.Secret,
-		Host:    req.Host,
-		Remarks: req.Remarks,
+		Name:           req.Name,
+		Type:           req.Type,
+		Secret:         req.Secret,
+		Host:           req.Host,
+		Remarks:        req.Remarks,
+		ExpiresAt:      req.ExpiresAt,
+		ClearExpiresAt: clearExpires,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -154,4 +174,14 @@ func (h *BuildCredentialHandler) ListOptions(c *gin.Context) {
 		return
 	}
 	response.OK(c, options)
+}
+
+// References GET /api/v1/settings/build-credentials/:id/references
+func (h *BuildCredentialHandler) References(c *gin.Context) {
+	res, err := h.svc.ListReferences(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
 }

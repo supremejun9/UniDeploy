@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/gitlab"
@@ -18,6 +19,7 @@ type GitLabRepoService struct {
 	repos        *repository.GitLabRepoRepository
 	apps         *repository.ApplicationRepository
 	bindings     *repository.ApplicationGitOpsBindingRepository
+	envs         *repository.EnvironmentRepository
 	gitOpsLocker gitops.Locker
 }
 
@@ -25,7 +27,8 @@ func NewGitLabRepoService(repos *repository.GitLabRepoRepository, apps *reposito
 	return &GitLabRepoService{repos: repos, apps: apps, bindings: bindings}
 }
 
-func (s *GitLabRepoService) SetGitOpsLocker(l gitops.Locker) { s.gitOpsLocker = l }
+func (s *GitLabRepoService) SetGitOpsLocker(l gitops.Locker)                     { s.gitOpsLocker = l }
+func (s *GitLabRepoService) SetEnvironments(r *repository.EnvironmentRepository) { s.envs = r }
 
 // List 仓库列表（Token 不回显，model json:"-" 天然脱敏）
 func (s *GitLabRepoService) List(ctx context.Context) ([]model.GitLabRepo, error) {
@@ -33,11 +36,13 @@ func (s *GitLabRepoService) List(ctx context.Context) ([]model.GitLabRepo, error
 }
 
 type SaveGitLabRepoInput struct {
-	Name          string
-	URL           string
-	Token         string
-	DefaultBranch string
-	Purpose       string
+	Name           string
+	URL            string
+	Token          string
+	DefaultBranch  string
+	Purpose        string
+	ExpiresAt      *time.Time
+	ClearExpiresAt bool
 }
 
 // validateGitLabRepoInput 创建/更新共用的字段校验
@@ -90,6 +95,7 @@ func (s *GitLabRepoService) Create(ctx context.Context, in SaveGitLabRepoInput) 
 		Token:         in.Token,
 		DefaultBranch: in.DefaultBranch,
 		Purpose:       in.Purpose,
+		ExpiresAt:     in.ExpiresAt,
 	}
 	if err := s.repos.Create(ctx, repo); err != nil {
 		return nil, err
@@ -135,6 +141,11 @@ func (s *GitLabRepoService) Update(ctx context.Context, id string, in SaveGitLab
 	repo.Purpose = in.Purpose
 	if trim(in.Token) != "" {
 		repo.Token = trim(in.Token)
+	}
+	if in.ClearExpiresAt {
+		repo.ExpiresAt = nil
+	} else if in.ExpiresAt != nil {
+		repo.ExpiresAt = in.ExpiresAt
 	}
 	if err := s.repos.Update(ctx, repo); err != nil {
 		return nil, err

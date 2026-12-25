@@ -1,6 +1,10 @@
 package handler
 
 import (
+	"encoding/json"
+	"strings"
+	"time"
+
 	"github.com/gin-gonic/gin"
 	_ "github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
@@ -17,23 +21,25 @@ func NewCredentialHandler(svc *service.CredentialService) *CredentialHandler {
 }
 
 type CreateCredentialRequest struct {
-	Name        string `json:"name" binding:"required" example:"harbor-main"`
-	Type        string `json:"type" binding:"required" example:"harbor"`
-	Username    string `json:"username" binding:"required" example:"robot@team"`
-	Secret      string `json:"secret" binding:"required" example:"xxx"`
-	RegistryURL string `json:"registry_url" example:"https://harbor.example.com"`
-	Region      string `json:"region" example:"cn-north-4"`
-	ProjectID   string `json:"project_id" example:"0a1b2c3d"`
+	Name        string     `json:"name" binding:"required" example:"harbor-main"`
+	Type        string     `json:"type" binding:"required" example:"harbor"`
+	Username    string     `json:"username" binding:"required" example:"robot@team"`
+	Secret      string     `json:"secret" binding:"required" example:"xxx"`
+	RegistryURL string     `json:"registry_url" example:"https://harbor.example.com"`
+	Region      string     `json:"region" example:"cn-north-4"`
+	ProjectID   string     `json:"project_id" example:"0a1b2c3d"`
+	ExpiresAt   *time.Time `json:"expires_at"`
 }
 
 type UpdateCredentialRequest struct {
-	Name        *string `json:"name" example:"harbor-main"`
-	Type        *string `json:"type" example:"harbor"`
-	Username    *string `json:"username" example:"robot@team"`
-	Secret      *string `json:"secret" example:"xxx"`
-	RegistryURL *string `json:"registry_url" example:"https://harbor.example.com"`
-	Region      *string `json:"region" example:"cn-north-4"`
-	ProjectID   *string `json:"project_id" example:"0a1b2c3d"`
+	Name        *string    `json:"name" example:"harbor-main"`
+	Type        *string    `json:"type" example:"harbor"`
+	Username    *string    `json:"username" example:"robot@team"`
+	Secret      *string    `json:"secret" example:"xxx"`
+	RegistryURL *string    `json:"registry_url" example:"https://harbor.example.com"`
+	Region      *string    `json:"region" example:"cn-north-4"`
+	ProjectID   *string    `json:"project_id" example:"0a1b2c3d"`
+	ExpiresAt   *time.Time `json:"expires_at"`
 }
 
 // List
@@ -82,6 +88,7 @@ func (h *CredentialHandler) Create(c *gin.Context) {
 		RegistryURL: req.RegistryURL,
 		Region:      req.Region,
 		ProjectID:   req.ProjectID,
+		ExpiresAt:   req.ExpiresAt,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -104,19 +111,32 @@ func (h *CredentialHandler) Create(c *gin.Context) {
 //	@Failure		404		{object}	response.ErrorEnvelope	"凭证不存在"
 //	@Router			/api/v1/credentials/{id} [put]
 func (h *CredentialHandler) Update(c *gin.Context) {
+	rawBody, err := c.GetRawData()
+	if err != nil {
+		response.Fail(c, errx.Validation("请求体读取失败"))
+		return
+	}
 	var req UpdateCredentialRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := json.Unmarshal(rawBody, &req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
 		return
 	}
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(rawBody, &rawFields)
+	clearExpires := false
+	if v, ok := rawFields["expires_at"]; ok && strings.TrimSpace(string(v)) == "null" {
+		clearExpires = true
+	}
 	cred, err := h.svc.Update(c.Request.Context(), c.Param("id"), service.UpdateCredentialInput{
-		Name:        req.Name,
-		Type:        req.Type,
-		Username:    req.Username,
-		Secret:      req.Secret,
-		RegistryURL: req.RegistryURL,
-		Region:      req.Region,
-		ProjectID:   req.ProjectID,
+		Name:           req.Name,
+		Type:           req.Type,
+		Username:       req.Username,
+		Secret:         req.Secret,
+		RegistryURL:    req.RegistryURL,
+		Region:         req.Region,
+		ProjectID:      req.ProjectID,
+		ExpiresAt:      req.ExpiresAt,
+		ClearExpiresAt: clearExpires,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -200,4 +220,24 @@ func (h *CredentialHandler) ListProjects(c *gin.Context) {
 		return
 	}
 	response.OK(c, projects)
+}
+
+// References GET /api/v1/credentials/:id/references
+func (h *CredentialHandler) References(c *gin.Context) {
+	res, err := h.svc.ListReferences(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+// RepushPullSecrets POST /api/v1/credentials/:id/repush-pull-secrets
+func (h *CredentialHandler) RepushPullSecrets(c *gin.Context) {
+	res, err := h.svc.RepushPullSecrets(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
 }

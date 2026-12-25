@@ -216,3 +216,33 @@ func (r *EnvironmentRepository) UpdateConnectionStatus(ctx context.Context, id s
 			"updated_at":             time.Now(),
 		}).Error
 }
+
+// ListExpiringKubeconfigs 返回 Kubeconfig 已过期或在 cutoff 之前到期的活跃环境。
+func (r *EnvironmentRepository) ListExpiringKubeconfigs(ctx context.Context, cutoff time.Time) ([]model.Environment, error) {
+	var envs []model.Environment
+	err := r.db.WithContext(ctx).
+		Where("kubeconfig_expires_at IS NOT NULL AND kubeconfig_expires_at <= ?", cutoff).
+		Order("kubeconfig_expires_at ASC").
+		Find(&envs).Error
+	return envs, err
+}
+
+// ListByDefaultCredential 返回将指定镜像凭证设为默认凭证的活跃环境。
+func (r *EnvironmentRepository) ListByDefaultCredential(ctx context.Context, credentialID string) ([]model.Environment, error) {
+	var envs []model.Environment
+	err := r.db.WithContext(ctx).
+		Where("default_registry_credential_id = ?", credentialID).
+		Order("sort_order ASC, name ASC").
+		Find(&envs).Error
+	return envs, err
+}
+
+// ListByGitOpsRepoID 返回绑定了指定 GitLab 配置仓的环境列表。
+func (r *EnvironmentRepository) ListByGitOpsRepoID(ctx context.Context, repoID string) ([]model.Environment, error) {
+	var envs []model.Environment
+	err := r.db.WithContext(ctx).
+		Where("gitops_repo_id = ?", repoID).
+		Order("sort_order ASC, name ASC").
+		Find(&envs).Error
+	return envs, err
+}

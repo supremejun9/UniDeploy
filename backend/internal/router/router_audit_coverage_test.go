@@ -62,6 +62,7 @@ func TestRouterFullAuditCoverageAndV2RouteContracts(t *testing.T) {
 		DeployHost:       &handler.DeployHostHandler{},
 		PipelineTemplate: &handler.PipelineTemplateHandler{},
 		HostDocker:       &handler.HostDockerHandler{},
+		ProjectGroup:     &handler.ProjectGroupHandler{},
 	}
 
 	r := New(cfg, h, jwtMgr)
@@ -78,8 +79,26 @@ func TestRouterFullAuditCoverageAndV2RouteContracts(t *testing.T) {
 
 	for _, mustExist := range []string{
 		http.MethodPost + " /api/v1/applications/:id/restart",
+		http.MethodPost + " /api/v1/applications/:id/scale",
+		http.MethodDelete + " /api/v1/applications/:id/environments/:envId",
+		http.MethodGet + " /api/v1/applications/:id/permissions",
 		http.MethodPut + " /api/v1/applications/:id/gitops/sync-policy",
 		http.MethodDelete + " /api/v1/applications/:id/pods/:namespace/:name",
+		http.MethodGet + " /api/v1/project-groups",
+		http.MethodPost + " /api/v1/project-groups",
+		http.MethodPut + " /api/v1/project-groups/:id",
+		http.MethodDelete + " /api/v1/project-groups/:id",
+		http.MethodGet + " /api/v1/project-groups/:id/members",
+		http.MethodPost + " /api/v1/project-groups/:id/members",
+		http.MethodDelete + " /api/v1/project-groups/:id/members/:userId",
+		http.MethodGet + " /api/v1/deployments/:id/promote-preview",
+		http.MethodGet + " /api/v1/deployments/:id/rollback-preview",
+		http.MethodGet + " /api/v1/credentials/:id/references",
+		http.MethodPost + " /api/v1/credentials/:id/repush-pull-secrets",
+		http.MethodGet + " /api/v1/settings/gitlab/repos/:id/references",
+		http.MethodGet + " /api/v1/settings/build-credentials/:id/references",
+		http.MethodGet + " /api/v1/settings/expiring-credentials",
+		http.MethodPost + " /api/v1/settings/notifications/test",
 	} {
 		if !registered[mustExist] {
 			t.Errorf("expected v2.0 route %q to be registered", mustExist)

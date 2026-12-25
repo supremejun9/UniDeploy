@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"gorm.io/gorm"
@@ -126,4 +127,61 @@ func (r *BuildCredentialRepository) CountBoundPipelines(ctx context.Context, cre
 		return 0, err
 	}
 	return pipelineCount + dagNodeCount, nil
+}
+
+// BuildCredentialPipelineRef 构建凭证被流水线或 DAG buildkit 节点引用的明细。
+type BuildCredentialPipelineRef struct {
+	PipelineID      string `gorm:"column:pipeline_id"`
+	ApplicationID   string `gorm:"column:application_id"`
+	ApplicationName string `gorm:"column:application_name"`
+	EnvironmentID   string `gorm:"column:environment_id"`
+	EnvironmentName string `gorm:"column:environment_name"`
+	NodeName        string `gorm:"column:node_name"`
+}
+
+// ListBoundPipelinesWithDetails 返回引用指定构建凭证的全部活跃流水线与 DAG 节点明细。
+func (r *BuildCredentialRepository) ListBoundPipelinesWithDetails(ctx context.Context, credID string) ([]BuildCredentialPipelineRef, error) {
+	var out []BuildCredentialPipelineRef
+	var directRows []BuildCredentialPipelineRef
+	if err := r.db.WithContext(ctx).
+		Table("pipelines p").
+		Select("p.id::text AS pipeline_id, p.application_id::text AS application_id, a.name AS application_name, COALESCE(p.environment_id::text, '') AS environment_id, COALESCE(e.name, '') AS environment_name, '' AS node_name").
+		Joins("JOIN applications a ON a.id = p.application_id AND a.deleted_at IS NULL").
+		Joins("LEFT JOIN environments e ON e.id = p.environment_id AND e.deleted_at IS NULL").
+		Where("p.deleted_at IS NULL AND (',' || COALESCE(p.native_config->>'build_credential_ids', '') || ',') LIKE ?", "%,"+credID+",%").
+		Order("a.name ASC, e.name ASC").
+		Scan(&directRows).Error; err != nil {
+		return nil, err
+	}
+	out = append(out, directRows...)
+
+	var nodeRows []BuildCredentialPipelineRef
+	if err := r.db.WithContext(ctx).
+		Table("pipeline_nodes n").
+		Select("p.id::text AS pipeline_id, p.application_id::text AS application_id, a.name AS application_name, COALESCE(p.environment_id::text, '') AS environment_id, COALESCE(e.name, '') AS environment_name, n.node_name AS node_name").
+		Joins("JOIN pipelines p ON p.id = n.pipeline_id AND p.deleted_at IS NULL").
+		Joins("JOIN applications a ON a.id = p.application_id AND a.deleted_at IS NULL").
+		Joins("LEFT JOIN environments e ON e.id = p.environment_id AND e.deleted_at IS NULL").
+		Where("n.archived = FALSE AND n.node_type = ?", model.NodeTypeBuildKit).
+		Where(
+			"(jsonb_typeof(n.config->'build_credential_ids') = 'array' AND jsonb_exists(n.config->'build_credential_ids', ?::text)) "+
+				"OR (jsonb_typeof(n.config->'build_credential_ids') = 'string' AND (',' || (n.config->>'build_credential_ids') || ',') LIKE ?)",
+			credID, "%,"+credID+",%",
+		).
+		Order("a.name ASC, e.name ASC").
+		Scan(&nodeRows).Error; err != nil {
+		return nil, err
+	}
+	out = append(out, nodeRows...)
+	return out, nil
+}
+
+// ListExpiring 返回已过期或在 cutoff 之前到期的构建凭证。
+func (r *BuildCredentialRepository) ListExpiring(ctx context.Context, cutoff time.Time) ([]model.BuildCredential, error) {
+	var creds []model.BuildCredential
+	err := r.db.WithContext(ctx).
+		Where("expires_at IS NOT NULL AND expires_at <= ?", cutoff).
+		Order("expires_at ASC").
+		Find(&creds).Error
+	return creds, err
 }

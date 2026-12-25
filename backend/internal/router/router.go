@@ -67,7 +67,9 @@ type Handlers struct {
 	PipelineTemplate *handler.PipelineTemplateHandler
 	// HostDocker 非 K8s 主机环境的 Docker 容器查询/日志/重启（nil 时跳过注册）
 	HostDocker *handler.HostDockerHandler
-	Permission *service.PermissionService
+	// ProjectGroup 项目/业务组与按组批量成员继承授权（nil 时跳过注册）
+	ProjectGroup *handler.ProjectGroupHandler
+	Permission   *service.PermissionService
 	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
 	WSTickets middleware.TicketStore
 	// TokenUser 鉴权中间件的用户回查器（存在性 + Token 版本），必填
@@ -223,6 +225,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		{
 			settings.GET("/notifications", perm.Require(model.PermSettingsView), h.Setting.GetNotifications)
 			settings.PUT("/notifications", perm.Require(model.PermSettingsManage), h.Setting.UpdateNotifications)
+			settings.POST("/notifications/test", perm.Require(model.PermSettingsManage), h.Setting.TestNotifications)
+			settings.GET("/expiring-credentials", perm.Require(model.PermSettingsView), h.Setting.ListExpiringCredentials)
 			settings.GET("/ldap", perm.Require(model.PermSettingsView), h.LDAP.GetConfig)
 			settings.PUT("/ldap", perm.Require(model.PermSettingsManage), h.LDAP.UpdateConfig)
 			settings.POST("/ldap/test", perm.Require(model.PermSettingsManage), h.LDAP.Test)
@@ -248,12 +252,14 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.PUT("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Update)
 			settings.DELETE("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Delete)
 			settings.POST("/gitlab/repos/:id/test", perm.Require(model.PermSettingsManage), h.GitLabRepo.Test)
+			settings.GET("/gitlab/repos/:id/references", perm.Require(model.PermSettingsView), h.GitLabRepo.References)
 
 			// ---- Native 构建凭证（settings:*，仅 admin / settings:manage）----
 			settings.GET("/build-credentials", perm.Require(model.PermSettingsManage), h.BuildCredential.List)
 			settings.POST("/build-credentials", perm.Require(model.PermSettingsManage), h.BuildCredential.Create)
 			settings.PUT("/build-credentials/:id", perm.Require(model.PermSettingsManage), h.BuildCredential.Update)
 			settings.DELETE("/build-credentials/:id", perm.Require(model.PermSettingsManage), h.BuildCredential.Delete)
+			settings.GET("/build-credentials/:id/references", perm.Require(model.PermSettingsManage), h.BuildCredential.References)
 
 			// ---- Native 基础镜像库（settings:*，仅 admin / settings:manage）----
 			settings.GET("/base-images", perm.Require(model.PermSettingsManage), h.BaseImage.List)
@@ -319,6 +325,22 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			credentials.PUT("/:id", h.Credential.Update)
 			credentials.DELETE("/:id", h.Credential.Delete)
 			credentials.POST("/:id/test", h.Credential.Test)
+			credentials.GET("/:id/references", h.Credential.References)
+			credentials.POST("/:id/repush-pull-secrets", h.Credential.RepushPullSecrets)
+		}
+
+		// ---- 项目/业务组（分组筛选与按组批量成员继承授权）----
+		if h.ProjectGroup != nil {
+			pg := authed.Group("/project-groups")
+			{
+				pg.GET("", perm.Require(model.PermApplicationsView), h.ProjectGroup.List)
+				pg.POST("", h.ProjectGroup.Create)
+				pg.PUT("/:id", h.ProjectGroup.Update)
+				pg.DELETE("/:id", h.ProjectGroup.Delete)
+				pg.GET("/:id/members", perm.Require(model.PermApplicationsView), h.ProjectGroup.ListMembers)
+				pg.POST("/:id/members", h.ProjectGroup.AddMember)
+				pg.DELETE("/:id/members/:userId", h.ProjectGroup.RemoveMember)
+			}
 		}
 
 		// ---- 应用表单镜像仓库选项（新建/编辑应用时选择凭证与项目，列举远端项目需 applications:view）----
@@ -344,12 +366,16 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			// 构建配置按环境读写（镜像仓库/Dockerfile 按 应用×环境 隔离，回退应用级初始值）
 			apps.GET("/:id/build-config", perm.Require(model.PermApplicationsView), h.Application.GetBuildConfig)
 			apps.PUT("/:id/build-config", perm.Require(model.PermApplicationsEdit), h.Application.SaveBuildConfig)
-			// 接入新环境：前置探测（接管锁 + 目标集群同名存量负载检测）与显式 GitOps 初始化绑定
+			// 接入新环境：前置探测（接管锁 + 目标集群同名存量负载检测）、显式 GitOps 初始化绑定与单环境解绑
 			apps.GET("/:id/environments/:envId/preflight", perm.Require(model.PermApplicationsView), h.Application.PreflightEnvironmentOnboard)
 			apps.POST("/:id/environments", perm.Require(model.PermApplicationsEdit), h.Application.BindEnvironment)
+			apps.DELETE("/:id/environments/:envId", perm.Require(model.PermApplicationsEdit), h.Application.UnbindEnvironment)
+			apps.GET("/:id/permissions", perm.Require(model.PermApplicationsView), h.Application.GetPermissions)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
 			// 一键滚动重启（更新 kubectl.kubernetes.io/restartedAt；生产/审批环境生成滚动重启审批单）
 			apps.POST("/:id/restart", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.Restart)
+			// 非生产一键停机休眠（Scale to 0）与原副本恢复
+			apps.POST("/:id/scale", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.Scale)
 			// 接管/GitOps 免管字段与环境级同步策略（auto_sync / self_heal）
 			apps.PUT("/:id/takeover/ignore-fields", perm.Require(model.PermApplicationsEdit), h.Application.PutTakeoverIgnoreFields)
 			apps.GET("/:id/gitops/ignore-fields", perm.Require(model.PermApplicationsView), h.Application.GetGitOpsIgnoreFields)
@@ -404,7 +430,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			deployments.GET("/:id/events", perm.Require(model.PermDeploymentsView), h.Deployment.Events)
 			deployments.GET("/:id/pod-logs", perm.Require(model.PermDeploymentsView), h.Deployment.PodLogs)
 			deployments.POST("/:id/sync", perm.Require(model.PermDeploymentsCreate), h.Deployment.Sync)
+			deployments.GET("/:id/rollback-preview", perm.Require(model.PermDeploymentsView), h.Deployment.PreviewRollback)
 			deployments.POST("/:id/rollback", perm.Require(model.PermDeploymentsRollback), h.Deployment.Rollback)
+			deployments.GET("/:id/promote-preview", perm.Require(model.PermDeploymentsView), h.Deployment.PreviewPromote)
 			deployments.POST("/:id/promote", perm.Require(model.PermDeploymentsCreate), h.Deployment.Promote)
 			deployments.POST("/:id/cancel", perm.Require(model.PermDeploymentsCreate), h.Deployment.Cancel)
 			deployments.GET("/:id/approval", perm.Require(model.PermApprovalsView), h.Approval.GetApproval)
