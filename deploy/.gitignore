@@ -5,3 +5,8 @@ alertmanager/alertmanager.yml
 
 # 本地 compose 覆盖（内网 IP 固定解析），不进仓库
 docker-compose.override.yml
+
+# v2.0 运行期生成的实机主配置、机密种子与临时 Kustomize 渲染目录（严禁入库）
+unideploy.yaml
+.unideploy.secrets
+.rendered/

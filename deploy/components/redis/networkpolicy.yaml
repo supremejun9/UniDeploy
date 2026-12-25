@@ -1,0 +1,20 @@
+# Redis 网络边界（内置缓存组件）：仅放行平台后端入站（票据/限流/会话吊销名单/分布式锁）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-allow-redis
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-redis
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-backend
+      ports:
+        - protocol: TCP
+          port: 6379

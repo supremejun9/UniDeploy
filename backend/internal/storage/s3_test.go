@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,12 +35,158 @@ func TestNewValidation(t *testing.T) {
 	if _, err := New(Config{Endpoint: "minio:9000", AccessKey: "ak", SecretKey: "sk"}); err == nil {
 		t.Error("缺桶名应报错")
 	}
+	if _, err := New(Config{Endpoint: "minio:9000", AccessKey: "ak", SecretKey: "sk", Bucket: "workspaces", BucketLookup: "invalid"}); err == nil {
+		t.Error("非法 BucketLookup 应报错")
+	}
 	c, err := New(Config{Endpoint: "minio:9000", AccessKey: "ak", SecretKey: "sk", Bucket: "workspaces"})
 	if err != nil || !c.Enabled() {
 		t.Fatalf("完整配置应可用: %v", err)
 	}
-	if c.Bucket() != "workspaces" {
-		t.Errorf("Bucket = %q, want ws", c.Bucket())
+	if c.Bucket() != "workspaces" || c.Region() != "us-east-1" {
+		t.Errorf("Bucket/Region 默认值不符: bucket=%q region=%q", c.Bucket(), c.Region())
+	}
+
+	custom, err := New(Config{
+		Endpoint:     "https://oss-cn-hangzhou.aliyuncs.com",
+		AccessKey:    "ak",
+		SecretKey:    "sk",
+		Bucket:       "ud-ws",
+		Region:       "cn-hangzhou",
+		BucketLookup: "dns",
+	})
+	if err != nil || custom.Region() != "cn-hangzhou" {
+		t.Fatalf("自定义 Region/DNS 寻址构造失败: err=%v region=%s", err, custom.Region())
+	}
+	u, err := custom.PresignPutObject(context.Background(), "runs/550e8400-e29b-41d4-a716-446655440000/ws.tar.gz")
+	if err != nil {
+		t.Fatalf("DNS Virtual-Hosted 预签名失败: %v", err)
+	}
+	if !strings.HasPrefix(u, "https://ud-ws.oss-cn-hangzhou.aliyuncs.com/runs/") || !strings.Contains(u, "cn-hangzhou") {
+		t.Fatalf("DNS 寻址与自定义 Region 未体现在签名 URL 中: %s", u)
+	}
+}
+
+func TestEnsureBucketSkipMakeBucketAndLifecycleAndCleanup(t *testing.T) {
+	var makeBucketCalls int
+	var lifecycleXML string
+	var deletedKeys []string
+	bucketExists := false
+	failLifecycle := false
+
+	oldTS := time.Now().UTC().Add(-96 * time.Hour).Format(time.RFC3339)
+	freshTS := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bucketRoot := strings.TrimSuffix(r.URL.Path, "/") == "/workspaces"
+		switch {
+		case r.Method == http.MethodHead && bucketRoot:
+			if bucketExists {
+				w.WriteHeader(http.StatusOK)
+			} else {
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case r.Method == http.MethodPut && bucketRoot && !r.URL.Query().Has("lifecycle"):
+			makeBucketCalls++
+			bucketExists = true
+			w.WriteHeader(http.StatusOK)
+		case bucketRoot && r.URL.Query().Has("lifecycle"):
+			if r.Method == http.MethodGet {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if failLifecycle {
+				w.WriteHeader(http.StatusNotImplemented)
+				return
+			}
+			buf, _ := io.ReadAll(r.Body)
+			lifecycleXML = string(buf)
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && bucketRoot && r.URL.Query().Has("location"):
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>`))
+		case r.Method == http.MethodGet && bucketRoot:
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>workspaces</Name>
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>runs/11111111-1111-1111-1111-111111111111/ws.tar.gz</Key>
+    <LastModified>` + oldTS + `</LastModified>
+    <Size>1024</Size>
+  </Contents>
+  <Contents>
+    <Key>runs/22222222-2222-2222-2222-222222222222/ws.tar.gz</Key>
+    <LastModified>` + freshTS + `</LastModified>
+    <Size>2048</Size>
+  </Contents>
+</ListBucketResult>`))
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/workspaces/"):
+			deletedKeys = append(deletedKeys, strings.TrimPrefix(r.URL.Path, "/workspaces/"))
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+
+	// 1) SkipMakeBucket=true 且桶不存在：绝不调 MakeBucket
+	skipClient, err := New(Config{
+		Endpoint:       srv.URL,
+		AccessKey:      "ak",
+		SecretKey:      "sk",
+		Bucket:         "workspaces",
+		BucketLookup:   "path",
+		SkipMakeBucket: true,
+	})
+	if err != nil {
+		t.Fatalf("New skipClient: %v", err)
+	}
+	if err := skipClient.EnsureBucket(ctx); err == nil {
+		t.Fatal("桶不存在且 SkipMakeBucket=true 时应返回提示错误")
+	}
+	if makeBucketCalls != 0 {
+		t.Fatalf("SkipMakeBucket=true 时绝不应调用 MakeBucket，实际调用 %d 次", makeBucketCalls)
+	}
+
+	// 2) SkipMakeBucket=false：自动调用 MakeBucket；随后 SkipMakeBucket=true 探测已存在桶直接成功且不调 MakeBucket
+	autoClient, err := New(Config{
+		Endpoint:     srv.URL,
+		AccessKey:    "ak",
+		SecretKey:    "sk",
+		Bucket:       "workspaces",
+		BucketLookup: "path",
+	})
+	if err != nil {
+		t.Fatalf("New autoClient: %v", err)
+	}
+	if err := autoClient.EnsureBucket(ctx); err != nil || makeBucketCalls != 1 {
+		t.Fatalf("自动建桶失败: err=%v calls=%d", err, makeBucketCalls)
+	}
+	if err := skipClient.EnsureBucket(ctx); err != nil || makeBucketCalls != 1 {
+		t.Fatalf("已存在桶在 SkipMakeBucket=true 下探测应成功且不调 MakeBucket: err=%v calls=%d", err, makeBucketCalls)
+	}
+
+	// 3) EnsureWorkspaceLifecycle：默认 3 天 runs/ 前缀自动过期；外置 S3 不支持（501）时优雅降级不报错
+	if err := autoClient.EnsureWorkspaceLifecycle(ctx, 0); err != nil {
+		t.Fatalf("EnsureWorkspaceLifecycle 失败: %v", err)
+	}
+	if !strings.Contains(lifecycleXML, "runs/") || !strings.Contains(lifecycleXML, "<Days>3</Days>") {
+		t.Fatalf("Lifecycle 规则 XML 不符: %s", lifecycleXML)
+	}
+	failLifecycle = true
+	if err := autoClient.EnsureWorkspaceLifecycle(ctx, 3); err != nil {
+		t.Fatalf("外置 S3 不支持 Lifecycle 时应优雅降级返回 nil，实际: %v", err)
+	}
+
+	// 4) CleanupExpiredPrefix：仅清扫超过 3 天的 runs/ 孤儿对象，保留近期对象，并拒绝越界前缀
+	if _, err := autoClient.CleanupExpiredPrefix(ctx, "backups/", 72*time.Hour); err == nil {
+		t.Fatal("非 runs/ 前缀必须拒绝清扫")
+	}
+	deleted, err := autoClient.CleanupExpiredPrefix(ctx, "runs/", 72*time.Hour)
+	if err != nil || deleted != 1 || len(deletedKeys) != 1 || deletedKeys[0] != "runs/11111111-1111-1111-1111-111111111111/ws.tar.gz" {
+		t.Fatalf("过期对象清扫结果不符: deleted=%d keys=%v err=%v", deleted, deletedKeys, err)
 	}
 }
 

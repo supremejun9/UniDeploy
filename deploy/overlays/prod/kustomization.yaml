@@ -11,6 +11,12 @@ resources:
   # 生产用 PVC 消除该窗口，见 redis-pvc.yaml 头注释
   - redis-pvc.yaml
 
+components:
+  - ../../components/postgres
+  - ../../components/redis
+  - ../../components/minio
+  - ../../components/monitoring
+
 namespace: unideploy-prod
 
 # prod 用 CI 推送的 git sha tag：发布时执行

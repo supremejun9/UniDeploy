@@ -72,6 +72,23 @@ func (m *Manager) ClientFor(registryType string, registryURL string) (Client, st
 	}
 }
 
+// CheckImageManifest 使用全局 Manager 默认凭证执行目标镜像 HEAD Manifest 存在性预检
+func (m *Manager) CheckImageManifest(ctx context.Context, registryType, registryURL, imageRef string) (bool, string, error) {
+	cred := CredentialParams{
+		Type:        registryType,
+		RegistryURL: registryURL,
+	}
+	switch registryType {
+	case CredentialTypeHarbor:
+		cred.Username = m.HarborUsername
+		cred.Secret = m.HarborPassword
+	case CredentialTypeDockerHub:
+		cred.Username = m.DockerHubUsername
+		cred.Secret = m.DockerHubToken
+	}
+	return CheckImageManifest(ctx, imageRef, cred)
+}
+
 func SplitBaseAndPrefix(rawURL string) (base string, prefix string) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
