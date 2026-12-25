@@ -427,6 +427,10 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	if depSecretName != "" {
 		depSecret = dependencySecret(depSecretName, pipeline, runID, depData)
 	}
+	var buildkitMode, buildkitDaemonAddr string
+	if p.resolver != nil && envID != "" {
+		buildkitMode, buildkitDaemonAddr = p.resolver.ResolveBuildkitOptions(ctx, envID)
+	}
 	spec := native.BuildInput{
 		JobName:              jobName,
 		RunID:                runID,
@@ -438,6 +442,8 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		RegistrySecretName:   native.SecretName(jobName, "reg"),
 		BuildkitImage:        p.buildkitImage,
 		BuildkitdToml:        p.buildkitdToml,
+		BuildkitMode:         buildkitMode,
+		BuildkitDaemonAddr:   buildkitDaemonAddr,
 		ImageRef:             imageReference(registryHost, project, app, sanitizeImageTag(tag)),
 		DockerfilePath:       dockerfilePath,
 		DockerfileInline:     dockerfileInline,

@@ -162,6 +162,31 @@ func (r *Resolver) Client(ctx context.Context, locator string) (*Client, string,
 	return c, jobName, nil
 }
 
+// ResolveBuildkitOptions 按环境（遵循 build_env_id 转发链）解析构建集群的 BuildKit 执行模式与常驻守护池地址。
+func (r *Resolver) ResolveBuildkitOptions(ctx context.Context, envID string) (mode, daemonAddr string) {
+	if r == nil || r.envs == nil {
+		return "", ""
+	}
+	cur := strings.TrimSpace(envID)
+	visited := make(map[string]bool)
+	for cur != "" && !visited[cur] {
+		visited[cur] = true
+		env, err := r.envs.FindByID(ctx, cur)
+		if err != nil || env == nil {
+			return "", ""
+		}
+		if env.BuildEnvID != nil {
+			next := strings.TrimSpace(*env.BuildEnvID)
+			if next != "" && next != cur {
+				cur = next
+				continue
+			}
+		}
+		return strings.TrimSpace(env.BuildkitMode), strings.TrimSpace(env.BuildkitDaemonAddr)
+	}
+	return "", ""
+}
+
 func clientsetFromKubeconfig(kubeconfig []byte) (kubernetes.Interface, error) {
 	clean, err := k8s.SanitizeKubeconfig(kubeconfig)
 	if err != nil {

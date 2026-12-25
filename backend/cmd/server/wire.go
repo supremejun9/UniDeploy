@@ -14,6 +14,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	appsv1 "k8s.io/api/apps/v1"
 
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
@@ -22,6 +23,7 @@ import (
 	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
@@ -191,7 +193,44 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	deploySvc.SetProdOpsEnabled(cfg.Pod.ProdOperationsEnabled)
 	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
 	deploySvc.SetOutboxRepository(outboxRepo)
+	deploySvc.SetApplyCanaryFn(func(ctx context.Context, kubeconfig []byte, canary *appsv1.Deployment) error {
+		_, err := k8s.ApplyCanaryDeployment(ctx, kubeconfig, canary)
+		return err
+	})
+	deploySvc.SetDeleteCanaryFn(k8s.DeleteCanaryDeployment)
+	deploySvc.SetCollectPodHealthFn(func(ctx context.Context, kubeconfig []byte, namespace, workloadKind, workloadName string) ([]service.PodHealthCheckItem, error) {
+		snaps, err := k8s.CollectWorkloadPodHealth(ctx, kubeconfig, namespace, workloadKind, workloadName)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]service.PodHealthCheckItem, 0, len(snaps))
+		for _, s := range snaps {
+			lastTerm := ""
+			if s.OOMKilled {
+				lastTerm = "OOMKilled"
+			}
+			waiting := s.WaitingReason
+			if s.CrashLoop && waiting == "" {
+				waiting = "CrashLoopBackOff"
+			}
+			items = append(items, service.PodHealthCheckItem{
+				PodName:        s.PodName,
+				Restarts:       s.Restarts,
+				WaitingReason:  waiting,
+				LastTermReason: lastTerm,
+			})
+		}
+		return items, nil
+	})
+	deploySvc.SetDiagnoseFailureFn(k8s.DiagnoseDeploymentFailure)
 	appConfigSecretSvc := service.NewApplicationConfigSecretService(appSvc, appSecretRepo, appRepo, envRepo, gitopsBindingRepo)
+	appConfigSecretSvc.SetTriggerCronJobFn(func(ctx context.Context, kubeconfig []byte, namespace, cronJobName, triggeredBy string) (string, error) {
+		job, err := k8s.TriggerCronJobOnce(ctx, kubeconfig, namespace, cronJobName, triggeredBy)
+		if err != nil {
+			return "", err
+		}
+		return job.Name, nil
+	})
 	releaseTrainSvc := service.NewReleaseTrainService(releaseTrainRepo, envRepo, appRepo, deployRepo, deploySvc)
 
 	jenkinsProvider := service.NewJenkinsProvider(jenkinsClient)
@@ -218,6 +257,33 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	retentionSvc := service.NewRetentionService(auditRepo, outboxRepo, artifactRepo, eventRepo, pipelineRepo, deployRepo, artifactStorage)
 	retentionSvc.SetAuditOutbox(auditOutboxRepo)
 	outboxDispatcher := service.NewOutboxDispatcher(outboxRepo, deployRepo, dynamicNotifier)
+	outboxDispatcher.SetSendPostWatchAlertFn(func(ctx context.Context, payload map[string]any) error {
+		strVal := func(k string) string {
+			if v, ok := payload[k]; ok && v != nil {
+				return strings.TrimSpace(fmt.Sprint(v))
+			}
+			return ""
+		}
+		msg := strVal("message")
+		msgLower := strings.ToLower(msg)
+		occurred := time.Now().UTC()
+		if raw := strVal("detected_at"); raw != "" {
+			if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+				occurred = parsed
+			}
+		}
+		return dynamicNotifier.SendPostDeployWatchAlert(ctx, notification.PostDeployWatchNotice{
+			DeploymentID: strVal("deployment_id"),
+			AppName:      strVal("application_name"),
+			EnvName:      strVal("environment_name"),
+			Namespace:    strVal("namespace"),
+			ImageTag:     strVal("image_tag"),
+			Reason:       msg,
+			OOMKilled:    strings.Contains(msgLower, "oomkilled"),
+			CrashLoop:    strings.Contains(msgLower, "crashloop"),
+			OccurredAt:   occurred,
+		})
+	})
 	auditDispatcher := service.NewAuditOutboxDispatcher(auditOutboxRepo)
 	driftAttributionWatcher := service.NewDriftAttributionWatcher(dashboardSvc.GetDriftSummary, appSvc, outboxRepo)
 
