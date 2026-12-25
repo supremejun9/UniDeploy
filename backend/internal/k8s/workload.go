@@ -24,15 +24,23 @@ type WorkloadPod struct {
 }
 
 type ContainerSummary struct {
-	Name            string `json:"name"`
-	Image           string `json:"image"`
-	Ready           bool   `json:"ready"`
-	Restarts        int32  `json:"restarts"`
-	State           string `json:"state"` // Running / Waiting / Terminated
-	StateReason     string `json:"state_reason,omitempty"`
-	ExitCode        *int32 `json:"exit_code,omitempty"`
-	LastStateReason string `json:"last_state_reason,omitempty"`
-	LastExitCode    *int32 `json:"last_exit_code,omitempty"`
+	Name               string   `json:"name"`
+	Image              string   `json:"image"`
+	Ready              bool     `json:"ready"`
+	Restarts           int32    `json:"restarts"`
+	State              string   `json:"state"` // Running / Waiting / Terminated
+	StateReason        string   `json:"state_reason,omitempty"`
+	ExitCode           *int32   `json:"exit_code,omitempty"`
+	LastStateReason    string   `json:"last_state_reason,omitempty"`
+	LastExitCode       *int32   `json:"last_exit_code,omitempty"`
+	CPUUsageMilli      *int64   `json:"cpu_usage_milli,omitempty"`
+	MemoryUsageBytes   *int64   `json:"memory_usage_bytes,omitempty"`
+	CPURequestMilli    *int64   `json:"cpu_request_milli,omitempty"`
+	MemoryRequestBytes *int64   `json:"memory_request_bytes,omitempty"`
+	CPULimitMilli      *int64   `json:"cpu_limit_milli,omitempty"`
+	MemoryLimitBytes   *int64   `json:"memory_limit_bytes,omitempty"`
+	CPUUsagePercent    *float64 `json:"cpu_usage_percent,omitempty"`
+	MemoryUsagePercent *float64 `json:"memory_usage_percent,omitempty"`
 }
 
 // WorkloadDeployment 树节点：Deployment 及其 Pods

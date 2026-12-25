@@ -18,8 +18,9 @@ const wecomHTTPTimeout = 10 * time.Second
 
 // WecomNotifier 企业微信群机器人（Markdown 消息）
 type WecomNotifier struct {
-	WebhookURL string
-	client     *http.Client
+	WebhookURL  string
+	ExternalURL string
+	client      *http.Client
 }
 
 func NewWecomNotifier(webhookURL string) *WecomNotifier {
@@ -32,13 +33,22 @@ func NewWecomNotifier(webhookURL string) *WecomNotifier {
 // Send 按载荷主题发送企业微信通知：
 // 编码失败 / 网络错误 / HTTP 非 200 / 业务 errcode 非 0 均返回 error
 func (w *WecomNotifier) Send(ctx context.Context, payload NotificationPayload) error {
+	baseURL := effectiveExternalURL(w.ExternalURL, payload.ExternalURL)
 	if payload.Deployment == nil {
-		// 流水线审批/漂移旁路通知无部署记录，按各自维度渲染
+		// 流水线审批 / 漂移旁路 / 凭证到期通知无部署记录，按各自维度渲染
 		switch {
 		case payload.Pipeline != nil:
-			return w.send(ctx, w.pipelineApprovalRequestContent(payload.Pipeline), payload.Approvers)
+			content := appendMarkdownDeepLink(w.pipelineApprovalRequestContent(payload.Pipeline), baseURL, payload)
+			return w.send(ctx, content, payload.Approvers)
 		case payload.Drift != nil:
-			return w.send(ctx, w.driftBypassContent(payload.Drift), payload.Approvers)
+			content := appendMarkdownDeepLink(w.driftBypassContent(payload.Drift), baseURL, payload)
+			return w.send(ctx, content, payload.Approvers)
+		case payload.CredentialExpiry != nil:
+			content := appendMarkdownDeepLink(w.credentialExpiryContent(payload.CredentialExpiry), baseURL, payload)
+			return w.send(ctx, content, payload.Approvers)
+		}
+		if payload.Topic == model.OutboxTopicCredentialExpiry {
+			return fmt.Errorf("wecom 通知缺少凭证到期数据 (topic=%s)", payload.Topic)
 		}
 		return fmt.Errorf("wecom 通知缺少部署记录 (topic=%s)", payload.Topic)
 	}
@@ -56,6 +66,7 @@ func (w *WecomNotifier) Send(ctx context.Context, payload NotificationPayload) e
 	default:
 		return fmt.Errorf("wecom 通知未知主题: %s", payload.Topic)
 	}
+	content = appendMarkdownDeepLink(content, baseURL, payload)
 	return w.send(ctx, content, mentioned)
 }
 
@@ -161,4 +172,16 @@ func (w *WecomNotifier) deploymentStatusContent(deployment *model.DeploymentReco
 		title += "状态更新"
 	}
 	return fmt.Sprintf("## %s\n>%s", title, w.wecomSummary(deployment))
+}
+
+// credentialExpiryContent 基础设施凭证到期预警
+func (w *WecomNotifier) credentialExpiryContent(n *CredentialExpiryNotice) string {
+	title := "【凭证预警】凭证即将到期"
+	statusLine := fmt.Sprintf("剩余 **%d** 天", n.DaysRemaining)
+	if n.Expired {
+		title = "【凭证预警】凭证已过期"
+		statusLine = "已过期"
+	}
+	return fmt.Sprintf("## %s\n>**资源类型:** %s\n**名称:** %s\n**到期时间:** %s\n**状态:** %s\n\n请及时前往 UniDeploy 平台「系统设置」更新凭证，避免影响发布与拉取。",
+		title, n.ResourceType, n.Name, n.ExpiresAt, statusLine)
 }
