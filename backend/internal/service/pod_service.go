@@ -69,17 +69,25 @@ func (s *PodService) guardProdExec(env *model.Environment) error {
 
 // PodSummary Pod 列表项（附环境名，用于前端按环境筛选）
 type PodSummary struct {
-	Name           string                 `json:"name"`
-	Namespace      string                 `json:"namespace"`
-	Environment    string                 `json:"environment"`
-	Status         string                 `json:"status"`
-	Reason         string                 `json:"reason,omitempty"`
-	IP             string                 `json:"ip,omitempty"`
-	Node           string                 `json:"node"`
-	Restarts       int32                  `json:"restarts"`
-	CreatedAt      time.Time              `json:"created_at"`
-	Containers     []k8s.ContainerSummary `json:"containers"`
-	InitContainers []k8s.ContainerSummary `json:"init_containers,omitempty"`
+	Name               string                 `json:"name"`
+	Namespace          string                 `json:"namespace"`
+	Environment        string                 `json:"environment"`
+	Status             string                 `json:"status"`
+	Reason             string                 `json:"reason,omitempty"`
+	IP                 string                 `json:"ip,omitempty"`
+	Node               string                 `json:"node"`
+	Restarts           int32                  `json:"restarts"`
+	CreatedAt          time.Time              `json:"created_at"`
+	Containers         []k8s.ContainerSummary `json:"containers"`
+	InitContainers     []k8s.ContainerSummary `json:"init_containers,omitempty"`
+	CPUUsageMilli      *int64                 `json:"cpu_usage_milli,omitempty"`
+	MemoryUsageBytes   *int64                 `json:"memory_usage_bytes,omitempty"`
+	CPURequestMilli    *int64                 `json:"cpu_request_milli,omitempty"`
+	MemoryRequestBytes *int64                 `json:"memory_request_bytes,omitempty"`
+	CPULimitMilli      *int64                 `json:"cpu_limit_milli,omitempty"`
+	MemoryLimitBytes   *int64                 `json:"memory_limit_bytes,omitempty"`
+	CPUUsagePercent    *float64               `json:"cpu_usage_percent,omitempty"`
+	MemoryUsagePercent *float64               `json:"memory_usage_percent,omitempty"`
 }
 
 // resolveEnv 按名称解析环境；envName 为空时回退到第一个启用环境
@@ -358,17 +366,25 @@ func summarizePods(pods []k8s.PodInfo, environment, status string) []PodSummary 
 			continue
 		}
 		out = append(out, PodSummary{
-			Name:           pod.Name,
-			Namespace:      pod.Namespace,
-			Environment:    environment,
-			Status:         pod.Status,
-			Reason:         pod.Reason,
-			IP:             pod.IP,
-			Node:           pod.Node,
-			Restarts:       pod.Restarts,
-			CreatedAt:      pod.CreatedAt,
-			Containers:     pod.Containers,
-			InitContainers: pod.InitContainers,
+			Name:               pod.Name,
+			Namespace:          pod.Namespace,
+			Environment:        environment,
+			Status:             pod.Status,
+			Reason:             pod.Reason,
+			IP:                 pod.IP,
+			Node:               pod.Node,
+			Restarts:           pod.Restarts,
+			CreatedAt:          pod.CreatedAt,
+			Containers:         pod.Containers,
+			InitContainers:     pod.InitContainers,
+			CPUUsageMilli:      pod.CPUUsageMilli,
+			MemoryUsageBytes:   pod.MemoryUsageBytes,
+			CPURequestMilli:    pod.CPURequestMilli,
+			MemoryRequestBytes: pod.MemoryRequestBytes,
+			CPULimitMilli:      pod.CPULimitMilli,
+			MemoryLimitBytes:   pod.MemoryLimitBytes,
+			CPUUsagePercent:    pod.CPUUsagePercent,
+			MemoryUsagePercent: pod.MemoryUsagePercent,
 		})
 	}
 	return out

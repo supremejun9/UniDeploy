@@ -200,6 +200,7 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 		FeishuWebhookURL:   in.FeishuWebhookURL,
 		FeishuSecret:       in.FeishuSecret,
 		WecomWebhookURL:    in.WecomWebhookURL,
+		ExternalURL:        in.ExternalURL,
 	}
 
 	// 敏感字段加密落库
@@ -236,13 +237,11 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 	return s.GetNotificationSettings(ctx)
 }
 
-// TestNotificationSettings 发送测试通知（校验 SSRF + 脱敏回填已保存凭据）：
-// 若外部注入了 notificationTester（如 Track B1 的 SendTestNotification），优先调用；
-// 否则使用内置轻量 notification.SendWebhookText 对目标渠道发起真实探测。
-func (s *SettingService) TestNotificationSettings(ctx context.Context, in model.NotificationSettings, channel string) error {
+// TestNotificationSettingsDetailed 发送测试通知并返回逐渠道明细回执（供前端逐项回显）。
+func (s *SettingService) TestNotificationSettingsDetailed(ctx context.Context, in model.NotificationSettings, channel string) ([]notification.ChannelTestResult, error) {
 	existing, err := s.loadNotificationSettings(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	in.DingTalkWebhookURL = strings.TrimSpace(in.DingTalkWebhookURL)
 	in.FeishuWebhookURL = strings.TrimSpace(in.FeishuWebhookURL)
@@ -268,47 +267,46 @@ func (s *SettingService) TestNotificationSettings(ctx context.Context, in model.
 		in.FeishuSecret = existing.FeishuSecret
 	}
 	if err := validateNotifyWebhookURL("钉钉 Webhook", in.DingTalkWebhookURL); err != nil {
-		return err
+		return nil, err
 	}
 	if err := validateNotifyWebhookURL("飞书 Webhook", in.FeishuWebhookURL); err != nil {
-		return err
+		return nil, err
 	}
 	if err := validateNotifyWebhookURL("企业微信 Webhook", in.WecomWebhookURL); err != nil {
-		return err
+		return nil, err
 	}
 
 	ch := strings.ToLower(strings.TrimSpace(channel))
 	if ch != "" && ch != "dingtalk" && ch != "feishu" && ch != "wecom" && ch != "all" {
-		return errx.Validation("channel 仅支持 dingtalk / feishu / wecom / all")
+		return nil, errx.Validation("channel 仅支持 dingtalk / feishu / wecom / all")
 	}
 	if s.notificationTester != nil {
-		return s.notificationTester(ctx, in, ch)
+		if err := s.notificationTester(ctx, in, ch); err != nil {
+			return nil, err
+		}
+		targetCh := ch
+		if targetCh == "" {
+			targetCh = "all"
+		}
+		return []notification.ChannelTestResult{{Channel: targetCh, OK: true}}, nil
 	}
 
-	msg := "[UniDeploy 测试通知] 通知渠道连通性测试成功"
-	if in.ExternalURL != "" {
-		msg += "\n平台地址: " + in.ExternalURL
+	results := notification.SendTestNotification(ctx, in, ch)
+	if len(results) == 0 {
+		return nil, errx.Validation("未配置可用的通知渠道 Webhook URL")
 	}
-	type target struct {
-		format string
-		url    string
+	return results, nil
+}
+
+// TestNotificationSettings 发送测试通知（校验 SSRF + 脱敏回填已保存凭据）。
+func (s *SettingService) TestNotificationSettings(ctx context.Context, in model.NotificationSettings, channel string) error {
+	results, err := s.TestNotificationSettingsDetailed(ctx, in, channel)
+	if err != nil {
+		return err
 	}
-	targets := make([]target, 0, 3)
-	if (ch == "" || ch == "all" || ch == "dingtalk") && in.DingTalkWebhookURL != "" {
-		targets = append(targets, target{format: notification.WebhookFormatDingTalk, url: in.DingTalkWebhookURL})
-	}
-	if (ch == "" || ch == "all" || ch == "feishu") && in.FeishuWebhookURL != "" {
-		targets = append(targets, target{format: notification.WebhookFormatFeishu, url: in.FeishuWebhookURL})
-	}
-	if (ch == "" || ch == "all" || ch == "wecom") && in.WecomWebhookURL != "" {
-		targets = append(targets, target{format: notification.WebhookFormatWecom, url: in.WecomWebhookURL})
-	}
-	if len(targets) == 0 {
-		return errx.Validation("未配置可用的通知渠道 Webhook URL")
-	}
-	for _, tgt := range targets {
-		if err := notification.SendWebhookText(ctx, tgt.format, tgt.url, msg); err != nil {
-			return errx.Validation(fmt.Sprintf("%s 测试发送失败: %v", tgt.format, err))
+	for _, r := range results {
+		if !r.OK {
+			return errx.Validation(fmt.Sprintf("%s 测试发送失败: %s", r.Channel, r.Error))
 		}
 	}
 	return nil
@@ -332,6 +330,7 @@ func (s *SettingService) RefreshNotificationSettings(ctx context.Context) {
 		FeishuWebhookURL:   saved.FeishuWebhookURL,
 		FeishuSecret:       saved.FeishuSecret,
 		WecomWebhookURL:    saved.WecomWebhookURL,
+		ExternalURL:        saved.ExternalURL,
 	}))
 }
 
@@ -367,6 +366,7 @@ func (s *SettingService) LoadNotificationSettingsOnStartup(ctx context.Context) 
 		FeishuWebhookURL:   saved.FeishuWebhookURL,
 		FeishuSecret:       saved.FeishuSecret,
 		WecomWebhookURL:    saved.WecomWebhookURL,
+		ExternalURL:        saved.ExternalURL,
 	}))
 	return nil
 }

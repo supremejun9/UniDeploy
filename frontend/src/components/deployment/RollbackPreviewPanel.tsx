@@ -26,7 +26,11 @@ export default function RollbackPreviewPanel({
   })
 
   const preview = previewQuery.data
-  const affectedFiles = preview?.affected_files ?? []
+  const affectedFiles = preview?.affected_files?.length
+    ? preview.affected_files
+    : (preview?.changed_files ?? []).map((f) =>
+        typeof f === 'string' ? f : f.action ? `${f.action}: ${f.path}` : f.path,
+      )
   const warnings = preview?.warnings ?? []
 
   return (

@@ -148,26 +148,32 @@ export type RollbackMode = 'image_only' | 'full_directory'
 export interface PromotePreviewResult {
   source_environment_id?: string
   source_environment_name?: string
+  source_env_name?: string
   target_environment_id?: string
   target_environment_name?: string
+  target_env_name?: string
   source_image?: string
   target_image?: string
   image_tag?: string
   image_digest?: string
   missing_env_keys?: string[]
-  port_diffs?: string[]
-  probe_diffs?: string[]
+  port_diffs?: Array<string | { service_name?: string; diff_type?: string; message?: string }>
+  probe_diffs?: Array<string | { field?: string; message?: string }>
   cross_registry_sync_needed?: boolean
   source_registry?: string
   target_registry?: string
+  target_hpa_managed?: boolean
   warnings?: string[]
 }
 
 export interface RollbackPreviewResult {
   deployment_id?: string
   target_image_tag?: string
+  target_image?: string
+  target_commit_sha?: string
   mode?: RollbackMode
   rendered_diff?: string
+  changed_files?: Array<string | { path: string; action?: string }>
   affected_files?: string[]
   warnings?: string[]
 }

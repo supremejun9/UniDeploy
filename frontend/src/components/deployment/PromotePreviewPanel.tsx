@@ -35,8 +35,12 @@ export default function PromotePreviewPanel({
   if (!preview) return null
 
   const missingEnvKeys = preview.missing_env_keys ?? []
-  const portDiffs = preview.port_diffs ?? []
-  const probeDiffs = preview.probe_diffs ?? []
+  const portDiffs = (preview.port_diffs ?? [])
+    .map((item) => (typeof item === 'string' ? item : item.message || item.service_name || ''))
+    .filter(Boolean)
+  const probeDiffs = (preview.probe_diffs ?? [])
+    .map((item) => (typeof item === 'string' ? item : item.message || item.field || ''))
+    .filter(Boolean)
   const warnings = preview.warnings ?? []
   const hasConfigDiffs = missingEnvKeys.length > 0 || portDiffs.length > 0 || probeDiffs.length > 0
 

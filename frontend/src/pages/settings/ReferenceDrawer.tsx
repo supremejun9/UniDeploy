@@ -16,6 +16,8 @@ interface NormalizedRefRow {
 
 const kindMeta: Record<string, { label: string; color: string }> = {
   application: { label: '应用', color: 'blue' },
+  build_config: { label: '构建配置', color: 'cyan' },
+  gitops_binding: { label: 'GitOps 绑定', color: 'geekblue' },
   environment: { label: '环境', color: 'geekblue' },
   pipeline: { label: '流水线', color: 'purple' },
 }
@@ -24,13 +26,22 @@ function normalizeReferences(data?: ResourceReferencesResult): NormalizedRefRow[
   if (!data) return []
   const rows: NormalizedRefRow[] = []
   const push = (list: ResourceReferenceItem[] | undefined, fallbackKind: string) => {
-    for (const item of list ?? []) {
-      const kind = item.kind || item.type || fallbackKind
+    for (const raw of list ?? []) {
+      const item = raw as ResourceReferenceItem & {
+        resource_type?: string
+        resource_id?: string
+        resource_name?: string
+        application_id?: string
+        application_name?: string
+      }
+      const kind = item.kind || item.type || item.resource_type || fallbackKind
+      const id = item.id || item.resource_id || item.application_id || ''
+      const name = item.name || item.resource_name || item.application_name || id
       rows.push({
-        key: `${kind}:${item.id}:${item.environment_id ?? ''}:${item.detail ?? ''}`,
+        key: `${kind}:${id}:${item.environment_id ?? ''}:${item.detail ?? ''}`,
         kind,
-        id: item.id,
-        name: item.name,
+        id,
+        name,
         environment_name: item.environment_name,
         detail: item.detail,
       })

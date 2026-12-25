@@ -73,6 +73,8 @@ func TestTakeoverPodsUseBoundWorkload(t *testing.T) {
 				t.Error("shared namespace was queried without a selector")
 			}
 			_ = json.NewEncoder(w).Encode(corev1.PodList{Items: pods})
+		case "/apis/metrics.k8s.io/v1beta1/namespaces/kr-local/pods":
+			w.WriteHeader(http.StatusNotFound)
 		case "/api/v1/namespaces/kr-local/pods/own-running/log":
 			logCalls++
 			w.Header().Set("Content-Type", "text/plain")

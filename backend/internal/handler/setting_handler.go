@@ -99,7 +99,7 @@ func (h *SettingHandler) TestNotifications(c *gin.Context) {
 			return
 		}
 	}
-	if err := h.svc.TestNotificationSettings(c.Request.Context(), model.NotificationSettings{
+	results, err := h.svc.TestNotificationSettingsDetailed(c.Request.Context(), model.NotificationSettings{
 		Enabled:            req.Enabled,
 		DingTalkWebhookURL: req.DingTalkWebhookURL,
 		DingTalkSecret:     req.DingTalkSecret,
@@ -107,11 +107,23 @@ func (h *SettingHandler) TestNotifications(c *gin.Context) {
 		FeishuSecret:       req.FeishuSecret,
 		WecomWebhookURL:    req.WecomWebhookURL,
 		ExternalURL:        req.ExternalURL,
-	}, req.Channel); err != nil {
+	}, req.Channel)
+	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	response.OK(c, gin.H{"ok": true, "message": "测试通知发送成功"})
+	allOK := true
+	for _, r := range results {
+		if !r.OK {
+			allOK = false
+			break
+		}
+	}
+	msg := "测试通知发送成功"
+	if !allOK {
+		msg = "部分通知渠道测试发送失败"
+	}
+	response.OK(c, gin.H{"ok": allOK, "message": msg, "results": results})
 }
 
 // ListExpiringCredentials GET /api/v1/settings/expiring-credentials?days=7

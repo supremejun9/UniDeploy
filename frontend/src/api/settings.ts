@@ -59,10 +59,22 @@ export async function testNotificationSettings(channel?: string): Promise<Notifi
 }
 
 export async function listExpiringCredentials(days = 7): Promise<ExpiringCredentialItem[]> {
-  const res = await apiGet<ExpiringCredentialItem[]>('/v1/settings/expiring-credentials', {
-    params: { days },
-  })
-  return res.data
+  type RawExpiringItem = ExpiringCredentialItem & {
+    category?: string
+    sub_type?: string
+    days_remaining?: number
+  }
+  const res = await apiGet<RawExpiringItem[] | { items?: RawExpiringItem[] }>(
+    '/v1/settings/expiring-credentials',
+    { params: { days } },
+  )
+  const rawList = Array.isArray(res.data) ? res.data : (res.data?.items ?? [])
+  return rawList.map((item) => ({
+    ...item,
+    kind: item.kind || item.category || '',
+    type: item.type || item.sub_type,
+    days_left: item.days_left ?? item.days_remaining,
+  }))
 }
 
 // ---- LDAP 配置 ----

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -112,6 +113,22 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	projectGroupSvc := service.NewProjectGroupService(projectGroupRepo, userRepo, permSvc)
 	roleSvc := service.NewRoleService(roleRepo)
 	settingSvc := service.NewSettingService(settingRepo, dynamicNotifier, jenkinsClient)
+	settingSvc.SetNotificationTester(func(ctx context.Context, cfg model.NotificationSettings, channel string) error {
+		results := notification.SendTestNotification(ctx, cfg, channel)
+		if len(results) == 0 {
+			return fmt.Errorf("未配置可用的通知渠道 Webhook URL")
+		}
+		var failed []string
+		for _, r := range results {
+			if !r.OK {
+				failed = append(failed, fmt.Sprintf("%s: %s", r.Channel, r.Error))
+			}
+		}
+		if len(failed) > 0 {
+			return fmt.Errorf("通知测试发送失败: %s", strings.Join(failed, "; "))
+		}
+		return nil
+	})
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
 
 	if dbJenkins, err := settingSvc.GetRuntimeJenkinsSettings(context.Background()); err == nil && dbJenkins.URL != "" {
@@ -130,6 +147,45 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	takeoverRepo.SetGitOpsBindingRepository(gitopsBindingRepo)
 	deploySvc.SetPermissionService(permSvc)
 	deploySvc.SetMemberService(memberSvc)
+	deploySvc.SetCrossRegistrySyncer(func(ctx context.Context, req service.CrossRegistrySyncRequest) (*service.CrossRegistrySyncResult, error) {
+		var srcCred, dstCred registry.CredentialParams
+		if req.SourceCred != nil {
+			srcCred = registry.CredentialParams{
+				Type:        req.SourceCred.Type,
+				Username:    req.SourceCred.Username,
+				Secret:      req.SourceCred.Secret,
+				RegistryURL: req.SourceCred.RegistryURL,
+				Region:      req.SourceCred.Region,
+				ProjectID:   req.SourceCred.ProjectID,
+			}
+		}
+		if req.TargetCred != nil {
+			dstCred = registry.CredentialParams{
+				Type:        req.TargetCred.Type,
+				Username:    req.TargetCred.Username,
+				Secret:      req.TargetCred.Secret,
+				RegistryURL: req.TargetCred.RegistryURL,
+				Region:      req.TargetCred.Region,
+				ProjectID:   req.TargetCred.ProjectID,
+			}
+		}
+		res, err := registry.SyncImageAcrossRegistries(ctx, registry.SyncImageRequest{
+			SourceRef:          req.SourceRef,
+			TargetRef:          req.TargetRef,
+			SourceCred:         srcCred,
+			TargetCred:         dstCred,
+			InsecureSkipVerify: req.InsecureSkipVerify,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &service.CrossRegistrySyncResult{
+			SourceDigest: res.SourceDigest,
+			TargetDigest: res.TargetDigest,
+			Copied:       res.Copied,
+			Skipped:      res.Skipped,
+		}, nil
+	})
 	deploySvc.SetProdOpsEnabled(cfg.Pod.ProdOperationsEnabled)
 	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
 
