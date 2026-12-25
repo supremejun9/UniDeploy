@@ -140,6 +140,36 @@ export interface PromoteDeploymentPayload {
   target_environment_id: string
   description?: string
   force?: boolean
+  auto_sync_image?: boolean
+}
+
+export type RollbackMode = 'image_only' | 'full_directory'
+
+export interface PromotePreviewResult {
+  source_environment_id?: string
+  source_environment_name?: string
+  target_environment_id?: string
+  target_environment_name?: string
+  source_image?: string
+  target_image?: string
+  image_tag?: string
+  image_digest?: string
+  missing_env_keys?: string[]
+  port_diffs?: string[]
+  probe_diffs?: string[]
+  cross_registry_sync_needed?: boolean
+  source_registry?: string
+  target_registry?: string
+  warnings?: string[]
+}
+
+export interface RollbackPreviewResult {
+  deployment_id?: string
+  target_image_tag?: string
+  mode?: RollbackMode
+  rendered_diff?: string
+  affected_files?: string[]
+  warnings?: string[]
 }
 
 /** 40901 detail.diff 单条差异：JSON 路径 + 集群现有值 / 渲染目标值 */

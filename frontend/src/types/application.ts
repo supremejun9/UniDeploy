@@ -280,9 +280,11 @@ export interface ApplicationListParams {
   q?: string
   environment_id?: string
   namespace?: string
+  project_id?: string
   page?: number
   page_size?: number
   with_runtime?: boolean
+  with_matrix?: boolean
   status?: 'healthy' | 'unhealthy'
 }
 
@@ -317,6 +319,7 @@ export interface HostDeployInit {
 export interface CreateApplicationPayload {
   environment_id?: string
   namespace?: string
+  project_id?: string | null
   name: string
   git_repo: string
   dockerfile_path?: string
@@ -339,10 +342,11 @@ export interface CreateApplicationPayload {
   host_deploy_config?: HostDeployInit
 }
 
-// 镜像仓库/Dockerfile 已按环境隔离（build-config API），应用级仅保留名称/源码仓
+// 镜像仓库/Dockerfile 已按环境隔离（build-config API），应用级仅保留名称/源码仓/项目组
 export interface UpdateApplicationPayload {
   name?: string
   git_repo?: string
+  project_id?: string | null
   default_replicas?: number
   cpu_request?: string
   memory_request?: string
@@ -429,4 +433,51 @@ export interface BindEnvironmentPayload {
   target_container?: string
   include_services?: boolean
   include_ingresses?: boolean
+}
+
+export interface ActionPermission {
+  allowed: boolean
+  reason?: string
+}
+
+export interface ApplicationEnvPermissions {
+  application_id?: string
+  environment_id?: string
+  member_role?: string
+  is_admin?: boolean
+  is_frozen?: boolean
+  freeze_reason?: string
+  deploy?: ActionPermission
+  rollback?: ActionPermission
+  edit_config?: ActionPermission
+  restart?: ActionPermission
+  scale?: ActionPermission
+  unbind?: ActionPermission
+  recreate_pod?: ActionPermission
+  pod_logs?: ActionPermission
+  pod_exec?: ActionPermission
+  actions?: Record<string, ActionPermission>
+}
+
+export interface ScaleApplicationPayload {
+  environment_id: string
+  action: 'sleep' | 'wake'
+  replicas?: number
+  reason?: string
+}
+
+export interface ScaleApplicationResult {
+  commit_id?: string
+  pending_approval?: boolean
+  deployment_id?: string
+  replicas?: number
+  last_nonzero_replicas?: number
+  record?: { id: string; status: string }
+}
+
+export interface UnbindEnvironmentPayload {
+  cleanup_git?: boolean
+  delete_workload?: boolean
+  confirmation?: string
+  reason?: string
 }

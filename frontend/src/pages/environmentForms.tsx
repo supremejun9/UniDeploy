@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
-import { Button, Divider, Form, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tag, message } from 'antd'
+import { Button, DatePicker, Divider, Form, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tag, message } from 'antd'
+import dayjs, { type Dayjs } from 'dayjs'
 import { createEnvironment, listEnvironments, updateEnvironment } from '../api/environments'
 import {
   listCredentialOptions,
@@ -80,9 +81,15 @@ function useApproverOptions() {
     value: u.username,
     label: `${u.username}${u.email ? `（${u.email}）` : ''}`,
   }))
+  const roleLabelMap: Record<string, string> = {
+    admin: '管理员 (admin)',
+    ops: '运维 (ops)',
+    qa: '测试 (QA)',
+    developer: '开发 (developer)',
+  }
   const roleOptions = (rolesQuery.data ?? []).map((r) => ({
     value: r.name,
-    label: `${r.name}${r.is_system ? '' : '（自定义）'}`,
+    label: `${roleLabelMap[r.name] ?? r.name}${r.is_system ? '' : '（自定义）'}`,
   }))
   return { userOptions, roleOptions, canListUsers, canListRoles }
 }
@@ -596,6 +603,9 @@ interface EnvironmentFormValues extends ApprovalFormValues {
   allow_pod_exec?: boolean
   is_frozen?: boolean
   freeze_reason?: string
+  allowed_deploy_roles?: string[]
+  require_promoted_artifact?: boolean
+  kubeconfig_expires_at?: Dayjs | null
   default_registry_credential_id?: string
   default_registry_project?: string
   default_namespace?: string
@@ -666,6 +676,33 @@ function EnvironmentFormBody({
         <Switch />
       </Form.Item>
       <FreezeFields />
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+        <Form.Item
+          name="allowed_deploy_roles"
+          label="允许发布角色（可选控版门禁）"
+          extra="留空表示按默认应用成员权限开放；配置后仅所选角色可在该环境发起部署/晋升（如测试环境锁给 测试 (QA)/运维）"
+        >
+          <Select
+            mode="multiple"
+            allowClear
+            placeholder="不限制角色（默认开放）"
+            options={[
+              { value: 'admin', label: '管理员 (admin)' },
+              { value: 'ops', label: '运维 (ops)' },
+              { value: 'qa', label: '测试 (QA)' },
+              { value: 'developer', label: '开发 (developer)' },
+            ]}
+          />
+        </Form.Item>
+        <Form.Item
+          name="require_promoted_artifact"
+          label="强制要求晋升产物"
+          valuePropName="checked"
+          extra="开启后仅允许部署从前置环境成功记录晋升的镜像版本，禁止直接选择未验证 Tag"
+        >
+          <Switch aria-label="强制要求晋升产物" />
+        </Form.Item>
+      </div>
 
       {isHost ? (
         <>
@@ -708,6 +745,13 @@ function EnvironmentFormBody({
                   : '已配置，留空则不修改；填写新值请粘贴 base64 或 YAML'
               }
             />
+          </Form.Item>
+          <Form.Item
+            name="kubeconfig_expires_at"
+            label="集群证书到期时间（可选）"
+            extra="填写 kubeconfig 证书到期时间后，将在到期前 7 天于仪表盘触发到期预警，便于提前轮换集群证书"
+          >
+            <DatePicker style={{ width: '100%' }} placeholder="留空表示不提醒" />
           </Form.Item>
           <BuildClusterField enabled={active} currentEnvId={currentEnvId} />
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
@@ -826,6 +870,14 @@ export function CreateEnvironmentModal({
         allow_pod_exec: values.env_type === 'host' ? undefined : (values.allow_pod_exec ?? false),
         is_frozen: values.is_frozen ?? false,
         freeze_reason: values.is_frozen ? values.freeze_reason?.trim() || '' : '',
+        allowed_deploy_roles: values.allowed_deploy_roles ?? [],
+        require_promoted_artifact: values.require_promoted_artifact ?? false,
+        kubeconfig_expires_at:
+          values.env_type === 'host'
+            ? undefined
+            : values.kubeconfig_expires_at
+              ? values.kubeconfig_expires_at.toISOString()
+              : null,
         approval_steps_config: normalizeApprovalChain(values),
       }),
     onSuccess: async () => {
@@ -864,6 +916,9 @@ export function CreateEnvironmentModal({
           allow_pod_exec: false,
           is_frozen: false,
           freeze_reason: '',
+          allowed_deploy_roles: [],
+          require_promoted_artifact: false,
+          kubeconfig_expires_at: null,
           is_active: true,
           is_production: false,
           require_approval: false,
@@ -920,6 +975,9 @@ function envToFormValues(env: Environment): EnvironmentFormValues {
     allow_pod_exec: env.allow_pod_exec ?? false,
     is_frozen: env.is_frozen ?? false,
     freeze_reason: env.freeze_reason ?? '',
+    allowed_deploy_roles: env.allowed_deploy_roles ?? [],
+    require_promoted_artifact: env.require_promoted_artifact ?? false,
+    kubeconfig_expires_at: env.kubeconfig_expires_at ? dayjs(env.kubeconfig_expires_at) : null,
     default_registry_credential_id: env.default_registry_credential_id || undefined,
     default_registry_project: env.default_registry_project || undefined,
     default_namespace: env.default_namespace || undefined,
@@ -972,6 +1030,13 @@ export function EditEnvironmentModal({
         allow_pod_exec: isHost ? undefined : (values.allow_pod_exec ?? false),
         is_frozen: values.is_frozen ?? false,
         freeze_reason: values.is_frozen ? values.freeze_reason?.trim() || '' : '',
+        allowed_deploy_roles: values.allowed_deploy_roles ?? [],
+        require_promoted_artifact: values.require_promoted_artifact ?? false,
+        kubeconfig_expires_at: isHost
+          ? undefined
+          : values.kubeconfig_expires_at
+            ? values.kubeconfig_expires_at.toISOString()
+            : null,
         require_approval: values.require_approval,
         rollback_require_approval: values.rollback_require_approval,
         default_approvers: values.default_approvers ?? [],

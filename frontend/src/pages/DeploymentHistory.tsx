@@ -14,6 +14,7 @@ import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import EmptyState from '../components/EmptyState'
 import StatusTag from '../components/StatusTag'
+import DeploymentOriginTags from '../components/deployment/DeploymentOriginTags'
 import DeploymentRecordCard from '../components/deployment/DeploymentRecordCard'
 import { useDeploymentActions } from '../components/deployment/useDeploymentActions'
 import GlassCard from '../components/ui/GlassCard'
@@ -156,7 +157,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
       ellipsis: true,
       render: (_, r) => (
         <div>
-          <Space size={4}>
+          <Space size={4} wrap>
             <strong
               title={r.application?.name ? undefined : r.application_id}
               style={{ cursor: r.application?.name ? undefined : 'help' }}
@@ -164,6 +165,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
               {r.application?.name || appNameById.get(r.application_id) || `已删除应用 ${r.application_id.slice(0, 8)}`}
             </strong>
             <span className="ud-mono">{r.image_tag}</span>
+            <DeploymentOriginTags record={r} compact />
             <Typography.Text type="secondary" className="ud-mono" style={{ fontSize: 12 }} title={r.id}>
               #{r.id.slice(0, 6)}
             </Typography.Text>

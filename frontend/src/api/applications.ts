@@ -3,6 +3,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from './client'
 import type {
   AddApplicationMemberPayload,
   Application,
+  ApplicationEnvPermissions,
   ApplicationGitOpsBinding,
   ApplicationListParams,
   ApplicationListResult,
@@ -18,6 +19,9 @@ import type {
   ImageTagInfo,
   ManifestSummary,
   ProbeSpec,
+  ScaleApplicationPayload,
+  ScaleApplicationResult,
+  UnbindEnvironmentPayload,
   UpdateApplicationPayload,
   TakeoverBinding,
 } from '../types/application'
@@ -444,6 +448,40 @@ export async function bindApplicationEnvironment(
     timeout: 30000,
   })
   return res.data
+}
+
+/** 查询当前用户在指定应用×环境的操作权限及拦截原因 */
+export async function getApplicationEnvPermissions(
+  id: string,
+  environmentId: string,
+): Promise<ApplicationEnvPermissions> {
+  const res = await apiGet<ApplicationEnvPermissions>(`/v1/applications/${id}/permissions`, {
+    params: { environment_id: environmentId },
+  })
+  return res.data
+}
+
+/** 非生产环境一键休眠停机（Scale to 0）或恢复运行（按 last_nonzero_replicas 恢复） */
+export async function scaleApplication(
+  id: string,
+  payload: ScaleApplicationPayload,
+): Promise<ScaleApplicationResult> {
+  const res = await apiPost<ScaleApplicationResult>(`/v1/applications/${id}/scale`, payload, {
+    timeout: 60000,
+  })
+  return res.data
+}
+
+/** 解除单环境绑定（默认仅解除平台纳管并清理该环境 envs/<env>/<app>/，保留集群运行 Pod） */
+export async function unbindApplicationEnvironment(
+  id: string,
+  envId: string,
+  body?: UnbindEnvironmentPayload,
+): Promise<void> {
+  await apiDelete<void>(`/v1/applications/${id}/environments/${envId}`, {
+    data: body,
+    timeout: 45000,
+  })
 }
 
 

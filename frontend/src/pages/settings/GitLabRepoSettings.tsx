@@ -5,12 +5,14 @@ import {
   ApiOutlined,
   DeleteOutlined,
   EditOutlined,
+  LinkOutlined,
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
 import {
   Alert,
   Button,
+  DatePicker,
   Form,
   Input,
   Modal,
@@ -23,10 +25,11 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import dayjs from 'dayjs'
+import dayjs, { type Dayjs } from 'dayjs'
 import {
   createGitLabRepo,
   deleteGitLabRepo,
+  getGitLabRepoReferences,
   listGitLabRepos,
   testGitLabRepo,
   updateGitLabRepo,
@@ -35,6 +38,8 @@ import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
 import QueryState from '../../components/ui/QueryState'
 import type { GitLabRepo } from '../../types/setting'
+import ExpiryStatusTag from './ExpiryStatusTag'
+import ReferenceDrawer from './ReferenceDrawer'
 import SettingsSection from './SettingsSection'
 
 const purposeLabels: Record<string, string> = {
@@ -55,6 +60,7 @@ interface GitLabRepoFormValues {
   token?: string
   default_branch?: string
   purpose: string
+  expires_at?: Dayjs | null
 }
 
 export default function GitLabRepoSettingsPage() {
@@ -65,10 +71,18 @@ export default function GitLabRepoSettingsPage() {
   const [form] = Form.useForm<GitLabRepoFormValues>()
   const purpose = Form.useWatch('purpose', form)
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({})
+  const [refTarget, setRefTarget] = useState<GitLabRepo | null>(null)
 
   const listQuery = useQuery({
     queryKey: ['gitlab-repos'],
     queryFn: listGitLabRepos,
+  })
+
+  const refsQuery = useQuery({
+    queryKey: ['gitlab-repo-references', refTarget?.id],
+    queryFn: () => getGitLabRepoReferences(refTarget!.id),
+    enabled: Boolean(refTarget),
+    retry: false,
   })
 
   useEffect(() => {
@@ -79,6 +93,7 @@ export default function GitLabRepoSettingsPage() {
         token: undefined,
         default_branch: editing.default_branch,
         purpose: editing.purpose,
+        expires_at: editing.expires_at ? dayjs(editing.expires_at) : null,
       })
     } else {
       form.resetFields()
@@ -96,6 +111,11 @@ export default function GitLabRepoSettingsPage() {
         token: values.token ?? '',
         default_branch: values.default_branch?.trim() || 'main',
         purpose: values.purpose,
+        ...(values.expires_at
+          ? { expires_at: values.expires_at.toISOString() }
+          : editing?.expires_at
+            ? { expires_at: null }
+            : {}),
       }
       if (editing) {
         return updateGitLabRepo(editing.id, payload)
@@ -192,6 +212,12 @@ export default function GitLabRepoSettingsPage() {
       ),
     },
     {
+      title: '到期状态',
+      dataIndex: 'expires_at',
+      width: 112,
+      render: (v?: string | null) => <ExpiryStatusTag expiresAt={v} />,
+    },
+    {
       title: '连通状态',
       key: 'status',
       width: 102,
@@ -216,10 +242,17 @@ export default function GitLabRepoSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 210,
+      width: 296,
       fixed: 'right',
       render: (_, record) => (
         <Space size={6}>
+          <Button
+            size="small"
+            icon={<LinkOutlined />}
+            onClick={() => setRefTarget(record)}
+          >
+            关联引用
+          </Button>
           <Button
             size="small"
             icon={<EditOutlined />}
@@ -382,8 +415,25 @@ export default function GitLabRepoSettingsPage() {
               disabled={!editing || editing.purpose === 'clone'}
             />
           </Form.Item>
+          <Form.Item
+            name="expires_at"
+            label="Token 到期时间（可选）"
+            extra="填写后将在到期前 7 天于仪表盘与仓库列表触发预警"
+          >
+            <DatePicker style={{ width: '100%' }} placeholder="留空表示永不过期" />
+          </Form.Item>
         </Form>
       </Modal>
+
+      <ReferenceDrawer
+        open={Boolean(refTarget)}
+        title={`GitOps 仓库关联引用 · ${refTarget?.name ?? ''}`}
+        loading={refsQuery.isLoading}
+        error={refsQuery.isError ? refsQuery.error : undefined}
+        data={refsQuery.data}
+        onClose={() => setRefTarget(null)}
+        onRetry={() => void refsQuery.refetch()}
+      />
     </SettingsSection>
   )
 }

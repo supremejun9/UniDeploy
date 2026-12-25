@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusOutlined, ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
+import { LinkOutlined, PlusOutlined, ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import {
   Button,
+  DatePicker,
   Form,
   Input,
   Modal,
@@ -16,10 +17,11 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import dayjs from 'dayjs'
+import dayjs, { type Dayjs } from 'dayjs'
 import {
   createBuildCredential,
   deleteBuildCredential,
+  getBuildCredentialReferences,
   listBuildCredentials,
   updateBuildCredential,
 } from '../../api/settings'
@@ -28,6 +30,8 @@ import { invalidateBuildCredentials } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
 import QueryState from '../../components/ui/QueryState'
 import type { BuildCredential, BuildCredentialType } from '../../types/setting'
+import ExpiryStatusTag from './ExpiryStatusTag'
+import ReferenceDrawer from './ReferenceDrawer'
 import SettingsSection from './SettingsSection'
 
 const typeLabels: Record<BuildCredentialType, string> = {
@@ -59,6 +63,7 @@ interface BuildCredentialFormValues {
   secret?: string
   host?: string
   remarks?: string
+  expires_at?: Dayjs | null
 }
 
 export default function BuildCredentialSettingsPage() {
@@ -67,10 +72,18 @@ export default function BuildCredentialSettingsPage() {
   const [editing, setEditing] = useState<BuildCredential | null>(null)
   const [form] = Form.useForm<BuildCredentialFormValues>()
   const credType = Form.useWatch('type', form)
+  const [refTarget, setRefTarget] = useState<BuildCredential | null>(null)
 
   const listQuery = useQuery({
     queryKey: ['build-credentials'],
     queryFn: listBuildCredentials,
+  })
+
+  const refsQuery = useQuery({
+    queryKey: ['build-credential-references', refTarget?.id],
+    queryFn: () => getBuildCredentialReferences(refTarget!.id),
+    enabled: Boolean(refTarget),
+    retry: false,
   })
 
   useEffect(() => {
@@ -81,6 +94,7 @@ export default function BuildCredentialSettingsPage() {
         secret: undefined,
         host: editing.host,
         remarks: editing.remarks,
+        expires_at: editing.expires_at ? dayjs(editing.expires_at) : null,
       })
     } else {
       form.resetFields()
@@ -98,6 +112,11 @@ export default function BuildCredentialSettingsPage() {
         secret: values.secret ?? '',
         host: values.type === 'git_token' ? values.host?.trim() || undefined : undefined,
         remarks: values.remarks?.trim() || undefined,
+        ...(values.expires_at
+          ? { expires_at: values.expires_at.toISOString() }
+          : editing?.expires_at
+            ? { expires_at: null }
+            : {}),
       }
       if (editing) {
         return updateBuildCredential(editing.id, payload)
@@ -163,6 +182,12 @@ export default function BuildCredentialSettingsPage() {
         ),
     },
     {
+      title: '到期状态',
+      dataIndex: 'expires_at',
+      width: 112,
+      render: (v?: string | null) => <ExpiryStatusTag expiresAt={v} />,
+    },
+    {
       title: '存储方式',
       key: 'storage',
       width: 92,
@@ -182,10 +207,17 @@ export default function BuildCredentialSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 124,
+      width: 214,
       fixed: 'right',
       render: (_, record) => (
         <Space size={6}>
+          <Button
+            size="small"
+            icon={<LinkOutlined />}
+            onClick={() => setRefTarget(record)}
+          >
+            关联引用
+          </Button>
           <Button
             size="small"
             onClick={() => {
@@ -317,11 +349,28 @@ export default function BuildCredentialSettingsPage() {
           <Form.Item name="remarks" label="备注（可选）">
             <Input placeholder="用途说明，如公司 Nexus 私服账号" />
           </Form.Item>
+          <Form.Item
+            name="expires_at"
+            label="凭证到期时间（可选）"
+            extra="填写后将在到期前 7 天于仪表盘与凭证列表触发预警"
+          >
+            <DatePicker style={{ width: '100%' }} placeholder="留空表示永不过期" />
+          </Form.Item>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             Maven 凭证请粘贴 settings.xml 全文；NPM 凭证请粘贴 .npmrc 全文；Git 令牌配合 Host 在构建期自动重写仓库地址
           </Typography.Text>
         </Form>
       </Modal>
+
+      <ReferenceDrawer
+        open={Boolean(refTarget)}
+        title={`构建凭证关联引用 · ${refTarget?.name ?? ''}`}
+        loading={refsQuery.isLoading}
+        error={refsQuery.isError ? refsQuery.error : undefined}
+        data={refsQuery.data}
+        onClose={() => setRefTarget(null)}
+        onRetry={() => void refsQuery.refetch()}
+      />
     </SettingsSection>
   )
 }

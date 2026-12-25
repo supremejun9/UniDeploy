@@ -2,9 +2,12 @@ export interface NotificationSettings {
   enabled: boolean
   dingtalk_webhook_url: string
   dingtalk_secret: string
+  dingtalk_secret_set?: boolean
   feishu_webhook_url: string
   feishu_secret: string
+  feishu_secret_set?: boolean
   wecom_webhook_url: string
+  external_url?: string
 }
 
 export interface LDAPConfig {
@@ -82,6 +85,7 @@ export interface BuildCredential {
   /** 内容加密存储，接口不回显 */
   host?: string
   remarks?: string
+  expires_at?: string | null
   created_by?: string
   created_at: string
   updated_at: string
@@ -185,6 +189,7 @@ export interface RegistryCredential {
   registry_url?: string
   region?: string
   project_id?: string
+  expires_at?: string | null
   created_at: string
   updated_at: string
 }
@@ -199,9 +204,75 @@ export interface GitLabRepo {
   token?: string
   default_branch: string
   purpose: GitLabRepoPurpose
+  expires_at?: string | null
   created_by?: string
   created_at: string
   updated_at: string
+}
+
+// ---- 基建治理：引用反查 / 到期预警 / PullSecret 重推 / 通知测试 ----
+
+export interface ResourceReferenceItem {
+  kind?: string
+  type?: string
+  id: string
+  name: string
+  environment_id?: string
+  environment_name?: string
+  detail?: string
+}
+
+export interface ResourceReferencesResult {
+  total?: number
+  applications?: ResourceReferenceItem[]
+  environments?: ResourceReferenceItem[]
+  pipelines?: ResourceReferenceItem[]
+  items?: ResourceReferenceItem[]
+}
+
+export interface PullSecretRepushItem {
+  environment_id?: string
+  environment_name: string
+  namespace: string
+  secret_name?: string
+  ok?: boolean
+  success?: boolean
+  status?: string
+  message?: string
+  error?: string
+}
+
+export interface PullSecretRepushResult {
+  total?: number
+  succeeded?: number
+  failed?: number
+  results?: PullSecretRepushItem[]
+  items?: PullSecretRepushItem[]
+}
+
+export interface ExpiringCredentialItem {
+  id: string
+  name: string
+  kind: 'registry_credential' | 'gitlab_repo' | 'build_credential' | 'environment_kubeconfig' | string
+  type?: string
+  expires_at: string
+  days_left?: number
+  expired?: boolean
+}
+
+export interface NotificationTestChannelResult {
+  channel: string
+  ok?: boolean
+  success?: boolean
+  message?: string
+  error?: string
+}
+
+export interface NotificationTestResult {
+  ok?: boolean
+  message?: string
+  results?: NotificationTestChannelResult[]
+  channels?: NotificationTestChannelResult[]
 }
 
 

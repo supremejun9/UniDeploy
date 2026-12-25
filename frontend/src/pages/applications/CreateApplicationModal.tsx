@@ -5,6 +5,7 @@ import { Alert, AutoComplete, Button, Checkbox, Form, Input, InputNumber, Modal,
 import { ReloadOutlined } from '@ant-design/icons'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
+import { listProjectGroups } from '../../api/projectGroups'
 import {
   listBaseImageOptions,
   listBuildTemplateOptions,
@@ -64,6 +65,7 @@ const K8S_RESOURCE_PRESETS: Array<{
 interface FormValues {
   environment_id: string
   namespace: string
+  project_id?: string
   name: string
   git_repo: string
   dockerfile_path?: string
@@ -175,6 +177,13 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     queryKey: ['environments', { is_active: true }],
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: open,
+    retry: false,
+  })
+  const projectGroupsQuery = useQuery({
+    queryKey: ['project-groups'],
+    queryFn: listProjectGroups,
+    enabled: open,
+    staleTime: 60_000,
     retry: false,
   })
   const filteredEnvironments = (environmentsQuery.data ?? []).filter(
@@ -418,6 +427,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     createMutation.mutate({
       environment_id: values.environment_id,
       namespace: isHostEnv ? '' : values.namespace?.trim(),
+      ...(values.project_id ? { project_id: values.project_id } : {}),
       name: values.name,
       git_repo: values.git_repo,
       dockerfile_source: source,
@@ -658,6 +668,24 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                       />
                     </Form.Item>
                   )}
+                  <Form.Item
+                    name="project_id"
+                    label="所属项目 / 业务组（可选）"
+                    style={{ ...itemStyle, gridColumn: '1 / -1' }}
+                    extra="归属项目组后便于按业务域筛选，且组内成员自动继承该应用权限"
+                  >
+                    <Select
+                      allowClear
+                      showSearch
+                      optionFilterProp="label"
+                      placeholder="选择所属项目组（可留空）"
+                      loading={projectGroupsQuery.isLoading}
+                      options={(projectGroupsQuery.data ?? []).map((g) => ({
+                        value: g.id,
+                        label: g.code ? `${g.name}（${g.code}）` : g.name,
+                      }))}
+                    />
+                  </Form.Item>
                   <Form.Item
                     name="git_repo"
                     label="源码 Git 地址"
