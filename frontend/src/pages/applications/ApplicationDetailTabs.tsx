@@ -9,6 +9,7 @@ import GlassCard from '../../components/ui/GlassCard'
 import { colors } from '../../theme/tokens'
 import type {
   Application,
+  ApplicationEnvPermissions,
   ApplicationRuntimeConfig,
   DeploymentConfig,
   ManifestSummary,
@@ -46,6 +47,7 @@ export interface ApplicationDetailTabsProps {
   activeEnvId?: string
   activeEnvName?: string
   activeEnv?: Environment
+  envPermissions?: ApplicationEnvPermissions
   podsBadge: PodsBadge | null
   pods?: PodSummary[]
   envArgocdUrl?: string
@@ -110,6 +112,7 @@ export default function ApplicationDetailTabs({
   activeEnvId,
   activeEnvName,
   activeEnv,
+  envPermissions,
   podsBadge,
   pods,
   envArgocdUrl,
@@ -307,6 +310,7 @@ export default function ApplicationDetailTabs({
                   key={`${app.id}-${activeEnvId ?? 'all'}`}
                   applicationId={app.id}
                   environmentId={activeEnvId}
+                  envPermissions={envPermissions}
                 />
               )}
             </GlassCard>

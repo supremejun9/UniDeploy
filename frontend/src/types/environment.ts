@@ -86,6 +86,9 @@ export interface CreateEnvironmentPayload {
   allow_pod_exec?: boolean
   is_frozen?: boolean
   freeze_reason?: string
+  allowed_deploy_roles?: string[]
+  require_promoted_artifact?: boolean
+  kubeconfig_expires_at?: string | null
 }
 
 export interface UpdateEnvironmentPayload {
@@ -118,6 +121,9 @@ export interface UpdateEnvironmentPayload {
   allow_pod_exec?: boolean
   is_frozen?: boolean
   freeze_reason?: string
+  allowed_deploy_roles?: string[]
+  require_promoted_artifact?: boolean
+  kubeconfig_expires_at?: string | null
 }
 
 export interface ConnectionComponentResult {

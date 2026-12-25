@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { EditOutlined, InfoCircleOutlined, SettingOutlined } from '@ant-design/icons'
-import { Alert, Button, Form, Input, Modal, Space, Typography, message } from 'antd'
+import { Alert, Button, Form, Input, Modal, Select, Space, Typography, message } from 'antd'
 import { updateApplication } from '../../api/applications'
+import { listProjectGroups } from '../../api/projectGroups'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, PERM } from '../../auth/permissions'
@@ -11,11 +12,13 @@ import type { Application, UpdateApplicationPayload } from '../../types/applicat
 
 interface EditValues {
   git_repo: string
+  project_id?: string | null
 }
 
 function repositoryPayload(values: EditValues): UpdateApplicationPayload {
   return {
     git_repo: (values.git_repo ?? '').trim(),
+    ...(values.project_id !== undefined ? { project_id: values.project_id || null } : {}),
   }
 }
 
@@ -65,6 +68,14 @@ export default function ApplicationEditor({
   const queryClient = useQueryClient()
   const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
 
+  const projectGroupsQuery = useQuery({
+    queryKey: ['project-groups'],
+    queryFn: listProjectGroups,
+    enabled: open,
+    staleTime: 60_000,
+    retry: false,
+  })
+
   const refreshApplication = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ['application', app.id] }),
@@ -102,8 +113,12 @@ export default function ApplicationEditor({
           onClick={() => {
             mutation.reset()
             form.resetFields()
-            form.setFieldsValue({ git_repo: app.git_repo })
-            setOriginalRepository(repositoryPayload(app))
+            const initial: EditValues = {
+              git_repo: app.git_repo,
+              project_id: app.project_id ?? undefined,
+            }
+            form.setFieldsValue(initial)
+            setOriginalRepository(repositoryPayload(initial))
             setOpen(true)
           }}
         >
@@ -147,6 +162,23 @@ export default function ApplicationEditor({
             }
           >
             <Input placeholder="https://git.example.com/team/user-service.git" />
+          </Form.Item>
+          <Form.Item
+            name="project_id"
+            label="所属项目 / 业务组（可选）"
+            extra="归属项目组后，组内成员将自动批量继承该应用的对应权限；留空表示未分组。"
+          >
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="选择所属项目组（可选）"
+              loading={projectGroupsQuery.isLoading}
+              options={(projectGroupsQuery.data ?? []).map((g) => ({
+                value: g.id,
+                label: g.code ? `${g.name}（${g.code}）` : g.name,
+              }))}
+            />
           </Form.Item>
           <div className="ud-editor-hint">
             <InfoCircleOutlined />

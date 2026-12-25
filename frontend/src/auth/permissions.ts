@@ -53,6 +53,15 @@ const BUILTIN_ROLE_PERMISSIONS: Record<string, string[]> = {
     PERM.PipelinesView, PERM.PipelinesTrigger,
     PERM.ArtifactsView,
   ],
+  qa: [
+    PERM.ApplicationsView,
+    PERM.EnvironmentsView,
+    PERM.DeploymentsView, PERM.DeploymentsCreate, PERM.DeploymentsRollback,
+    PERM.ApprovalsView,
+    PERM.PipelinesView, PERM.PipelinesTrigger,
+    PERM.ArtifactsView,
+    PERM.PodsLogs,
+  ],
 }
 
 /**

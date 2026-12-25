@@ -100,6 +100,7 @@ export default function EnvTabBar({
               const envObj = envById.get(e.id)
               const isHost = envObj?.env_type === 'host'
               const rows = runtimeRows.filter((r) => r.environment_id === e.id)
+              const envVer = app.env_versions?.find((v) => v.environment_id === e.id)
               const health = isHost
                 ? resolveHostEnvHealth(
                     queryClient.getQueryData<HostDockerCache>([
@@ -108,7 +109,9 @@ export default function EnvTabBar({
                       e.id,
                     ]),
                   )
-                : envTabHealth(rows)
+                : rows.length === 0 && (envVer?.is_sleeping || envVer?.health_status === 'sleeping')
+                  ? { state: 'hibernated' as const, tip: [`${envVer.namespace || e.name}：已休眠 (0/0)`], replicas: '已休眠 (0/0)' }
+                  : envTabHealth(rows)
               const production =
                 app.deployment_locations?.some((l) => l.environment_id === e.id && l.is_production) ||
                 Boolean(envObj?.is_production)

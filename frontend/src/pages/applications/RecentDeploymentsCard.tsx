@@ -2,6 +2,7 @@ import { Button, Empty } from 'antd'
 import GlassCard from '../../components/ui/GlassCard'
 import RelativeTime from '../../components/ui/RelativeTime'
 import StatusTag from '../../components/StatusTag'
+import DeploymentOriginTags from '../../components/deployment/DeploymentOriginTags'
 import type { DeploymentRecord } from '../../types/deployment'
 import { ui } from '../../theme/tokens'
 
@@ -63,13 +64,14 @@ export default function RecentDeploymentsCard({ records, stale, onOpenAll }: Rec
               <span>
                 <StatusTag status={r.status} />
               </span>
-              <span style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                 <span
                   className="ud-mono"
                   style={{ fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                 >
                   {r.image_tag}
                 </span>
+                <DeploymentOriginTags record={r} compact />
                 <span
                   style={{
                     color: ui.textTertiary,

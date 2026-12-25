@@ -13,6 +13,7 @@ import { Button, Tooltip, Typography } from 'antd'
 import dayjs from 'dayjs'
 import DisabledWithReason from '../DisabledWithReason'
 import StatusTag from '../StatusTag'
+import DeploymentOriginTags from './DeploymentOriginTags'
 import type { DiagnosticsMode } from './DeploymentDiagnosticsModal'
 import { formatDuration } from '../../utils/format'
 import type { DeploymentRecord } from '../../types/deployment'
@@ -150,6 +151,7 @@ export default function DeploymentRecordCard({
               {showApplication && appName}
               <strong className="ud-mono">{r.image_tag}</strong>
               <StatusTag status={r.status} text={queuePositionText(r)} />
+              <DeploymentOriginTags record={r} compact />
             </div>
             <div className="ud-deploy-card-sub">
               <span>
@@ -239,6 +241,7 @@ export default function DeploymentRecordCard({
         <div role="cell" className="ud-deploy-c-app">
           {showApplication && appName}
           <strong className="ud-mono">{r.image_tag}</strong>
+          <DeploymentOriginTags record={r} compact />
           <Typography.Text
             type="secondary"
             className="ud-mono ud-deploy-id"

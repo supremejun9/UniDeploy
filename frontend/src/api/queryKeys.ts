@@ -43,6 +43,9 @@ export const queryKeys = {
     all: ['credentials'] as const,
     options: ['credential-options'] as const,
   },
+  projectGroups: {
+    all: ['project-groups'] as const,
+  },
 } as const
 
 export function invalidateEnvironments(queryClient: QueryClient): Promise<void[]> {
@@ -97,5 +100,12 @@ export function invalidateCredentials(queryClient: QueryClient): Promise<void[]>
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.credentials.all }),
     queryClient.invalidateQueries({ queryKey: queryKeys.credentials.options }),
+  ])
+}
+
+export function invalidateProjectGroups(queryClient: QueryClient): Promise<void[]> {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.projectGroups.all }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.applications.all }),
   ])
 }

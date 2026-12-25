@@ -4,14 +4,21 @@ import { MemoryRouter } from 'react-router-dom'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DetailHeader from './DetailHeader'
-import { restartApplication } from '../../api/applications'
+import { restartApplication, scaleApplication, unbindApplicationEnvironment } from '../../api/applications'
 import { useAuthStore } from '../../stores/authStore'
-import type { Application, ManifestSummary } from '../../types/application'
+import type {
+  Application,
+  ApplicationEnvPermissions,
+  ApplicationRuntimeConfig,
+  ManifestSummary,
+} from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { Environment } from '../../types/environment'
 
 vi.mock('../../api/applications', () => ({
   restartApplication: vi.fn(),
+  scaleApplication: vi.fn(),
+  unbindApplicationEnvironment: vi.fn(),
 }))
 vi.mock('./ApplicationEditor', () => ({ default: () => <div /> }))
 
@@ -40,8 +47,12 @@ function renderHeader(
   latestDeployment?: DeploymentRecord | null,
   extraProps?: {
     environmentId?: string
+    environmentName?: string
     environments?: Environment[]
     manifestSummary?: ManifestSummary | null
+    envRows?: ApplicationRuntimeConfig[]
+    envPermissions?: ApplicationEnvPermissions
+    onEnvironmentUnbound?: (envId: string) => void
     onOpenRuntimeConfig?: () => void
   },
 ) {
@@ -224,6 +235,121 @@ describe('DetailHeader v2.0 头部交互、滚动重启与访问入口', () => {
     )
     expect(screen.getByText('staging')).toBeInTheDocument()
     expect(screen.queryByText('env-uuid-99')).not.toBeInTheDocument()
+  })
+
+  it('非生产 K8s 环境支持「休眠停机」与「恢复运行」一键切换', async () => {
+    const user = userEvent.setup()
+    vi.mocked(scaleApplication).mockResolvedValue({ replicas: 0, last_nonzero_replicas: 2 })
+
+    const devEnv = { id: 'env-dev', name: 'dev', is_production: false } as Environment
+    const { unmount } = renderHeader(app({}), deployment, {
+      environmentId: 'env-dev',
+      environmentName: 'dev',
+      environments: [devEnv],
+      envRows: [
+        {
+          environment_id: 'env-dev',
+          environment_name: 'dev',
+          namespace: 'dev',
+          desired_replicas: 2,
+          ready_replicas: 2,
+          containers: null,
+          not_found: false,
+        },
+      ],
+    })
+
+    await user.click(screen.getByTestId('header-sleep-btn'))
+    const sleepDialog = await screen.findByRole('dialog')
+    expect(sleepDialog).toHaveTextContent('副本数缩容至 0')
+    await user.click(within(sleepDialog).getByRole('button', { name: '确认休眠停机' }))
+    await waitFor(() =>
+      expect(scaleApplication).toHaveBeenCalledWith('a1', {
+        environment_id: 'env-dev',
+        action: 'sleep',
+        reason: undefined,
+      }),
+    )
+    unmount()
+
+    // 休眠态展示「恢复运行」并按 last_nonzero_replicas 恢复
+    renderHeader(
+      app({
+        gitops_bindings: [
+          {
+            environment_id: 'env-dev',
+            namespace: 'dev',
+            repo_url: 'https://git.example.com/ops.git',
+            revision: 'main',
+            last_nonzero_replicas: 3,
+          },
+        ],
+      }),
+      deployment,
+      {
+        environmentId: 'env-dev',
+        environmentName: 'dev',
+        environments: [devEnv],
+        envRows: [
+          {
+            environment_id: 'env-dev',
+            environment_name: 'dev',
+            namespace: 'dev',
+            desired_replicas: 0,
+            ready_replicas: 0,
+            containers: null,
+            not_found: false,
+          },
+        ],
+      },
+    )
+    await user.click(screen.getByTestId('header-wake-btn'))
+    const wakeDialog = await screen.findByRole('dialog')
+    await user.click(within(wakeDialog).getByRole('button', { name: '确认恢复至 3 副本' }))
+    await waitFor(() =>
+      expect(scaleApplication).toHaveBeenCalledWith('a1', {
+        environment_id: 'env-dev',
+        action: 'wake',
+        replicas: 3,
+        reason: undefined,
+      }),
+    )
+  })
+
+  it('更多菜单「解绑此环境」提示保留集群 Pod 并调用 unbindApplicationEnvironment，受限按钮用 DisabledWithReason 解释原因', async () => {
+    const user = userEvent.setup()
+    const onUnbound = vi.fn()
+    vi.mocked(unbindApplicationEnvironment).mockResolvedValue(undefined)
+
+    renderHeader(app({}), deployment, {
+      environmentId: 'env-dev',
+      environmentName: 'dev',
+      environments: [{ id: 'env-dev', name: 'dev', is_production: false } as Environment],
+      envPermissions: {
+        deploy: { allowed: false, reason: '该环境仅限 QA 角色发起发布' },
+        unbind: { allowed: true },
+      },
+      onEnvironmentUnbound: onUnbound,
+    })
+
+    // 受限发布按钮被禁用并悬浮展示后端返回的中文拦截原因
+    const publishBtn = screen.getByRole('button', { name: /发\s?布/ })
+    expect(publishBtn).toBeDisabled()
+    await user.hover(publishBtn.parentElement as HTMLElement)
+    expect(await screen.findByText('该环境仅限 QA 角色发起发布')).toBeInTheDocument()
+
+    // 解绑此环境
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByRole('menuitem', { name: /解绑此环境/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('100% 保留集群中正在运行的业务 Pod')
+    await user.click(within(dialog).getByRole('button', { name: '确认解绑此环境' }))
+    await waitFor(() =>
+      expect(unbindApplicationEnvironment).toHaveBeenCalledWith('a1', 'env-dev', {
+        reason: undefined,
+      }),
+    )
+    expect(onUnbound).toHaveBeenCalledWith('env-dev')
   })
 })
 

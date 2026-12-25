@@ -96,6 +96,10 @@ export default function ApplicationDetailPage() {
         onOpenPublish={() => (isHostEnv ? setHostDeployOpen(true) : setK8sPublishOpen(true))}
         isHostEnv={isHostEnv}
         environments={environmentsQuery.data}
+        envRows={detail.envRows}
+        envBinding={detail.envBinding}
+        envPermissions={detail.envPermissionsQuery.data}
+        onEnvironmentUnbound={detail.onEnvironmentUnbound}
         manifestSummary={valuesQuery.data?.manifest_summary ?? null}
         argocd={argocdStatusQuery.data?.argocd ?? null}
         argocdUrl={detail.envArgocdUrl}
@@ -168,6 +172,7 @@ export default function ApplicationDetailPage() {
         activeEnvId={detail.activeEnvId}
         activeEnvName={detail.activeEnvName}
         activeEnv={activeEnv}
+        envPermissions={detail.envPermissionsQuery.data}
         podsBadge={detail.podsBadge}
         pods={podsQuery.data}
         envArgocdUrl={detail.envArgocdUrl}

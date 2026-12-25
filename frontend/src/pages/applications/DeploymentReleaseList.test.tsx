@@ -10,6 +10,11 @@ import type { DeploymentRecord } from '../../types/deployment'
 
 vi.mock('../../api/deployments', () => ({
   rollbackDeployment: vi.fn(async () => ({ id: 'd-new' })),
+  getRollbackPreview: vi.fn(async () => ({
+    mode: 'image_only',
+    affected_files: ['kustomization.yaml'],
+    rendered_diff: '',
+  })),
   createDeployment: vi.fn(),
   extractWorkloadChangeDetail: vi.fn(() => null),
 }))
@@ -114,7 +119,9 @@ describe('应用详情部署历史 Tab', () => {
     await user.type(await screen.findByLabelText('回滚原因'), '内存泄漏回退')
     await user.click(screen.getByRole('button', { name: '确认回滚' }))
     await vi.waitFor(() =>
-      expect(rollbackDeployment).toHaveBeenCalledWith('d1', '内存泄漏回退'),
+      expect(rollbackDeployment).toHaveBeenCalledWith('d1', '内存泄漏回退', {
+        mode: 'image_only',
+      }),
     )
   })
 })
