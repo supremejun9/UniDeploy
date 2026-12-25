@@ -59,6 +59,7 @@ type GitOpsBinding struct {
 	LastNonzeroReplicas int      `json:"last_nonzero_replicas,omitempty"`
 	ArgoCDApplication   string   `json:"argocd_application,omitempty"`
 	Project             string   `json:"project,omitempty"`
+	LastSyncedCommitSHA string   `json:"last_synced_commit_sha,omitempty"`
 }
 
 // Equal 比较两个 GitOpsBinding 是否等价（忽略 nil 与空切片差异）。
@@ -69,7 +70,7 @@ func (b GitOpsBinding) Equal(o GitOpsBinding) bool {
 		b.WorkloadName != o.WorkloadName || b.TargetContainer != o.TargetContainer || b.Origin != o.Origin ||
 		b.AutoSync != o.AutoSync || b.SelfHeal != o.SelfHeal || b.HPAManaged != o.HPAManaged ||
 		b.LastNonzeroReplicas != o.LastNonzeroReplicas || b.ArgoCDApplication != o.ArgoCDApplication ||
-		b.Project != o.Project {
+		b.Project != o.Project || b.LastSyncedCommitSHA != o.LastSyncedCommitSHA {
 		return false
 	}
 	return slices.Equal(b.IgnoreFields, o.IgnoreFields)
@@ -126,12 +127,14 @@ type ApplicationRuntimeStatus struct {
 	DesiredReplicas int32                        `json:"desired_replicas"`
 	ReadyReplicas   int32                        `json:"ready_replicas"`
 	Status          string                       `json:"status"`
+	Sleeping        bool                         `json:"sleeping,omitempty"`
 	Locations       []ApplicationRuntimeLocation `json:"locations,omitempty"`
 }
 
 const (
 	RuntimeHealthy   = "healthy"
 	RuntimeUnhealthy = "unhealthy"
+	RuntimeSleeping  = "sleeping"
 	RuntimeUnknown   = "unknown"
 )
 
@@ -178,7 +181,13 @@ type Application struct {
 	// LatestDeployment 列表接口装配的最近一次成功发布摘要（非持久化）：
 	// 覆盖 ArgoCD 部署记录与主机 SSH 流水线部署，供列表页「当前版本 / 最近发布」列展示
 	LatestDeployment *ApplicationLatestDeployment `gorm:"-" json:"latest_deployment,omitempty"`
-	ID               string                       `gorm:"primaryKey;type:uuid" json:"id"`
+	// ProjectID 所属项目/业务组（可空，ON DELETE SET NULL 绝不级联删除应用）
+	ProjectID *string `gorm:"column:project_id;type:uuid" json:"project_id,omitempty"`
+	// ProjectName 列表/详情装配的项目组名称（非持久化）
+	ProjectName string `gorm:"-" json:"project_name,omitempty"`
+	// EnvVersions 列表接口按需装配的多环境版本矩阵摘要（非持久化）
+	EnvVersions []ApplicationEnvVersion `gorm:"-" json:"env_versions,omitempty"`
+	ID          string                  `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）
 	Name            string `gorm:"uniqueIndex:idx_applications_name,where:deleted_at IS NULL;size:255;not null" json:"name"`
 	GitRepo         string `gorm:"column:git_repo;size:500;not null" json:"git_repo"`

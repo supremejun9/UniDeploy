@@ -80,6 +80,15 @@ var builtinRolePermissions = map[string][]string{
 		PermPipelinesView, PermPipelinesTrigger,
 		PermArtifactsView,
 	},
+	RoleQA: {
+		PermApplicationsView,
+		PermEnvironmentsView,
+		PermDeploymentsView, PermDeploymentsCreate, PermDeploymentsRollback,
+		PermApprovalsView,
+		PermPipelinesView, PermPipelinesTrigger,
+		PermArtifactsView,
+		PermPodsLogs,
+	},
 }
 
 // BuiltinPermissions 返回内置角色（users.role 三值）的权限集合

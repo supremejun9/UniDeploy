@@ -38,6 +38,7 @@ type ApplicationGitOpsBinding struct {
 	LastNonzeroReplicas int        `gorm:"column:last_nonzero_replicas;not null;default:1" json:"last_nonzero_replicas"`
 	ArgoCDApplication   string     `gorm:"column:argocd_application;size:255;not null;default:''" json:"argocd_application"`
 	Project             string     `gorm:"column:project;size:255;not null;default:''" json:"project"`
+	LastSyncedCommitSHA string     `gorm:"column:last_synced_commit_sha;size:64;not null;default:''" json:"last_synced_commit_sha,omitempty"`
 
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
@@ -119,5 +120,6 @@ func (b *ApplicationGitOpsBinding) ToBinding() *GitOpsBinding {
 		LastNonzeroReplicas: b.LastNonzeroReplicas,
 		ArgoCDApplication:   b.ArgoCDApplication,
 		Project:             b.Project,
+		LastSyncedCommitSHA: b.LastSyncedCommitSHA,
 	}
 }

@@ -77,8 +77,8 @@ func TestSeedSystemRolesBackfillsPermissions(t *testing.T) {
 
 // 场景：全新库（角色不存在）Seed 创建全部内置角色；重复执行不重复创建
 func TestSeedSystemRolesCreatesOnce(t *testing.T) {
-	// TestMain 已 seed：此处只断言三个内置角色存在且 is_system
-	for _, name := range []string{model.RoleAdmin, model.RoleOps, model.RoleDeveloper} {
+	// TestMain 已 seed：此处只断言四个内置角色存在且 is_system
+	for _, name := range []string{model.RoleAdmin, model.RoleOps, model.RoleDeveloper, model.RoleQA} {
 		var role model.Role
 		if err := testDB.Where("name = ?", name).First(&role).Error; err != nil {
 			t.Fatalf("内置角色 %s 不存在: %v", name, err)
@@ -89,8 +89,8 @@ func TestSeedSystemRolesCreatesOnce(t *testing.T) {
 	}
 	var count int64
 	testDB.Model(&model.Role{}).Where("is_system = ?", true).Count(&count)
-	if count != 3 {
-		t.Fatalf("内置角色应恰为 3 个，实际 %d", count)
+	if count != 4 {
+		t.Fatalf("内置角色应恰为 4 个，实际 %d", count)
 	}
 
 	// 重复 Seed 不产生重复角色
@@ -98,7 +98,7 @@ func TestSeedSystemRolesCreatesOnce(t *testing.T) {
 		t.Fatalf("重复 Seed 失败: %v", err)
 	}
 	testDB.Model(&model.Role{}).Where("is_system = ?", true).Count(&count)
-	if count != 3 {
-		t.Fatalf("重复 Seed 后内置角色应仍为 3 个，实际 %d", count)
+	if count != 4 {
+		t.Fatalf("重复 Seed 后内置角色应仍为 4 个，实际 %d", count)
 	}
 }

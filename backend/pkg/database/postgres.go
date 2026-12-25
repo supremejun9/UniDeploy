@@ -113,6 +113,8 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.UserIdentity{},
 		&model.DeployHost{},
 		&model.PipelineTemplate{},
+		&model.ProjectGroup{},
+		&model.ProjectGroupMember{},
 	); err != nil {
 		return err
 	}
@@ -257,6 +259,21 @@ func AutoMigrate(db *gorm.DB) error {
 	`).Error; err != nil {
 		return err
 	}
+	// 补齐 v2.0 Batch 2 项目组与成员唯一约束（与 migrations/0086 等价，仅约束未软删记录）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_project_groups_name_active
+		    ON project_groups (name)
+		    WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		return err
+	}
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_project_group_members_group_user
+		    ON project_group_members (project_group_id, user_id)
+		    WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		return err
+	}
 	// 清理历史版本 AutoMigrate 依据模型声明的冗余非唯一索引（覆盖列与上面的
 	// 部分唯一索引完全相同，保留会造成写放大）
 	return db.Exec(`DROP INDEX IF EXISTS idx_app_build_configs_lookup`).Error
@@ -274,6 +291,7 @@ func SeedSystemRoles(db *gorm.DB) error {
 		{Name: model.RoleAdmin, Description: "管理员（全部权限）", Permissions: model.StringList(model.BuiltinPermissions(model.RoleAdmin)), IsSystem: true},
 		{Name: model.RoleOps, Description: "运维（部署/审批/环境，无用户与设置管理）", Permissions: model.StringList(model.BuiltinPermissions(model.RoleOps)), IsSystem: true},
 		{Name: model.RoleDeveloper, Description: "开发（只读 + 基础操作）", Permissions: model.StringList(model.BuiltinPermissions(model.RoleDeveloper)), IsSystem: true},
+		{Name: model.RoleQA, Description: "测试（控版发版/回滚/构建触发/日志查看）", Permissions: model.StringList(model.BuiltinPermissions(model.RoleQA)), IsSystem: true},
 	}
 	for i := range seed {
 		var existing model.Role

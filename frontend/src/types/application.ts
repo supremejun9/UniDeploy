@@ -58,6 +58,28 @@ export interface ApplicationGitOpsBinding {
   last_nonzero_replicas?: number
   argocd_application?: string
   project?: string
+  last_synced_commit_sha?: string
+}
+
+export interface ApplicationEnvVersion {
+  environment_id: string
+  environment_name: string
+  is_production: boolean
+  env_type?: string
+  sort_order: number
+  namespace?: string
+  workload_name?: string
+  image_tag?: string
+  image_digest?: string
+  deployment_id?: string
+  deployment_status?: string
+  deployed_at?: string
+  desired_replicas?: number
+  ready_replicas?: number
+  hpa_managed?: boolean
+  is_sleeping?: boolean
+  health_status?: 'healthy' | 'unhealthy' | 'sleeping' | 'unknown'
+  promote_next_env_id?: string
 }
 
 export interface EnvVarSummary {
@@ -157,6 +179,11 @@ export interface Application {
   runtime_status?: ApplicationRuntimeStatus
   // 列表接口装配的最近一次成功发布摘要（覆盖 ArgoCD 部署与主机 SSH 流水线）
   latest_deployment?: ApplicationLatestDeployment
+  /** 所属项目/业务组（可空，删除项目组不级联删除应用） */
+  project_id?: string | null
+  project_name?: string
+  /** 列表接口装配的多环境版本矩阵摘要 */
+  env_versions?: ApplicationEnvVersion[]
   id: string
   name: string
   git_repo: string
@@ -187,7 +214,8 @@ export interface Application {
 export interface ApplicationRuntimeStatus {
   desired_replicas: number
   ready_replicas: number
-  status: 'healthy' | 'unhealthy' | 'unknown'
+  status: 'healthy' | 'unhealthy' | 'sleeping' | 'unknown'
+  sleeping?: boolean
   locations?: {
     environment_name: string
     namespace: string

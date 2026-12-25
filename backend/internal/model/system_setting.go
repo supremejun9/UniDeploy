@@ -38,6 +38,8 @@ type NotificationSettings struct {
 	FeishuSecret      string `json:"feishu_secret"`
 	FeishuSecretSet   bool   `json:"feishu_secret_set"`
 	WecomWebhookURL   string `json:"wecom_webhook_url"`
+	// ExternalURL 平台对外访问地址前缀（如 https://unideploy.example.com），用于通知卡片深链直达
+	ExternalURL string `json:"external_url"`
 }
 
 // WebhookSettings 出站 Webhook 配置（R27 事件总线，存储于 system_settings，
