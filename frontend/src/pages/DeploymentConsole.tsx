@@ -264,7 +264,7 @@ export default function DeploymentConsolePage() {
     return (remoteTags ?? []).flatMap((t) => {
       if (seen.has(t.tag)) return []
       seen.add(t.tag)
-      const size = t.size > 0 ? ` · ${(t.size / 1024 / 1024).toFixed(1)} MB` : ''
+      const size = (t.size ?? 0) > 0 ? ` · ${((t.size ?? 0) / 1024 / 1024).toFixed(1)} MB` : ''
       return [
         {
           label: `${t.tag}（${dayjs(t.created_at).format('YYYY-MM-DD HH:mm')}${size}）`,
@@ -437,8 +437,8 @@ export default function DeploymentConsolePage() {
                 message="当前环境处于接管托管状态"
                 description={
                   boundEnvironment
-                    ? '该应用当前仅在接管环境托管中，目标环境已自动锁定。在此成功发布新版本后将自动完成毕业，或前往应用详情手动毕业后再接入其他环境。'
-                    : '该应用在所选环境仍处于接管托管中。在此成功发布新版本后将自动完成该环境毕业，您也可前往应用详情查看托管状态或手动毕业。'
+                    ? '该应用当前仅在存量纳管环境中托管，目标环境已自动锁定。如需扩展到其他环境，请前往应用详情使用「+ 接入环境」。'
+                    : '该应用在所选环境处于存量纳管托管中，发布将直接写入原生 envs/<env>/<app>/ 配置目录；您也可前往应用详情查看托管状态。'
                 }
                 action={
                   <Button

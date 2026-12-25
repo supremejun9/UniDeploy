@@ -18,11 +18,9 @@ export const resourceStatus = (d: ScannedDeployment) =>
       ? 'managed'
       : d.owner_referenced
         ? 'owned'
-        : !d.matched_template
-          ? 'unmatched'
-          : d.has_hpa || (d.plaintext_sensitive_env?.length ?? 0) > 0
-            ? 'blocked'
-            : 'ready'
+        : (d.plaintext_sensitive_env?.length ?? 0) > 0
+          ? 'blocked'
+          : 'ready'
 export interface Preferences {
   env?: string
   q: string
@@ -72,7 +70,6 @@ export function filterResources(rows: ScannedDeployment[], p: Preferences) {
       (!p.hideSystem || !systemNamespace(d.namespace)) &&
       (!p.namespace || d.namespace === p.namespace) &&
       (!p.status || resourceStatus(d) === p.status) &&
-      (!p.template || d.matched_template === p.template) &&
       (!q || `${d.name} ${d.namespace} ${d.image}`.toLowerCase().includes(q)),
   )
 }

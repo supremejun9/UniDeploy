@@ -8,6 +8,7 @@ import type { PipelineApprovalItem } from '../../types/pipeline'
 import {
   expiryRemaining,
   formatApprovalAppName,
+  resolveDeploymentChangeTypeMeta,
   slaWarning,
   type ApprovalTab,
 } from './approvalHelpers'
@@ -40,6 +41,7 @@ export function ApprovalRow({
   const envName = record.environment?.name ?? `环境 ${record.environment_id.slice(0, 8)}`
   const tone = tab === 'approved' ? 'success' : tab === 'rejected' ? 'error' : 'warning'
   const toneText = tab === 'approved' ? '已通过' : tab === 'rejected' ? '已拒绝' : '待审批'
+  const changeMeta = resolveDeploymentChangeTypeMeta(record)
 
   return (
     <div
@@ -60,13 +62,14 @@ export function ApprovalRow({
       </div>
       <div className="ud-approval-main">
         <div className="ud-approval-title">
+          <Tag color={changeMeta.color} style={{ marginInlineEnd: 2 }}>
+            {changeMeta.label}
+          </Tag>
           <strong>{appName}</strong>
           <span className="ud-approval-sep">·</span>
           <span>{envName}</span>
           <span className="ud-approval-sep">·</span>
-          <span className="ud-approval-diff-pill">
-            {record.rollback_from ? `回滚 → ${record.image_tag}` : `镜像 ${record.image_tag}`}
-          </span>
+          <span className="ud-approval-diff-pill">{changeMeta.summary}</span>
           {pending && isSelfInitiated && (
             <span className="ud-approval-sod-tag">本人发起 · 职责分离</span>
           )}
@@ -103,6 +106,11 @@ export function ApprovalRow({
         </div>
         <div className="ud-approval-tags">
           <span className="ud-approval-tag">部署审批</span>
+          {record.rendered_diff && (
+            <Tag color="geekblue" style={{ margin: 0 }}>
+              含渲染态 YAML Diff
+            </Tag>
+          )}
           {record.promoted_from_id && (
             <Tag color="blue" style={{ margin: 0 }}>
               晋升自 #{record.promoted_from_id.slice(0, 8)}

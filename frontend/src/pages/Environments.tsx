@@ -258,6 +258,11 @@ export default function EnvironmentsPage() {
           <Space size={4} wrap>
             <Tag color="geekblue">{name}</Tag>
             {record.env_type === 'host' ? <Tag color="purple">Docker 主机</Tag> : null}
+            {record.is_frozen ? (
+              <Tooltip title={record.freeze_reason || '环境变更封网中'}>
+                <Tag color="warning">已封网</Tag>
+              </Tooltip>
+            ) : null}
             {!record.is_active && <Tag>停用</Tag>}
             {record.counts?.active_deployments ? (
               <StatusPill tone="warning">{record.counts.active_deployments} 在途</StatusPill>

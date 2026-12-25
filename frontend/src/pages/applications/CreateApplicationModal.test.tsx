@@ -191,4 +191,69 @@ describe('创建应用名称空间', () => {
     expect(screen.queryByRole('button', { name: '去配置流水线' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '编辑构建配置' })).not.toBeInTheDocument()
   })
+
+  it('v2.0：支持输入新建 RFC1123 Namespace、选择资源规格预设卡片与无端口后台 Worker 模式，并彻底去除 values.yaml 文案', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([
+      {
+        id: 'env-dev',
+        name: 'dev',
+        allow_create_namespace: true,
+        default_registry_credential_id: 'cred-1',
+        default_registry_project: 'team',
+      },
+    ] as Environment[])
+    vi.mocked(listEnvironmentNamespaces).mockResolvedValue(['default'])
+    vi.mocked(createApplication).mockResolvedValue({ id: 'app-v2', name: 'order-worker' } as never)
+
+    renderModal()
+    expect(screen.queryByText(/values\.yaml/)).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('应用名称'), { target: { value: 'order-worker' } })
+    fireEvent.change(screen.getByLabelText('源码 Git 地址'), {
+      target: { value: 'https://git.example/order-worker.git' },
+    })
+    await choose('部署环境', 'dev')
+    await waitFor(() => expect(screen.getByLabelText('命名空间')).not.toBeDisabled())
+
+    // 直接输入集群尚不存在的新 Namespace
+    const nsInput = screen.getByLabelText('命名空间')
+    fireEvent.mouseDown(nsInput)
+    fireEvent.change(nsInput, { target: { value: 'mall-dev' } })
+    fireEvent.click(
+      await screen.findByText(/mall-dev（新建 Namespace/, {
+        selector: '.ant-select-item-option-content',
+      }),
+    )
+    expect(await screen.findByText(/首次部署将自动创建该 Namespace/)).toBeInTheDocument()
+
+    // 选择大内存 / Java 预设卡片 + 无端口后台 Worker
+    fireEvent.click(screen.getByTestId('preset-card-large'))
+    fireEvent.click(screen.getByRole('radio', { name: '无端口后台 Worker' }))
+
+    await nextStep()
+    // 已自动带入环境默认镜像凭证与项目
+    expect(await screen.findByText(/已自动带入环境「dev」的默认镜像仓库配置/)).toBeInTheDocument()
+    await nextStep()
+
+    expect((await screen.findAllByText(/envs\/dev\/order-worker\//)).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/values\.yaml/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '创建应用' }))
+
+    await waitFor(() =>
+      expect(createApplication).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environment_id: 'env-dev',
+          namespace: 'mall-dev',
+          name: 'order-worker',
+          cpu_request: '500m',
+          memory_request: '1Gi',
+          cpu_limit: '2000m',
+          memory_limit: '4Gi',
+          service_port: 0,
+          create_service: false,
+        }),
+        expect.anything(),
+      ),
+    )
+  })
 })

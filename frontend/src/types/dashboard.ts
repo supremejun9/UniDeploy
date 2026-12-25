@@ -119,12 +119,17 @@ export interface DriftBackfillPreview {
   namespace?: string
   repo_url?: string
   branch?: string
+  kustomize_path?: string
   values_path?: string
-  /** 仓库当前 values 与目标 values（仅 ready/no_change 返回） */
+  /** 仓库当前配置与目标配置（仅 ready/no_change 返回） */
   current_content?: string
   target_content?: string
-  /** ready 状态的行级 diff（-/+ 前缀） */
+  files?: Record<string, string>
+  /** ready 状态的原生 K8s YAML Unified Diff（-/+ 前缀） */
   diff?: string
+  rendered_diff?: string
+  pending_approval?: boolean
+  deployment_id?: string
   /** 渲染校验等级：minor 可提交需确认，major 已阻断 */
   render_severity?: 'none' | 'minor' | 'major'
   render_details?: DriftBackfillDiffDetail[]

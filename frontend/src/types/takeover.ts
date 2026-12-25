@@ -11,21 +11,27 @@ export interface ScannedDeployment {
   already_managed: boolean
   /** 被 ownerReferences 等其它资源管理 */
   owner_referenced: boolean
-  /** 匹配到的通用模板名（未匹配为空） */
-  matched_template: string
-  confidence: number
+  /** 历史字段兼容（v2.0 原生 YAML 不再强依赖模板匹配） */
+  matched_template?: string
+  confidence?: number
+  /** 容器列表与默认目标主容器（v2.0 多容器显式锚定） */
+  containers?: string[]
+  target_container?: string
   /** 同名应用管理当前扫描环境（占用），或他环境接管中（暂锁） */
   platform_managed?: boolean
   /** 占用/关联应用的绑定所在环境名 */
   platform_managed_env?: string
-  /** 占用应用的接管绑定状态（registered=活跃接管 / rolled_back=历史回滚 / 空=毕业绑定或普通应用占用） */
+  /** 占用应用的接管绑定状态 */
   platform_binding_status?: string
-  /** 同名应用正在其他环境接管中，待其毕业或删除应用释放应用名后才能接管本环境 */
+  /** 同名应用正在其他环境接管中 */
   platform_cross_env_locked?: boolean
-  /** 同名应用已在其他环境毕业/回滚，可挂靠为该应用的新增环境 */
+  /** 同名应用已在其他环境纳管，可挂靠为该应用的新增环境 */
   platform_cross_env_available?: boolean
-  /** 存在指向本 Deployment 的 HPA（接管后副本管理冲突，阻断级） */
+  /** 存在指向本 Deployment 的 HPA（v2.0 以 HPA 副本免管态安全兼容纳管） */
   has_hpa?: boolean
+  hpa_managed?: boolean
+  has_service?: boolean
+  has_ingress?: boolean
   /** 明文敏感环境变量（容器/键名，阻断级） */
   plaintext_sensitive_env?: string[]
   /** 同应用伴生工作负载（StatefulSet/CronJob，告警级） */
@@ -46,22 +52,33 @@ export interface TakeoverDiffDetail {
   rendered: unknown
 }
 
-/** 预览反推结果中的单个应用 */
+/** 存量导入预览中的单个应用（v2.0 原生 K8s YAML + Kustomize） */
 export interface TakeoverPreviewItem {
   app: string
   namespace: string
-  template: string
-  confidence: number
-  chart_yaml: string
-  values_yaml: string
-  meta_yaml: string
-  /** 模板未配置/渲染失败时为 null */
-  render_consistent: boolean | null
-  /** '' | 'minor' | 'major' */
-  severity: string
-  /** unified diff 文本 */
-  diff: string
-  diff_details: TakeoverDiffDetail[]
+  workload_name?: string
+  workload_kind?: string
+  containers?: string[]
+  target_container?: string
+  hpa_managed?: boolean
+  deployment_yaml?: string
+  kustomization_yaml?: string
+  service_yaml?: string
+  ingress_yaml?: string
+  rendered_yaml?: string
+  files?: Record<string, string>
+  plaintext_sensitive_env?: string[]
+  error?: string
+  // 兼容旧字段
+  template?: string
+  confidence?: number
+  chart_yaml?: string
+  values_yaml?: string
+  meta_yaml?: string
+  render_consistent?: boolean | null
+  severity?: string
+  diff?: string
+  diff_details?: TakeoverDiffDetail[]
 }
 
 export interface PreviewResult {
@@ -72,8 +89,12 @@ export interface TakeoverExecuteOptions {
   auto_sync: boolean
   create_mr: boolean
   commit_message: string
-  /** 模板文件已存在且内容不同时允许覆盖 */
+  /** 清单文件已存在且内容不同时允许覆盖 */
   overwrite: boolean
+  /** 各应用选定的目标主容器（key: namespace/name -> containerName） */
+  target_containers?: Record<string, string>
+  include_services?: boolean
+  include_ingresses?: boolean
 }
 
 export interface TakeoverExecuteResult {

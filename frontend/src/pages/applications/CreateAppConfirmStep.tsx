@@ -7,9 +7,13 @@ interface CreateAppConfirmStepProps {
   name?: string
   environmentName: string
   namespace?: string
+  isNewNamespace?: boolean
   gitRepo?: string
   imageAddress: string
   dockerfileSummary: string
+  resourceSummary?: string
+  serviceSummary?: string
+  createService?: boolean
   deployHostOptions: { value: string; label: string }[]
   deployHostsFetching: boolean
 }
@@ -20,9 +24,13 @@ export default function CreateAppConfirmStep({
   name,
   environmentName,
   namespace,
+  isNewNamespace,
   gitRepo,
   imageAddress,
   dockerfileSummary,
+  resourceSummary,
+  serviceSummary,
+  createService,
   deployHostOptions,
   deployHostsFetching,
 }: CreateAppConfirmStepProps) {
@@ -91,13 +99,29 @@ export default function CreateAppConfirmStep({
           <dt>应用名称</dt>
           <dd><b>{name || '—'}</b></dd>
           <dt>{isHostEnv ? '部署环境（Docker 主机）' : '环境 / 命名空间'}</dt>
-          <dd>{isHostEnv ? (environmentName || '—') : `${environmentName || '—'} / ${namespace || '—'}`}</dd>
+          <dd>
+            {isHostEnv
+              ? environmentName || '—'
+              : `${environmentName || '—'} / ${namespace || '—'}${isNewNamespace ? '（首次部署自动创建）' : ''}`}
+          </dd>
           <dt>源码仓库</dt>
           <dd className="mono">{gitRepo || '—'}</dd>
           <dt>镜像地址</dt>
           <dd className="mono">{imageAddress || '构建时按环境注入'}</dd>
           <dt>Dockerfile</dt>
           <dd className="mono">{dockerfileSummary}</dd>
+          {!isHostEnv && resourceSummary && (
+            <>
+              <dt>初始资源规格</dt>
+              <dd className="mono">{resourceSummary}</dd>
+            </>
+          )}
+          {!isHostEnv && serviceSummary && (
+            <>
+              <dt>服务端口配置</dt>
+              <dd className="mono">{serviceSummary}</dd>
+            </>
+          )}
         </dl>
       </div>
       <div className="ud-wz-summary">
@@ -126,12 +150,21 @@ export default function CreateAppConfirmStep({
               <li>
                 <span className="ck" aria-hidden>✓</span>
                 <div>
-                  在 GitOps 仓库生成 <span className="mono">apps/{environmentName || '环境'}/{name || '应用名'}/values.yaml</span>
+                  在 GitOps 仓库生成原生 Kustomize 目录{' '}
+                  <span className="mono">
+                    envs/{environmentName || '环境'}/{name || '应用名'}/
+                    {createService
+                      ? '{deployment.yaml, service.yaml, kustomization.yaml}'
+                      : '{deployment.yaml, kustomization.yaml}'}
+                  </span>
                 </div>
               </li>
               <li>
                 <span className="ck" aria-hidden>✓</span>
-                <div>为 {environmentName || '所选环境'} 建立部署配置，首次部署时自动创建 ArgoCD 应用</div>
+                <div>
+                  为 {environmentName || '所选环境'} 登记环境绑定，首次部署时自动创建 ArgoCD Application
+                  {isNewNamespace ? ' 及目标 Namespace' : ''}
+                </div>
               </li>
             </>
           )}
