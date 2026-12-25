@@ -28,10 +28,10 @@ type fakeArgoWriter struct {
 	liveTag     string
 	health      string
 	syncSt      string
-	writes       int
-	reads        int
-	refreshes    int
-	posts        int
+	writes      int
+	reads       int
+	refreshes   int
+	posts       int
 	patches     int
 	syncPosts   int
 	deleteCalls int

@@ -116,15 +116,15 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/tokens":       {"token.create", "api_token"},
 	"DELETE /api/v1/tokens/:id": {"token.delete", "api_token"},
 	// 存量接管：execute/retry/rollback 直写 GitOps 仓库（preview 为只读预览，不审计）
-	"POST /api/v1/takeover/execute":                   {"takeover.execute", "takeover_task"},
+	"POST /api/v1/takeover/execute":                         {"takeover.execute", "takeover_task"},
 	"POST /api/v1/dashboard/drift/backfill":                 {"drift.backfill", "drift_item"},
 	"POST /api/v1/dashboard/drift/ignore-fields":            {"drift.ignore_fields", "drift_item"},
 	"PUT /api/v1/applications/:id/gitops/ignore-fields":     {"application.update_ignore_fields", "application"},
 	"POST /api/v1/settings/gitlab/repos/:id/sync-templates": {"gitlab_repo.sync_templates", "gitlab_repo"},
-	"POST /api/v1/takeover/tasks/:id/retry":           {"takeover.task_retry", "takeover_task"},
-	"POST /api/v1/takeover/tasks/:id/register-failed": {"takeover.register_failed", "takeover_task"},
-	"POST /api/v1/takeover/items/:itemID/register":    {"takeover.register", "takeover_item"},
-	"POST /api/v1/takeover/items/:itemID/sync":        {"takeover.sync", "takeover_item"},
+	"POST /api/v1/takeover/tasks/:id/retry":                 {"takeover.task_retry", "takeover_task"},
+	"POST /api/v1/takeover/tasks/:id/register-failed":       {"takeover.register_failed", "takeover_task"},
+	"POST /api/v1/takeover/items/:itemID/register":          {"takeover.register", "takeover_item"},
+	"POST /api/v1/takeover/items/:itemID/sync":              {"takeover.sync", "takeover_item"},
 	// 接管清理确认：删除集群内存量 Deployment，不可逆动作必须留痕
 	"POST /api/v1/takeover/items/:itemID/confirm-cleanup": {"takeover.confirm_cleanup", "takeover_item"},
 	// ssh_deploy 节点连通性探测：编辑器可直接触发集群内探测 Job，记录操作人/目标（凭证字段由 sanitizeForAudit 打码）

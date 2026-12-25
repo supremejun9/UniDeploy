@@ -276,7 +276,7 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 		if err != nil {
 			return err
 		}
-		if app.Takeover == nil && app.GitOps != nil && *app.GitOps == gitops {
+		if app.Takeover == nil && app.GitOps != nil && app.GitOps.Equal(gitops) {
 			return nil
 		}
 		// 幂等：takeover 已清且绑定表已有该环境行 → 已毕业，重复调用直接成功

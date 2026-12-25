@@ -41,9 +41,9 @@ type CreateApplicationRequest struct {
 	RegistryProject      string `json:"registry_project" example:"team"`
 	RegistryCredentialID string `json:"registry_credential_id" example:"c1b2c3d4-..."`
 	// DockerfileSource 三选一：repo（仓库内，默认）/ template（平台模板）/ inline（自定义内容）
-	DockerfileSource     string            `json:"dockerfile_source" example:"repo"`
-	BuildTemplateID      string            `json:"build_template_id" example:"t1b2c3d4-..."`
-	BuildTemplateVersion int               `json:"build_template_version" example:"1"`
+	DockerfileSource     string                  `json:"dockerfile_source" example:"repo"`
+	BuildTemplateID      string                  `json:"build_template_id" example:"t1b2c3d4-..."`
+	BuildTemplateVersion int                     `json:"build_template_version" example:"1"`
 	BuildTemplateParams  map[string]string       `json:"build_template_params"`
 	DockerfileInline     string                  `json:"dockerfile_inline"`
 	HostDeployConfig     *service.HostDeployInit `json:"host_deploy_config,omitempty"`

@@ -177,6 +177,21 @@ func AutoMigrate(db *gorm.DB) error {
 	`).Error; err != nil {
 		return err
 	}
+	// 补齐 v2.0 0085 环境内集群负载与 ArgoCD 应用名部分唯一索引（排除软删除与未回填空串）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_app_gitops_bindings_env_workload
+		    ON application_gitops_bindings (environment_id, namespace, workload_kind, workload_name)
+		    WHERE deleted_at IS NULL AND workload_name <> ''
+	`).Error; err != nil {
+		return err
+	}
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_app_gitops_bindings_env_argo
+		    ON application_gitops_bindings (environment_id, argocd_application)
+		    WHERE deleted_at IS NULL AND argocd_application <> ''
+	`).Error; err != nil {
+		return err
+	}
 	// 若历史库通过 AutoMigrate 升级，pipelines.application_id 上可能残留旧 UNIQUE INDEX
 	// idx_pipelines_application_id（0077 之前创建），需检测 pg_index.indisunique 并重建为普通索引，
 	// 避免阻断多环境流水线（幂等安全）

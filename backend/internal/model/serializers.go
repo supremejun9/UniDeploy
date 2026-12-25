@@ -9,7 +9,7 @@ import (
 )
 
 // nullableUUIDSerializer UUID 列 ↔ string 字段的双向适配（GORM serializer）：
-// 空串写 NULL（0027/0057 历史列以 '' 为「未登记」哨兵，0078 升级为原生 uuid 后
+// 空串写 NULL（0027/0057 历史列以 ” 为「未登记」哨兵，0078 升级为原生 uuid 后
 // 该语义由 NULL 承接），NULL 读回空串——业务代码仍以 string 比较，零改动。
 // 使用方：takeover_items.application_id / environment_id
 type nullableUUIDSerializer struct{}

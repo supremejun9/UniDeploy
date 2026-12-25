@@ -46,12 +46,13 @@ var ErrGitLabRepoNotFound = errors.New("gitlab repo not found")
 type GitLabRepo struct {
 	ID string `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0026：仅约束未软删记录
-	Name          string `gorm:"uniqueIndex:idx_gitlab_repos_name_active,where:deleted_at IS NULL;size:255;not null" json:"name"`
-	URL           string `gorm:"size:500;not null" json:"url"`
-	Token         string `gorm:"size:1000" json:"-"`
-	DefaultBranch string `gorm:"column:default_branch;size:100;not null;default:main" json:"default_branch"`
-	Purpose       string `gorm:"size:50;not null;default:template" json:"purpose"`
-	CreatedBy     string `gorm:"column:created_by;size:255" json:"created_by"`
+	Name          string     `gorm:"uniqueIndex:idx_gitlab_repos_name_active,where:deleted_at IS NULL;size:255;not null" json:"name"`
+	URL           string     `gorm:"size:500;not null" json:"url"`
+	Token         string     `gorm:"size:1000" json:"-"`
+	DefaultBranch string     `gorm:"column:default_branch;size:100;not null;default:main" json:"default_branch"`
+	Purpose       string     `gorm:"size:50;not null;default:template" json:"purpose"`
+	CreatedBy     string     `gorm:"column:created_by;size:255" json:"created_by"`
+	ExpiresAt     *time.Time `gorm:"column:expires_at" json:"expires_at,omitempty"`
 
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`

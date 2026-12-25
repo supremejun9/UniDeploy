@@ -89,28 +89,28 @@ type ValuesContainer struct {
 	Image string `json:"image,omitempty"`
 	// ImagePullPolicy 显式设置时原样保留；未设置时按容器自身镜像推导
 	// （tag 空/latest → Always，否则 IfNotPresent），保证渲染与 API 默认值一致
-	ImagePullPolicy string                      `json:"imagePullPolicy,omitempty"`
-	SecurityContext *corev1.SecurityContext     `json:"securityContext,omitempty"`
-	Command         []string                    `json:"command,omitempty"`
-	Args            []string                    `json:"args,omitempty"`
-	WorkingDir      string                      `json:"workingDir,omitempty"`
-	Ports           []corev1.ContainerPort      `json:"ports,omitempty"`
-	Env             []corev1.EnvVar             `json:"env,omitempty"`
-	EnvFrom         []corev1.EnvFromSource      `json:"envFrom,omitempty"`
-	Resources                corev1.ResourceRequirements     `json:"resources,omitempty"`
-	VolumeMounts             []corev1.VolumeMount            `json:"volumeMounts,omitempty"`
-	VolumeDevices            []corev1.VolumeDevice           `json:"volumeDevices,omitempty"`
-	Lifecycle                *corev1.Lifecycle               `json:"lifecycle,omitempty"`
-	ReadinessProbe           *corev1.Probe                   `json:"readinessProbe,omitempty"`
-	LivenessProbe            *corev1.Probe                   `json:"livenessProbe,omitempty"`
-	StartupProbe             *corev1.Probe                   `json:"startupProbe,omitempty"`
-	Stdin                    bool                            `json:"stdin,omitempty"`
-	StdinOnce                bool                            `json:"stdinOnce,omitempty"`
-	TTY                      bool                            `json:"tty,omitempty"`
-	TerminationMessagePath   string                          `json:"terminationMessagePath,omitempty"`
-	TerminationMessagePolicy string                          `json:"terminationMessagePolicy,omitempty"`
-	RestartPolicy            *corev1.ContainerRestartPolicy  `json:"restartPolicy,omitempty"`
-	ResizePolicy             []corev1.ContainerResizePolicy  `json:"resizePolicy,omitempty"`
+	ImagePullPolicy          string                         `json:"imagePullPolicy,omitempty"`
+	SecurityContext          *corev1.SecurityContext        `json:"securityContext,omitempty"`
+	Command                  []string                       `json:"command,omitempty"`
+	Args                     []string                       `json:"args,omitempty"`
+	WorkingDir               string                         `json:"workingDir,omitempty"`
+	Ports                    []corev1.ContainerPort         `json:"ports,omitempty"`
+	Env                      []corev1.EnvVar                `json:"env,omitempty"`
+	EnvFrom                  []corev1.EnvFromSource         `json:"envFrom,omitempty"`
+	Resources                corev1.ResourceRequirements    `json:"resources,omitempty"`
+	VolumeMounts             []corev1.VolumeMount           `json:"volumeMounts,omitempty"`
+	VolumeDevices            []corev1.VolumeDevice          `json:"volumeDevices,omitempty"`
+	Lifecycle                *corev1.Lifecycle              `json:"lifecycle,omitempty"`
+	ReadinessProbe           *corev1.Probe                  `json:"readinessProbe,omitempty"`
+	LivenessProbe            *corev1.Probe                  `json:"livenessProbe,omitempty"`
+	StartupProbe             *corev1.Probe                  `json:"startupProbe,omitempty"`
+	Stdin                    bool                           `json:"stdin,omitempty"`
+	StdinOnce                bool                           `json:"stdinOnce,omitempty"`
+	TTY                      bool                           `json:"tty,omitempty"`
+	TerminationMessagePath   string                         `json:"terminationMessagePath,omitempty"`
+	TerminationMessagePolicy string                         `json:"terminationMessagePolicy,omitempty"`
+	RestartPolicy            *corev1.ContainerRestartPolicy `json:"restartPolicy,omitempty"`
+	ResizePolicy             []corev1.ContainerResizePolicy `json:"resizePolicy,omitempty"`
 }
 
 // ReversedValues 反推出的应用 values（apps/<name>/values.yaml 内容）

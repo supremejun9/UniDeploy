@@ -272,7 +272,7 @@ func TestTakeoverManualGraduationPermissionsAndDeletion(t *testing.T) {
 			if err := json.Unmarshal(result.Data, &graduated); err != nil {
 				t.Fatal(err)
 			}
-			if graduated.Takeover != nil || graduated.GitOps == nil || *graduated.GitOps != (model.GitOpsBinding{
+			if graduated.Takeover != nil || graduated.GitOps == nil || !graduated.GitOps.Equal(model.GitOpsBinding{
 				EnvironmentID: binding.EnvironmentID, Namespace: binding.Namespace, ArgoCDApplication: binding.ArgoCDApplication,
 				Project: binding.Project, RepoURL: binding.RepoURL, Revision: binding.Revision, ChartPath: binding.ChartPath, ValuesPath: binding.ValuesPath,
 			}) {
@@ -399,7 +399,7 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 		t.Fatalf("目标镜像已确认，应完成发布: %s", rec.Status)
 	}
 	graduated := loadApp()
-	if graduated.Takeover != nil || graduated.GitOps == nil || *graduated.GitOps != (model.GitOpsBinding{
+	if graduated.Takeover != nil || graduated.GitOps == nil || !graduated.GitOps.Equal(model.GitOpsBinding{
 		EnvironmentID: bound.EnvironmentID, Namespace: bound.Namespace, Project: bound.Project, ArgoCDApplication: argoName,
 		RepoURL: bound.RepoURL, Revision: bound.Revision, ChartPath: bound.ChartPath, ValuesPath: bound.ValuesPath,
 	}) {

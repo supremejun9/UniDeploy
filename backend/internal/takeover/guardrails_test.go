@@ -180,7 +180,7 @@ func TestScannerCompanionGuardrails(t *testing.T) {
 		}}},
 		HPAs: fakeHPALister{items: autoscalingv2.HorizontalPodAutoscalerList{Items: []autoscalingv2.HorizontalPodAutoscaler{
 			fixtureHPA("order-api-hpa", "biz", "order-api"), // 指向目标
-			fixtureHPA("ghost-hpa", "biz", "ghost-svc"),      // 指向不在扫描结果里的工作负载
+			fixtureHPA("ghost-hpa", "biz", "ghost-svc"),     // 指向不在扫描结果里的工作负载
 		}}},
 	})
 	discovered, err := scanner.Scan(context.Background())

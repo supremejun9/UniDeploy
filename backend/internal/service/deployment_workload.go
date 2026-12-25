@@ -3,10 +3,10 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/unideploy/unideploy/internal/k8s"
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -15,7 +15,7 @@ import (
 )
 
 func ArgoCDApplicationName(appName string, envName string) string {
-	return fmt.Sprintf("%s-%s", appName, envName)
+	return kustomize.ArgoCDApplicationName(appName, envName)
 }
 
 // recreatedEnvHistoryExists 同集群同名环境软删重建后，新旧记录 argoName/path 相同，
