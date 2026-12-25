@@ -13,6 +13,7 @@ import {
   SendOutlined,
   SettingOutlined,
   SyncOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons'
 import { Alert, Button, Checkbox, Dropdown, Form, Input, Modal, Select, Space, Tag, Tooltip, Typography, message } from 'antd'
 import dayjs from 'dayjs'
@@ -24,6 +25,7 @@ import WorkloadChangeConfirmModal from '../../components/deployment/WorkloadChan
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, PERM } from '../../auth/permissions'
 import { restartApplication, scaleApplication, unbindApplicationEnvironment } from '../../api/applications'
+import { triggerCronJob } from '../../api/secrets'
 import { extractWorkloadChangeDetail, promoteDeployment, rollbackDeployment } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -425,6 +427,21 @@ export default function DetailHeader({
   const services = manifestSummary?.services ?? []
   const ingresses = manifestSummary?.ingresses ?? []
   const primaryNamespace = manifestSummary?.namespace || namespaces[0] || 'default'
+  const bindingWorkloadKind =
+    binding && 'workload_kind' in binding ? binding.workload_kind : undefined
+  const workloadKind = manifestSummary?.workload_kind || bindingWorkloadKind || ''
+  const isNonDeploymentWorkload = Boolean(!isHostEnv && workloadKind && workloadKind !== 'Deployment')
+  const isCronJob = !isHostEnv && workloadKind === 'CronJob'
+
+  const triggerCronJobMutation = useMutation({
+    mutationFn: () => triggerCronJob(app.id, activeEnvId!),
+    onSuccess: (res) => {
+      message.success(`已触发一次性 Job：${res.job_name}（命名空间 ${res.namespace}）`)
+      void queryClient.invalidateQueries({ queryKey: ['application-detail-pods', app.id] })
+      void queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] })
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
 
   const moreItems = [
     ...(!isHostEnv
@@ -548,6 +565,15 @@ export default function DetailHeader({
             <StatusPill tone={environmentTone(activeEnvLabel, activeEnvMeta?.is_production)} dot={false}>
               {activeEnvLabel}
             </StatusPill>
+          ) : null}
+          {isNonDeploymentWorkload ? (
+            <Tag
+              color={workloadKind === 'CronJob' ? 'gold' : workloadKind === 'StatefulSet' ? 'geekblue' : 'purple'}
+              style={{ marginInlineEnd: 0 }}
+              data-testid="workload-kind-tag"
+            >
+              {workloadKind}
+            </Tag>
           ) : null}
           {isHostEnv ? (
             <StatusPill tone="neutral" dot={false}>
@@ -784,6 +810,26 @@ export default function DetailHeader({
             </Button>
           )
         ) : null}
+        {isCronJob && activeEnvId && (
+          !deployPerm.allowed ? (
+            <DisabledWithReason reason={deployPerm.reason}>
+              <Button icon={<ThunderboltOutlined />} disabled data-testid="trigger-cronjob-btn">
+                立即触发一次 Job
+              </Button>
+            </DisabledWithReason>
+          ) : (
+            <Tooltip title="基于当前 CronJob 模板立即创建并运行一个一次性 Kubernetes Job">
+              <Button
+                icon={<ThunderboltOutlined />}
+                data-testid="trigger-cronjob-btn"
+                loading={triggerCronJobMutation.isPending}
+                onClick={() => triggerCronJobMutation.mutate()}
+              >
+                立即触发一次 Job
+              </Button>
+            </Tooltip>
+          )
+        )}
         {!isHostEnv && activeEnvId && (
           !restartPerm.allowed ? (
             <DisabledWithReason reason={restartPerm.reason}>

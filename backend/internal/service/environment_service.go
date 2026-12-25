@@ -99,6 +99,8 @@ type CreateEnvironmentInput struct {
 	AllowedDeployRoles          []string
 	RequirePromotedArtifact     bool
 	KubeconfigExpiresAt         *time.Time
+	BuildkitMode                string
+	BuildkitDaemonAddr          string
 }
 
 type UpdateEnvironmentInput struct {
@@ -135,6 +137,8 @@ type UpdateEnvironmentInput struct {
 	RequirePromotedArtifact     *bool
 	KubeconfigExpiresAt         *time.Time
 	ClearKubeconfigExpiresAt    bool
+	BuildkitMode                *string
+	BuildkitDaemonAddr          *string
 }
 
 type ConnectionComponentResult struct {
@@ -230,6 +234,10 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 	if in.AllowCreateNamespace != nil {
 		allowCreateNS = *in.AllowCreateNamespace
 	}
+	bkMode, bkAddr, err := validateBuildkitConfig(in.BuildkitMode, in.BuildkitDaemonAddr)
+	if err != nil {
+		return nil, err
+	}
 	env := &model.Environment{
 		Name:                        name,
 		EnvType:                     envType,
@@ -263,6 +271,8 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 		AllowedDeployRoles:          cleanApprovers(in.AllowedDeployRoles),
 		RequirePromotedArtifact:     in.RequirePromotedArtifact,
 		KubeconfigExpiresAt:         in.KubeconfigExpiresAt,
+		BuildkitMode:                bkMode,
+		BuildkitDaemonAddr:          bkAddr,
 	}
 	if envType == model.EnvTypeHost {
 		env.K8sClusterURL = ""
@@ -507,6 +517,22 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 	} else if in.KubeconfigExpiresAt != nil {
 		env.KubeconfigExpiresAt = in.KubeconfigExpiresAt
 	}
+	if in.BuildkitMode != nil || in.BuildkitDaemonAddr != nil {
+		nextMode := env.BuildkitMode
+		if in.BuildkitMode != nil {
+			nextMode = *in.BuildkitMode
+		}
+		nextAddr := env.BuildkitDaemonAddr
+		if in.BuildkitDaemonAddr != nil {
+			nextAddr = *in.BuildkitDaemonAddr
+		}
+		bkMode, bkAddr, verr := validateBuildkitConfig(nextMode, nextAddr)
+		if verr != nil {
+			return nil, verr
+		}
+		env.BuildkitMode = bkMode
+		env.BuildkitDaemonAddr = bkAddr
+	}
 	if err := s.validateApprovers(ctx, env); err != nil {
 		return nil, err
 	}
@@ -514,6 +540,21 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 		return nil, err
 	}
 	return env, nil
+}
+
+func validateBuildkitConfig(mode, daemonAddr string) (string, string, error) {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	addr := strings.TrimSpace(daemonAddr)
+	if m == "" {
+		m = model.BuildkitModeJob
+	}
+	if m != model.BuildkitModeJob && m != model.BuildkitModeDaemon {
+		return "", "", errx.Validation("buildkit_mode 仅支持 job 或 daemon")
+	}
+	if m == model.BuildkitModeDaemon && addr == "" {
+		return "", "", errx.Validation("buildkit_mode 为 daemon 时必须提供 buildkit_daemon_addr")
+	}
+	return m, addr, nil
 }
 
 // validateApprovers 部署审批或回滚审批任一开启都必须有审批人，

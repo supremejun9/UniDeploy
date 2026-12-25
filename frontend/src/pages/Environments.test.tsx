@@ -415,4 +415,32 @@ describe('环境表单状态隔离、空审批链校验与高亮定位', () => {
       freeze_reason: '大促封网',
     })
   })
+
+  it('Batch 3：GitOps 环境表单支持配置 BuildKit 执行模式（job / daemon）及常驻服务地址', async () => {
+    const user = userEvent.setup()
+    vi.mocked(listEnvironments).mockResolvedValue([
+      {
+        ...makeEnv(),
+        buildkit_mode: 'job',
+        buildkit_daemon_addr: '',
+      },
+    ])
+    vi.mocked(updateEnvironment).mockResolvedValue(makeEnv())
+
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: /编辑/ }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(within(dialog).queryByLabelText('常驻 buildkitd 服务地址')).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole('radio', { name: /常驻 buildkitd 服务池/ }))
+    const addrInput = await within(dialog).findByLabelText('常驻 buildkitd 服务地址')
+    await user.type(addrInput, 'tcp://buildkitd.unideploy-builds.svc:1234')
+
+    await user.click(within(dialog).getByRole('button', { name: /保\s*存/ }))
+    await waitFor(() => expect(updateEnvironment).toHaveBeenCalled())
+    expect(vi.mocked(updateEnvironment).mock.calls[0][1]).toMatchObject({
+      buildkit_mode: 'daemon',
+      buildkit_daemon_addr: 'tcp://buildkitd.unideploy-builds.svc:1234',
+    })
+  })
 })

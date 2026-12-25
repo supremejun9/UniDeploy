@@ -69,6 +69,10 @@ type Handlers struct {
 	HostDocker *handler.HostDockerHandler
 	// ProjectGroup 项目/业务组与按组批量成员继承授权（nil 时跳过注册）
 	ProjectGroup *handler.ProjectGroupHandler
+	// AppConfigSecret 应用受管配置文件（configMapGenerator）、加密业务 Secret 与 CronJob 手动触发（nil 时跳过注册）
+	AppConfigSecret *handler.ApplicationConfigSecretHandler
+	// ReleaseTrain 多服务组合发版单（nil 时跳过注册）
+	ReleaseTrain *handler.ReleaseTrainHandler
 	Permission   *service.PermissionService
 	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
 	WSTickets middleware.TicketStore
@@ -406,6 +410,18 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id/members", perm.Require(model.PermApplicationsView), h.Application.ListMembers)
 			apps.POST("/:id/members", perm.Require(model.PermApplicationsView), h.Application.AddMember)
 			apps.DELETE("/:id/members/:userId", perm.Require(model.PermApplicationsView), h.Application.RemoveMember)
+			// Batch 3：受管配置文件（configMapGenerator）、加密业务 Secret（零入仓）与 CronJob 手动触发
+			if h.AppConfigSecret != nil {
+				apps.GET("/:id/config-files", perm.Require(model.PermApplicationsView), h.AppConfigSecret.ListConfigFiles)
+				apps.PUT("/:id/config-files", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.AppConfigSecret.UpsertConfigFile)
+				apps.DELETE("/:id/config-files/:name", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.AppConfigSecret.DeleteConfigFile)
+				apps.GET("/:id/secrets", perm.Require(model.PermApplicationsView), h.AppConfigSecret.ListSecrets)
+				apps.POST("/:id/secrets", perm.Require(model.PermApplicationsEdit), h.AppConfigSecret.CreateSecret)
+				apps.PUT("/:id/secrets/:secretId", perm.Require(model.PermApplicationsEdit), h.AppConfigSecret.UpdateSecret)
+				apps.DELETE("/:id/secrets/:secretId", perm.Require(model.PermApplicationsEdit), h.AppConfigSecret.DeleteSecret)
+				apps.POST("/:id/secrets/:secretId/sync", perm.Require(model.PermApplicationsEdit), h.AppConfigSecret.SyncSecret)
+				apps.POST("/:id/cronjobs/trigger", perm.Require(model.PermDeploymentsCreate), h.AppConfigSecret.TriggerCronJob)
+			}
 		}
 
 		// ---- 环境（environments:*）----
@@ -435,9 +451,26 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			deployments.GET("/:id/promote-preview", perm.Require(model.PermDeploymentsView), h.Deployment.PreviewPromote)
 			deployments.POST("/:id/promote", perm.Require(model.PermDeploymentsCreate), h.Deployment.Promote)
 			deployments.POST("/:id/cancel", perm.Require(model.PermDeploymentsCreate), h.Deployment.Cancel)
+			deployments.GET("/:id/diagnosis", perm.Require(model.PermDeploymentsView), h.Deployment.GetDiagnosis)
+			deployments.POST("/:id/canary/promote", perm.Require(model.PermDeploymentsCreate), h.Deployment.PromoteCanary)
+			deployments.POST("/:id/canary/abort", perm.Require(model.PermDeploymentsCreate), h.Deployment.AbortCanary)
 			deployments.GET("/:id/approval", perm.Require(model.PermApprovalsView), h.Approval.GetApproval)
 			deployments.POST("/:id/approval/approve", perm.Require(model.PermApprovalsApprove), h.Approval.Approve)
 			deployments.POST("/:id/approval/reject", perm.Require(model.PermApprovalsReject), h.Approval.Reject)
+		}
+
+		// ---- 多服务组合发版单（Batch 3，复用 deployments:* 权限）----
+		if h.ReleaseTrain != nil {
+			trains := authed.Group("/release-trains")
+			{
+				trains.GET("", perm.Require(model.PermDeploymentsView), h.ReleaseTrain.List)
+				trains.POST("", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Create)
+				trains.GET("/:id", perm.Require(model.PermDeploymentsView), h.ReleaseTrain.Get)
+				trains.DELETE("/:id", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Delete)
+				trains.POST("/:id/start", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Start)
+				trains.POST("/:id/advance", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Advance)
+				trains.POST("/:id/rollback", perm.Require(model.PermDeploymentsRollback), h.ReleaseTrain.Rollback)
+			}
 		}
 
 		// ---- 存量接管（scan: environments:view；写操作: deployments:create）----

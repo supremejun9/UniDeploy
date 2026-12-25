@@ -17,6 +17,7 @@ import (
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
+	appsv1 "k8s.io/api/apps/v1"
 )
 
 type ArgoCDClientFactory func(env *model.Environment) *argocd.Client
@@ -72,6 +73,14 @@ type DeploymentService struct {
 	members *ApplicationMemberService
 	// crossRegistrySyncer 跨镜像仓库流式同步函数（可选装配，主控合并 Track B1 后注入 registry.SyncImageAcrossRegistries）
 	crossRegistrySyncer CrossRegistryImageSyncer
+	// Batch 3 可注入高阶钩子（Phase 3.3 装配 Track C1 实现，默认均具备可用回退）
+	ApplyCanaryFn      func(ctx context.Context, kubeconfig []byte, canary *appsv1.Deployment) error
+	DeleteCanaryFn     func(ctx context.Context, kubeconfig []byte, namespace, canaryName string) error
+	CollectPodHealthFn func(ctx context.Context, kubeconfig []byte, namespace, workloadKind, workloadName string) ([]PodHealthCheckItem, error)
+	DiagnoseFailureFn  func(ctx context.Context, kubeconfig []byte, namespace, workloadKind, workloadName, targetContainer string) (*model.DeploymentDiagnosis, error)
+	postWatchOutbox    *repository.OutboxRepository
+	postWatchDuration  time.Duration
+	postWatchInterval  time.Duration
 }
 
 func NewDeploymentService(
@@ -331,7 +340,12 @@ func extractPendingFilesImageTag(pending []model.DeploymentPendingFile, workload
 		if f.Delete {
 			continue
 		}
-		files[path.Base(f.Path)] = f.Content
+		clean := strings.TrimLeft(path.Clean(strings.TrimSpace(f.Path)), "/")
+		if idx := strings.Index(clean, "/configs/"); idx >= 0 {
+			files[clean[idx+1:]] = f.Content
+		} else {
+			files[path.Base(clean)] = f.Content
+		}
 	}
 	sum, err := kustomize.InspectManifests(files, workloadName, targetContainer)
 	if err != nil || sum.Image == "" {

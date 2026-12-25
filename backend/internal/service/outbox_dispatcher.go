@@ -35,11 +35,19 @@ type OutboxDispatcher struct {
 	notifier notification.Notifier
 	interval time.Duration
 
+	// SendPostWatchAlertFn 可注入的上线后稳定观察窗告警发送钩子（Phase 3.3 装配 Track C1 notification/post_watch.go）。
+	SendPostWatchAlertFn func(ctx context.Context, payload map[string]any) error
+
 	lifecycleMu sync.Mutex
 	cancel      context.CancelFunc
 	done        chan struct{}
 	batchWG     sync.WaitGroup
 	inFlight    atomic.Bool
+}
+
+// SetSendPostWatchAlertFn 注入上线后 5 分钟稳定观察窗异常告警发送钩子。
+func (d *OutboxDispatcher) SetSendPostWatchAlertFn(fn func(ctx context.Context, payload map[string]any) error) {
+	d.SendPostWatchAlertFn = fn
 }
 
 func NewOutboxDispatcher(
@@ -163,8 +171,10 @@ func (d *OutboxDispatcher) loadRecords(ctx context.Context, rows []model.Notific
 	seen := make(map[string]struct{}, len(rows))
 	ids := make([]string, 0, len(rows))
 	for i := range rows {
-		if rows[i].Topic == model.OutboxTopicPipelineApprovalRequest || rows[i].Topic == model.OutboxTopicDriftBypass {
-			continue // 流水线审批/漂移旁路通知无部署记录，跳过批量预载
+		if rows[i].Topic == model.OutboxTopicPipelineApprovalRequest ||
+			rows[i].Topic == model.OutboxTopicDriftBypass ||
+			rows[i].Topic == model.OutboxTopicPostDeployWatch {
+			continue // 流水线审批/漂移旁路/上线观察窗通知无 UUID 部署记录预载，跳过批量预载
 		}
 		if _, ok := seen[rows[i].DeploymentID]; ok {
 			continue
@@ -195,6 +205,9 @@ func (d *OutboxDispatcher) dispatch(ctx context.Context, row *model.Notification
 	case model.OutboxTopicDriftBypass:
 		// 漂移旁路写入归因：无部署记录，直接按 payload 渲染
 		sendErr = d.sendDriftBypass(sendCtx, row)
+	case model.OutboxTopicPostDeployWatch:
+		// 发版后 5 分钟稳定观察窗异常重启/OOM 告警
+		sendErr = d.sendPostDeployWatch(sendCtx, row)
 	default:
 		logger.L.Warn("未知通知主题，直接标记失败", zap.String("topic", row.Topic), zap.String("id", row.ID))
 		sendErr = context.DeadlineExceeded
@@ -335,4 +348,16 @@ func (d *OutboxDispatcher) sendDriftBypass(ctx context.Context, row *model.Notif
 			Fields:      payload.Fields,
 		},
 	})
+}
+
+func (d *OutboxDispatcher) sendPostDeployWatch(ctx context.Context, row *model.NotificationOutbox) error {
+	payload := map[string]any(row.Payload)
+	if d.SendPostWatchAlertFn != nil {
+		return d.SendPostWatchAlertFn(ctx, payload)
+	}
+	logger.WithCtx(ctx).Info("上线后稳定观察窗告警已触发（未装配 SendPostWatchAlertFn，跳过外发）",
+		zap.String("outbox_id", row.ID),
+		zap.String("key", row.DeploymentID),
+	)
+	return nil
 }

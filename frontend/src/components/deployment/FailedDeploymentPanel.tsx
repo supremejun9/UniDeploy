@@ -11,6 +11,8 @@ import {
   type PodEvent,
 } from '../../api/deployments'
 import { diagnoseDeploymentFailure } from '../../utils/failureDiagnosis'
+import type { DeploymentDiagnosis } from '../../types/deployment'
+import DeploymentDiagnosisAlert from './DeploymentDiagnosisAlert'
 import LogViewer from '../LogViewer'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
 import { ui } from '../../theme/tokens'
@@ -18,6 +20,8 @@ import { ui } from '../../theme/tokens'
 interface FailedDeploymentPanelProps {
   deploymentId: string
   errorMessage?: string
+  diagnosis?: DeploymentDiagnosis | null
+  hideServerDiagnosis?: boolean
   applicationId?: string
   environmentId?: string
   onNavigate?: (path: string) => void
@@ -44,6 +48,8 @@ interface PodRow {
 export default function FailedDeploymentPanel({
   deploymentId,
   errorMessage,
+  diagnosis: serverDiagnosis,
+  hideServerDiagnosis = false,
   applicationId,
   environmentId,
   onNavigate,
@@ -207,6 +213,13 @@ export default function FailedDeploymentPanel({
       }
       style={{ marginTop: 16 }}
     >
+      {!hideServerDiagnosis && (
+        <DeploymentDiagnosisAlert
+          deploymentId={deploymentId}
+          diagnosis={serverDiagnosis}
+          style={{ marginBottom: 12 }}
+        />
+      )}
       {diagnosis ? (
         <Alert
           type="error"
@@ -228,14 +241,14 @@ export default function FailedDeploymentPanel({
             ) : undefined
           }
         />
-      ) : (
+      ) : !serverDiagnosis && hideServerDiagnosis ? (
         <Alert
           type="error"
           showIcon
           style={{ marginBottom: 12 }}
           message="部署失败，可在此排查 Pod 状态、最近事件（Warning 优先）与容器日志"
         />
-      )}
+      ) : null}
       <Tabs
         size="small"
         activeKey={activeTab}

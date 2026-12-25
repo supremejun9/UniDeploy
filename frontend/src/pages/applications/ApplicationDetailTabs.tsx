@@ -19,6 +19,8 @@ import type { Environment } from '../../types/environment'
 import type { PodSummary } from '../../types/pod'
 import type { ApplicationEnvironmentBinding } from '../../utils/applicationBinding'
 import BuildConfigPanel from './BuildConfigPanel'
+import BusinessSecretsPanel from './BusinessSecretsPanel'
+import ConfigFilesPanel from './ConfigFilesPanel'
 import DeploymentReleaseList from './DeploymentReleaseList'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import ExpectedVsActualCard from './ExpectedVsActualCard'
@@ -151,7 +153,11 @@ export default function ApplicationDetailTabs({
         ? 'deployments'
         : tab === 'pipeline'
           ? 'pipeline'
-          : 'settings'
+          : !isHostEnv && tab === 'configfiles'
+            ? 'configfiles'
+            : !isHostEnv && tab === 'secrets'
+              ? 'secrets'
+              : 'settings'
 
   const settingsSubKey =
     tab === 'deployconf' || tab === 'members' || (artifactsEnabled && tab === 'artifacts')
@@ -363,6 +369,42 @@ export default function ApplicationDetailTabs({
           </GlassCard>
         ) : null,
     },
+    ...(!isHostEnv
+      ? [
+          {
+            key: 'configfiles',
+            label: <span>配置文件</span>,
+            children:
+              topActiveKey === 'configfiles' ? (
+                <GlassCard>
+                  <ConfigFilesPanel
+                    key={`${app.id}-${activeEnvId ?? 'none'}`}
+                    app={app}
+                    environmentId={activeEnvId}
+                    environmentName={activeEnvName}
+                    envPermissions={envPermissions}
+                  />
+                </GlassCard>
+              ) : null,
+          },
+          {
+            key: 'secrets',
+            label: <span>加密 Secret</span>,
+            children:
+              topActiveKey === 'secrets' ? (
+                <GlassCard>
+                  <BusinessSecretsPanel
+                    key={`${app.id}-${activeEnvId ?? 'none'}`}
+                    app={app}
+                    environmentId={activeEnvId}
+                    environmentName={activeEnvName}
+                    envPermissions={envPermissions}
+                  />
+                </GlassCard>
+              ) : null,
+          },
+        ]
+      : []),
     {
       key: 'settings',
       label: <span>应用设置</span>,

@@ -72,6 +72,8 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	auditOutboxRepo := repository.NewAuditOutboxRepository(db)
 	memberRepo := repository.NewApplicationMemberRepository(db)
 	projectGroupRepo := repository.NewProjectGroupRepository(db)
+	appSecretRepo := repository.NewApplicationSecretRepository(db)
+	releaseTrainRepo := repository.NewReleaseTrainRepository(db)
 
 	jenkinsClient := jenkins.NewClient(cfg.Jenkins.URL, cfg.Jenkins.Username, cfg.Jenkins.APIToken)
 	jwtMgr := jwtx.NewManager(cfg.JWT.Secret, cfg.JWT.Issuer, cfg.JWT.TTL)
@@ -188,6 +190,9 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	})
 	deploySvc.SetProdOpsEnabled(cfg.Pod.ProdOperationsEnabled)
 	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
+	deploySvc.SetOutboxRepository(outboxRepo)
+	appConfigSecretSvc := service.NewApplicationConfigSecretService(appSvc, appSecretRepo, appRepo, envRepo, gitopsBindingRepo)
+	releaseTrainSvc := service.NewReleaseTrainService(releaseTrainRepo, envRepo, appRepo, deployRepo, deploySvc)
 
 	jenkinsProvider := service.NewJenkinsProvider(jenkinsClient)
 	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, jenkinsProvider)
@@ -431,6 +436,8 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 		PipelineTemplate: handler.NewPipelineTemplateHandler(pipelineTemplateSvc, memberSvc),
 		HostDocker:       handler.NewHostDockerHandler(hostDockerSvc, memberSvc, permGuard),
 		ProjectGroup:     handler.NewProjectGroupHandler(projectGroupSvc, permSvc),
+		AppConfigSecret:  handler.NewApplicationConfigSecretHandler(appConfigSecretSvc, appSvc, memberSvc),
+		ReleaseTrain:     handler.NewReleaseTrainHandler(releaseTrainSvc),
 		AuditRecorder:    auditOutboxRepo,
 		Permission:       permSvc,
 		WSTickets:        wsTickets,

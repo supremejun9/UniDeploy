@@ -368,11 +368,17 @@ func (s *DeploymentService) onDeploymentTerminalWithLive(record *model.Deploymen
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	s.captureTerminalSnapshot(ctx, record, finishedAt, liveApp)
+	if record.Status == model.DeploymentStatusFailed {
+		s.computeAndPersistFailureDiagnosis(ctx, record)
+	}
 	metrics.ObserveDeploymentDuration(record.StartedAt, finishedAt)
 	s.statusCache.invalidateAppEnv(record.ApplicationID, record.EnvironmentID)
 	s.notifyDriftChanged(record.EnvironmentID)
 	s.settleRollbackHistory(ctx, record)
 	s.publishTerminalEvent(record.ID, record.Status)
+	if record.Status == model.DeploymentStatusSuccess {
+		s.startPostDeployWatch(ctx, record, finishedAt)
+	}
 }
 
 // 接管记录使用当前匹配的绑定命名空间，兼容早期误存应用名的记录；

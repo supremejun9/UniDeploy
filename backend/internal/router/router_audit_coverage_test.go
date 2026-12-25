@@ -63,6 +63,8 @@ func TestRouterFullAuditCoverageAndV2RouteContracts(t *testing.T) {
 		PipelineTemplate: &handler.PipelineTemplateHandler{},
 		HostDocker:       &handler.HostDockerHandler{},
 		ProjectGroup:     &handler.ProjectGroupHandler{},
+		AppConfigSecret:  &handler.ApplicationConfigSecretHandler{},
+		ReleaseTrain:     &handler.ReleaseTrainHandler{},
 	}
 
 	r := New(cfg, h, jwtMgr)
@@ -99,6 +101,26 @@ func TestRouterFullAuditCoverageAndV2RouteContracts(t *testing.T) {
 		http.MethodGet + " /api/v1/settings/build-credentials/:id/references",
 		http.MethodGet + " /api/v1/settings/expiring-credentials",
 		http.MethodPost + " /api/v1/settings/notifications/test",
+		// Batch 3 routes
+		http.MethodGet + " /api/v1/applications/:id/config-files",
+		http.MethodPut + " /api/v1/applications/:id/config-files",
+		http.MethodDelete + " /api/v1/applications/:id/config-files/:name",
+		http.MethodGet + " /api/v1/applications/:id/secrets",
+		http.MethodPost + " /api/v1/applications/:id/secrets",
+		http.MethodPut + " /api/v1/applications/:id/secrets/:secretId",
+		http.MethodDelete + " /api/v1/applications/:id/secrets/:secretId",
+		http.MethodPost + " /api/v1/applications/:id/secrets/:secretId/sync",
+		http.MethodPost + " /api/v1/applications/:id/cronjobs/trigger",
+		http.MethodGet + " /api/v1/deployments/:id/diagnosis",
+		http.MethodPost + " /api/v1/deployments/:id/canary/promote",
+		http.MethodPost + " /api/v1/deployments/:id/canary/abort",
+		http.MethodGet + " /api/v1/release-trains",
+		http.MethodPost + " /api/v1/release-trains",
+		http.MethodGet + " /api/v1/release-trains/:id",
+		http.MethodDelete + " /api/v1/release-trains/:id",
+		http.MethodPost + " /api/v1/release-trains/:id/start",
+		http.MethodPost + " /api/v1/release-trains/:id/advance",
+		http.MethodPost + " /api/v1/release-trains/:id/rollback",
 	} {
 		if !registered[mustExist] {
 			t.Errorf("expected v2.0 route %q to be registered", mustExist)
