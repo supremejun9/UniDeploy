@@ -187,7 +187,7 @@ func terminalTopicOf(status string) string {
 }
 
 func (s *DeploymentService) startPolling(record *model.DeploymentRecord) {
-	if !deploymentCanTrack(record) || (s.pollingGate != nil && !s.pollingGate()) {
+	if !deploymentCanTrack(record) || !s.pollingAllowed() {
 		return
 	}
 	observationStart := record.StartedAt

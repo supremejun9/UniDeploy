@@ -50,9 +50,8 @@ type DeploymentService struct {
 	pollers *poller.Manager[string]
 	// pollingGate 轮询准入（D8 可选装配）：多副本非 leader 副本返回 false，
 	// 不本地拉起部署轮询（由 leader 消费部署事件经 EnsurePolling 拉起）；
-	// 单实例/leader off 不装配，保持本地轮询现状。事件链路延迟最多让
-	// 终态收敛慢一拍，正确性由条件写 UpdateStatusIfActive 兜底
-	pollingGate func() bool
+	// 单实例/leader off 不装配，保持本地轮询现状。使用 atomic.Pointer 保证并发安全
+	pollingGate atomic.Pointer[func() bool]
 	// inflight 全局执行信号量（批次 3.5）：并发执行上限，超出的受理记录在后台链
 	// 排队等待槽位；进程级实现（单副本语义，多副本全局上限需 Redis 分布式信号量，
 	// 见 spec 风险对策）。通过 ensureInflight 单例懒初始化（默认不限流 cap=1<<30），
@@ -69,6 +68,10 @@ type DeploymentService struct {
 	prodOpsEnabled bool
 	// onDriftChanged 部署/Webhook 推进状态后的漂移缓存失效回调（可选）
 	onDriftChanged func(envID string)
+	// members 应用成员归属服务（可选装配，含项目组继承）
+	members *ApplicationMemberService
+	// crossRegistrySyncer 跨镜像仓库流式同步函数（可选装配，主控合并 Track B1 后注入 registry.SyncImageAcrossRegistries）
+	crossRegistrySyncer CrossRegistryImageSyncer
 }
 
 func NewDeploymentService(
@@ -148,7 +151,22 @@ func (s *DeploymentService) SetEvents(e *repository.PlatformEventRepository) {
 // SetPollingGate 装配轮询准入（D8）：多副本部署下仅 leader 副本本地拉起
 // 部署轮询，非 leader 副本请求路径直接返回（leader 消费部署事件拉起）；
 // 单实例/leader off 不装配，行为不变
-func (s *DeploymentService) SetPollingGate(g func() bool) { s.pollingGate = g }
+func (s *DeploymentService) SetPollingGate(g func() bool) {
+	if g == nil {
+		s.pollingGate.Store(nil)
+		return
+	}
+	fn := g
+	s.pollingGate.Store(&fn)
+}
+
+func (s *DeploymentService) pollingAllowed() bool {
+	gp := s.pollingGate.Load()
+	if gp == nil || *gp == nil {
+		return true
+	}
+	return (*gp)()
+}
 
 // SubmitConfigChange 受理配置变更部署单（config / restart / drift_backfill）：
 //   - 生产或开启审批的环境：生成 pending_approval 记录与审批链，暂存 PendingFiles / BaseCommitSHA / RenderedDiff（批准前绝不写 GitLab）；

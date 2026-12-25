@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
@@ -13,9 +14,12 @@ import (
 
 // CredentialService 镜像仓库凭证管理（Admin）
 type CredentialService struct {
-	creds        *repository.RegistryCredentialRepository
-	apps         *repository.ApplicationRepository
-	buildConfigs *repository.ApplicationBuildConfigRepository
+	creds            *repository.RegistryCredentialRepository
+	apps             *repository.ApplicationRepository
+	buildConfigs     *repository.ApplicationBuildConfigRepository
+	envs             *repository.EnvironmentRepository
+	bindings         *repository.ApplicationGitOpsBindingRepository
+	pullSecretPusher PullSecretEnvPusher
 }
 
 func NewCredentialService(creds *repository.RegistryCredentialRepository, apps *repository.ApplicationRepository) *CredentialService {
@@ -25,6 +29,17 @@ func NewCredentialService(creds *repository.RegistryCredentialRepository, apps *
 // SetBuildConfigRepo 装配按环境构建配置仓储（删除凭证前检查环境级构建配置引用）
 func (s *CredentialService) SetBuildConfigRepo(r *repository.ApplicationBuildConfigRepository) {
 	s.buildConfigs = r
+}
+
+// SetGovernanceDeps 装配引用反查与 PullSecret 批量重推所需依赖。
+func (s *CredentialService) SetGovernanceDeps(
+	envs *repository.EnvironmentRepository,
+	bindings *repository.ApplicationGitOpsBindingRepository,
+	pusher PullSecretEnvPusher,
+) {
+	s.envs = envs
+	s.bindings = bindings
+	s.pullSecretPusher = pusher
 }
 
 // List 返回凭证列表（Secret 不回显）
@@ -51,6 +66,7 @@ type SaveCredentialInput struct {
 	RegistryURL string
 	Region      string
 	ProjectID   string
+	ExpiresAt   *time.Time
 }
 
 func validateCredentialInput(in SaveCredentialInput) error {
@@ -95,6 +111,7 @@ func (s *CredentialService) Create(ctx context.Context, in SaveCredentialInput) 
 		RegistryURL: trim(in.RegistryURL),
 		Region:      trim(in.Region),
 		ProjectID:   trim(in.ProjectID),
+		ExpiresAt:   in.ExpiresAt,
 	}
 	if err := s.creds.Create(ctx, cred); err != nil {
 		return nil, err
@@ -103,13 +120,15 @@ func (s *CredentialService) Create(ctx context.Context, in SaveCredentialInput) 
 }
 
 type UpdateCredentialInput struct {
-	Name        *string
-	Type        *string
-	Username    *string
-	Secret      *string // nil = 不修改；指针指向空串也视为不修改
-	RegistryURL *string
-	Region      *string
-	ProjectID   *string
+	Name           *string
+	Type           *string
+	Username       *string
+	Secret         *string // nil = 不修改；指针指向空串也视为不修改
+	RegistryURL    *string
+	Region         *string
+	ProjectID      *string
+	ExpiresAt      *time.Time
+	ClearExpiresAt bool
 }
 
 // Update 更新凭证（Secret 留空表示沿用已保存值）
@@ -139,6 +158,11 @@ func (s *CredentialService) Update(ctx context.Context, id string, in UpdateCred
 	}
 	if in.ProjectID != nil {
 		cred.ProjectID = trim(*in.ProjectID)
+	}
+	if in.ClearExpiresAt {
+		cred.ExpiresAt = nil
+	} else if in.ExpiresAt != nil {
+		cred.ExpiresAt = in.ExpiresAt
 	}
 	secretProvided := in.Secret != nil && *in.Secret != ""
 	// 防 SSRF 凭据窃取：修改目标仓库地址、类型、区域或用户名时禁止静默沿用旧密钥，

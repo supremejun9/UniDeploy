@@ -16,11 +16,12 @@ import (
 // 归属查询直接查库（数据量小），不引入应用级缓存——
 // permission_service 的 60s 缓存只覆盖权限点，成员变更须下一请求即生效
 type ApplicationMemberService struct {
-	members   *repository.ApplicationMemberRepository
-	apps      *repository.ApplicationRepository
-	deploys   *repository.DeploymentRepository
-	pipelines *repository.PipelineRepository
-	users     *repository.UserRepository
+	members       *repository.ApplicationMemberRepository
+	projectGroups *repository.ProjectGroupRepository
+	apps          *repository.ApplicationRepository
+	deploys       *repository.DeploymentRepository
+	pipelines     *repository.PipelineRepository
+	users         *repository.UserRepository
 }
 
 func NewApplicationMemberService(
@@ -33,8 +34,76 @@ func NewApplicationMemberService(
 	return &ApplicationMemberService{members: members, apps: apps, deploys: deploys, pipelines: pipelines, users: users}
 }
 
+// SetProjectGroupRepository 注入项目组仓储以启用「按组批量成员继承授权」。
+func (s *ApplicationMemberService) SetProjectGroupRepository(r *repository.ProjectGroupRepository) {
+	s.projectGroups = r
+}
+
+// EffectiveRole 计算用户在指定应用上的有效角色：取 max(应用直属角色, 所属项目组继承角色)。
+// 无任何归属关系时返回空串 ""。
+func (s *ApplicationMemberService) EffectiveRole(ctx context.Context, appID, userID string) (string, error) {
+	if appID == "" || userID == "" {
+		return "", nil
+	}
+	directRole, directOK, err := s.members.RoleOf(ctx, appID, userID)
+	if err != nil {
+		return "", err
+	}
+	if !directOK {
+		directRole = ""
+	}
+	inheritedRole := ""
+	if s.projectGroups != nil {
+		groupRole, groupOK, gerr := s.projectGroups.RoleForApp(ctx, appID, userID)
+		if gerr != nil {
+			return "", gerr
+		}
+		if groupOK {
+			inheritedRole = groupRole
+		}
+	}
+	return model.MaxMemberRole(directRole, inheritedRole), nil
+}
+
+// HasAccess 判断用户是否具备应用访问权（admin 或存在直属/项目组继承成员角色）。
+func (s *ApplicationMemberService) HasAccess(ctx context.Context, appID, userID string, isAdmin bool) (bool, error) {
+	if isAdmin {
+		return true, nil
+	}
+	role, err := s.EffectiveRole(ctx, appID, userID)
+	if err != nil {
+		return false, err
+	}
+	return role != "", nil
+}
+
+// IsOwner 判断用户是否为应用有效负责人（admin 或直属/项目组继承角色为 owner）。
+func (s *ApplicationMemberService) IsOwner(ctx context.Context, appID, userID string, isAdmin bool) (bool, error) {
+	if isAdmin {
+		return true, nil
+	}
+	role, err := s.EffectiveRole(ctx, appID, userID)
+	if err != nil {
+		return false, err
+	}
+	return role == model.AppMemberRoleOwner, nil
+}
+
+// AccessibleAppIDs 返回用户可见的全部应用 ID 列表（合并应用直属成员与项目组继承成员）。
+func (s *ApplicationMemberService) AccessibleAppIDs(ctx context.Context, userID string) ([]string, error) {
+	idSet, err := s.VisibleApplicationIDs(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(idSet))
+	for id := range idSet {
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
 // VisibleApplicationIDs 用户可见应用 ID 集合（R31 SSE 连接建立时的可见性快照）：
-// 以成员记录为准，快照在连接生命周期内固定，授权变更靠重连与兜底轮询覆盖
+// 合并应用直属成员与所属项目组继承成员，快照在连接生命周期内固定
 func (s *ApplicationMemberService) VisibleApplicationIDs(ctx context.Context, userID string) (map[string]struct{}, error) {
 	members, err := s.members.ListByUser(ctx, userID)
 	if err != nil {
@@ -43,6 +112,15 @@ func (s *ApplicationMemberService) VisibleApplicationIDs(ctx context.Context, us
 	ids := make(map[string]struct{}, len(members))
 	for _, m := range members {
 		ids[m.ApplicationID] = struct{}{}
+	}
+	if s.projectGroups != nil {
+		groupAppIDs, err := s.projectGroups.ListAppIDsByUser(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		for _, appID := range groupAppIDs {
+			ids[appID] = struct{}{}
+		}
 	}
 	return ids, nil
 }
@@ -63,17 +141,17 @@ func (s *ApplicationMemberService) RequireVisible(ctx context.Context, applicati
 	if isAdmin {
 		return nil
 	}
-	isMember, err := s.members.IsMember(ctx, applicationID, userID)
+	hasAccess, err := s.HasAccess(ctx, applicationID, userID, false)
 	if err != nil {
 		return err
 	}
-	if !isMember {
+	if !hasAccess {
 		return errx.NotFound("应用不存在")
 	}
 	return nil
 }
 
-// RequireManageable 校验用户可管理应用成员（owner 或 admin）：
+// RequireManageable 校验用户可管理应用成员（owner 或 admin，含项目组继承的 owner）：
 // 非成员与不存在统一 404；成员但非 owner 返回 403
 func (s *ApplicationMemberService) RequireManageable(ctx context.Context, applicationID string, userID string, isAdmin bool) error {
 	// 非法 UUID 同上：非 admin 分支直接查成员表也会触发 PG 类型错误
@@ -89,11 +167,11 @@ func (s *ApplicationMemberService) RequireManageable(ctx context.Context, applic
 		}
 		return nil
 	}
-	role, isMember, err := s.members.RoleOf(ctx, applicationID, userID)
+	role, err := s.EffectiveRole(ctx, applicationID, userID)
 	if err != nil {
 		return err
 	}
-	if !isMember {
+	if role == "" {
 		return errx.NotFound("应用不存在")
 	}
 	if role != model.AppMemberRoleOwner {
@@ -104,7 +182,7 @@ func (s *ApplicationMemberService) RequireManageable(ctx context.Context, applic
 
 // requireHistoricalAppVisible 历史记录（部署记录 / 构建运行）的归属校验：
 // 列表页保留已软删应用的历史记录用于审计排障，此处允许回看已软删应用的历史详情——
-// admin 全通；非 admin 仍按 application_members 判定，非成员统一返回 404 不泄露存在性。
+// admin 全通；非 admin 按直属或项目组继承角色判定，非成员统一返回 404 不泄露存在性。
 // 写操作（Sync / Rollback / Retry）仍由各自 service 校验应用与流水线处于活跃态。
 func (s *ApplicationMemberService) requireHistoricalAppVisible(ctx context.Context, applicationID string, userID string, isAdmin bool, notFoundMsg string) error {
 	if isAdmin {
@@ -113,11 +191,11 @@ func (s *ApplicationMemberService) requireHistoricalAppVisible(ctx context.Conte
 	if _, err := uuid.Parse(applicationID); err != nil {
 		return errx.NotFound(notFoundMsg)
 	}
-	isMember, err := s.members.IsMember(ctx, applicationID, userID)
+	hasAccess, err := s.HasAccess(ctx, applicationID, userID, false)
 	if err != nil {
 		return err
 	}
-	if !isMember {
+	if !hasAccess {
 		return errx.NotFound(notFoundMsg)
 	}
 	return nil

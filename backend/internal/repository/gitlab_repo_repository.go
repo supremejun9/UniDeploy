@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"gorm.io/gorm"
@@ -80,4 +81,14 @@ func (r *GitLabRepoRepository) Delete(ctx context.Context, id string) error {
 		return model.ErrGitLabRepoNotFound
 	}
 	return nil
+}
+
+// ListExpiring 返回已过期或在 cutoff 之前到期的 GitLab 仓库 Token 配置。
+func (r *GitLabRepoRepository) ListExpiring(ctx context.Context, cutoff time.Time) ([]model.GitLabRepo, error) {
+	var repos []model.GitLabRepo
+	err := r.db.WithContext(ctx).
+		Where("expires_at IS NOT NULL AND expires_at <= ?", cutoff).
+		Order("expires_at ASC").
+		Find(&repos).Error
+	return repos, err
 }

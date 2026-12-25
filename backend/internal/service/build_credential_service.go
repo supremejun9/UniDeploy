@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -31,11 +32,12 @@ func (s *BuildCredentialService) List(ctx context.Context) ([]model.BuildCredent
 
 // SaveBuildCredentialInput 创建输入；Update 复用（指针字段语义见 UpdateBuildCredentialInput）
 type SaveBuildCredentialInput struct {
-	Name    string
-	Type    string
-	Secret  string
-	Host    string
-	Remarks string
+	Name      string
+	Type      string
+	Secret    string
+	Host      string
+	Remarks   string
+	ExpiresAt *time.Time
 }
 
 func validateBuildCredentialInput(in SaveBuildCredentialInput) error {
@@ -87,6 +89,7 @@ func (s *BuildCredentialService) Create(ctx context.Context, in SaveBuildCredent
 		Host:      in.Host,
 		Remarks:   in.Remarks,
 		CreatedBy: createdBy,
+		ExpiresAt: in.ExpiresAt,
 	}
 	if err := s.creds.Create(ctx, cred); err != nil {
 		return nil, err
@@ -96,11 +99,13 @@ func (s *BuildCredentialService) Create(ctx context.Context, in SaveBuildCredent
 
 // UpdateBuildCredentialInput 部分更新；Secret 为 nil 或空串表示沿用已保存值
 type UpdateBuildCredentialInput struct {
-	Name    *string
-	Type    *string
-	Secret  *string
-	Host    *string
-	Remarks *string
+	Name           *string
+	Type           *string
+	Secret         *string
+	Host           *string
+	Remarks        *string
+	ExpiresAt      *time.Time
+	ClearExpiresAt bool
 }
 
 func (s *BuildCredentialService) Update(ctx context.Context, id string, in UpdateBuildCredentialInput) (*model.BuildCredential, error) {
@@ -122,6 +127,11 @@ func (s *BuildCredentialService) Update(ctx context.Context, id string, in Updat
 	}
 	if in.Remarks != nil {
 		cred.Remarks = trim(*in.Remarks)
+	}
+	if in.ClearExpiresAt {
+		cred.ExpiresAt = nil
+	} else if in.ExpiresAt != nil {
+		cred.ExpiresAt = in.ExpiresAt
 	}
 	if err := validateBuildCredentialInput(SaveBuildCredentialInput{
 		Name:    cred.Name,

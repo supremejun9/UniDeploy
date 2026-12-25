@@ -1,6 +1,10 @@
 package handler
 
 import (
+	"encoding/json"
+	"strings"
+	"time"
+
 	"github.com/gin-gonic/gin"
 	_ "github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
@@ -17,19 +21,21 @@ func NewGitLabRepoHandler(svc *service.GitLabRepoService) *GitLabRepoHandler {
 }
 
 type CreateGitLabRepoRequest struct {
-	Name          string `json:"name" binding:"required" example:"deploy-templates"`
-	URL           string `json:"url" binding:"required" example:"https://gitlab.example.com/devops/deploy-templates.git"`
-	Token         string `json:"token" binding:"required" example:"glpat-xxx"`
-	DefaultBranch string `json:"default_branch" example:"main"`
-	Purpose       string `json:"purpose" binding:"required" example:"template"`
+	Name          string     `json:"name" binding:"required" example:"deploy-templates"`
+	URL           string     `json:"url" binding:"required" example:"https://gitlab.example.com/devops/deploy-templates.git"`
+	Token         string     `json:"token" binding:"required" example:"glpat-xxx"`
+	DefaultBranch string     `json:"default_branch" example:"main"`
+	Purpose       string     `json:"purpose" binding:"required" example:"template"`
+	ExpiresAt     *time.Time `json:"expires_at"`
 }
 
 type UpdateGitLabRepoRequest struct {
-	Name          *string `json:"name" example:"deploy-templates"`
-	URL           *string `json:"url" example:"https://gitlab.example.com/devops/deploy-templates.git"`
-	Token         *string `json:"token" example:"glpat-xxx"`
-	DefaultBranch *string `json:"default_branch" example:"main"`
-	Purpose       *string `json:"purpose" example:"template"`
+	Name          *string    `json:"name" example:"deploy-templates"`
+	URL           *string    `json:"url" example:"https://gitlab.example.com/devops/deploy-templates.git"`
+	Token         *string    `json:"token" example:"glpat-xxx"`
+	DefaultBranch *string    `json:"default_branch" example:"main"`
+	Purpose       *string    `json:"purpose" example:"template"`
+	ExpiresAt     *time.Time `json:"expires_at"`
 }
 
 // List
@@ -76,6 +82,7 @@ func (h *GitLabRepoHandler) Create(c *gin.Context) {
 		Token:         req.Token,
 		DefaultBranch: req.DefaultBranch,
 		Purpose:       req.Purpose,
+		ExpiresAt:     req.ExpiresAt,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -99,12 +106,26 @@ func (h *GitLabRepoHandler) Create(c *gin.Context) {
 //	@Failure		409		{object}	response.ErrorEnvelope	"仓库名称已存在"
 //	@Router			/api/v1/settings/gitlab/repos/{id} [put]
 func (h *GitLabRepoHandler) Update(c *gin.Context) {
+	rawBody, err := c.GetRawData()
+	if err != nil {
+		response.Fail(c, errx.Validation("请求体读取失败"))
+		return
+	}
 	var req UpdateGitLabRepoRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := json.Unmarshal(rawBody, &req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
 		return
 	}
-	in := service.SaveGitLabRepoInput{}
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(rawBody, &rawFields)
+	clearExpires := false
+	if v, ok := rawFields["expires_at"]; ok && strings.TrimSpace(string(v)) == "null" {
+		clearExpires = true
+	}
+	in := service.SaveGitLabRepoInput{
+		ExpiresAt:      req.ExpiresAt,
+		ClearExpiresAt: clearExpires,
+	}
 	if req.Name != nil {
 		in.Name = *req.Name
 	}
@@ -164,4 +185,14 @@ func (h *GitLabRepoHandler) Test(c *gin.Context) {
 		return
 	}
 	response.OK(c, gin.H{"ok": true, "message": "GitLab 连接成功"})
+}
+
+// References GET /api/v1/settings/gitlab/repos/:id/references
+func (h *GitLabRepoHandler) References(c *gin.Context) {
+	res, err := h.svc.ListReferences(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
 }

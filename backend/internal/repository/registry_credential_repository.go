@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"gorm.io/gorm"
@@ -63,4 +64,14 @@ func (r *RegistryCredentialRepository) ExistsByName(ctx context.Context, name st
 	}
 	err := query.Count(&n).Error
 	return n > 0, err
+}
+
+// ListExpiring 返回已过期或在 cutoff 之前到期的镜像仓库凭证。
+func (r *RegistryCredentialRepository) ListExpiring(ctx context.Context, cutoff time.Time) ([]model.RegistryCredential, error) {
+	var creds []model.RegistryCredential
+	err := r.db.WithContext(ctx).
+		Where("expires_at IS NOT NULL AND expires_at <= ?", cutoff).
+		Order("expires_at ASC").
+		Find(&creds).Error
+	return creds, err
 }

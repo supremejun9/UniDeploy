@@ -91,6 +91,10 @@ type ApplicationService struct {
 	// gitopsBindings 按环境 GitOps 绑定仓储（可选装配）：部署源按 (应用×环境) 多行，
 	// 根治跨环境毕业「无格子转正」；未装配时解析回退 applications.gitops 主绑定（兼容旧路径）
 	gitopsBindings *repository.ApplicationGitOpsBindingRepository
+	// projectGroups 项目/业务组仓储（可选装配）：用于创建/更新校验 project_id 合法性
+	projectGroups *repository.ProjectGroupRepository
+	// perms 权限解析服务（可选装配）：应用×环境操作权限矩阵与写路径门禁
+	perms *PermissionService
 	// configChanges 配置变更单受理器（DeploymentService 实现，main 装配）
 	configChanges ConfigChangeSubmitter
 	// pipelines 流水线仓储（可选装配）：接入 Host 型环境时自动初始化该环境的 DAG 流水线
@@ -232,6 +236,16 @@ func (s *ApplicationService) SetMemberGate(g *ApplicationMemberService) {
 	s.memberGate = g
 }
 
+// SetProjectGroupRepository 装配项目/业务组仓储（main.go 装配）
+func (s *ApplicationService) SetProjectGroupRepository(r *repository.ProjectGroupRepository) {
+	s.projectGroups = r
+}
+
+// SetPermissionService 装配权限解析服务（main.go 装配）
+func (s *ApplicationService) SetPermissionService(p *PermissionService) {
+	s.perms = p
+}
+
 type CreateApplicationInput struct {
 	EnvironmentID        string
 	Namespace            string
@@ -254,6 +268,7 @@ type CreateApplicationInput struct {
 	RegistryURL          string
 	RegistryProject      string
 	RegistryCredentialID string
+	ProjectID            *string
 	HostDeployConfig     *HostDeployInit
 }
 
@@ -280,6 +295,8 @@ type HostDeployInit struct {
 type UpdateApplicationInput struct {
 	Name            *string
 	GitRepo         *string
+	ProjectID       *string
+	ClearProjectID  bool
 	DefaultReplicas *int
 	CPURequest      *string
 	MemoryRequest   *string
@@ -428,9 +445,21 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 			}
 		}
 	}
+	var projectID *string
+	if in.ProjectID != nil {
+		pid := strings.TrimSpace(*in.ProjectID)
+		if pid != "" {
+			resolvedPID, perr := s.validateProjectGroupID(ctx, pid)
+			if perr != nil {
+				return nil, perr
+			}
+			projectID = &resolvedPID
+		}
+	}
 	app := &model.Application{
 		Name:                 in.Name,
 		GitRepo:              in.GitRepo,
+		ProjectID:            projectID,
 		DockerfilePath:       in.DockerfilePath,
 		DockerfileSource:     strings.TrimSpace(in.DockerfileSource),
 		BuildTemplateID:      strings.TrimSpace(in.BuildTemplateID),
@@ -556,8 +585,11 @@ func (s *ApplicationService) Get(ctx context.Context, id string) (*model.Applica
 			app.GitOpsBindings = bindings
 		}
 	}
-	// 详情接口与列表接口对齐：装配部署位置（普通应用部署记录/接管应用 binding）
+	// 详情接口与列表接口对齐：装配部署位置（普通应用部署记录/接管应用 binding）与所属项目组名
 	if err := s.apps.AttachDeploymentLocationsByID(ctx, app); err != nil {
+		return nil, err
+	}
+	if err := s.apps.AttachProjectNameByID(ctx, app); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -567,9 +599,10 @@ func (s *ApplicationService) Get(ctx context.Context, id string) (*model.Applica
 }
 
 // ApplicationListOptions 列表装配选项：with_runtime 开启运行状态装配（含全局健康计数），
-// status 进一步按健康状态过滤（healthy / unhealthy，须与 with_runtime 同用）
+// with_matrix 开启多环境版本矩阵装配，status 进一步按健康状态过滤（healthy / unhealthy / sleeping）
 type ApplicationListOptions struct {
 	WithRuntime bool
+	WithMatrix  bool
 	Status      string
 }
 
@@ -583,10 +616,15 @@ func (s *ApplicationService) List(ctx context.Context, filter repository.Applica
 		if lerr := s.apps.AttachLatestDeployments(ctx, result.Items); lerr != nil {
 			logger.WithCtx(ctx).Warn("装配应用最近发布摘要失败", zap.Error(lerr))
 		}
+		if opts.WithMatrix {
+			if merr := s.attachEnvVersionMatrix(ctx, result.Items); merr != nil {
+				logger.WithCtx(ctx).Warn("装配应用多环境版本矩阵失败", zap.Error(merr))
+			}
+		}
 		return result, nil
 	}
-	if opts.Status != "" && opts.Status != model.RuntimeHealthy && opts.Status != model.RuntimeUnhealthy {
-		return nil, errx.Validation("status 仅支持 healthy / unhealthy")
+	if opts.Status != "" && opts.Status != model.RuntimeHealthy && opts.Status != model.RuntimeUnhealthy && opts.Status != model.RuntimeSleeping {
+		return nil, errx.Validation("status 仅支持 healthy / unhealthy / sleeping")
 	}
 	// 运行时路径：状态过滤与健康计数都需要全量集群状态，故拉全量后在内存分页。
 	// 应用总量受 options 接口同款千级上限约束，仓储单页 clamp 100 分页拉取
@@ -635,6 +673,11 @@ func (s *ApplicationService) List(ctx context.Context, filter repository.Applica
 	pageItems := filtered[start:end]
 	if lerr := s.apps.AttachLatestDeployments(ctx, pageItems); lerr != nil {
 		logger.WithCtx(ctx).Warn("装配应用最近发布摘要失败", zap.Error(lerr))
+	}
+	if opts.WithMatrix {
+		if merr := s.attachEnvVersionMatrix(ctx, pageItems); merr != nil {
+			logger.WithCtx(ctx).Warn("装配应用多环境版本矩阵失败", zap.Error(merr))
+		}
 	}
 	return &repository.ApplicationListResult{
 		Items:        pageItems,
@@ -733,10 +776,25 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 		}
 		app.GitRepo = gitRepo
 	}
+	if in.ClearProjectID {
+		app.ProjectID = nil
+	} else if in.ProjectID != nil {
+		pid := strings.TrimSpace(*in.ProjectID)
+		if pid == "" {
+			app.ProjectID = nil
+		} else {
+			resolvedPID, perr := s.validateProjectGroupID(ctx, pid)
+			if perr != nil {
+				return nil, perr
+			}
+			app.ProjectID = &resolvedPID
+		}
+	}
 	// 镜像仓库与 Dockerfile 已按环境隔离（build-config），应用级字段仅作创建初始值
 	if err := s.apps.Update(ctx, app, until); err != nil {
 		return nil, err
 	}
+	_ = s.apps.AttachProjectNameByID(ctx, app)
 	s.loadDeploymentConfig(ctx, app)
 	return app, nil
 }

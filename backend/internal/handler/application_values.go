@@ -3,6 +3,7 @@ package handler
 import (
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -28,13 +29,19 @@ func (h *ApplicationHandler) SaveValues(c *gin.Context) {
 	if !h.requireManageable(c, c.Param("id")) {
 		return
 	}
+	user := middleware.GetUser(c)
+	envID := c.Query("environment_id")
+	if err := h.svc.CheckEnvPermission(c.Request.Context(), c.Param("id"), envID, user, service.EnvActionEditConfig); err != nil {
+		response.Fail(c, err)
+		return
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
 	var in service.SaveApplicationValues
 	if err := c.ShouldBindJSON(&in); err != nil {
 		response.Fail(c, errx.Validation("提交参数无效或内容过大"))
 		return
 	}
-	res, err := h.svc.SaveValues(c.Request.Context(), c.Param("id"), in, middleware.GetUser(c).Username, c.Query("environment_id"))
+	res, err := h.svc.SaveValues(c.Request.Context(), c.Param("id"), in, user.Username, envID)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -46,13 +53,19 @@ func (h *ApplicationHandler) SaveDeploymentConfig(c *gin.Context) {
 	if !h.requireManageable(c, c.Param("id")) {
 		return
 	}
+	user := middleware.GetUser(c)
+	envID := c.Query("environment_id")
+	if err := h.svc.CheckEnvPermission(c.Request.Context(), c.Param("id"), envID, user, service.EnvActionEditConfig); err != nil {
+		response.Fail(c, err)
+		return
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	var in service.UpdateDeploymentConfig
 	if err := c.ShouldBindJSON(&in); err != nil {
 		response.Fail(c, errx.Validation("副本数或资源限制参数无效"))
 		return
 	}
-	res, err := h.svc.SaveDeploymentConfig(c.Request.Context(), c.Param("id"), in, middleware.GetUser(c).Username, c.Query("environment_id"))
+	res, err := h.svc.SaveDeploymentConfig(c.Request.Context(), c.Param("id"), in, user.Username, envID)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -81,7 +94,79 @@ func (h *ApplicationHandler) Restart(c *gin.Context) {
 	if envID == "" {
 		envID = strings.TrimSpace(c.Query("environment_id"))
 	}
-	res, err := h.svc.RestartApplication(c.Request.Context(), c.Param("id"), envID, req.Reason, middleware.GetUser(c).Username)
+	user := middleware.GetUser(c)
+	if err := h.svc.CheckEnvPermission(c.Request.Context(), c.Param("id"), envID, user, service.EnvActionRestart); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	res, err := h.svc.RestartApplication(c.Request.Context(), c.Param("id"), envID, req.Reason, user.Username)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+// GetPermissions GET /api/v1/applications/:id/permissions?environment_id=<envId>
+func (h *ApplicationHandler) GetPermissions(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	matrix, err := h.svc.GetAppEnvPermissions(c.Request.Context(), c.Param("id"), c.Query("environment_id"), middleware.GetUser(c))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, matrix)
+}
+
+// Scale POST /api/v1/applications/:id/scale
+func (h *ApplicationHandler) Scale(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var req service.ScaleApplicationInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("休眠/恢复参数无效: "+err.Error()))
+		return
+	}
+	if strings.TrimSpace(req.EnvironmentID) == "" {
+		req.EnvironmentID = strings.TrimSpace(c.Query("environment_id"))
+	}
+	res, err := h.svc.ScaleApplication(c.Request.Context(), c.Param("id"), req, middleware.GetUser(c))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+// UnbindEnvironment DELETE /api/v1/applications/:id/environments/:envId
+func (h *ApplicationHandler) UnbindEnvironment(c *gin.Context) {
+	if !h.requireManageable(c, c.Param("id")) {
+		return
+	}
+	var in service.UnbindEnvironmentInput
+	if c.Request.ContentLength != 0 {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+		if err := c.ShouldBindJSON(&in); err != nil && err != io.EOF {
+			response.Fail(c, errx.Validation("解绑参数无效"))
+			return
+		}
+	}
+	if v := strings.TrimSpace(c.Query("destroy_workload")); v != "" {
+		if parsed, err := strconv.ParseBool(v); err == nil {
+			in.DestroyWorkload = parsed
+		}
+	}
+	if in.ConfirmName == "" {
+		in.ConfirmName = strings.TrimSpace(c.Query("confirm_name"))
+	}
+	if in.Reason == "" {
+		in.Reason = strings.TrimSpace(c.Query("reason"))
+	}
+	res, err := h.svc.UnbindEnvironment(c.Request.Context(), c.Param("id"), c.Param("envId"), in, middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)
 		return

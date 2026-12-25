@@ -265,6 +265,16 @@ func (h *PodHandler) DeleteAppPod(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
+	user := middleware.GetUser(c)
+	if len(env.AllowedDeployRoles) > 0 && !user.IsAdmin() {
+		if allowed, reason, perr := service.CanOperateAppInEnv(c.Request.Context(), h.members, nil, user, &model.Application{ID: c.Param("id")}, env, service.EnvActionDeletePod); perr != nil {
+			response.Fail(c, perr)
+			return
+		} else if !allowed {
+			response.Fail(c, errx.Forbidden(reason))
+			return
+		}
+	}
 	if env.IsProduction && !h.hasProdPerm(c, model.PermPodsExec) {
 		response.Fail(c, errx.Forbidden("生产环境重建 Pod 需要运维/管理员或 pods:exec 权限"))
 		return
