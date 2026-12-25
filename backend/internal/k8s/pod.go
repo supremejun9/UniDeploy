@@ -2,7 +2,9 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -10,20 +12,25 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 )
+
+// ErrPodNotOwnedByDeployment 目标 Pod 不归属指定应用的工作负载（防同命名空间越权驱逐他人 Pod）
+var ErrPodNotOwnedByDeployment = errors.New("目标 Pod 不属于当前应用工作负载")
 
 // PodInfo Pod 列表项
 type PodInfo struct {
-	Name       string             `json:"name"`
-	Namespace  string             `json:"namespace"`
-	Status     string             `json:"status"` // Running / Pending / Failed / Succeeded / Unknown
-	Reason     string             `json:"reason,omitempty"`
-	IP         string             `json:"ip,omitempty"`
-	Node       string             `json:"node"`
-	Restarts   int32              `json:"restarts"`
-	CreatedAt  time.Time          `json:"created_at"`
-	Containers []ContainerSummary `json:"containers"`
-	Labels     map[string]string  `json:"labels,omitempty"`
+	Name           string             `json:"name"`
+	Namespace      string             `json:"namespace"`
+	Status         string             `json:"status"` // Running / Pending / Failed / Succeeded / Unknown
+	Reason         string             `json:"reason,omitempty"`
+	IP             string             `json:"ip,omitempty"`
+	Node           string             `json:"node"`
+	Restarts       int32              `json:"restarts"`
+	CreatedAt      time.Time          `json:"created_at"`
+	Containers     []ContainerSummary `json:"containers"`
+	InitContainers []ContainerSummary `json:"init_containers"`
+	Labels         map[string]string  `json:"labels,omitempty"`
 }
 
 // ListPods 列出命名空间内的 Pod（namespace 为空串时查询全部命名空间；
@@ -104,16 +111,17 @@ func podInfos(pods []corev1.Pod) []PodInfo {
 	for _, pod := range pods {
 		status, reason := podPhase(pod)
 		out = append(out, PodInfo{
-			Name:       pod.Name,
-			Namespace:  pod.Namespace,
-			Status:     status,
-			Reason:     reason,
-			IP:         pod.Status.PodIP,
-			Node:       pod.Spec.NodeName,
-			Restarts:   totalRestarts(pod),
-			CreatedAt:  pod.CreationTimestamp.Time,
-			Containers: podContainers(pod),
-			Labels:     pod.Labels,
+			Name:           pod.Name,
+			Namespace:      pod.Namespace,
+			Status:         status,
+			Reason:         reason,
+			IP:             pod.Status.PodIP,
+			Node:           pod.Spec.NodeName,
+			Restarts:       totalRestarts(pod),
+			CreatedAt:      pod.CreationTimestamp.Time,
+			Containers:     podContainers(pod),
+			InitContainers: podInitContainers(pod),
+			Labels:         pod.Labels,
 		})
 	}
 	return out
@@ -165,30 +173,25 @@ func podPhase(pod corev1.Pod) (string, string) {
 }
 
 func podContainers(pod corev1.Pod) []ContainerSummary {
-	statuses := map[string]corev1.ContainerStatus{}
-	for _, cs := range pod.Status.ContainerStatuses {
-		statuses[cs.Name] = cs
-	}
-	out := make([]ContainerSummary, 0, len(pod.Spec.Containers))
-	for _, cs := range pod.Spec.Containers {
-		cn := ContainerSummary{Name: cs.Name, Image: cs.Image}
-		if status, ok := statuses[cs.Name]; ok {
-			cn.Ready = status.Ready
-			cn.Restarts = status.RestartCount
-			cn.State, cn.StateReason = containerState(status)
-		}
-		out = append(out, cn)
-	}
-	return out
+	return summarizeContainerSpecs(pod.Spec.Containers, pod.Status.ContainerStatuses)
+}
+
+func podInitContainers(pod corev1.Pod) []ContainerSummary {
+	return summarizeContainerSpecs(pod.Spec.InitContainers, pod.Status.InitContainerStatuses)
 }
 
 // GetPodLogSince 读取 Pod 指定容器日志：sinceSeconds > 0 时返回最近 N 秒日志，否则取 tailLines 行
 func GetPodLogSince(ctx context.Context, kubeconfig []byte, namespace string, pod string, container string, tailLines int64, sinceSeconds int64) (string, error) {
+	return GetPodLogWithOptions(ctx, kubeconfig, namespace, pod, container, tailLines, sinceSeconds, false)
+}
+
+// GetPodLogWithOptions 支持 previous=true 获取上一次崩溃退出容器实例的现场堆栈日志。
+func GetPodLogWithOptions(ctx context.Context, kubeconfig []byte, namespace string, pod string, container string, tailLines int64, sinceSeconds int64, previous bool) (string, error) {
 	clientset, err := newClientset(kubeconfig)
 	if err != nil {
 		return "", err
 	}
-	opts := &corev1.PodLogOptions{}
+	opts := &corev1.PodLogOptions{Previous: previous}
 	if sinceSeconds > 0 {
 		if sinceSeconds > 3600 {
 			sinceSeconds = 3600
@@ -209,4 +212,62 @@ func GetPodLogSince(ctx context.Context, kubeconfig []byte, namespace string, po
 		return "", fmt.Errorf("读取 Pod 日志失败: %w", err)
 	}
 	return string(data), nil
+}
+
+// DeleteDeploymentPod 安全驱逐重建指定应用 Deployment 所属的单实例 Pod：
+// 严格校验 Pod 标签匹配 Deployment Selector 且 OwnerReference ReplicaSet 链路归属该 Deployment，
+// 严禁越权删除同 Namespace 下其他应用的 Pod。
+func DeleteDeploymentPod(ctx context.Context, kubeconfig []byte, namespace, deployment, podName string) error {
+	clientset, err := newClientset(kubeconfig)
+	if err != nil {
+		return err
+	}
+	return DeleteDeploymentPodWithClient(ctx, clientset, namespace, deployment, podName)
+}
+
+// DeleteDeploymentPodWithClient 使用给定的 kubernetes.Interface 校验归属并驱逐单实例 Pod。
+func DeleteDeploymentPodWithClient(ctx context.Context, clientset kubernetes.Interface, namespace, deployment, podName string) error {
+	namespace = strings.TrimSpace(namespace)
+	deployment = strings.TrimSpace(deployment)
+	podName = strings.TrimSpace(podName)
+	if namespace == "" || deployment == "" || podName == "" {
+		return fmt.Errorf("命名空间、工作负载名与 Pod 名称均不能为空")
+	}
+	dep, err := clientset.AppsV1().Deployments(namespace).Get(ctx, deployment, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ErrPodNotOwnedByDeployment
+		}
+		return fmt.Errorf("读取应用 Deployment 失败: %w", err)
+	}
+	if dep.Spec.Selector == nil {
+		return ErrPodNotOwnedByDeployment
+	}
+	selector, err := metav1.LabelSelectorAsSelector(dep.Spec.Selector)
+	if err != nil || selector.Empty() {
+		return ErrPodNotOwnedByDeployment
+	}
+	pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if !selector.Matches(labels.Set(pod.Labels)) {
+		return ErrPodNotOwnedByDeployment
+	}
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil || owner.Kind != "ReplicaSet" || !strings.HasPrefix(owner.Name, deployment+"-") {
+		return ErrPodNotOwnedByDeployment
+	}
+	rs, err := clientset.AppsV1().ReplicaSets(namespace).Get(ctx, owner.Name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ErrPodNotOwnedByDeployment
+		}
+		return fmt.Errorf("读取应用 ReplicaSet 失败: %w", err)
+	}
+	rsOwner := metav1.GetControllerOf(rs)
+	if rsOwner == nil || rsOwner.Kind != "Deployment" || rsOwner.Name != dep.Name || (dep.UID != "" && rsOwner.UID != dep.UID) {
+		return ErrPodNotOwnedByDeployment
+	}
+	return clientset.CoreV1().Pods(namespace).Delete(ctx, podName, metav1.DeleteOptions{})
 }

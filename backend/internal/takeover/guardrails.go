@@ -2,6 +2,7 @@ package takeover
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -13,6 +14,7 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,7 +35,7 @@ type GuardrailFinding struct {
 	Message  string `json:"message"`
 }
 
-// StatefulSetLister / CronJobLister / HPALister 抽象伴生资源列表能力（生产为 clientset，测试为 fake）
+// StatefulSetLister / CronJobLister / HPALister / ServiceLister / IngressLister 抽象伴生资源列表能力
 type (
 	StatefulSetLister interface {
 		List(ctx context.Context, opts metav1.ListOptions) (*appsv1.StatefulSetList, error)
@@ -48,6 +50,12 @@ type (
 	HPAListerV1 interface {
 		List(ctx context.Context, opts metav1.ListOptions) (*autoscalingv1.HorizontalPodAutoscalerList, error)
 	}
+	ServiceLister interface {
+		List(ctx context.Context, opts metav1.ListOptions) (*corev1.ServiceList, error)
+	}
+	IngressLister interface {
+		List(ctx context.Context, opts metav1.ListOptions) (*networkingv1.IngressList, error)
+	}
 )
 
 // CompanionListers 伴生资源列表器集合（任一项可为 nil，nil 视为该类资源不可探测、跳过）
@@ -56,6 +64,8 @@ type CompanionListers struct {
 	CronJobs     CronJobLister
 	HPAs         HPALister
 	HPAsV1       HPAListerV1
+	Services     ServiceLister
+	Ingresses    IngressLister
 }
 
 // WithCompanions 注入伴生资源列表器（未注入时仅做 Deployment 内生检查）
@@ -151,11 +161,11 @@ func isAutoscalingV2Unsupported(err error) bool {
 }
 
 // scanCompanions 使用 errgroup 并发列出伴生资源（尊重 ctx 超时）：
-// StatefulSet/CronJob 失败降级为空集不阻塞扫描；HPA 失败记录 hpaErr（支持 autoscaling/v2 404 时
+// StatefulSet/CronJob/Service/Ingress 失败降级为空集不阻塞扫描；HPA 失败记录 hpaErr（支持 autoscaling/v2 404 时
 // 自动降级到 autoscaling/v1），由扫描侧暴露告警并在执行侧 fail-closed 拦截。
-func (s *Scanner) scanCompanions(ctx context.Context) (sts []appsv1.StatefulSet, jobs []batchv1.CronJob, hpas []hpaTarget, hpaErr error) {
+func (s *Scanner) scanCompanions(ctx context.Context) (sts []appsv1.StatefulSet, jobs []batchv1.CronJob, svcs []corev1.Service, ings []networkingv1.Ingress, hpas []hpaTarget, hpaErr error) {
 	if s.companions == nil {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil
 	}
 	var g errgroup.Group
 	if s.companions.StatefulSets != nil {
@@ -172,6 +182,24 @@ func (s *Scanner) scanCompanions(ctx context.Context) (sts []appsv1.StatefulSet,
 		g.Go(func() error {
 			if list, err := lister.List(ctx, metav1.ListOptions{}); err == nil && list != nil {
 				jobs = list.Items
+			}
+			return nil
+		})
+	}
+	if s.companions.Services != nil {
+		lister := s.companions.Services
+		g.Go(func() error {
+			if list, err := lister.List(ctx, metav1.ListOptions{}); err == nil && list != nil {
+				svcs = list.Items
+			}
+			return nil
+		})
+	}
+	if s.companions.Ingresses != nil {
+		lister := s.companions.Ingresses
+		g.Go(func() error {
+			if list, err := lister.List(ctx, metav1.ListOptions{}); err == nil && list != nil {
+				ings = list.Items
 			}
 			return nil
 		})
@@ -197,14 +225,18 @@ func (s *Scanner) scanCompanions(ctx context.Context) (sts []appsv1.StatefulSet,
 					return nil
 				}
 				if !isAutoscalingV2Unsupported(err) || v1Lister == nil {
-					hpaErr = err
+					if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+						hpaErr = err
+					}
 					return nil
 				}
 			}
 			if v1Lister != nil {
 				list, err := v1Lister.List(ctx, metav1.ListOptions{})
 				if err != nil {
-					hpaErr = err
+					if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+						hpaErr = err
+					}
 					return nil
 				}
 				if list != nil {
@@ -223,12 +255,33 @@ func (s *Scanner) scanCompanions(ctx context.Context) (sts []appsv1.StatefulSet,
 		})
 	}
 	_ = g.Wait()
-	return sts, jobs, hpas, hpaErr
+	return sts, jobs, svcs, ings, hpas, hpaErr
 }
 
-// annotateGuardrails 在扫描结果上标注深度护栏信息：HPA 副本管理冲突（及探测失败告警）、
-// 同应用多工作负载形态（StatefulSet/CronJob）、明文敏感 env、sidecar 容器
-func (s *Scanner) annotateGuardrails(items []DiscoveredDeployment, sts []appsv1.StatefulSet, jobs []batchv1.CronJob, hpas []hpaTarget, hpaErr error) {
+func ingressTargetsAnyService(ing *networkingv1.Ingress, svcSet map[string]bool) bool {
+	if ing == nil || len(svcSet) == 0 {
+		return false
+	}
+	if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil && svcSet[ing.Spec.DefaultBackend.Service.Name] {
+		return true
+	}
+	for i := range ing.Spec.Rules {
+		httpRule := ing.Spec.Rules[i].HTTP
+		if httpRule == nil {
+			continue
+		}
+		for j := range httpRule.Paths {
+			if httpRule.Paths[j].Backend.Service != nil && svcSet[httpRule.Paths[j].Backend.Service.Name] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// annotateGuardrails 在扫描结果上标注深度护栏信息与伴生资源：
+// HPA 自动标记为 hpa_managed=true 副本免管；探测失败记录 hpaWarn（执行侧 fail-closed）。
+func (s *Scanner) annotateGuardrails(items []DiscoveredDeployment, sts []appsv1.StatefulSet, jobs []batchv1.CronJob, svcs []corev1.Service, ings []networkingv1.Ingress, hpas []hpaTarget, hpaErr error) {
 	hpaWarn := ""
 	if hpaErr != nil {
 		hpaWarn = hpaErr.Error()
@@ -242,15 +295,49 @@ func (s *Scanner) annotateGuardrails(items []DiscoveredDeployment, sts []appsv1.
 		for _, hpa := range hpas {
 			if hpa.Namespace == d.Namespace && hpa.Kind == "Deployment" && hpa.Name == d.Name {
 				info.HasHPA = true
+				info.HPAManaged = true
 				break
 			}
 		}
-		// Deployment.Spec.Selector 可为 nil（K8s 允许无 selector 的 Deployment），
-		// 直接取 MatchLabels 会 panic
 		selector := map[string]string{}
 		if d.Spec.Selector != nil {
 			selector = d.Spec.Selector.MatchLabels
 		}
+		podLabels := d.Spec.Template.Labels
+		if len(podLabels) == 0 {
+			podLabels = selector
+		}
+
+		svcSet := map[string]bool{}
+		for j := range svcs {
+			svc := &svcs[j]
+			if svc.Namespace != d.Namespace || len(svc.Spec.Selector) == 0 {
+				continue
+			}
+			if selectorMatches(svc.Spec.Selector, podLabels) {
+				info.Services = append(info.Services, svc.Name)
+				items[i].Services = append(items[i].Services, svc.DeepCopy())
+				svcSet[svc.Name] = true
+			}
+		}
+		sort.Strings(info.Services)
+		info.HasService = len(info.Services) > 0
+
+		if len(svcSet) > 0 {
+			for j := range ings {
+				ing := &ings[j]
+				if ing.Namespace != d.Namespace {
+					continue
+				}
+				if ingressTargetsAnyService(ing, svcSet) {
+					info.Ingresses = append(info.Ingresses, ing.Name)
+					items[i].Ingresses = append(items[i].Ingresses, ing.DeepCopy())
+				}
+			}
+			sort.Strings(info.Ingresses)
+			info.HasIngress = len(info.Ingresses) > 0
+		}
+
 		for _, w := range sts {
 			if w.Namespace != d.Namespace {
 				continue
@@ -271,7 +358,9 @@ func (s *Scanner) annotateGuardrails(items []DiscoveredDeployment, sts []appsv1.
 	}
 }
 
-// GuardrailFindings 汇总单个扫描结果条目的护栏发现项（block/warn/info）
+// GuardrailFindings 汇总单个扫描结果条目的护栏发现项（block/warn/info）：
+// v2.0 中 HPA 关联不再作为硬阻断（block），而是以 hpa_managed=true 副本免管态安全纳管；
+// HPA 探测权限不足（HPAProbeWarning 非空）与明文敏感环境变量仍保持 block 阻断。
 func GuardrailFindings(info ScannedDeployment) []GuardrailFinding {
 	var out []GuardrailFinding
 	if len(info.PlaintextSensitiveEnv) > 0 {
@@ -282,22 +371,22 @@ func GuardrailFindings(info ScannedDeployment) []GuardrailFinding {
 		out = append(out, GuardrailFinding{
 			Kind:     "plaintext_env",
 			Severity: GuardrailBlock,
-			Message: fmt.Sprintf("检测到明文敏感环境变量（%s%s）：接管会把 env 原样写入 GitOps 仓，请先改为 Secret 引用（valueFrom.secretKeyRef）再接管",
+			Message: fmt.Sprintf("检测到明文敏感环境变量（%s%s）：纳管会把 env 原样写入 GitOps 仓，请先改为 Secret 引用（valueFrom.secretKeyRef）再导入",
 				strings.Join(shown, "、"), pluralSuffix(len(info.PlaintextSensitiveEnv), 5)),
 		})
 	}
-	if info.HasHPA {
+	if info.HasHPA || info.HPAManaged {
 		out = append(out, GuardrailFinding{
-			Kind:     "hpa_conflict",
-			Severity: GuardrailBlock,
-			Message:  "该 Deployment 被 HPA 管理副本数：接管后 values.replicas 与 HPA 期望互相覆盖，会引发副本震荡，请先删除 HPA 或确认扩缩容策略移交 GitOps",
+			Kind:     "hpa_managed",
+			Severity: GuardrailInfo,
+			Message:  "检测到 HPA 管理副本数：将以副本免管模式（hpa_managed=true）安全纳管，自动省略 Git 清单 replicas 并向 ArgoCD 注入 /spec/replicas 免管",
 		})
 	}
 	if info.HPAProbeWarning != "" {
 		out = append(out, GuardrailFinding{
 			Kind:     "hpa_probe_failed",
 			Severity: GuardrailBlock,
-			Message:  "HPA 探测失败，无法确认是否存在副本管理冲突，已拒绝继续接管（请检查集群 autoscaling List 权限或连接状态）: " + info.HPAProbeWarning,
+			Message:  "HPA 探测失败，无法确认是否存在副本管理策略，已拒绝继续导入（请检查集群 autoscaling List 权限或连接状态）: " + info.HPAProbeWarning,
 		})
 	}
 	if len(info.CompanionWorkloads) > 0 {
@@ -305,7 +394,7 @@ func GuardrailFindings(info ScannedDeployment) []GuardrailFinding {
 			Kind:     "extra_workload",
 			Severity: GuardrailWarn,
 			Target:   strings.Join(info.CompanionWorkloads, "、"),
-			Message:  "同名应用存在其他工作负载形态，本次接管仅覆盖 Deployment，其余工作负载仍游离在 GitOps 之外",
+			Message:  "同名应用存在其他工作负载形态，本次导入仅覆盖 Deployment，其余工作负载仍游离在 GitOps 之外",
 		})
 	}
 	if len(info.Sidecars) > 0 {
@@ -313,7 +402,7 @@ func GuardrailFindings(info ScannedDeployment) []GuardrailFinding {
 			Kind:     "sidecar",
 			Severity: GuardrailInfo,
 			Target:   strings.Join(info.Sidecars, "、"),
-			Message:  "检测到 sidecar 容器：会随 values.containers 原样保留，平台镜像升级仅作用于主容器",
+			Message:  "检测到 sidecar 容器：将随 deployment.yaml 原样保留，平台镜像发布仅作用于目标主容器",
 		})
 	}
 	return out

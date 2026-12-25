@@ -37,31 +37,42 @@ func ValidateIgnoreFields(fields []string) error {
 
 // MergeIgnoreDifferences 把用户免管字段合并进 ArgoCD Application 清单的
 // spec.ignoreDifferences（原地修改 manifest）：登记时生成的 checksum/* 注解免管
-// 必须保留（其余字段重排去重），非 apps/Deployment 的条目原样不动；
+// 必须保留（其余字段重排去重），hpaManaged=true 时强制保留 /spec/replicas，非 apps/Deployment 的条目原样不动；
 // 合并后为空则删除该键（与模板「len>0 才渲染」口径一致）
-func MergeIgnoreDifferences(manifest map[string]any, userFields []string) error {
+func MergeIgnoreDifferences(manifest map[string]any, userFields []string, hpaManaged ...bool) error {
 	spec, _ := manifest["spec"].(map[string]any)
 	if spec == nil {
 		return fmt.Errorf("ArgoCD 应用清单缺少 spec")
 	}
 	rawList, _ := spec["ignoreDifferences"].([]any)
 	kept := make([]any, 0, len(rawList))
-	var checksumPointers []string
+	var systemPointers []string
+	if len(hpaManaged) > 0 && hpaManaged[0] {
+		systemPointers = append(systemPointers, "/spec/replicas")
+	}
 	for _, raw := range rawList {
 		entry, ok := raw.(map[string]any)
 		if !ok || entry["group"] != "apps" || entry["kind"] != "Deployment" {
 			kept = append(kept, raw)
 			continue
 		}
-		// 保留 checksum 注解免管；用户列表整体替换旧的用户字段
-		pointers, _ := entry["jsonPointers"].([]any)
-		for _, p := range pointers {
-			if s, _ := p.(string); s != "" && strings.HasPrefix(s, checksumPointerPrefix) {
-				checksumPointers = append(checksumPointers, s)
+		// 保留 checksum 注解免管
+		switch pointers := entry["jsonPointers"].(type) {
+		case []any:
+			for _, p := range pointers {
+				if s, _ := p.(string); s != "" && strings.HasPrefix(s, checksumPointerPrefix) {
+					systemPointers = append(systemPointers, s)
+				}
+			}
+		case []string:
+			for _, s := range pointers {
+				if s != "" && strings.HasPrefix(s, checksumPointerPrefix) {
+					systemPointers = append(systemPointers, s)
+				}
 			}
 		}
 	}
-	merged := mergePointerSet(checksumPointers, userFields)
+	merged := mergePointerSet(systemPointers, userFields)
 	if len(merged) == 0 {
 		delete(spec, "ignoreDifferences")
 		return nil

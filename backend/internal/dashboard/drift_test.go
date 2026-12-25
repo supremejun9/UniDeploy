@@ -114,3 +114,44 @@ func TestBuildArgoEnvGroupsEmptyURLIndependent(t *testing.T) {
 		t.Fatal("空 URL 环境应各自独立成组")
 	}
 }
+
+// v2.0 精确归属：优先按 unideploy.io/environment-id 标签与 application_gitops_bindings 绑定表精确归属，
+// 即使共享 ArgoCD + in-cluster destination + 异名 ArgoCD 应用名也绝不误归属其他环境
+func TestArgoAppOwnedByEnvWithBindingsAndLabels(t *testing.T) {
+	envs := []model.Environment{
+		{ID: "env-dev", Name: "dev", ArgoCDURL: "https://Argo.Shared.Internal/"},
+		{ID: "env-uat", Name: "uat", ArgoCDURL: "https://argo.shared.internal"},
+	}
+	groups := buildArgoEnvGroups(envs)
+	if !groups["env-dev"].shared || groups["env-dev"] != groups["env-uat"] {
+		t.Fatal("大小写/尾部斜杠不同的同一 ArgoCD URL 应归一化合并为同一组")
+	}
+
+	// 1. CR 顶层标签 unideploy.io/environment-id 最高优先级
+	labeledApp := &argocd.ApplicationSummary{
+		Name:              "legacy-custom-name",
+		DestinationServer: "https://kubernetes.default.svc",
+		Labels:            map[string]string{"unideploy.io/environment-id": "env-uat"},
+	}
+	if argoAppOwnedByEnvWithBindings(labeledApp, &envs[0], groups["env-dev"], nil) {
+		t.Fatal("带 env-uat 标签的应用不应归属 dev")
+	}
+	if !argoAppOwnedByEnvWithBindings(labeledApp, &envs[1], groups["env-uat"], nil) {
+		t.Fatal("带 env-uat 标签的应用应精确归属 uat")
+	}
+
+	// 2. application_gitops_bindings 精确匹配（无标签存量应用）
+	bindingOwners := map[string]string{
+		"https://argo.shared.internal|custom-argo-app": "env-uat",
+	}
+	boundApp := &argocd.ApplicationSummary{
+		Name:              "custom-argo-app",
+		DestinationServer: "https://kubernetes.default.svc",
+	}
+	if argoAppOwnedByEnvWithBindings(boundApp, &envs[0], groups["env-dev"], bindingOwners) {
+		t.Fatal("绑定在 env-uat 的应用不应落入 dev fallback")
+	}
+	if !argoAppOwnedByEnvWithBindings(boundApp, &envs[1], groups["env-uat"], bindingOwners) {
+		t.Fatal("绑定在 env-uat 的应用应精确归属 uat")
+	}
+}

@@ -456,21 +456,6 @@ func latestAppliedDeployment(tx *gorm.DB) *gorm.DB {
 	return tx.Model(&model.DeploymentRecord{}).Where("applied_at IS NOT NULL").Order("applied_at DESC, id DESC").Limit(1)
 }
 
-func (r *DeploymentRepository) ListPendingGraduations(ctx context.Context) ([]model.DeploymentRecord, error) {
-	var items []model.DeploymentRecord
-	latest := latestAppliedDeployment(r.db.WithContext(ctx)).Select("id").
-		Where("application_id = a.id AND environment_id::text = a.takeover->>'environment_id'")
-	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
-		Select("deployment_records.*").
-		Joins("JOIN applications a ON a.id = deployment_records.application_id AND a.deleted_at IS NULL").
-		Where("a.takeover->>'status' = ?", model.TakeoverBindingStatusRegistered).
-		Where("deployment_records.id = (?)", latest).
-		Where("deployment_records.status = ? AND started_at IS NOT NULL AND rollback_from IS NULL AND target->>'argo_uid' <> ''", model.DeploymentStatusSuccess).
-		Order("a.graduation_attempted_at ASC NULLS FIRST, deployment_records.id ASC").
-		Limit(50).Preload("Application").Preload("Environment").Find(&items).Error
-	return items, err
-}
-
 // UpdateStatusIfActive 仅当记录仍处于 pending/running 时更新状态（Webhook 与轮询并发写入时的保护），
 // 返回是否有行被更新。finishedAt 非空时视为终态并计算 duration_seconds。
 // 目标状态先经状态机校验：必须可从在途状态（pending/running）合法到达

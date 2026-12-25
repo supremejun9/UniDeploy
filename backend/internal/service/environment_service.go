@@ -63,18 +63,22 @@ func NewEnvironmentService(envs *repository.EnvironmentRepository, deploys *repo
 }
 
 type CreateEnvironmentInput struct {
-	Name             string
-	EnvType          string
-	HostTags         []string
-	BuildEnvID       string
-	K8sClusterURL    string
-	KubeconfigB64    string
-	ArgoCDURL        string
-	ArgoCDToken      string
-	RegistryURL      string
-	IsActive         bool
-	RequireApproval  bool
-	DefaultApprovers []string
+	Name                    string
+	EnvType                 string
+	HostTags                []string
+	BuildEnvID              string
+	K8sClusterURL           string
+	KubeconfigB64           string
+	ArgoCDURL               string
+	ArgoCDToken             string
+	ArgoCDDestinationServer string
+	ArgoCDProject           string
+	GitOpsRepoID            string
+	GitOpsBranch            string
+	RegistryURL             string
+	IsActive                bool
+	RequireApproval         bool
+	DefaultApprovers        []string
 	// ApprovalStepsConfig 多级审批链配置（R22，可空）：非空时覆盖单级 default_approvers
 	ApprovalStepsConfig model.ApprovalStepConfigList
 	// 回滚审批开关：默认 false（免审批回滚）
@@ -86,6 +90,15 @@ type CreateEnvironmentInput struct {
 	DefaultRegistryProject      string
 	DefaultNamespace            string
 	DefaultPipelineTemplateID   string
+	SortOrder                   int
+	PromoteFromEnvID            string
+	AllowCreateNamespace        *bool
+	AllowPodExec                bool
+	IsFrozen                    bool
+	FreezeReason                string
+	AllowedDeployRoles          []string
+	RequirePromotedArtifact     bool
+	KubeconfigExpiresAt         *time.Time
 }
 
 type UpdateEnvironmentInput struct {
@@ -97,6 +110,10 @@ type UpdateEnvironmentInput struct {
 	KubeconfigB64               *string
 	ArgoCDURL                   *string
 	ArgoCDToken                 *string
+	ArgoCDDestinationServer     *string
+	ArgoCDProject               *string
+	GitOpsRepoID                *string
+	GitOpsBranch                *string
 	RegistryURL                 *string
 	IsActive                    *bool
 	RequireApproval             *bool
@@ -108,6 +125,16 @@ type UpdateEnvironmentInput struct {
 	DefaultRegistryProject      *string
 	DefaultNamespace            *string
 	DefaultPipelineTemplateID   *string
+	SortOrder                   *int
+	PromoteFromEnvID            *string
+	AllowCreateNamespace        *bool
+	AllowPodExec                *bool
+	IsFrozen                    *bool
+	FreezeReason                *string
+	AllowedDeployRoles          *[]string
+	RequirePromotedArtifact     *bool
+	KubeconfigExpiresAt         *time.Time
+	ClearKubeconfigExpiresAt    bool
 }
 
 type ConnectionComponentResult struct {
@@ -140,6 +167,29 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 
 	var kubeconfig string
 	var buildEnvID *string
+	var promoteFromEnvID *string
+	if bid := strings.TrimSpace(in.BuildEnvID); bid != "" {
+		resolved, err := s.validateBuildEnvID(ctx, bid, "")
+		if err != nil {
+			return nil, err
+		}
+		buildEnvID = &resolved
+	}
+	if pid := strings.TrimSpace(in.PromoteFromEnvID); pid != "" {
+		resolved, err := s.validatePromoteFromEnvID(ctx, pid, "")
+		if err != nil {
+			return nil, err
+		}
+		promoteFromEnvID = &resolved
+	}
+	destServer := strings.TrimSpace(in.ArgoCDDestinationServer)
+	if destServer == "" {
+		destServer = model.DefaultArgoCDDestinationServer
+	}
+	argoProject := strings.TrimSpace(in.ArgoCDProject)
+	if argoProject == "" {
+		argoProject = model.DefaultArgoCDProject
+	}
 	if envType == model.EnvTypeGitOps {
 		if !crypto.Enabled() {
 			return nil, errx.ServiceUnavailable("未配置 SECRET_ENCRYPT_KEY，无法保存环境密钥")
@@ -150,6 +200,9 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 		if err := validateURL("ArgoCD 地址", in.ArgoCDURL); err != nil {
 			return nil, err
 		}
+		if err := validateURL("ArgoCD 目标集群地址", destServer); err != nil {
+			return nil, err
+		}
 		if strings.TrimSpace(in.ArgoCDToken) == "" {
 			return nil, errx.Validation("ArgoCD Token 不能为空")
 		}
@@ -157,14 +210,6 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 		kubeconfig, err = decodeKubeconfig(in.KubeconfigB64)
 		if err != nil {
 			return nil, err
-		}
-	} else {
-		if bid := strings.TrimSpace(in.BuildEnvID); bid != "" {
-			resolved, err := s.validateBuildEnvID(ctx, bid, "")
-			if err != nil {
-				return nil, err
-			}
-			buildEnvID = &resolved
 		}
 	}
 	exists, err := s.envs.ExistsByName(ctx, name, "")
@@ -181,6 +226,10 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 		logger.L.Warn("环境名含 prod 但未显式标记 is_production，按非生产创建",
 			zap.String("environment", name))
 	}
+	allowCreateNS := true
+	if in.AllowCreateNamespace != nil {
+		allowCreateNS = *in.AllowCreateNamespace
+	}
 	env := &model.Environment{
 		Name:                        name,
 		EnvType:                     envType,
@@ -190,6 +239,10 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 		K8sKubeconfig:               kubeconfig,
 		ArgoCDURL:                   strings.TrimSpace(in.ArgoCDURL),
 		ArgoCDToken:                 strings.TrimSpace(in.ArgoCDToken),
+		ArgoCDDestinationServer:     destServer,
+		ArgoCDProject:               argoProject,
+		GitOpsRepoID:                strings.TrimSpace(in.GitOpsRepoID),
+		GitOpsBranch:                strings.TrimSpace(in.GitOpsBranch),
 		RegistryURL:                 strings.TrimSpace(in.RegistryURL),
 		IsActive:                    in.IsActive,
 		RequireApproval:             in.RequireApproval,
@@ -201,6 +254,15 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 		DefaultRegistryProject:      strings.TrimSpace(in.DefaultRegistryProject),
 		DefaultNamespace:            strings.TrimSpace(in.DefaultNamespace),
 		DefaultPipelineTemplateID:   strings.TrimSpace(in.DefaultPipelineTemplateID),
+		SortOrder:                   in.SortOrder,
+		PromoteFromEnvID:            promoteFromEnvID,
+		AllowCreateNamespace:        allowCreateNS,
+		AllowPodExec:                in.AllowPodExec,
+		IsFrozen:                    in.IsFrozen,
+		FreezeReason:                strings.TrimSpace(in.FreezeReason),
+		AllowedDeployRoles:          cleanApprovers(in.AllowedDeployRoles),
+		RequirePromotedArtifact:     in.RequirePromotedArtifact,
+		KubeconfigExpiresAt:         in.KubeconfigExpiresAt,
 	}
 	if envType == model.EnvTypeHost {
 		env.K8sClusterURL = ""
@@ -307,21 +369,33 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 			return nil, errx.Validation("环境类型创建后不允许修改（如需变更请新建对应类型的环境）")
 		}
 	}
+	if in.BuildEnvID != nil {
+		bid := strings.TrimSpace(*in.BuildEnvID)
+		if bid == "" {
+			env.BuildEnvID = nil
+		} else {
+			resolved, verr := s.validateBuildEnvID(ctx, bid, env.ID)
+			if verr != nil {
+				return nil, verr
+			}
+			env.BuildEnvID = &resolved
+		}
+	}
+	if in.PromoteFromEnvID != nil {
+		pid := strings.TrimSpace(*in.PromoteFromEnvID)
+		if pid == "" {
+			env.PromoteFromEnvID = nil
+		} else {
+			resolved, verr := s.validatePromoteFromEnvID(ctx, pid, env.ID)
+			if verr != nil {
+				return nil, verr
+			}
+			env.PromoteFromEnvID = &resolved
+		}
+	}
 	if env.IsHost() {
 		if in.HostTags != nil {
 			env.HostTags = cleanHostTags(*in.HostTags)
-		}
-		if in.BuildEnvID != nil {
-			bid := strings.TrimSpace(*in.BuildEnvID)
-			if bid == "" {
-				env.BuildEnvID = nil
-			} else {
-				resolved, verr := s.validateBuildEnvID(ctx, bid, env.ID)
-				if verr != nil {
-					return nil, verr
-				}
-				env.BuildEnvID = &resolved
-			}
 		}
 	} else {
 		if in.K8sClusterURL != nil {
@@ -346,6 +420,29 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 		}
 		if in.ArgoCDToken != nil && strings.TrimSpace(*in.ArgoCDToken) != "" {
 			env.ArgoCDToken = strings.TrimSpace(*in.ArgoCDToken)
+		}
+		if in.ArgoCDDestinationServer != nil {
+			dest := strings.TrimSpace(*in.ArgoCDDestinationServer)
+			if dest == "" {
+				dest = model.DefaultArgoCDDestinationServer
+			}
+			if err := validateURL("ArgoCD 目标集群地址", dest); err != nil {
+				return nil, err
+			}
+			env.ArgoCDDestinationServer = dest
+		}
+		if in.ArgoCDProject != nil {
+			proj := strings.TrimSpace(*in.ArgoCDProject)
+			if proj == "" {
+				proj = model.DefaultArgoCDProject
+			}
+			env.ArgoCDProject = proj
+		}
+		if in.GitOpsRepoID != nil {
+			env.GitOpsRepoID = strings.TrimSpace(*in.GitOpsRepoID)
+		}
+		if in.GitOpsBranch != nil {
+			env.GitOpsBranch = strings.TrimSpace(*in.GitOpsBranch)
 		}
 	}
 	if in.RegistryURL != nil {
@@ -383,6 +480,32 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 	}
 	if in.DefaultPipelineTemplateID != nil {
 		env.DefaultPipelineTemplateID = strings.TrimSpace(*in.DefaultPipelineTemplateID)
+	}
+	if in.SortOrder != nil {
+		env.SortOrder = *in.SortOrder
+	}
+	if in.AllowCreateNamespace != nil {
+		env.AllowCreateNamespace = *in.AllowCreateNamespace
+	}
+	if in.AllowPodExec != nil {
+		env.AllowPodExec = *in.AllowPodExec
+	}
+	if in.IsFrozen != nil {
+		env.IsFrozen = *in.IsFrozen
+	}
+	if in.FreezeReason != nil {
+		env.FreezeReason = strings.TrimSpace(*in.FreezeReason)
+	}
+	if in.AllowedDeployRoles != nil {
+		env.AllowedDeployRoles = cleanApprovers(*in.AllowedDeployRoles)
+	}
+	if in.RequirePromotedArtifact != nil {
+		env.RequirePromotedArtifact = *in.RequirePromotedArtifact
+	}
+	if in.ClearKubeconfigExpiresAt {
+		env.KubeconfigExpiresAt = nil
+	} else if in.KubeconfigExpiresAt != nil {
+		env.KubeconfigExpiresAt = in.KubeconfigExpiresAt
 	}
 	if err := s.validateApprovers(ctx, env); err != nil {
 		return nil, err
@@ -498,7 +621,24 @@ func (s *EnvironmentService) probeEnvironment(ctx context.Context, env *model.En
 	if info, err := client.GetVersion(ctx); err != nil {
 		result.ArgoCD = ConnectionComponentResult{OK: false, Message: err.Error()}
 	} else {
-		result.ArgoCD = ConnectionComponentResult{OK: true, Message: "连接成功", Version: info.Version}
+		projName := env.EffectiveArgoCDProject()
+		if _, perr := client.GetProject(ctx, projName); perr != nil {
+			if errors.Is(perr, argocd.ErrEndpointNotFound) && projName == model.DefaultArgoCDProject {
+				result.ArgoCD = ConnectionComponentResult{OK: true, Message: "连接成功", Version: info.Version}
+			} else {
+				result.ArgoCD = ConnectionComponentResult{
+					OK:      false,
+					Message: fmt.Sprintf("ArgoCD AppProject %q 不存在或无访问权限: %v", projName, perr),
+					Version: info.Version,
+				}
+			}
+		} else {
+			result.ArgoCD = ConnectionComponentResult{
+				OK:      true,
+				Message: fmt.Sprintf("连接成功（Project: %s）", projName),
+				Version: info.Version,
+			}
+		}
 	}
 	// 双组件都通才算 healthy：ArgoCD 挂了部署链路不可用，只看 K8s 会假绿
 	status := "unhealthy"
@@ -604,6 +744,23 @@ func (s *EnvironmentService) validateBuildEnvID(ctx context.Context, buildEnvID 
 	}
 	if target.IsHost() {
 		return "", errx.Validation("构建集群环境必须是 K8s/GitOps 类型环境")
+	}
+	return target.ID, nil
+}
+
+func (s *EnvironmentService) validatePromoteFromEnvID(ctx context.Context, promoteFromID string, selfID string) (string, error) {
+	if _, err := uuid.Parse(promoteFromID); err != nil {
+		return "", errx.Validation("上游晋升环境 ID 无效")
+	}
+	if selfID != "" && promoteFromID == selfID {
+		return "", errx.Validation("不能将自身指定为上游晋升环境")
+	}
+	target, err := s.envs.FindByID(ctx, promoteFromID)
+	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return "", errx.Validation("所选上游晋升环境不存在")
+		}
+		return "", err
 	}
 	return target.ID, nil
 }

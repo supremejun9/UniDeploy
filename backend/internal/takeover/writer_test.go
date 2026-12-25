@@ -170,12 +170,36 @@ func urlUnescape(s string) (string, error) {
 
 func sampleFiles() AppTemplateFiles {
 	return AppTemplateFiles{
-		AppName:   "office-bpm",
-		Namespace: "kr-local",
+		AppName:      "office-bpm",
+		EnvName:      "dev",
+		WorkloadName: "office-bpm",
+		Namespace:    "kr-local",
+		Operator:     "alice",
 		Files: map[string]string{
-			"apps/office-bpm/Chart.yaml":  "chart-content\n",
-			"apps/office-bpm/values.yaml": "values-content\n",
-			"apps/office-bpm/meta.yaml":   "meta-content\n",
+			"envs/dev/office-bpm/deployment.yaml": `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: office-bpm
+  namespace: kr-local
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: office-bpm
+  template:
+    metadata:
+      labels:
+        app: office-bpm
+    spec:
+      containers:
+        - name: office-bpm
+          image: harbor.example.com/dist/office-bpm:v1
+`,
+			"envs/dev/office-bpm/kustomization.yaml": `apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deployment.yaml
+`,
 		},
 	}
 }
@@ -200,14 +224,14 @@ func TestWriteNormal(t *testing.T) {
 	if result.Branch != "main" {
 		t.Fatalf("默认写入 main 分支: %s", result.Branch)
 	}
-	// 三件套落在 apps/<name>/ 下
-	for _, path := range []string{"apps/office-bpm/Chart.yaml", "apps/office-bpm/values.yaml", "apps/office-bpm/meta.yaml"} {
+	// 清单落在 envs/<env>/<app>/ 下
+	for _, path := range []string{"envs/dev/office-bpm/deployment.yaml", "envs/dev/office-bpm/kustomization.yaml"} {
 		if _, ok := fake.files["main"][path]; !ok {
 			t.Errorf("缺少文件 %s", path)
 		}
 	}
-	// commit message 格式
-	if !strings.Contains(fake.commits[0], "chore(takeover): add app template for office-bpm in kr-local") {
+	// commit message 格式：kustomize.FormatCommitMessage
+	if !strings.Contains(fake.commits[0], "import(dev/office-bpm):") {
 		t.Errorf("commit message 格式错误: %s", fake.commits[0])
 	}
 }
@@ -292,7 +316,7 @@ func TestWriteCreateMR(t *testing.T) {
 	if result.MRURL == "" {
 		t.Fatalf("应返回 MR URL")
 	}
-	if _, ok := fake.files["main"]["apps/office-bpm/values.yaml"]; ok {
+	if _, ok := fake.files["main"]["envs/dev/office-bpm/kustomization.yaml"]; ok {
 		t.Fatalf("main 分支不应被写入（MR 模式）")
 	}
 }
@@ -354,8 +378,8 @@ func TestWrite_UpdateCarriesLastCommitID(t *testing.T) {
 	if _, err := writer.Write(context.Background(), sampleFiles(), WriteOptions{}); err != nil {
 		t.Fatalf("首次写入应成功: %v", err)
 	}
-	before := make(map[string]string, 3)
-	for _, path := range []string{"apps/office-bpm/Chart.yaml", "apps/office-bpm/values.yaml", "apps/office-bpm/meta.yaml"} {
+	before := make(map[string]string, 2)
+	for _, path := range []string{"envs/dev/office-bpm/deployment.yaml", "envs/dev/office-bpm/kustomization.yaml"} {
 		if before[path] = fake.versions["main"][path]; before[path] == "" {
 			t.Fatalf("GetFile 应返回 last_commit_id: %s", path)
 		}
@@ -379,7 +403,7 @@ func TestWrite_ConcurrentUpdateRejected(t *testing.T) {
 	srv := httptest.NewServer(fake.handler())
 	defer srv.Close()
 	base := gitlab.NewClient(srv.URL, "tok")
-	conflictPath := "apps/office-bpm/Chart.yaml"
+	conflictPath := "envs/dev/office-bpm/deployment.yaml"
 	racing := &racingClient{WriterClient: base, onGetFile: func() {
 		// 模拟并发接管抢先提交：内容与版本同时前移
 		fake.mu.Lock()
@@ -415,7 +439,7 @@ func TestWrite_ConcurrentCreateRejected(t *testing.T) {
 	srv := httptest.NewServer(fake.handler())
 	defer srv.Close()
 	base := gitlab.NewClient(srv.URL, "tok")
-	conflictPath := "apps/office-bpm/Chart.yaml"
+	conflictPath := "envs/dev/office-bpm/deployment.yaml"
 	racing := &racingClient{WriterClient: base, onGetFileMissing: func() {
 		// 模拟 GetFile(NotFound) 与 commits 之间并发方抢先 create 同名文件
 		fake.mu.Lock()

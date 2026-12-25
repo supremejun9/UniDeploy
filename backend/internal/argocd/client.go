@@ -25,6 +25,7 @@ import (
 
 var (
 	ErrApplicationNotFound = errors.New("argocd application not found")
+	ErrProjectNotFound     = errors.New("argocd project not found")
 	ErrApplicationExists   = errors.New("argocd application already exists")
 	ErrPermissionDenied    = errors.New("argocd permission denied")
 	ErrApplicationAbsent   = errors.New("ArgoCD API confirmed application not found")
@@ -157,6 +158,16 @@ func (c *Client) doOnce(ctx context.Context, method string, path string, payload
 			}
 			return fmt.Errorf("%w: %s %s（HTTP 404）", ErrApplicationNotFound, method, path)
 		}
+		if strings.HasPrefix(path, "/api/v1/projects/") {
+			var status struct {
+				Code    int    `json:"code"`
+				Error   string `json:"error"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(data, &status) == nil && (status.Code == 5 || status.Error != "" || status.Message != "") {
+				return fmt.Errorf("%w: %s %s（HTTP 404）", ErrProjectNotFound, method, path)
+			}
+		}
 		return fmt.Errorf("%w（HTTP 404）: %s %s: %s", ErrEndpointNotFound, method, path, truncate(string(data), 256))
 	case http.StatusConflict:
 		// POST 409 = 应用已存在（创建语义）；其余方法 409 = 并发修改冲突
@@ -220,6 +231,128 @@ type ApplicationSpec struct {
 	// 反推/种子模板无法复现的集群侧字段（如原 chart 的 checksum/* 注解）在此登记，
 	// 避免 ArgoCD 永久显示 drift。仅显式传入时渲染
 	IgnoreDifferences []map[string]any
+	// Kustomize 纯 Kustomize 目录编排模式（v2.0 标配）：source 仅输出 repoURL/targetRevision/path，绝不输出 helm 块
+	Kustomize bool
+	// CascadeFinalizer 显式挂载 resources-finalizer.argocd.argoproj.io；v2.0 默认 false 确保解绑默认非级联
+	CascadeFinalizer bool
+	// AutoSync / SelfHeal 按环境绑定精细控制 syncPolicy.automated（nil 时按 !Takeover 默认开启）
+	AutoSync *bool
+	SelfHeal *bool
+	// AllowCreateNamespace 控制 syncOptions 是否包含 CreateNamespace=true（nil 时默认 true）
+	AllowCreateNamespace *bool
+	// HPAManaged HPA 接管副本数时自动在 apps/Deployment ignoreDifferences 追加 /spec/replicas
+	HPAManaged bool
+	// ApplicationID / EnvironmentID / EnvironmentName / Labels 顶层归属标签
+	ApplicationID   string
+	EnvironmentID   string
+	EnvironmentName string
+	Labels          map[string]string
+}
+
+// IsHelmMode 判断是否渲染 legacy helm 块；v2.0 Kustomize 模式恒返回 false。
+func (s ApplicationSpec) IsHelmMode() bool {
+	if s.Kustomize {
+		return false
+	}
+	return len(s.ValuesFiles) > 0 || s.ReleaseName != "" || s.ImageTag != "" || s.ImagePullSecret != ""
+}
+
+// AutomatedEnabled 返回是否启用 syncPolicy.automated。
+func (s ApplicationSpec) AutomatedEnabled() bool {
+	if s.AutoSync != nil {
+		return *s.AutoSync
+	}
+	return !s.Takeover
+}
+
+// SelfHealEnabled 返回 automated.selfHeal 开关（默认 true）。
+func (s ApplicationSpec) SelfHealEnabled() bool {
+	if s.SelfHeal != nil {
+		return *s.SelfHeal
+	}
+	return true
+}
+
+// CreateNamespaceEnabled 返回 syncOptions 是否携带 CreateNamespace=true（默认 true）。
+func (s ApplicationSpec) CreateNamespaceEnabled() bool {
+	if s.AllowCreateNamespace != nil {
+		return *s.AllowCreateNamespace
+	}
+	return true
+}
+
+// MergedLabels 构造顶层 metadata.labels，注入平台托管与环境精确归属标签。
+func (s ApplicationSpec) MergedLabels() map[string]string {
+	out := map[string]string{
+		"app.kubernetes.io/managed-by": "unideploy",
+	}
+	if s.ApplicationID != "" {
+		out["unideploy.io/application-id"] = s.ApplicationID
+	}
+	if s.EnvironmentID != "" {
+		out["unideploy.io/environment-id"] = s.EnvironmentID
+	}
+	if s.EnvironmentName != "" {
+		out["unideploy.io/environment-name"] = s.EnvironmentName
+	}
+	for k, v := range s.Labels {
+		if strings.TrimSpace(k) != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// MergedIgnoreDifferences 合并用户/系统 ignoreDifferences，并在 HPAManaged=true 时确保包含 /spec/replicas。
+func (s ApplicationSpec) MergedIgnoreDifferences() []map[string]any {
+	if !s.HPAManaged {
+		return s.IgnoreDifferences
+	}
+	return EnsureReplicasIgnored(s.IgnoreDifferences)
+}
+
+// EnsureReplicasIgnored 在 apps/Deployment 的 ignoreDifferences jsonPointers 中幂等注入 /spec/replicas。
+func EnsureReplicasIgnored(existing []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(existing)+1)
+	foundDeployment := false
+	for _, entry := range existing {
+		cloned, _ := cloneJSONValue(entry).(map[string]any)
+		if cloned == nil {
+			continue
+		}
+		if cloned["group"] == "apps" && cloned["kind"] == "Deployment" {
+			foundDeployment = true
+			seen := map[string]bool{"/spec/replicas": true}
+			ptrs := []string{"/spec/replicas"}
+			switch raw := cloned["jsonPointers"].(type) {
+			case []string:
+				for _, p := range raw {
+					if p != "" && !seen[p] {
+						seen[p] = true
+						ptrs = append(ptrs, p)
+					}
+				}
+			case []any:
+				for _, item := range raw {
+					if p, _ := item.(string); p != "" && !seen[p] {
+						seen[p] = true
+						ptrs = append(ptrs, p)
+					}
+				}
+			}
+			slices.Sort(ptrs)
+			cloned["jsonPointers"] = ptrs
+		}
+		out = append(out, cloned)
+	}
+	if !foundDeployment {
+		out = append([]map[string]any{{
+			"group":        "apps",
+			"kind":         "Deployment",
+			"jsonPointers": []string{"/spec/replicas"},
+		}}, out...)
+	}
+	return out
 }
 
 func (c *Client) CreateApplication(ctx context.Context, spec ApplicationSpec) error {
@@ -301,6 +434,56 @@ func (c *Client) PatchApplicationSpecInProject(ctx context.Context, name, projec
 // DeleteApplicationInProject 按项目范围删除 Application（防止跨项目同名误删）
 func (c *Client) DeleteApplicationInProject(ctx context.Context, name, project string) error {
 	return c.withoutRedirects().do(ctx, http.MethodDelete, appPathInProject(name, project), nil, nil)
+}
+
+// ClearApplicationFinalizersInProject 非级联摘除前清理历史残留 finalizers，防止误级联销毁线上资源。
+func (c *Client) ClearApplicationFinalizersInProject(ctx context.Context, name, project string) error {
+	live, err := c.GetApplicationInProject(ctx, name, project)
+	if err != nil {
+		if errors.Is(err, ErrApplicationNotFound) {
+			return nil
+		}
+		return err
+	}
+	meta, _ := live["metadata"].(map[string]any)
+	if meta == nil {
+		return nil
+	}
+	rawFinalizers, has := meta["finalizers"]
+	if !has || rawFinalizers == nil {
+		return nil
+	}
+	switch f := rawFinalizers.(type) {
+	case []any:
+		if len(f) == 0 {
+			return nil
+		}
+	case []string:
+		if len(f) == 0 {
+			return nil
+		}
+	}
+	delete(meta, "finalizers")
+	return c.PutApplicationInProject(ctx, name, project, live)
+}
+
+// DeleteApplicationWithCascade 按显式级联策略删除 Application：
+// cascade=false（默认安全解绑）只摘除 ArgoCD CR 保留集群运行负载；cascade=true 级联销毁集群资源。
+func (c *Client) DeleteApplicationWithCascade(ctx context.Context, name, project string, cascade bool) error {
+	if !cascade {
+		_ = c.ClearApplicationFinalizersInProject(ctx, name, project)
+	}
+	q := url.Values{}
+	if cascade {
+		q.Set("cascade", "true")
+	} else {
+		q.Set("cascade", "false")
+	}
+	if project != "" {
+		q.Set("project", project)
+	}
+	path := appPath(name) + "?" + q.Encode()
+	return c.withoutRedirects().do(ctx, http.MethodDelete, path, nil, nil)
 }
 
 // maxUpdateRetries 读-改-写冲突重试上限：409 表示他人已先写入（resourceVersion 过期），
@@ -836,13 +1019,18 @@ func (c *Client) GetApplicationStatus(ctx context.Context, name string) (*Applic
 
 // ApplicationSummary 是应用列表的精简视图
 type ApplicationSummary struct {
-	Name              string
-	Health            string
-	Sync              string
-	DestinationServer string
-	AutoSync          bool
-	Takeover          bool
-	OperationPhase    string
+	Name                 string
+	Health               string
+	Sync                 string
+	DestinationServer    string
+	DestinationNamespace string
+	Project              string
+	RepoURL              string
+	Path                 string
+	Labels               map[string]string
+	AutoSync             bool
+	Takeover             bool
+	OperationPhase       string
 }
 
 // ListApplications 返回 ArgoCD 实例中的应用列表（仪表盘健康统计与漂移分类用）
@@ -865,8 +1053,14 @@ func (c *Client) ListApplications(ctx context.Context) ([]ApplicationSummary, er
 				} `json:"operationState"`
 			} `json:"status"`
 			Spec struct {
+				Project string `json:"project"`
+				Source  struct {
+					RepoURL string `json:"repoURL"`
+					Path    string `json:"path"`
+				} `json:"source"`
 				Destination struct {
-					Server string `json:"server"`
+					Server    string `json:"server"`
+					Namespace string `json:"namespace"`
 				} `json:"destination"`
 				SyncPolicy *struct {
 					Automated *struct {
@@ -886,13 +1080,18 @@ func (c *Client) ListApplications(ctx context.Context) ([]ApplicationSummary, er
 			autoSync = item.Spec.SyncPolicy.Automated.Enabled == nil || *item.Spec.SyncPolicy.Automated.Enabled
 		}
 		apps = append(apps, ApplicationSummary{
-			Name:              item.Metadata.Name,
-			Health:            orUnknown(item.Status.Health.Status),
-			Sync:              orUnknown(item.Status.Sync.Status),
-			DestinationServer: item.Spec.Destination.Server,
-			AutoSync:          autoSync,
-			Takeover:          item.Metadata.Labels["unideploy.io/takeover"] == "true",
-			OperationPhase:    item.Status.OperationState.Phase,
+			Name:                 item.Metadata.Name,
+			Health:               orUnknown(item.Status.Health.Status),
+			Sync:                 orUnknown(item.Status.Sync.Status),
+			DestinationServer:    item.Spec.Destination.Server,
+			DestinationNamespace: item.Spec.Destination.Namespace,
+			Project:              item.Spec.Project,
+			RepoURL:              item.Spec.Source.RepoURL,
+			Path:                 item.Spec.Source.Path,
+			Labels:               item.Metadata.Labels,
+			AutoSync:             autoSync,
+			Takeover:             item.Metadata.Labels["unideploy.io/takeover"] == "true",
+			OperationPhase:       item.Status.OperationState.Phase,
 		})
 	}
 	return apps, nil
@@ -1084,6 +1283,19 @@ func (c *Client) GetVersion(ctx context.Context) (*VersionInfo, error) {
 		return nil, err
 	}
 	return &info, nil
+}
+
+// GetProject 查询指定 ArgoCD AppProject 是否存在且当前 Token 有读取权限（环境连通性测试校验用）。
+func (c *Client) GetProject(ctx context.Context, name string) (map[string]any, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "default"
+	}
+	var proj map[string]any
+	if err := c.withoutRedirects().do(ctx, http.MethodGet, "/api/v1/projects/"+url.PathEscape(name), nil, &proj); err != nil {
+		return nil, err
+	}
+	return proj, nil
 }
 
 type ResourceNode struct {

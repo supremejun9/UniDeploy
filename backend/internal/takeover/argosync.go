@@ -10,6 +10,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/kustomize"
 )
 
 // ErrArgoAppExists ArgoCD Application 已存在（接管冲突，不覆盖）
@@ -24,69 +25,89 @@ const (
 	LabelTakeoverItem     = "unideploy.io/takeover-item"
 )
 
-// ArgoAppConfig 接管 Application 配置（单 source 形态，与平台 GitOps 应用一致）
+// ArgoAppConfig 存量导入 Application 配置（v2.0 Kustomize 目录形态）
 type ArgoAppConfig struct {
-	// Name Application 名（平台规则 <app_name>-<env_name>，由调用方用 ArgoCDApplicationName 构造）
-	// Project ArgoCD AppProject 名：平台与接管应用统一按环境名派生（环境 dev → project dev）
+	// Name Application 名（平台规则 <app_name>-<env_name>，由调用方用 kustomize.ArgoCDApplicationName 构造）
 	Name    string
 	Project string
-	// Namespace ArgoCD Application 自身所在命名空间（通常 argocd）
+	// SystemNamespace ArgoCD Application 自身所在命名空间（默认 argocd）
 	SystemNamespace string
+	// DestinationServer 目标 K8s API 地址（取 env.EffectiveArgoCDDestinationServer()，空默认 in-cluster）
+	DestinationServer string
 	// DestinationNamespace 工作负载目标命名空间
 	DestinationNamespace string
 	RepoURL              string
 	Branch               string
-	TemplateName         string
-	// AppName 源 Deployment 名（审计标签 + helm releaseName）
-	AppName string
-	// ValuesPath 应用 values 在模板仓中的路径（apps/<env>/<app>/values.yaml）
-	ValuesPath string
-	ItemID     string
-	// IgnoreDifferences ArgoCD 差异免管规则（如 checksum/* 注解），空值不渲染
+	// KustomizePath 应用在 GitOps 仓中的目录路径（envs/<env>/<app>）
+	KustomizePath string
+	// AppName 平台应用名 / 源 Deployment 名
+	AppName         string
+	WorkloadName    string
+	ApplicationID   string
+	EnvironmentID   string
+	EnvironmentName string
+	ItemID          string
+	// AutoSync / SelfHeal 默认 false（接管创建阶段保持观察态，或由原地收编显式传入）
+	AutoSync             bool
+	SelfHeal             bool
+	AllowCreateNamespace *bool
+	HPAManaged           bool
+	// IgnoreDifferences ArgoCD 差异免管规则（如 checksum/* 注解、HPA /spec/replicas），空值不渲染
 	IgnoreDifferences []map[string]any
 }
 
-// RenderTakeoverApplication 渲染接管 Application manifest（确定性：同配置同输出）。
-// 复用平台模板 argocd.RenderApplicationMap：单 source + 相对路径 valueFiles，
-// 与平台 GitOps 应用仅差两点（接管瞬间不得突变工作负载）——syncPolicy.automated
-// 关闭、不带 image.tag 参数；接管标签在渲染结果上追加
+// RenderTakeoverApplication 渲染存量导入 Kustomize Application manifest（确定性：同配置同输出）。
+// 输出 spec.source: { repoURL, targetRevision, path: "envs/<env>/<app>" }（不输出 helm 块、不挂载级联删除 finalizer）。
 func RenderTakeoverApplication(cfg ArgoAppConfig) (map[string]any, error) {
 	if cfg.Project == "" {
-		return nil, fmt.Errorf("Application 的 project 不能为空（按环境名派生）")
+		return nil, fmt.Errorf("Application 的 project 不能为空")
 	}
-	manifest, err := argocd.RenderApplicationMap(argocd.ApplicationSpec{
-		Name:            cfg.Name,
-		Project:         cfg.Project,
-		SystemNamespace: cfg.SystemNamespace,
-		RepoURL:         cfg.RepoURL,
-		TargetRevision:  cfg.Branch,
-		Path:            "templates/" + cfg.TemplateName,
-		// valueFiles 相对 chart path（templates/<tpl>，两层）解析，../../ 回到仓库根，
-		// 与 values 所在目录深度无关
-		ValuesFiles:          []string{"../../" + cfg.ValuesPath},
-		ReleaseName:          cfg.AppName,
-		UseValuesReplicas:    true,
-		DestinationServer:    "https://kubernetes.default.svc",
+	kustPath := strings.TrimSpace(cfg.KustomizePath)
+	if kustPath == "" && cfg.EnvironmentName != "" && cfg.AppName != "" {
+		kustPath = kustomize.EnvAppDir(cfg.EnvironmentName, cfg.AppName)
+	}
+	if kustPath == "" {
+		return nil, fmt.Errorf("Application 的 kustomize_path 不能为空")
+	}
+	destServer := strings.TrimSpace(cfg.DestinationServer)
+	if destServer == "" {
+		destServer = "https://kubernetes.default.svc"
+	}
+	sourceWorkload := strings.TrimSpace(cfg.WorkloadName)
+	if sourceWorkload == "" {
+		sourceWorkload = cfg.AppName
+	}
+	extraLabels := map[string]string{
+		LabelManagedBy:        LabelManagedByValue,
+		LabelTakeover:         "true",
+		LabelSourceDeployment: sourceWorkload,
+	}
+	if cfg.ItemID != "" {
+		extraLabels[LabelTakeoverItem] = cfg.ItemID
+	}
+	autoSync := cfg.AutoSync
+	selfHeal := cfg.SelfHeal
+	return argocd.RenderApplicationMap(argocd.ApplicationSpec{
+		Kustomize:            true,
+		CascadeFinalizer:     false,
+		Name:                 cfg.Name,
+		Project:              cfg.Project,
+		SystemNamespace:      cfg.SystemNamespace,
+		RepoURL:              cfg.RepoURL,
+		TargetRevision:       cfg.Branch,
+		Path:                 kustPath,
+		DestinationServer:    destServer,
 		DestinationNamespace: cfg.DestinationNamespace,
-		Takeover:             true,
+		AutoSync:             &autoSync,
+		SelfHeal:             &selfHeal,
+		AllowCreateNamespace: cfg.AllowCreateNamespace,
+		HPAManaged:           cfg.HPAManaged,
+		ApplicationID:        cfg.ApplicationID,
+		EnvironmentID:        cfg.EnvironmentID,
+		EnvironmentName:      cfg.EnvironmentName,
+		Labels:               extraLabels,
 		IgnoreDifferences:    cfg.IgnoreDifferences,
 	})
-	if err != nil {
-		return nil, err
-	}
-	meta, _ := manifest["metadata"].(map[string]any)
-	labels, _ := meta["labels"].(map[string]any)
-	if labels == nil {
-		labels = map[string]any{}
-		meta["labels"] = labels
-	}
-	labels[LabelManagedBy] = LabelManagedByValue
-	labels[LabelTakeover] = "true"
-	labels[LabelSourceDeployment] = cfg.AppName
-	if cfg.ItemID != "" {
-		labels[LabelTakeoverItem] = cfg.ItemID
-	}
-	return manifest, nil
 }
 
 // ChecksumIgnoreDifferences 对现网 pod 模板上的 checksum/* 注解生成 ArgoCD 差异免管：
@@ -150,20 +171,26 @@ func DefaultTakeoverUserIgnoreFields(d *appsv1.Deployment) []string {
 	return out
 }
 
-// DefaultTakeoverIgnoreDifferences 合并 checksum/* 与 Rancher/kubectl live-only 元数据免管规则：
-// 对齐预览校验器（validate.go）与 ArgoCD 的漂移口径，确保「预览渲染一致 = 接管进 ArgoCD 后零假漂移」。
-func DefaultTakeoverIgnoreDifferences(d *appsv1.Deployment) []map[string]any {
-	if d == nil {
+// DefaultTakeoverIgnoreDifferences 合并 checksum/*、Rancher/kubectl live-only 元数据免管规则，
+// 并在 HPA 托管副本（hpaManaged=true）时自动加入 /spec/replicas 免管。
+func DefaultTakeoverIgnoreDifferences(d *appsv1.Deployment, hpaManaged ...bool) []map[string]any {
+	isHPA := len(hpaManaged) > 0 && hpaManaged[0]
+	if d == nil && !isHPA {
 		return nil
 	}
 	seen := map[string]struct{}{}
-	for k := range d.Spec.Template.Annotations {
-		if strings.HasPrefix(k, "checksum/") {
-			seen["/spec/template/metadata/annotations/"+strings.ReplaceAll(k, "/", "~1")] = struct{}{}
-		}
+	if isHPA {
+		seen["/spec/replicas"] = struct{}{}
 	}
-	for _, ptr := range DefaultTakeoverUserIgnoreFields(d) {
-		seen[ptr] = struct{}{}
+	if d != nil {
+		for k := range d.Spec.Template.Annotations {
+			if strings.HasPrefix(k, "checksum/") {
+				seen["/spec/template/metadata/annotations/"+strings.ReplaceAll(k, "/", "~1")] = struct{}{}
+			}
+		}
+		for _, ptr := range DefaultTakeoverUserIgnoreFields(d) {
+			seen[ptr] = struct{}{}
+		}
 	}
 	if len(seen) == 0 {
 		return nil
@@ -187,12 +214,16 @@ type ArgoAppManager interface {
 	Create(ctx context.Context, manifest map[string]any) error
 }
 
-// EnsureTakeoverApplication 只创建 Application，不触发 Sync，也不开启 automated。
-// ArgoCD 会自行比较 Git 与集群资源；比较结果不代表执行过同步。
+// EnsureTakeoverApplication 创建 Application；全局导入默认保持 AutoSync=false 观察态，原地收编可按需配置。
 func EnsureTakeoverApplication(ctx context.Context, mgr ArgoAppManager, cfg ArgoAppConfig) error {
-	if cfg.Name == "" || cfg.Project == "" || cfg.RepoURL == "" || cfg.TemplateName == "" {
+	kustPath := strings.TrimSpace(cfg.KustomizePath)
+	if kustPath == "" && cfg.EnvironmentName != "" && cfg.AppName != "" {
+		kustPath = kustomize.EnvAppDir(cfg.EnvironmentName, cfg.AppName)
+	}
+	if cfg.Name == "" || cfg.Project == "" || cfg.RepoURL == "" || kustPath == "" {
 		return fmt.Errorf("Application 配置不完整")
 	}
+	cfg.KustomizePath = kustPath
 	exists, err := mgr.Has(ctx, cfg.Name, cfg.Project)
 	if err != nil {
 		return fmt.Errorf("查询 Application 失败: %w", err)
@@ -200,7 +231,6 @@ func EnsureTakeoverApplication(ctx context.Context, mgr ArgoAppManager, cfg Argo
 	if exists {
 		return fmt.Errorf("%w: %s", ErrArgoAppExists, cfg.Name)
 	}
-	// 接管形态渲染恒定关闭 auto-sync、不注入 image.tag（Takeover 开关）
 	manifest, err := RenderTakeoverApplication(cfg)
 	if err != nil {
 		return err

@@ -53,7 +53,21 @@ type argoEnvGroup struct {
 	fallback string
 }
 
-// buildArgoEnvGroups 按 ArgoCDURL 把环境分组（返回 env.ID → 所属组）：
+func normalizeArgoURL(raw string) string {
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), "/")
+}
+
+func argoInstanceCacheKey(env *model.Environment) string {
+	if env == nil {
+		return ""
+	}
+	if u := normalizeArgoURL(env.ArgoCDURL); u != "" {
+		return u
+	}
+	return "env:" + env.ID
+}
+
+// buildArgoEnvGroups 按归一化 ArgoCDURL 把环境分组（返回 env.ID → 所属组）：
 // 仅被两个及以上环境共用的实例标记 shared；空 URL 视为未配置 ArgoCD，
 // 各自独立成组，不与其它未配置环境成组
 func buildArgoEnvGroups(envs []model.Environment) map[string]*argoEnvGroup {
@@ -61,14 +75,15 @@ func buildArgoEnvGroups(envs []model.Environment) map[string]*argoEnvGroup {
 	out := make(map[string]*argoEnvGroup, len(envs))
 	for i := range envs {
 		env := &envs[i]
-		if env.ArgoCDURL == "" {
+		normURL := normalizeArgoURL(env.ArgoCDURL)
+		if normURL == "" {
 			out[env.ID] = &argoEnvGroup{names: []string{env.Name}, fallback: env.Name}
 			continue
 		}
-		g, ok := byURL[env.ArgoCDURL]
+		g, ok := byURL[normURL]
 		if !ok {
 			g = &argoEnvGroup{fallback: env.Name}
-			byURL[env.ArgoCDURL] = g
+			byURL[normURL] = g
 		} else {
 			g.shared = true
 		}
@@ -78,26 +93,80 @@ func buildArgoEnvGroups(envs []model.Environment) map[string]*argoEnvGroup {
 	return out
 }
 
+// loadBindingArgoOwners 加载活跃的 application_gitops_bindings 映射：
+// key = normalizeArgoURL(env.ArgoCDURL) + "|" + argocd_application -> value = environment_id
+func (s *Service) loadBindingArgoOwners(ctx context.Context) map[string]string {
+	if s.db == nil {
+		return nil
+	}
+	var rows []struct {
+		EnvironmentID     string
+		ArgoCDURL         string
+		ArgoCDApplication string
+	}
+	err := s.db.WithContext(ctx).Raw(`
+SELECT b.environment_id, e.argocd_url, b.argocd_application
+FROM application_gitops_bindings b
+JOIN environments e ON e.id = b.environment_id AND e.deleted_at IS NULL
+JOIN applications a ON a.id = b.application_id AND a.deleted_at IS NULL
+WHERE b.deleted_at IS NULL AND b.argocd_application <> ''`).Scan(&rows).Error
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	owners := make(map[string]string, len(rows))
+	for _, r := range rows {
+		norm := normalizeArgoURL(r.ArgoCDURL)
+		if norm != "" && r.ArgoCDApplication != "" {
+			owners[norm+"|"+r.ArgoCDApplication] = r.EnvironmentID
+		}
+	}
+	return owners
+}
+
 // argoAppTargetsEnv 判定 ArgoCD 应用是否指向该环境（无共享组上下文时的单环境口径）
 func argoAppTargetsEnv(app *argocd.ApplicationSummary, env *model.Environment) bool {
 	return argoAppOwnedByEnv(app, env, nil)
 }
 
-// argoAppOwnedByEnv 判定 ArgoCD 应用归属该环境：
-//   - 显式 destination：仅地址等于环境 k8s_cluster_url 时归属（多环境共用同一集群
-//     应用时，由汇总按 ArgoCDURL|appName 去重）
+// argoAppOwnedByEnvWithBindings 按 v2.0 优先级精确判定 ArgoCD 应用归属环境：
+//  1. 优先读取 ArgoCD Application CR 顶层标签 unideploy.io/environment-id 精确匹配；
+//  2. 其次按 application_gitops_bindings 绑定表 (normalize(argocd_url), argocd_application) 精确匹配；
+//  3. 未纳管的外部游离应用回退 destination.server 与后缀消歧规则。
+func argoAppOwnedByEnvWithBindings(app *argocd.ApplicationSummary, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]string) bool {
+	if app == nil || env == nil {
+		return false
+	}
+	if labelEnvID := strings.TrimSpace(app.Labels["unideploy.io/environment-id"]); labelEnvID != "" && env.ID != "" {
+		return labelEnvID == env.ID
+	}
+	if normURL := normalizeArgoURL(env.ArgoCDURL); normURL != "" && len(bindingOwners) > 0 {
+		if ownerEnvID, ok := bindingOwners[normURL+"|"+app.Name]; ok && ownerEnvID != "" {
+			return ownerEnvID == env.ID
+		}
+	}
+	return argoAppOwnedByEnv(app, env, group)
+}
+
+// argoAppOwnedByEnv 判定未带绑定元数据的 ArgoCD 应用归属该环境：
+//   - 显式 destination：地址匹配环境 argocd_destination_server（非 in-cluster）或 k8s_cluster_url 时归属
 //   - in-cluster（https://kubernetes.default.svc 等）或空 destination：独占 ArgoCD
-//     实例下即该环境自身集群；共享 ArgoCD 的多个环境下 in-cluster 指向的是 ArgoCD
-//     所在集群而非各环境集群，按平台命名约定 {appName}-{envName} 最长后缀匹配归属，
-//     无后缀匹配时归组内首个环境兜底（不静默丢失应用）
+//     实例下即该环境自身集群；共享 ArgoCD 的多个环境下按 {appName}-{envName} 最长后缀匹配归属，
+//     无后缀匹配时归组内首个环境兜底
 func argoAppOwnedByEnv(app *argocd.ApplicationSummary, env *model.Environment, group *argoEnvGroup) bool {
-	if app.DestinationServer == "" || inClusterServers[app.DestinationServer] {
+	dest := strings.TrimSpace(app.DestinationServer)
+	if dest == "" || inClusterServers[dest] {
 		if group == nil || !group.shared {
 			return true
 		}
 		return resolveInClusterOwner(app.Name, group.names, group.fallback) == env.Name
 	}
-	return app.DestinationServer == env.K8sClusterURL
+	normDest := normalizeArgoURL(dest)
+	if envDest := strings.TrimSpace(env.ArgoCDDestinationServer); envDest != "" && !inClusterServers[envDest] {
+		if normDest == normalizeArgoURL(envDest) {
+			return true
+		}
+	}
+	return normDest != "" && normDest == normalizeArgoURL(env.K8sClusterURL)
 }
 
 // resolveInClusterOwner 共享 ArgoCD 组内解析 in-cluster 应用归属：
@@ -137,11 +206,7 @@ var inClusterServers = map[string]bool{
 func (s *Service) InvalidateDriftCache(envID string) {
 	s.externalMu.Lock()
 	clear(s.driftCache)
-	if envID == "" {
-		clear(s.argoCache)
-	} else {
-		delete(s.argoCache, envID)
-	}
+	clear(s.argoCache)
 	s.externalMu.Unlock()
 }
 
@@ -168,11 +233,15 @@ func (s *Service) GetDriftSummaryForUser(ctx context.Context, userID string, isA
 		return nil, err
 	}
 	groups := buildArgoEnvGroups(envs)
+	bindingOwners := s.loadBindingArgoOwners(ctx)
 	summary := &DriftSummary{Items: []DriftItem{}}
 	seen := map[string]bool{}
 	for i := range envs {
 		env := &envs[i]
-		names, items, ok := s.driftAppsOfEnv(ctx, env, groups[env.ID])
+		if env.IsHost() && strings.TrimSpace(env.ArgoCDURL) == "" {
+			continue
+		}
+		names, items, ok := s.driftAppsOfEnv(ctx, env, groups[env.ID], bindingOwners)
 		if !ok {
 			summary.UnavailableEnvs = append(summary.UnavailableEnvs, env.Name)
 			continue
@@ -181,10 +250,7 @@ func (s *Service) GetDriftSummaryForUser(ctx context.Context, userID string, isA
 		for _, it := range items {
 			drifted[it.Application] = it
 		}
-		// total_apps 与 items 用同一 (ArgoCDURL|appName) seen 集合去重：
-		// 每个 key 首次出现时计入 total，若为漂移应用同时产出条目；
-		// in-cluster 应用已按环境组归属过滤，归属环境独占该 key，
-		// 共享 ArgoCD 环境下 synced 与 drifted 应用均不得重复计数
+		normURL := normalizeArgoURL(env.ArgoCDURL)
 		for _, name := range names {
 			if allowedApps != nil {
 				platformName := strings.TrimSuffix(name, "-"+env.Name)
@@ -194,7 +260,7 @@ func (s *Service) GetDriftSummaryForUser(ctx context.Context, userID string, isA
 					continue
 				}
 			}
-			key := env.ArgoCDURL + "|" + name
+			key := normURL + "|" + name
 			if seen[key] {
 				continue
 			}
@@ -213,12 +279,13 @@ func (s *Service) GetDriftSummaryForUser(ctx context.Context, userID string, isA
 }
 
 // driftAppsOfEnv 单环境的（归属本环境集群的应用名列表, OutOfSync 列表, 是否拉取成功）。
-// 外部调用经 60s 缓存 + singleflight（失败写缓存，避免故障环境在仪表盘自动刷新下被打爆）；
-// 归属过滤按本次请求的环境组实时计算，不在缓存里固化归属
-func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment, group *argoEnvGroup) ([]string, []DriftItem, bool) {
-	v, _, _ := s.driftGroup.Do("drift|"+env.ID, func() (any, error) {
+// 外部调用按 normalize(argocd_url) 合并 60s 缓存 + singleflight，共享 ArgoCD 仅拉取单次；
+// 归属过滤按绑定表 + CR 标签 + 环境组实时计算，不在缓存里固化归属
+func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]string) ([]string, []DriftItem, bool) {
+	cacheKey := argoInstanceCacheKey(env)
+	v, _, _ := s.driftGroup.Do("drift|"+cacheKey, func() (any, error) {
 		s.externalMu.Lock()
-		if cached, ok := s.driftCache[env.ID]; ok && time.Now().Before(cached.expires) {
+		if cached, ok := s.driftCache[cacheKey]; ok && time.Now().Before(cached.expires) {
 			snap := cached.value
 			s.externalMu.Unlock()
 			return snap, nil
@@ -234,7 +301,7 @@ func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment, gr
 			snap.apps = apps
 		}
 		s.externalMu.Lock()
-		s.driftCache[env.ID] = cachedValue[driftSnapshot]{value: snap, expires: time.Now().Add(externalCacheTTL)}
+		s.driftCache[cacheKey] = cachedValue[driftSnapshot]{value: snap, expires: time.Now().Add(externalCacheTTL)}
 		s.externalMu.Unlock()
 		return snap, nil
 	})
@@ -246,7 +313,7 @@ func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment, gr
 	names := make([]string, 0, len(snap.apps))
 	for i := range snap.apps {
 		app := &snap.apps[i]
-		if !argoAppOwnedByEnv(app, env, group) {
+		if !argoAppOwnedByEnvWithBindings(app, env, group, bindingOwners) {
 			continue // 只统计归属本环境的应用
 		}
 		names = append(names, app.Name)
