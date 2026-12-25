@@ -163,6 +163,20 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
 	}
+	if env.IsFrozen && !in.Force {
+		reason := strings.TrimSpace(env.FreezeReason)
+		if reason == "" {
+			reason = "环境已进入封网窗口"
+		}
+		return nil, errx.Conflict("目标环境 " + env.Name + " 已封网，暂停常规发版（" + reason + "）；紧急修复可开启强制发版或使用回滚").WithDetail(map[string]any{
+			"is_frozen":     true,
+			"freeze_reason": env.FreezeReason,
+		})
+	}
+	tagOnly, _, _ := strings.Cut(imageTag, "@")
+	if env.IsProduction && strings.EqualFold(tagOnly, "latest") {
+		return nil, errx.Validation("生产环境禁止部署 latest 标签镜像，请指定不可变的明确版本号 Tag")
+	}
 	if env.IsProduction && !env.RequireApproval && in.IdempotencyKey != "" {
 		return nil, errx.Validation("生产环境需开启部署审批后流水线才能部署")
 	}
@@ -184,8 +198,16 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if err != nil {
 		return nil, err
 	}
-	if target.ValuesPath != "" && !imageTagPattern.MatchString(imageTag) {
+	if target.ValuesPath != "" && !imageRefTagPattern(imageTag) {
 		return nil, errx.Validation("镜像 Tag 格式无效")
+	}
+	var precheckedDigest string
+	if target.ValuesPath != "" && s.applicationSvc != nil {
+		var merr error
+		precheckedDigest, merr = s.applicationSvc.VerifyDeployImageManifest(ctx, app, env.ID, imageTag)
+		if merr != nil {
+			return nil, merr
+		}
 	}
 	if in.ImageRepository != "" && target.ValuesPath != "" && s.applicationSvc != nil {
 		repo, err := s.applicationSvc.ValuesImageRepositoryForEnv(ctx, app.ID, env.ID)
@@ -217,6 +239,9 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	}
 
 	imageDigest := strings.TrimSpace(in.ImageDigest)
+	if imageDigest == "" {
+		imageDigest = precheckedDigest
+	}
 	if imageDigest == "" && s.applicationSvc != nil {
 		imageDigest = s.applicationSvc.ResolveImageDigest(ctx, app.ID, env.ID, imageTag)
 	}

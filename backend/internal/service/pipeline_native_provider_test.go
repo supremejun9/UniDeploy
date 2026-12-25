@@ -863,6 +863,18 @@ func TestNativeProviderEnvClusterRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Unscoped().Delete(app) })
+	routingBinding := &model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID,
+		EnvironmentID: envID,
+		Namespace:     "routing-app",
+		RepoURL:       "https://git.example/c.git",
+		Revision:      "master",
+		KustomizePath: "envs/uat/routing-app",
+	}
+	if err := db.Create(routingBinding).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(routingBinding) })
 	cred := &model.RegistryCredential{
 		Name: "routing-reg", Type: model.CredentialTypeHarbor, Username: "u", Secret: "p",
 		RegistryURL: "https://harbor.example.com",

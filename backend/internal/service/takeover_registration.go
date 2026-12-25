@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -128,6 +129,9 @@ func takeoverBinding(live map[string]any, item *model.TakeoverItem, env *model.E
 	}
 	if !kustomize.IsManagedEnvAppDir(b.ChartPath, envName, item.AppName) {
 		return nil, invalid
+	}
+	if item != nil && strings.TrimSpace(item.ValuesPath) != "" {
+		b.ValuesPath = path.Join(b.ChartPath, "kustomization.yaml")
 	}
 	return b, nil
 }

@@ -135,6 +135,12 @@ func TestAuditNewRoutes(t *testing.T) {
 			wantAction: "artifact.upload", wantResourceType: "artifact", wantResourceID: "ar-1"},
 		{name: "artifact delete", method: http.MethodDelete, tpl: "/api/v1/artifacts/:id", path: "/api/v1/artifacts/at-1",
 			wantAction: "artifact.delete", wantResourceType: "artifact", wantResourceID: "at-1"},
+		{name: "application restart", method: http.MethodPost, tpl: "/api/v1/applications/:id/restart", path: "/api/v1/applications/a-1/restart",
+			wantAction: "application.restart", wantResourceType: "application", wantResourceID: "a-1"},
+		{name: "application gitops sync-policy", method: http.MethodPut, tpl: "/api/v1/applications/:id/gitops/sync-policy", path: "/api/v1/applications/a-1/gitops/sync-policy",
+			wantAction: "application.update_sync_policy", wantResourceType: "application", wantResourceID: "a-1"},
+		{name: "application pod delete", method: http.MethodDelete, tpl: "/api/v1/applications/:id/pods/:namespace/:name", path: "/api/v1/applications/a-1/pods/ns-1/pod-1",
+			wantAction: "pod.delete", wantResourceType: "pod", wantResourceID: "a-1"},
 	}
 
 	for _, tc := range cases {
@@ -161,10 +167,16 @@ func TestAuditNewRoutes(t *testing.T) {
 	}
 }
 
-// TestAuditRegistrySWRRemoved 死条目删除后，registry-swr 请求不再产生审计记录
+// TestAuditRegistrySWRRemoved 死条目删除后，registry-swr / graduate / sync-templates 请求不再保留死条目
 func TestAuditRegistrySWRRemoved(t *testing.T) {
-	if _, ok := auditRoutes["PUT /api/v1/settings/registry-swr"]; ok {
-		t.Fatal("PUT /api/v1/settings/registry-swr 已在 router 中移除，审计表不应保留死条目")
+	for _, dead := range []string{
+		"PUT /api/v1/settings/registry-swr",
+		"POST /api/v1/applications/:id/graduate",
+		"POST /api/v1/settings/gitlab/repos/:id/sync-templates",
+	} {
+		if _, ok := auditRoutes[dead]; ok {
+			t.Fatalf("%s 已在 router 中移除，审计表不应保留死条目", dead)
+		}
 	}
 	repo := newFakeAuditRepo()
 	r := newAuditTestRouter(repo, http.MethodPut, "/api/v1/settings/registry-swr")

@@ -2,13 +2,17 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
 )
 
 var imageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
@@ -144,5 +148,72 @@ func isTakeoverEnv(app *model.Application, envID string) bool {
 }
 
 func validateTakeoverEnvironment(app *model.Application, env *model.Environment) error {
+	if app != nil && env != nil && env.IsActive && app.Takeover != nil &&
+		app.Takeover.Status == model.TakeoverBindingStatusRegistered && app.Takeover.EnvironmentID == env.ID {
+		return nil
+	}
 	return errx.Validation("只能发布到此应用已绑定的活跃环境")
+}
+
+// VerifyDeployImageManifest 若目标环境绑定了镜像凭证，在写入 GitLab 前调用 registry.CheckImageManifest
+// 校验目标镜像真实存在：明确 404 不存在或 401/403 凭证无权限时清晰报错阻断；未绑凭证或仓库离线不可达时按降级策略放行并记录告警。
+func (s *ApplicationService) VerifyDeployImageManifest(ctx context.Context, app *model.Application, envID, imageTag string) (string, error) {
+	tag := strings.TrimSpace(imageTag)
+	if app == nil || strings.TrimSpace(envID) == "" || tag == "" || s.creds == nil {
+		return "", nil
+	}
+	cfg, err := s.effectiveBuildConfig(ctx, app, envID)
+	if err != nil {
+		return "", err
+	}
+	credID := strings.TrimSpace(cfg.RegistryCredentialID)
+	if credID == "" {
+		return "", nil
+	}
+	cred, err := s.creds.FindByID(ctx, credID)
+	if err != nil {
+		if errors.Is(err, model.ErrCredentialNotFound) {
+			return "", errx.Validation("应用关联的镜像凭证不存在，请重新选择")
+		}
+		return "", err
+	}
+	repo, rerr := s.ValuesImageRepositoryForEnv(ctx, app.ID, envID)
+	if rerr != nil || strings.TrimSpace(repo) == "" {
+		return "", nil
+	}
+	imgHost, _ := normalizedImageLocation(repo)
+	credHost := credentialRegistryHost(*cred)
+	if credHost == "index.docker.io" || credHost == "registry-1.docker.io" {
+		credHost = "docker.io"
+	}
+	if credHost == "" || credHost != imgHost {
+		return "", nil
+	}
+	imageRef := repo + ":" + tag
+	checkCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	exists, digest, checkErr := registry.CheckImageManifest(checkCtx, imageRef, registry.CredentialParams{
+		Type:        cred.Type,
+		RegistryURL: cred.RegistryURL,
+		Username:    cred.Username,
+		Secret:      cred.Secret,
+		Region:      cred.Region,
+		ProjectID:   cred.ProjectID,
+	})
+	if checkErr == nil {
+		if !exists {
+			return "", errx.Validation("目标镜像 " + imageRef + " 在镜像仓库中不存在，请确认镜像已构建并推送后再发版")
+		}
+		return strings.TrimSpace(digest), nil
+	}
+	if errors.Is(checkErr, registry.ErrUnauthorized) {
+		return "", errx.Validation("目标镜像 " + imageRef + " 预检失败：镜像仓库认证失败或权限不足，请检查绑定的镜像凭证")
+	}
+	logger.WithCtx(ctx).Warn("发版前镜像 Manifest 预检跳过（仓库暂不可达或网络受限）",
+		zap.String("app", app.Name),
+		zap.String("env_id", envID),
+		zap.String("image_ref", imageRef),
+		zap.Error(checkErr),
+	)
+	return "", nil
 }

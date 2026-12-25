@@ -242,13 +242,12 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.PUT("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.UpdateJenkinsConfig)
 			settings.POST("/jenkins/test", perm.Require(model.PermSettingsManage), h.Setting.TestJenkinsConfig)
 
-			// ---- GitLab 仓库接入配置（模板仓等，settings:*）----
+			// ---- GitLab 仓库接入配置（配置仓等，settings:*）----
 			settings.GET("/gitlab/repos", perm.Require(model.PermSettingsView), h.GitLabRepo.List)
 			settings.POST("/gitlab/repos", perm.Require(model.PermSettingsManage), h.GitLabRepo.Create)
 			settings.PUT("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Update)
 			settings.DELETE("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Delete)
 			settings.POST("/gitlab/repos/:id/test", perm.Require(model.PermSettingsManage), h.GitLabRepo.Test)
-			settings.POST("/gitlab/repos/:id/sync-templates", perm.Require(model.PermSettingsManage), h.GitLabRepo.SyncTemplates)
 
 			// ---- Native 构建凭证（settings:*，仅 admin / settings:manage）----
 			settings.GET("/build-credentials", perm.Require(model.PermSettingsManage), h.BuildCredential.List)
@@ -349,12 +348,13 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id/environments/:envId/preflight", perm.Require(model.PermApplicationsView), h.Application.PreflightEnvironmentOnboard)
 			apps.POST("/:id/environments", perm.Require(model.PermApplicationsEdit), h.Application.BindEnvironment)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
-			// 接管应用毕业（归属转移）：owner/admin（handler 归属判定），编辑门槛
-			apps.POST("/:id/graduate", perm.Require(model.PermApplicationsEdit), h.Application.Graduate)
-			// 接管/GitOps 免管字段（合并 checksum 免管后透传 ArgoCD ignoreDifferences，支持接管与已毕业应用）
+			// 一键滚动重启（更新 kubectl.kubernetes.io/restartedAt；生产/审批环境生成滚动重启审批单）
+			apps.POST("/:id/restart", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.Restart)
+			// 接管/GitOps 免管字段与环境级同步策略（auto_sync / self_heal）
 			apps.PUT("/:id/takeover/ignore-fields", perm.Require(model.PermApplicationsEdit), h.Application.PutTakeoverIgnoreFields)
 			apps.GET("/:id/gitops/ignore-fields", perm.Require(model.PermApplicationsView), h.Application.GetGitOpsIgnoreFields)
 			apps.PUT("/:id/gitops/ignore-fields", perm.Require(model.PermApplicationsEdit), h.Application.PutGitOpsIgnoreFields)
+			apps.PUT("/:id/gitops/sync-policy", perm.Require(model.PermApplicationsEdit), h.Application.UpdateGitOpsSyncPolicy)
 			apps.GET("/:id/managed-argo-apps", perm.Require(model.PermApplicationsView), h.Application.ManagedArgoApps)
 			apps.GET("/:id/live-cleanup-targets", perm.Require(model.PermApplicationsView), h.Application.LiveCleanupTargets)
 			apps.GET("/:id/runtime-config", perm.Require(model.PermApplicationsView), h.Application.RuntimeConfigs)
@@ -368,7 +368,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 				apps.GET("/:id/docker/logs", perm.Require(model.PermApplicationsView), h.HostDocker.ContainerLogs)
 				apps.POST("/:id/docker/restart", perm.Require(model.PermApplicationsEdit), h.HostDocker.RestartContainer)
 			}
-			// 应用维度 Pod 日志：校验运行位置与归属，developer 可查自己应用；prod 额外要求 pods:logs（handler 内校验）
+			// 应用维度单 Pod 安全驱逐重建：严格校验 Pod 归属应用工作负载后删除以由 Deployment 重拉
+			apps.DELETE("/:id/pods/:namespace/:name", perm.Require(model.PermApplicationsEdit), h.Pod.DeleteAppPod)
+			// 应用维度 Pod 日志：校验运行位置与归属，developer 可查自己应用；prod 要求 pods:logs（已解绑 prodOpsEnabled）
 			apps.GET("/:id/pods/:namespace/:name/logs", perm.Require(model.PermApplicationsView), h.Pod.AppLogs)
 			// 应用维度 Pod 事件：日志弹窗诊断框的 Kubelet 错误详情数据源，授权语义与 logs 一致
 			apps.GET("/:id/pods/:namespace/:name/events", perm.Require(model.PermApplicationsView), h.Pod.AppPodEvents)

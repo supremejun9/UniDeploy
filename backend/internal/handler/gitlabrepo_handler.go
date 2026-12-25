@@ -2,7 +2,6 @@ package handler
 
 import (
 	"github.com/gin-gonic/gin"
-	"github.com/unideploy/unideploy/internal/middleware"
 	_ "github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -165,18 +164,4 @@ func (h *GitLabRepoHandler) Test(c *gin.Context) {
 		return
 	}
 	response.OK(c, gin.H{"ok": true, "message": "GitLab 连接成功"})
-}
-
-// SyncTemplates 一键将平台内置的 4 套通用 Helm 模板同步到 GitLab 模板仓并失效本地 Chart 缓存
-func (h *GitLabRepoHandler) SyncTemplates(c *gin.Context) {
-	operator := ""
-	if user := middleware.GetUser(c); user.Username != "" {
-		operator = user.Username
-	}
-	res, err := h.svc.SyncBuiltinTemplates(c.Request.Context(), c.Param("id"), operator)
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, res)
 }

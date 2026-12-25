@@ -18,18 +18,21 @@ import (
 // UpdateDeploymentConfig 结构化部署配置更新（PUT /deployment-config）：
 // 副本数、主容器成对 request/limit、环境变量覆盖、就绪探针，以及绑定级 auto_sync/self_heal。
 type UpdateDeploymentConfig struct {
-	Replicas       *int                   `json:"replicas"`
-	CPURequest     *string                `json:"cpu_request"`
-	MemoryRequest  *string                `json:"memory_request"`
-	CPULimit       *string                `json:"cpu_limit"`
-	MemoryLimit    *string                `json:"memory_limit"`
-	Envs           []kustomize.EnvOverride `json:"envs"`
-	ReadinessProbe *kustomize.ProbeSpec   `json:"readiness_probe"`
-	AutoSync       *bool                  `json:"auto_sync"`
-	SelfHeal       *bool                  `json:"self_heal"`
-	// Containers 兼容旧版按容器名修改限制（仅主容器生效）
-	Containers   []UpdateContainerLimit `json:"containers"`
-	LastCommitID string                 `json:"last_commit_id"`
+	Replicas              *int                    `json:"replicas"`
+	CPURequest            *string                 `json:"cpu_request"`
+	MemoryRequest         *string                 `json:"memory_request"`
+	CPULimit              *string                 `json:"cpu_limit"`
+	MemoryLimit           *string                 `json:"memory_limit"`
+	Envs                  []kustomize.EnvOverride `json:"envs"`
+	ReplaceAllLiteralEnvs bool                    `json:"replace_all_literal_envs"`
+	ReadinessProbe        *kustomize.ProbeSpec    `json:"readiness_probe"`
+	AutoSync              *bool                   `json:"auto_sync"`
+	SelfHeal              *bool                   `json:"self_heal"`
+	// Containers 兼容按容器名修改配额（仅主容器生效）
+	Containers    []UpdateContainerLimit `json:"containers"`
+	LastCommitID  string                 `json:"last_commit_id"`
+	BaseCommitSHA string                 `json:"base_commit_sha"`
+	Description   string                 `json:"description"`
 }
 
 type UpdateContainerLimit struct {
@@ -178,7 +181,7 @@ func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string
 		req.Resources = resPatch
 		manifestChange = true
 	}
-	if len(in.Envs) > 0 {
+	if len(in.Envs) > 0 || in.ReplaceAllLiteralEnvs {
 		for _, e := range in.Envs {
 			if strings.TrimSpace(e.Name) == "" {
 				return nil, errx.Validation("环境变量名不能为空")
@@ -190,6 +193,7 @@ func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string
 			}
 		}
 		req.Envs = in.Envs
+		req.ReplaceAllLiteralEnvs = in.ReplaceAllLiteralEnvs
 		manifestChange = true
 	}
 	if in.ReadinessProbe != nil {
@@ -202,7 +206,8 @@ func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string
 	}
 	var result *ConfigChangeResult
 	if manifestChange {
-		if strings.TrimSpace(in.LastCommitID) == "" {
+		baseToken := effectiveBaseCommit(in.BaseCommitSHA, in.LastCommitID)
+		if baseToken == "" {
 			return nil, errx.Validation("缺少文件版本（last_commit_id）")
 		}
 		kust, _, _, err := kustomize.ApplyPatchUpdate(snap.files, req)
@@ -214,7 +219,11 @@ func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string
 			next[k] = v
 		}
 		next["kustomization.yaml"] = kust
-		result, err = s.submitConfigChange(ctx, t, snap, next, in.LastCommitID, model.DeploymentChangeTypeConfig, "update deployment config", operator)
+		summary := strings.TrimSpace(in.Description)
+		if summary == "" {
+			summary = "update deployment config"
+		}
+		result, err = s.submitConfigChange(ctx, t, snap, next, baseToken, model.DeploymentChangeTypeConfig, summary, operator)
 		if err != nil {
 			return nil, err
 		}
@@ -230,8 +239,9 @@ func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string
 	return result, nil
 }
 
-// RestartApplication 滚动重启：写入 kubectl.kubernetes.io/restartedAt 注解补丁，按环境审批策略直接提交或生成 restart 审批单。
-func (s *ApplicationService) RestartApplication(ctx context.Context, appID, envID, operator string) (*ConfigChangeResult, error) {
+// RestartApplication 滚动重启：写入 kubectl.kubernetes.io/restartedAt 注解补丁，
+// 免审批环境直写 GitLab 并落 change_type="restart" 部署记录，生产/审批环境生成 pending_approval 审批单。
+func (s *ApplicationService) RestartApplication(ctx context.Context, appID, envID, reason, operator string) (*ConfigChangeResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	t, err := s.resolveEnvAppTarget(ctx, appID, envID)
@@ -259,7 +269,33 @@ func (s *ApplicationService) RestartApplication(ctx context.Context, appID, envI
 		next[k] = v
 	}
 	next["kustomization.yaml"] = kust
-	return s.submitConfigChange(ctx, t, snap, next, snap.token, model.DeploymentChangeTypeRestart, "rolling restart at "+now, operator)
+	summary := "rolling restart at " + now
+	if r := strings.TrimSpace(reason); r != "" {
+		summary = "rolling restart: " + r
+	}
+	return s.submitConfigChange(ctx, t, snap, next, snap.token, model.DeploymentChangeTypeRestart, summary, operator)
+}
+
+// UpdateGitOpsSyncPolicy 更新应用在指定环境的 auto_sync / self_heal 策略，并同步更新 ArgoCD Application syncPolicy.automated。
+func (s *ApplicationService) UpdateGitOpsSyncPolicy(ctx context.Context, appID, envID string, autoSync, selfHeal *bool) (*model.GitOpsBinding, error) {
+	envID = strings.TrimSpace(envID)
+	if envID == "" {
+		return nil, errx.Validation("environment_id 必填")
+	}
+	if autoSync == nil && selfHeal == nil {
+		return nil, errx.Validation("请至少指定 auto_sync 或 self_heal")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	t, err := s.resolveEnvAppTarget(ctx, appID, envID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.updateBindingSyncPolicy(ctx, t, autoSync, selfHeal); err != nil {
+		return nil, err
+	}
+	s.refreshArgoAppForGitOpsBinding(ctx, t.env, t.app, t.binding)
+	return t.binding.ToBinding(), nil
 }
 
 // updateBindingSyncPolicy 更新绑定行 auto_sync/self_heal 并同步 ArgoCD syncPolicy.automated（ArgoCD 写失败不落库）。

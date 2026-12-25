@@ -16,6 +16,7 @@ import (
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/k8s"
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
@@ -280,6 +281,8 @@ type UpdateApplicationInput struct {
 	Name            *string
 	GitRepo         *string
 	DefaultReplicas *int
+	CPURequest      *string
+	MemoryRequest   *string
 	CPULimit        *string
 	MemoryLimit     *string
 }
@@ -435,8 +438,10 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 		BuildTemplateParams:  in.BuildTemplateParams,
 		DockerfileInline:     in.DockerfileInline,
 		DefaultReplicas:      in.DefaultReplicas,
-		CPULimit:             in.CPULimit,
-		MemoryLimit:          in.MemoryLimit,
+		CPURequest:           strings.TrimSpace(in.CPURequest),
+		MemoryRequest:        strings.TrimSpace(in.MemoryRequest),
+		CPULimit:             strings.TrimSpace(in.CPULimit),
+		MemoryLimit:          strings.TrimSpace(in.MemoryLimit),
 		RegistryType:         strings.TrimSpace(in.RegistryType),
 		RegistryURL:          strings.TrimSpace(in.RegistryURL),
 		RegistryProject:      strings.TrimSpace(in.RegistryProject),
@@ -668,7 +673,7 @@ func claimApplicationWrite(ctx context.Context, apps *repository.ApplicationRepo
 }
 
 func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApplicationInput) (*model.Application, error) {
-	if in.DefaultReplicas != nil || in.CPULimit != nil || in.MemoryLimit != nil {
+	if in.DefaultReplicas != nil || in.CPURequest != nil || in.MemoryRequest != nil || in.CPULimit != nil || in.MemoryLimit != nil {
 		return nil, errx.Validation("副本数和资源限制请通过部署配置表单修改并同步到 Git YAML")
 	}
 	const saveBudget = 20 * time.Second
@@ -687,11 +692,17 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 		}
 		return nil, err
 	}
+	hasGitOpsBinding := app.GitOps != nil || len(app.GitOpsBindings) > 0
+	if !hasGitOpsBinding && s.gitopsBindings != nil {
+		if rows, berr := s.gitopsBindings.ListByApp(ctx, app.ID); berr == nil && len(rows) > 0 {
+			hasGitOpsBinding = true
+		}
+	}
 	// 接管应用的镜像仓库/Dockerfile 改在环境构建配置（build-config）中维护
 	if app.Takeover != nil && (in.Name != nil || in.GitRepo == nil) {
 		return nil, errx.Validation("接管应用仅支持修改源码仓库（不支持重命名）；镜像仓库与 Dockerfile 请在环境构建配置中维护")
 	}
-	if app.GitOps != nil && in.Name != nil && strings.TrimSpace(*in.Name) != app.Name {
+	if hasGitOpsBinding && in.Name != nil && strings.TrimSpace(*in.Name) != app.Name {
 		return nil, errx.Conflict("已初始化 GitOps 模板的应用不支持重命名")
 	}
 	if in.Name != nil {
@@ -715,9 +726,9 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	}
 	if in.GitRepo != nil {
 		gitRepo := strings.TrimSpace(*in.GitRepo)
-		// 接管与 GitOps 托管（含毕业后纯镜像）应用允许无源码仓库：
+		// 接管与 GitOps 托管（含存量导入纯镜像）应用允许无源码仓库：
 		// 部署走镜像 Tag，源码构建在缺仓库时由构建入口明确报错
-		if gitRepo == "" && app.Takeover == nil && app.GitOps == nil {
+		if gitRepo == "" && app.Takeover == nil && !hasGitOpsBinding {
 			return nil, errx.Validation("Git 仓库地址不能为空")
 		}
 		app.GitRepo = gitRepo
@@ -758,9 +769,15 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id, envID string
 	// 绑定环境优先按 GitOps 清单主容器实际镜像仓库拉取远端 Tag（不可达时回退构建配置）
 	var envClient registry.Client
 	var envRepo string
-	if strings.TrimSpace(envID) != "" && s.gitopsBindings != nil {
-		if row, berr := s.gitopsBindings.Find(ctx, app.ID, envID); berr == nil && row != nil {
-			if c, r, cerr := s.envImageClient(ctx, app, envID); cerr == nil && c != nil && r != "" {
+	targetEnvID := strings.TrimSpace(envID)
+	if targetEnvID == "" && s.gitopsBindings != nil {
+		if rows, berr := s.gitopsBindings.ListByApp(ctx, app.ID); berr == nil && len(rows) == 1 {
+			targetEnvID = rows[0].EnvironmentID
+		}
+	}
+	if targetEnvID != "" && s.gitopsBindings != nil {
+		if row, berr := s.gitopsBindings.Find(ctx, app.ID, targetEnvID); berr == nil && row != nil {
+			if c, r, cerr := s.envImageClient(ctx, app, targetEnvID); cerr == nil && c != nil && r != "" {
 				envClient, envRepo = c, r
 			}
 		}
@@ -1010,6 +1027,7 @@ type LiveCleanupTarget struct {
 	Project         string `json:"project"`
 	Namespace       string `json:"namespace"`
 	RepoURL         string `json:"repo_url"`
+	KustomizePath   string `json:"kustomize_path,omitempty"`
 	ValuesDir       string `json:"values_dir"`
 	ValuesPath      string `json:"values_path"`
 	Revision        string `json:"revision"`
@@ -1040,20 +1058,36 @@ func (s *ApplicationService) LiveCleanupTargets(ctx context.Context, id string) 
 	return &LiveCleanupPreview{Targets: targets}, nil
 }
 
-// liveCleanupTargets 从主 GitOps 绑定与按环境绑定行推导可清理目标
+func managedEnvAppDirFromBinding(b *model.GitOpsBinding, envName, appName string) (string, bool) {
+	if b == nil {
+		return "", false
+	}
+	for _, candidate := range []string{
+		strings.TrimSpace(b.KustomizePath),
+		strings.TrimSpace(b.ValuesPath),
+		path.Dir(strings.TrimSpace(b.ValuesPath)),
+	} {
+		if candidate != "" && candidate != "." && kustomize.IsManagedEnvAppDir(candidate, envName, appName) {
+			return path.Clean(strings.Trim(candidate, "/")), true
+		}
+	}
+	return "", false
+}
+
+// liveCleanupTargets 从按环境绑定行（及兼容主绑定）推导可清理的受管 envs/<env>/<app> 目标
 func (s *ApplicationService) liveCleanupTargets(ctx context.Context, app *model.Application) ([]LiveCleanupTarget, error) {
 	bindings := make([]*model.GitOpsBinding, 0, 4)
-	if app.GitOps != nil && strings.TrimSpace(app.GitOps.EnvironmentID) != "" {
-		bindings = append(bindings, app.GitOps)
-	}
 	if s.gitopsBindings != nil {
 		rows, err := s.gitopsBindings.ListByApp(ctx, app.ID)
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range rows {
-			bindings = append(bindings, row.ToBinding())
+		for i := range rows {
+			bindings = append(bindings, rows[i].ToBinding())
 		}
+	}
+	if app.GitOps != nil && strings.TrimSpace(app.GitOps.EnvironmentID) != "" {
+		bindings = append(bindings, app.GitOps)
 	}
 	seen := map[string]bool{}
 	targets := make([]LiveCleanupTarget, 0, len(bindings))
@@ -1064,29 +1098,35 @@ func (s *ApplicationService) liveCleanupTargets(ctx context.Context, app *model.
 		}
 		seen[envID] = true
 		env, err := s.envs.FindByID(ctx, envID)
-		if err != nil || env == nil || !env.IsActive {
+		if err != nil || env == nil || !env.IsActive || env.IsHost() {
 			continue
 		}
-		if !valuesPathSupported(b.ValuesPath, app.Name) {
+		dir, ok := managedEnvAppDirFromBinding(b, env.Name, app.Name)
+		if !ok || strings.TrimSpace(b.RepoURL) == "" || strings.TrimSpace(b.Revision) == "" {
 			continue
 		}
-		name := b.ArgoCDApplication
+		name := strings.TrimSpace(b.ArgoCDApplication)
 		if name == "" {
 			name = ArgoCDApplicationName(app.Name, env.Name)
 		}
-		project := b.Project
+		project := strings.TrimSpace(b.Project)
 		if project == "" {
-			project = env.Name
+			project = env.EffectiveArgoCDProject()
+		}
+		ns := strings.TrimSpace(b.Namespace)
+		if ns == "" {
+			ns = app.Name
 		}
 		targets = append(targets, LiveCleanupTarget{
 			EnvironmentID:   envID,
 			EnvironmentName: env.Name,
 			ArgoApp:         name,
 			Project:         project,
-			Namespace:       b.Namespace,
+			Namespace:       ns,
 			RepoURL:         b.RepoURL,
-			ValuesDir:       path.Dir(b.ValuesPath),
-			ValuesPath:      b.ValuesPath,
+			KustomizePath:   dir,
+			ValuesDir:       dir,
+			ValuesPath:      path.Join(dir, "kustomization.yaml"),
 			Revision:        b.Revision,
 		})
 	}
@@ -1190,8 +1230,8 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 	opCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
-	// 第一阶段：ArgoCD 应用（级联删工作负载，finalizer 由平台自建模板保证），
-	// 仅处理勾选「删 ArgoCD」的环境
+	// 第一阶段：遵循「① 先非级联删除 ArgoCD Application 并确认不存在 → ② 再清理 GitLab envs/<env>/<app>/ 全部文件」
+	// 防止先删 Git 目录触发在途 ArgoCD Prune 级联销毁集群运行负载。
 	deletedArgo := make([]string, 0, len(selected))
 	for _, t := range selected {
 		if !wantArgo[t.EnvironmentID] {
@@ -1209,27 +1249,30 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 		} else if err != nil {
 			return errx.Conflict("ArgoCD 应用读取失败，应用未删除：" + t.ArgoApp + "：" + err.Error())
 		}
-		if _, err := validateLiveCleanupManifest(live, t); err != nil {
+		if _, err := validateLiveCleanupManifest(live, t, app.Name); err != nil {
 			return err
 		}
-		if err := client.DeleteApplicationInProject(opCtx, t.ArgoApp, t.Project); err != nil {
-			return errx.Conflict("ArgoCD 应用删除失败，应用未删除：" + t.ArgoApp + "：" + err.Error())
+		if err := client.DeleteApplicationWithCascade(opCtx, t.ArgoApp, t.Project, false); err != nil {
+			return errx.Conflict("ArgoCD 应用非级联删除失败，应用未删除：" + t.ArgoApp + "：" + err.Error())
+		}
+		if err := confirmLiveCleanupArgoAbsent(opCtx, client, t.ArgoApp, t.Project); err != nil {
+			return err
 		}
 		deletedArgo = append(deletedArgo, t.ArgoApp)
 	}
 
-	// 第二阶段：GitOps 目录（values），按仓库加锁串行化提交；仅勾选「删 Git 目录」的环境，
-	// 保留文件时同名应用重建可直接复用（initializeGitOps 校验通过不覆盖）
+	// 第二阶段：GitOps 目录（envs/<env>/<app>/），按仓库+分支加锁串行化提交；仅勾选「删 Git 目录」的环境，
+	// 保留文件时同名应用重建可直接复用（initializeEnvGitOps 校验通过不覆盖）
 	deletedFiles := make([]string, 0, 8)
 	byRepo := map[string][]LiveCleanupTarget{}
 	for _, t := range selected {
 		if !wantGit[t.EnvironmentID] {
 			continue
 		}
-		byRepo[t.RepoURL] = append(byRepo[t.RepoURL], t)
+		byRepo[gitopsLockTarget(t.RepoURL, t.Revision)] = append(byRepo[gitopsLockTarget(t.RepoURL, t.Revision)], t)
 	}
-	for repoURL, group := range byRepo {
-		files, err := s.cleanupLiveRepoFiles(opCtx, app, repoURL, group)
+	for lockKey, group := range byRepo {
+		files, err := s.cleanupLiveRepoFiles(opCtx, app, lockKey, group, in.User.Username)
 		if err != nil {
 			return err
 		}
@@ -1249,13 +1292,28 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 	return nil
 }
 
-// cleanupLiveRepoFiles 持有 GitOps 仓库分布式/进程锁后删除该仓库下勾选环境的 values 目录文件
-func (s *ApplicationService) cleanupLiveRepoFiles(ctx context.Context, app *model.Application, repoURL string, group []LiveCleanupTarget) ([]string, error) {
-	client, projectID, err := s.liveCleanupGitClient(ctx, app, repoURL, group[0])
+func confirmLiveCleanupArgoAbsent(ctx context.Context, client *argocd.Client, name, project string) error {
+	for attempt := 0; attempt < 10; attempt++ {
+		_, err := client.GetApplicationInProject(ctx, name, project)
+		if errors.Is(err, argocd.ErrApplicationAbsent) || errors.Is(err, argocd.ErrApplicationNotFound) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return errx.Conflict("等待确认 ArgoCD 应用删除超时，GitOps 目录未清理：" + name)
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	return errx.Conflict("无法确认 ArgoCD 应用已删除，已中止 GitOps 目录清理以保护线上资源：" + name)
+}
+
+// cleanupLiveRepoFiles 持有 GitOps 仓库分布式/进程锁后删除该仓库下勾选环境的 envs/<env>/<app>/ 全部文件
+func (s *ApplicationService) cleanupLiveRepoFiles(ctx context.Context, app *model.Application, lockKey string, group []LiveCleanupTarget, operator string) ([]string, error) {
+	client, projectID, err := s.gitopsClientForRepo(ctx, group[0].RepoURL)
 	if err != nil {
 		return nil, err
 	}
-	lockCtx, release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, repoURL)
+	lockCtx, release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, lockKey)
 	if err != nil {
 		return nil, err
 	}
@@ -1265,8 +1323,14 @@ func (s *ApplicationService) cleanupLiveRepoFiles(ctx context.Context, app *mode
 
 	deletedFiles := make([]string, 0, 8)
 	for _, t := range group {
+		if !kustomize.IsManagedEnvAppDir(t.ValuesDir, t.EnvironmentName, app.Name) {
+			return nil, errx.Conflict("GitOps 目录不是标准受管目录，拒绝清理：" + t.ValuesDir)
+		}
 		entries, err := client.ListTreeEntries(gitCtx, projectID, t.ValuesDir, t.Revision)
 		if err != nil {
+			if errors.Is(err, gitlab.ErrNotFound) {
+				continue
+			}
 			return nil, errx.Conflict("GitOps 目录读取失败，应用未删除：" + t.ValuesDir + "：" + err.Error())
 		}
 		actions := make([]gitlab.CommitAction, 0, len(entries))
@@ -1278,8 +1342,8 @@ func (s *ApplicationService) cleanupLiveRepoFiles(ctx context.Context, app *mode
 		if len(actions) == 0 {
 			continue
 		}
-		if _, err := client.CommitFiles(gitCtx, projectID, t.Revision,
-			"chore: remove "+app.Name+" values ("+t.EnvironmentName+") on application delete", actions); err != nil {
+		msg := kustomize.FormatCommitMessage("cleanup", t.EnvironmentName, app.Name, "remove kustomize manifests on application delete", operator)
+		if _, err := client.CommitFiles(gitCtx, projectID, t.Revision, msg, actions); err != nil {
 			return nil, errx.Conflict("GitOps 目录删除失败，应用未删除：" + t.ValuesDir + "：" + err.Error())
 		}
 		for _, e := range entries {
@@ -1291,25 +1355,19 @@ func (s *ApplicationService) cleanupLiveRepoFiles(ctx context.Context, app *mode
 	return deletedFiles, nil
 }
 
-// validateLiveCleanupManifest 校验 ArgoCD Application 清单的 project、UID、repoURL、path、namespace
-// 与 valueFiles（必须显式命中目标 values 路径，空 valueFiles 一律拒绝）
-func validateLiveCleanupManifest(live map[string]any, t LiveCleanupTarget) (string, error) {
+// validateLiveCleanupManifest 校验 ArgoCD Application 清单的 project、UID、repoURL、namespace
+// 以及受管 Kustomize 目录 source.path（必须通过 kustomize.IsManagedEnvAppDir 精确命中 envs/<env>/<app>）
+func validateLiveCleanupManifest(live map[string]any, t LiveCleanupTarget, appName string) (string, error) {
 	meta, _ := live["metadata"].(map[string]any)
 	if name, _ := meta["name"].(string); name != "" && name != t.ArgoApp {
 		return "", errx.Conflict("ArgoCD 应用与平台绑定不一致，已保留：" + t.ArgoApp)
 	}
 	spec, _ := live["spec"].(map[string]any)
+	if sources, _ := spec["sources"].([]any); len(sources) > 0 {
+		return "", errx.Conflict("ArgoCD 应用与平台绑定不一致，已保留：" + t.ArgoApp)
+	}
 	source, _ := spec["source"].(map[string]any)
 	dest, _ := spec["destination"].(map[string]any)
-	helm, _ := source["helm"].(map[string]any)
-	valueFiles, _ := helm["valueFiles"].([]any)
-	hasValues := false
-	for _, vf := range valueFiles {
-		if s, _ := vf.(string); strings.TrimPrefix(s, "$") == t.ValuesPath || strings.Contains(s, t.ValuesPath) {
-			hasValues = true
-			break
-		}
-	}
 	repoURL, _ := source["repoURL"].(string)
 	srcPath, _ := source["path"].(string)
 	project, _ := live["project"].(string)
@@ -1317,7 +1375,10 @@ func validateLiveCleanupManifest(live map[string]any, t LiveCleanupTarget) (stri
 		project, _ = spec["project"].(string)
 	}
 	ns, _ := dest["namespace"].(string)
-	if repoURL != t.RepoURL || srcPath == "" || project != t.Project || ns != t.Namespace || !hasValues {
+	if canonicalRepoURL(repoURL) != canonicalRepoURL(t.RepoURL) ||
+		!kustomize.IsManagedEnvAppDir(srcPath, t.EnvironmentName, appName) ||
+		path.Clean(strings.Trim(srcPath, "/")) != t.ValuesDir ||
+		project != t.Project || ns != t.Namespace {
 		return "", errx.Conflict("ArgoCD 应用与平台绑定不一致，已保留：" + t.ArgoApp)
 	}
 	uid, _ := meta["uid"].(string)
@@ -1325,12 +1386,4 @@ func validateLiveCleanupManifest(live map[string]any, t LiveCleanupTarget) (stri
 		return "", errx.Conflict("ArgoCD 应用缺少可核验的 UID，已保留：" + t.ArgoApp)
 	}
 	return uid, nil
-}
-
-// liveCleanupGitClient 解析指定仓库的 GitLab 写入客户端（凭证走应用 values 同源）
-func (s *ApplicationService) liveCleanupGitClient(ctx context.Context, app *model.Application, repoURL string, t LiveCleanupTarget) (*gitlab.Client, string, error) {
-	copy := *app
-	copy.Takeover = &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered,
-		RepoURL: repoURL, Revision: t.Revision, ChartPath: "templates/generic", ValuesPath: t.ValuesPath, Namespace: t.Namespace}
-	return s.valuesClient(ctx, &copy)
 }

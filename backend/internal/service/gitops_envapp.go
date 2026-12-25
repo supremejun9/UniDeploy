@@ -46,19 +46,30 @@ type ApplicationValues struct {
 
 // SaveApplicationValues 在线编辑提交：单文件 content（kustomization.yaml）或多文件 files（目录内文件名 → 内容）。
 type SaveApplicationValues struct {
-	Content      string            `json:"content"`
-	Files        map[string]string `json:"files"`
-	LastCommitID string            `json:"last_commit_id"`
-	Message      string            `json:"message"`
+	Content       string            `json:"content"`
+	FilePath      string            `json:"file_path,omitempty"`
+	Files         map[string]string `json:"files"`
+	LastCommitID  string            `json:"last_commit_id"`
+	BaseCommitSHA string            `json:"base_commit_sha"`
+	Message       string            `json:"message"`
 }
 
-// ConfigChangeResult 配置变更提交结果：免审批环境直接提交（commit_sha），
+// ConfigChangeResult 配置变更提交结果：免审批环境直接提交（commit_id / commit_sha），
 // 生产/审批环境生成待审批配置变更单（pending_approval + deployment_id + rendered_diff）。
 type ConfigChangeResult struct {
-	CommitSHA       string `json:"commit_sha,omitempty"`
-	PendingApproval bool   `json:"pending_approval"`
-	DeploymentID    string `json:"deployment_id,omitempty"`
-	RenderedDiff    string `json:"rendered_diff,omitempty"`
+	CommitID        string                  `json:"commit_id,omitempty"`
+	CommitSHA       string                  `json:"commit_sha,omitempty"`
+	PendingApproval bool                    `json:"pending_approval,omitempty"`
+	DeploymentID    string                  `json:"deployment_id,omitempty"`
+	RenderedDiff    string                  `json:"rendered_diff,omitempty"`
+	Record          *model.DeploymentRecord `json:"record,omitempty"`
+}
+
+func effectiveBaseCommit(baseCommitSHA, lastCommitID string) string {
+	if v := strings.TrimSpace(baseCommitSHA); v != "" {
+		return v
+	}
+	return strings.TrimSpace(lastCommitID)
 }
 
 // ConfigChangeRequest 配置变更单受理请求（ApplicationService → DeploymentService）。
@@ -119,6 +130,10 @@ func (s *ApplicationService) resolveEnvAppTarget(ctx context.Context, appID, env
 			return nil, errx.NotFound("应用不存在")
 		}
 		return nil, err
+	}
+	if len(app.DeletionPlan) > 0 || (app.DeletionClaimUntil != nil && app.DeletionClaimUntil.After(time.Now())) ||
+		(app.ExternalWriteUntil != nil && app.ExternalWriteUntil.After(time.Now())) {
+		return nil, errx.Conflict("应用正在执行删除或清理操作，暂不可修改配置")
 	}
 	if s.gitopsBindings == nil {
 		return nil, errx.ServiceUnavailable("GitOps 绑定仓储未装配")
@@ -496,12 +511,13 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	if len(in.Message) > 500 {
 		return nil, errx.Validation("提交说明超过 500 字")
 	}
-	if strings.TrimSpace(in.LastCommitID) == "" {
-		return nil, errx.Validation("缺少文件版本（last_commit_id）")
-	}
 	t, err := s.resolveEnvAppTarget(ctx, id, envID)
 	if err != nil {
 		return nil, err
+	}
+	baseToken := effectiveBaseCommit(in.BaseCommitSHA, in.LastCommitID)
+	if baseToken == "" {
+		return nil, errx.Validation("缺少文件版本（last_commit_id）")
 	}
 	snap, err := readEnvAppDir(ctx, t.client, t.project, t.dir, t.branch)
 	if err != nil {
@@ -519,7 +535,14 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 		for k, v := range snap.files {
 			next[k] = v
 		}
-		next["kustomization.yaml"] = in.Content
+		targetFile := "kustomization.yaml"
+		if fp := strings.TrimSpace(in.FilePath); fp != "" {
+			base := path.Base(fp)
+			if isEnvAppYAMLName(base) {
+				targetFile = base
+			}
+		}
+		next[targetFile] = in.Content
 	}
 	next, err = normalizeEnvAppFiles(next)
 	if err != nil {
@@ -529,7 +552,7 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	if summary == "" {
 		summary = "update manifests"
 	}
-	return s.submitConfigChange(ctx, t, snap, next, in.LastCommitID, model.DeploymentChangeTypeConfig, summary, operator)
+	return s.submitConfigChange(ctx, t, snap, next, baseToken, model.DeploymentChangeTypeConfig, summary, operator)
 }
 
 // submitConfigChange 配置变更统一入口：krusty 门禁 → 乐观锁 → 封网拦截 →
@@ -549,7 +572,10 @@ func (s *ApplicationService) submitConfigChange(ctx context.Context, t *envAppTa
 		if reason == "" {
 			reason = "环境已封网"
 		}
-		return nil, errx.Conflict("环境 " + t.env.Name + " 已封网，暂停配置变更：" + reason)
+		return nil, errx.Conflict("环境 " + t.env.Name + " 已封网，暂停配置变更：" + reason).WithDetail(map[string]any{
+			"is_frozen":     true,
+			"freeze_reason": t.env.FreezeReason,
+		})
 	}
 	if err := s.ensureNoActiveDeployment(ctx, t.app.ID, t.env.ID, "提交配置变更"); err != nil {
 		return nil, err
@@ -565,9 +591,13 @@ func (s *ApplicationService) submitConfigChange(ctx context.Context, t *envAppTa
 			return nil, err
 		}
 		res := &ConfigChangeResult{DeploymentID: record.ID, RenderedDiff: diff}
+		if changeType == model.DeploymentChangeTypeRestart {
+			res.Record = record
+		}
 		if record.Status == model.DeploymentStatusPendingApproval {
 			res.PendingApproval = true
 		} else {
+			res.CommitID = record.GitCommitSHA
 			res.CommitSHA = record.GitCommitSHA
 		}
 		return res, nil
@@ -581,7 +611,51 @@ func (s *ApplicationService) submitConfigChange(ctx context.Context, t *envAppTa
 		return nil, err
 	}
 	s.afterEnvAppCommit(ctx, t, next)
-	return &ConfigChangeResult{CommitSHA: sha, RenderedDiff: diff}, nil
+	res := &ConfigChangeResult{CommitID: sha, CommitSHA: sha, RenderedDiff: diff}
+	if s.deploys != nil {
+		now := time.Now()
+		zero := 0
+		argoName := strings.TrimSpace(t.binding.ArgoCDApplication)
+		if argoName == "" {
+			argoName = kustomize.ArgoCDApplicationName(t.app.Name, t.env.Name)
+		}
+		imageTag := ""
+		if sum, serr := kustomize.InspectManifests(next, t.binding.EffectiveWorkloadName(t.app.Name), t.binding.TargetContainer); serr == nil {
+			if idx := strings.LastIndex(sum.Image, ":"); idx > strings.LastIndex(sum.Image, "/") {
+				imageTag = sum.Image[idx+1:]
+			}
+		}
+		rev := t.branch
+		dirPath := t.dir
+		rec := &model.DeploymentRecord{
+			ApplicationID:         t.app.ID,
+			EnvironmentID:         t.env.ID,
+			ImageTag:              imageTag,
+			GitCommitSHA:          sha,
+			ChangeType:            changeType,
+			TriggerSource:         model.DeploymentTriggerManual,
+			BaseCommitSHA:         snap.token,
+			RenderedDiff:          diff,
+			Status:                model.DeploymentStatusSuccess,
+			Description:           summary,
+			Operator:              operator,
+			StartedAt:             &now,
+			FinishedAt:            &now,
+			AppliedAt:             &now,
+			DurationSeconds:       &zero,
+			ArgoCDApplicationName: argoName,
+			Namespace:             t.binding.Namespace,
+			TargetRevision:        &rev,
+			Path:                  &dirPath,
+		}
+		if cerr := s.deploys.Create(ctx, rec); cerr == nil {
+			res.DeploymentID = rec.ID
+			if changeType == model.DeploymentChangeTypeRestart {
+				res.Record = rec
+			}
+		}
+	}
+	return res, nil
 }
 
 // afterEnvAppCommit 提交成功后刷新部署配置快照并触发 ArgoCD 硬刷新 + 失效漂移缓存。
@@ -693,15 +767,26 @@ func (s *ApplicationService) CommitImageTag(ctx context.Context, appID string, t
 // 仓库锁 + 逐文件 last_commit_id 乐观锁，外部并发修改时最多重算 3 次；返回本次（或已一致时现有）的 Commit SHA。
 // 刻意不做审批门禁：只被已通过授权/审批的部署链路调用。
 func (s *ApplicationService) CommitImageTagWithSHA(ctx context.Context, appID string, target model.DeploymentTarget, imageTag, operator, deploymentID string, beforeCommit func(context.Context) error) (bool, string, error) {
-	return s.commitTargetImage(ctx, appID, target, imageTag, operator, deploymentID, "", beforeCommit)
+	return s.commitTargetImage(ctx, appID, target, imageTag, operator, deploymentID, "", false, beforeCommit)
 }
 
 // CommitImageTagWithRestart 同 CommitImageTagWithSHA，额外写入 restartedAt 时间戳强制滚动（浮动 tag 重发 / force）。
 func (s *ApplicationService) CommitImageTagWithRestart(ctx context.Context, appID string, target model.DeploymentTarget, imageTag, operator, deploymentID string, restartedAt string) (bool, string, error) {
-	return s.commitTargetImage(ctx, appID, target, imageTag, operator, deploymentID, restartedAt, nil)
+	return s.commitTargetImage(ctx, appID, target, imageTag, operator, deploymentID, restartedAt, false, nil)
 }
 
-func (s *ApplicationService) commitTargetImage(ctx context.Context, appID string, target model.DeploymentTarget, imageTag, operator, deploymentID, restartedAt string, beforeCommit func(context.Context) error) (bool, string, error) {
+// CommitImageTagForDeploy 部署链路专用镜像写入：
+//   - forceRestart == true 时始终写入新 restartedAt；
+//   - restartOnSameTag == true（非生产环境）且目标镜像与现值完全相同时自动写入新 restartedAt 触发浮动 Tag 滚动重建。
+func (s *ApplicationService) CommitImageTagForDeploy(ctx context.Context, appID string, target model.DeploymentTarget, imageTag, operator, deploymentID string, restartOnSameTag, forceRestart bool) (bool, string, error) {
+	restartedAt := ""
+	if forceRestart {
+		restartedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	return s.commitTargetImage(ctx, appID, target, imageTag, operator, deploymentID, restartedAt, restartOnSameTag, nil)
+}
+
+func (s *ApplicationService) commitTargetImage(ctx context.Context, appID string, target model.DeploymentTarget, imageTag, operator, deploymentID, restartedAt string, restartOnSameTag bool, beforeCommit func(context.Context) error) (bool, string, error) {
 	if target.ValuesPath == "" {
 		return false, "", nil
 	}
@@ -726,7 +811,7 @@ func (s *ApplicationService) commitTargetImage(ctx context.Context, appID string
 		if err != nil {
 			return false, "", valuesGitError(err)
 		}
-		next, changed, err := patchEnvAppImage(t, snap.files, imageTag, restartedAt)
+		next, changed, err := patchEnvAppImageWithOpts(t, snap.files, imageTag, restartedAt, restartOnSameTag)
 		if err != nil {
 			return false, "", err
 		}
@@ -754,6 +839,10 @@ func (s *ApplicationService) commitTargetImage(ctx context.Context, appID string
 
 // patchEnvAppImage 计算主容器镜像更新后的目录文件集（kustomization.yaml Strategic Merge Patch + krusty 门禁）。
 func patchEnvAppImage(t *envAppTarget, files map[string]string, imageTag, restartedAt string) (map[string]string, bool, error) {
+	return patchEnvAppImageWithOpts(t, files, imageTag, restartedAt, false)
+}
+
+func patchEnvAppImageWithOpts(t *envAppTarget, files map[string]string, imageTag, restartedAt string, restartOnSameTag bool) (map[string]string, bool, error) {
 	sum, err := kustomize.InspectManifests(files, t.binding.EffectiveWorkloadName(t.app.Name), t.binding.TargetContainer)
 	if err != nil {
 		return nil, false, errx.Validation("Kustomize 清单无法渲染: " + err.Error())
@@ -764,7 +853,10 @@ func patchEnvAppImage(t *envAppTarget, files map[string]string, imageTag, restar
 	}
 	image := repo + ":" + imageTag
 	if image == sum.Image && restartedAt == "" {
-		return files, false, nil
+		if !restartOnSameTag {
+			return files, false, nil
+		}
+		restartedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	req := kustomize.PatchUpdateRequest{
 		Header: t.header(), WorkloadKind: t.binding.EffectiveWorkloadKind(), WorkloadName: t.binding.EffectiveWorkloadName(t.app.Name),

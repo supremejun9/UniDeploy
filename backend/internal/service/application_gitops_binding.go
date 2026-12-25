@@ -45,3 +45,20 @@ func (s *ApplicationService) gitopsBindingForEnv(ctx context.Context, app *model
 	}
 	return nil, nil
 }
+
+func effectiveWorkloadName(binding *model.GitOpsBinding, appName string) string {
+	if binding != nil && strings.TrimSpace(binding.WorkloadName) != "" {
+		return strings.TrimSpace(binding.WorkloadName)
+	}
+	return appName
+}
+
+func recordEffectiveWorkloadName(record *model.DeploymentRecord, binding *model.GitOpsBinding, appName string) string {
+	if binding != nil && strings.TrimSpace(binding.WorkloadName) != "" {
+		return strings.TrimSpace(binding.WorkloadName)
+	}
+	if record != nil && record.Target != nil && strings.TrimSpace(record.Target.WorkloadName) != "" {
+		return strings.TrimSpace(record.Target.WorkloadName)
+	}
+	return appName
+}

@@ -2,16 +2,12 @@ package service
 
 import (
 	"context"
-	"fmt"
-	"sync"
-	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	appsv1typed "k8s.io/client-go/kubernetes/typed/apps/v1"
 
 	"github.com/unideploy/unideploy/internal/argocd"
-	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/model"

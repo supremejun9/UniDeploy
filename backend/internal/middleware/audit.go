@@ -41,10 +41,10 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/applications":                     {"application.create", "application"},
 	"PUT /api/v1/applications/:id":                  {"application.update", "application"},
 	"DELETE /api/v1/applications/:id":               {"application.delete", "application"},
-	// 接管应用毕业（归属转移，不可逆，须审计留痕）
-	"POST /api/v1/applications/:id/graduate": {"takeover.graduate", "application"},
-	// 接管设置：免管字段变更直接改变漂移检测口径，须审计留痕
+	"POST /api/v1/applications/:id/restart":         {"application.restart", "application"},
+	// 免管字段与环境级 ArgoCD 同步策略变更直接改变漂移检测与自愈口径，须审计留痕
 	"PUT /api/v1/applications/:id/takeover/ignore-fields": {"takeover.update_ignore_fields", "application"},
+	"PUT /api/v1/applications/:id/gitops/sync-policy":     {"application.update_sync_policy", "application"},
 	// 应用编排配置：模板渲染值与部署配置直写发布链路
 	"PUT /api/v1/applications/:id/template-values":   {"application.update_template_values", "application"},
 	"PUT /api/v1/applications/:id/deployment-config": {"application.update_deployment_config", "application"},
@@ -106,6 +106,7 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/auth/refresh":                                        {"session.refresh", "auth"},
 	"POST /api/v1/pods/:namespace/:name/network-test":                  {"pod.network_test", "pod"},
 	"POST /api/v1/applications/:id/pods/:namespace/:name/network-test": {"pod.network_test", "pod"},
+	"DELETE /api/v1/applications/:id/pods/:namespace/:name":            {"pod.delete", "pod"},
 	// 评测 P1-2 盲区修补：改密、应用成员增删、流水线节点审批
 	"PUT /api/v1/profile/password":                                     {"profile.change_password", "profile"},
 	"POST /api/v1/applications/:id/members":                            {"application.add_member", "application"},
@@ -116,15 +117,14 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/tokens":       {"token.create", "api_token"},
 	"DELETE /api/v1/tokens/:id": {"token.delete", "api_token"},
 	// 存量接管：execute/retry/rollback 直写 GitOps 仓库（preview 为只读预览，不审计）
-	"POST /api/v1/takeover/execute":                         {"takeover.execute", "takeover_task"},
-	"POST /api/v1/dashboard/drift/backfill":                 {"drift.backfill", "drift_item"},
-	"POST /api/v1/dashboard/drift/ignore-fields":            {"drift.ignore_fields", "drift_item"},
-	"PUT /api/v1/applications/:id/gitops/ignore-fields":     {"application.update_ignore_fields", "application"},
-	"POST /api/v1/settings/gitlab/repos/:id/sync-templates": {"gitlab_repo.sync_templates", "gitlab_repo"},
-	"POST /api/v1/takeover/tasks/:id/retry":                 {"takeover.task_retry", "takeover_task"},
-	"POST /api/v1/takeover/tasks/:id/register-failed":       {"takeover.register_failed", "takeover_task"},
-	"POST /api/v1/takeover/items/:itemID/register":          {"takeover.register", "takeover_item"},
-	"POST /api/v1/takeover/items/:itemID/sync":              {"takeover.sync", "takeover_item"},
+	"POST /api/v1/takeover/execute":                     {"takeover.execute", "takeover_task"},
+	"POST /api/v1/dashboard/drift/backfill":             {"drift.backfill", "drift_item"},
+	"POST /api/v1/dashboard/drift/ignore-fields":        {"drift.ignore_fields", "drift_item"},
+	"PUT /api/v1/applications/:id/gitops/ignore-fields": {"application.update_ignore_fields", "application"},
+	"POST /api/v1/takeover/tasks/:id/retry":             {"takeover.task_retry", "takeover_task"},
+	"POST /api/v1/takeover/tasks/:id/register-failed":   {"takeover.register_failed", "takeover_task"},
+	"POST /api/v1/takeover/items/:itemID/register":      {"takeover.register", "takeover_item"},
+	"POST /api/v1/takeover/items/:itemID/sync":          {"takeover.sync", "takeover_item"},
 	// 接管清理确认：删除集群内存量 Deployment，不可逆动作必须留痕
 	"POST /api/v1/takeover/items/:itemID/confirm-cleanup": {"takeover.confirm_cleanup", "takeover_item"},
 	// ssh_deploy 节点连通性探测：编辑器可直接触发集群内探测 Job，记录操作人/目标（凭证字段由 sanitizeForAudit 打码）

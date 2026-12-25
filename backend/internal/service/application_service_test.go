@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -670,25 +669,44 @@ func TestDeleteApplicationRechecksAdminAfterReadingArgo(t *testing.T) {
 
 func TestTakeoverApplicationRepositoryEditing(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatal(err)
 	}
-	// Update 尾部 loadDeploymentConfig 会异步补齐快照(goroutine 查库),须用连接池而非单连接 tx
 	repo := repository.NewApplicationRepository(db)
-	binding := model.TakeoverBinding{Status: "registered", RepoURL: "https://git.example/config.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/repo-edit/values.yaml", Namespace: "existing-namespace"}
-	app := model.Application{Name: "repo-edit", CreatedBy: "admin", Takeover: &binding}
+	bindingsRepo := repository.NewApplicationGitOpsBindingRepository(db)
+	appName := "repo-edit-" + model.NewUUID()[:6]
+	app := model.Application{Name: appName, CreatedBy: "admin"}
 	if err := repo.Create(context.Background(), &app); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
-	})
-	env := &model.Environment{Name: "repo-edit-env"}
+	env := &model.Environment{Name: "repo-edit-env-" + model.NewUUID()[:6], IsActive: true}
 	if err := db.Create(env).Error; err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Unscoped().Delete(env) })
-	svc := &ApplicationService{apps: repo, envs: repository.NewEnvironmentRepository(db), registry: registry.NewManager("", "", "", "")}
+	bindingRow := &model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID,
+		EnvironmentID: env.ID,
+		RepoURL:       "https://git.example/config.git",
+		Revision:      "master",
+		KustomizePath: "envs/" + env.Name + "/" + appName,
+		Namespace:     "existing-namespace",
+		Origin:        model.GitOpsOriginImported,
+	}
+	if err := db.Create(bindingRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.ApplicationBuildConfig{})
+		db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.ApplicationGitOpsBinding{})
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+		db.Unscoped().Delete(env)
+	})
+	svc := &ApplicationService{
+		apps:           repo,
+		envs:           repository.NewEnvironmentRepository(db),
+		gitopsBindings: bindingsRepo,
+		registry:       registry.NewManager("", "", "", ""),
+	}
 	svc.SetBuildConfigRepo(repository.NewApplicationBuildConfigRepository(db))
 	gitRepo := "  https://git.example/source.git  "
 	if _, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{GitRepo: &gitRepo}); err != nil {
@@ -698,7 +716,9 @@ func TestTakeoverApplicationRepositoryEditing(t *testing.T) {
 	if err != nil || saved.GitRepo != strings.TrimSpace(gitRepo) {
 		t.Fatalf("repository configuration not persisted: %+v, %v", saved, err)
 	}
-	if !reflect.DeepEqual(saved.Takeover, &binding) || saved.DefaultReplicas != app.DefaultReplicas || saved.CPULimit != app.CPULimit || saved.MemoryLimit != app.MemoryLimit {
+	stillBound, berr := bindingsRepo.Find(context.Background(), app.ID, env.ID)
+	if berr != nil || stillBound == nil || stillBound.Namespace != "existing-namespace" ||
+		saved.DefaultReplicas != app.DefaultReplicas || saved.CPULimit != app.CPULimit || saved.MemoryLimit != app.MemoryLimit {
 		t.Fatal("repository edit changed deployment binding or resource configuration")
 	}
 	empty := ""
@@ -709,7 +729,6 @@ func TestTakeoverApplicationRepositoryEditing(t *testing.T) {
 	if err != nil || saved.GitRepo != "" {
 		t.Fatalf("repository configuration not cleared: %+v, %v", saved, err)
 	}
-	// 镜像仓库与 Dockerfile 改走环境构建配置：只落 (应用×环境) 行，应用级字段不动
 	registryType, registryURL := "harbor", "https://harbor.example/team"
 	inlineSource, inlineContent := "inline", "FROM alpine:3.20"
 	saved2, err := svc.SaveBuildConfig(context.Background(), app.ID, env.ID, SaveApplicationBuildConfig{
@@ -729,15 +748,18 @@ func TestTakeoverApplicationRepositoryEditing(t *testing.T) {
 	}
 	name, cpu := "renamed", "1"
 	replicas := 2
+	if _, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{Name: &name}); err == nil || errx.Code(err) != 40901 {
+		t.Fatalf("rename on bound app must be rejected with 40901: %v", err)
+	}
 	for _, input := range []UpdateApplicationInput{
-		{}, {Name: &name}, {DefaultReplicas: &replicas}, {CPULimit: &cpu},
+		{DefaultReplicas: &replicas}, {CPULimit: &cpu},
 	} {
 		if _, err := svc.Update(context.Background(), app.ID, input); err == nil || errx.Code(err) != 40001 {
-			t.Fatalf("invalid change accepted: %+v, %v", input, err)
+			t.Fatalf("invalid resource change accepted: %+v, %v", input, err)
 		}
 	}
 	saved, err = repo.FindByID(context.Background(), app.ID)
-	if err != nil || saved.Name != app.Name || !reflect.DeepEqual(saved.Takeover, &binding) || saved.RegistryType != "" {
+	if err != nil || saved.Name != app.Name || saved.RegistryType != "" {
 		t.Fatal("rejected changes altered the application")
 	}
 }

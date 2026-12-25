@@ -54,53 +54,63 @@ func TestDeleteEnvironmentGuards(t *testing.T) {
 		t.Fatalf("存在在途部署应拒绝删除(409),实际: %v", err)
 	}
 
-	// registered 接管绑定阻塞
+	// 存量导入绑定（origin=imported）阻塞
 	bound := mkEnv()
 	app := &model.Application{Name: "ut-env-del-app", GitRepo: "https://git.example.com/t/e.git"}
 	if err := db.Create(app).Error; err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Unscoped().Delete(app) })
-	binding := model.TakeoverBinding{Status: "registered", EnvironmentID: bound.ID, Namespace: "ns", ArgoCDApplication: "ut-env-del-app-zh"}
-	if err := db.Model(app).Select("takeover").Updates(&model.Application{Takeover: &binding}).Error; err != nil {
+	importedRow := &model.ApplicationGitOpsBinding{
+		ApplicationID:     app.ID,
+		EnvironmentID:     bound.ID,
+		Namespace:         "ns",
+		ArgoCDApplication: "ut-env-del-app-zh",
+		Origin:            model.GitOpsOriginImported,
+	}
+	if err := db.Create(importedRow).Error; err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(importedRow) })
 	err := svc.Delete(ctx, bound.ID)
 	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
-		t.Fatalf("存在接管绑定应拒绝删除(409),实际: %v", err)
+		t.Fatalf("存在存量导入绑定应拒绝删除(409),实际: %v", err)
 	}
 
-	// GitOps 绑定（含毕业后接管应用）阻塞
+	// 自建 GitOps 绑定（origin=created）阻塞
 	gitopsEnv := mkEnv()
 	gitopsApp := &model.Application{Name: "ut-env-del-gitops", GitRepo: ""}
 	if err := db.Create(gitopsApp).Error; err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Unscoped().Delete(gitopsApp) })
-	gitops := model.GitOpsBinding{EnvironmentID: gitopsEnv.ID, Namespace: "ns", RepoURL: "https://git.example.com/t/config.git",
-		Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/ut-env-del-gitops/values.yaml"}
-	if err := db.Model(gitopsApp).Select("gitops").Updates(&model.Application{GitOps: &gitops}).Error; err != nil {
+	gitopsRow := &model.ApplicationGitOpsBinding{
+		ApplicationID: gitopsApp.ID,
+		EnvironmentID: gitopsEnv.ID,
+		Namespace:     "ns",
+		RepoURL:       "https://git.example.com/t/config.git",
+		Revision:      "master",
+		KustomizePath: "envs/dev/ut-env-del-gitops",
+		Origin:        model.GitOpsOriginCreated,
+	}
+	if err := db.Create(gitopsRow).Error; err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(gitopsRow) })
 	err = svc.Delete(ctx, gitopsEnv.ID)
 	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) || !strings.Contains(err.Error(), "ut-env-del-gitops") {
 		t.Fatalf("存在 GitOps 绑定应拒绝删除(409)并点名应用,实际: %v", err)
 	}
 
-	// 旧式全局绑定（environment_id 为空）不计入环境删除拦截
+	// 未绑定该环境的应用不计入环境删除拦截
 	legacyEnv := mkEnv()
 	legacyApp := &model.Application{Name: "ut-env-del-legacy"}
 	if err := db.Create(legacyApp).Error; err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Unscoped().Delete(legacyApp) })
-	legacy := gitops
-	legacy.EnvironmentID = ""
-	if err := db.Model(legacyApp).Select("gitops").Updates(&model.Application{GitOps: &legacy}).Error; err != nil {
-		t.Fatal(err)
-	}
 	if err := svc.Delete(ctx, legacyEnv.ID); err != nil {
-		t.Fatalf("全局 GitOps 绑定不绑定具体环境，应可删除: %v", err)
+		t.Fatalf("未绑定应用不应拦截环境删除: %v", err)
 	}
 
 	// 活跃应用存在历史部署记录阻塞删除；软删除该应用后环境恢复可删
@@ -269,10 +279,17 @@ func TestListEnvironmentCounts(t *testing.T) {
 		r := rec
 		t.Cleanup(func() { _ = db.Unscoped().Delete(r) })
 	}
-	binding := model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "ns", ArgoCDApplication: "ut-counts-app2-zh"}
-	if err := db.Model(app2).Select("takeover").Updates(&model.Application{Takeover: &binding}).Error; err != nil {
+	importedCountRow := &model.ApplicationGitOpsBinding{
+		ApplicationID:     app2.ID,
+		EnvironmentID:     env.ID,
+		Namespace:         "ns",
+		ArgoCDApplication: "ut-counts-app2-zh",
+		Origin:            model.GitOpsOriginImported,
+	}
+	if err := db.Create(importedCountRow).Error; err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(importedCountRow) })
 
 	envs, err := svc.List(ctx, repository.EnvironmentListFilter{})
 	if err != nil {

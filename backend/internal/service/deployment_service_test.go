@@ -413,7 +413,7 @@ func TestWithEnvKubeconfigNamespaceFromRecord(t *testing.T) {
 		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
 
 	var got string
-	_, err := svc.withEnvKubeconfig(context.Background(), record.ID, func(_ *model.Environment, _ []byte, ns string, _ *model.Application) (any, error) {
+	_, err := svc.withEnvKubeconfig(context.Background(), record.ID, func(_ *model.Environment, _ []byte, ns string, _ string, _ *model.Application) (any, error) {
 		got = ns
 		return nil, nil
 	})
@@ -431,7 +431,7 @@ func TestWithEnvKubeconfigNamespaceFromRecord(t *testing.T) {
 	if err := db.Preload("Application").First(record, "id = ?", record.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	_, err = svc.withEnvKubeconfig(context.Background(), record.ID, func(_ *model.Environment, _ []byte, ns string, _ *model.Application) (any, error) {
+	_, err = svc.withEnvKubeconfig(context.Background(), record.ID, func(_ *model.Environment, _ []byte, ns string, _ string, _ *model.Application) (any, error) {
 		got = ns
 		return nil, nil
 	})
@@ -485,7 +485,7 @@ func TestDeploymentObservationTargetGraduatedLegacyRecord(t *testing.T) {
 	app := &model.Application{ID: "app-1", Name: "order-service"}
 	env := &model.Environment{ID: "env-1", Name: "uat", IsActive: true, ArgoCDURL: "https://argo.example", K8sClusterURL: "https://k8s.example"}
 	app.GitOps = &model.GitOpsBinding{EnvironmentID: "env-1", RepoURL: "https://git.example/config.git", Revision: "master",
-		ChartPath: "templates/generic", ValuesPath: "apps/uat/order-service/values.yaml", Namespace: "shared-ns",
+		KustomizePath: "envs/uat/order-service", ValuesPath: "envs/uat/order-service/kustomization.yaml", Namespace: "shared-ns",
 		Project: "uat", ArgoCDApplication: "order-service-legacy"}
 	record := &model.DeploymentRecord{Application: app, Environment: env, ApplicationID: "app-1", EnvironmentID: "env-1",
 		ArgoCDApplicationName: "order-service-legacy", Namespace: app.Name}

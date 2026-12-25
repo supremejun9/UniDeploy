@@ -233,4 +233,3 @@ func (s *ApplicationService) resolveEnvImageClient(ctx context.Context, app *mod
 	}
 	return nil, "", ""
 }
-

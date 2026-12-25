@@ -15,13 +15,13 @@ import (
 	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
-	"github.com/unideploy/unideploy/internal/takeover"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -163,9 +163,21 @@ func (s *ApplicationService) envDisplayName(ctx context.Context, envID string) s
 	return envID
 }
 
-func suggestOnboardNamespace(app *model.Application, namespaces []string) string {
+func (s *ApplicationService) suggestOnboardNamespace(ctx context.Context, app *model.Application, namespaces []string) string {
 	if slices.Contains(namespaces, app.Name) {
 		return app.Name
+	}
+	if app.GitOps != nil && app.GitOps.Namespace != "" && slices.Contains(namespaces, app.GitOps.Namespace) {
+		return app.GitOps.Namespace
+	}
+	if s.gitopsBindings != nil {
+		if rows, err := s.gitopsBindings.ListByApp(ctx, app.ID); err == nil {
+			for _, r := range rows {
+				if r.Namespace != "" && slices.Contains(namespaces, r.Namespace) {
+					return r.Namespace
+				}
+			}
+		}
 	}
 	return ""
 }
@@ -188,9 +200,9 @@ func (s *ApplicationService) PreflightEnvironmentOnboard(ctx context.Context, ap
 		return nil, err
 	}
 	res := &EnvironmentOnboardPreflight{
-		EnvironmentID:   env.ID,
-		EnvironmentName: env.Name,
-		EnvType:         env.EnvType,
+		EnvironmentID:        env.ID,
+		EnvironmentName:      env.Name,
+		EnvType:              env.EnvType,
 		AllowCreateNamespace: env.AllowCreateNamespace,
 		Namespaces:           []string{},
 		ExistingWorkloads:    []k8s.ExistingWorkloadCandidate{},
@@ -234,7 +246,7 @@ func (s *ApplicationService) PreflightEnvironmentOnboard(ctx context.Context, ap
 	if namespaces != nil {
 		res.Namespaces = namespaces
 	}
-	res.SuggestedNamespace = suggestOnboardNamespace(app, res.Namespaces)
+	res.SuggestedNamespace = s.suggestOnboardNamespace(ctx, app, res.Namespaces)
 	if len(existing) > 0 {
 		res.Status = EnvOnboardStatusExistingWorkload
 		res.ExistingDeployments = existing

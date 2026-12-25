@@ -3,68 +3,100 @@ package service
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
+	"path"
 	"strings"
 	"testing"
 
-	"github.com/unideploy/unideploy/internal/gitlab"
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// imageTagGitServer 假 GitLab：GET 返回 fileContent，POST /repository/commits
-// 记录提交体（含 branch/message/actions），其余请求视为异常
-func imageTagGitServer(t *testing.T, fileContent string, commits *[]map[string]any) *httptest.Server {
-	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		p, _ := url.PathUnescape(r.URL.EscapedPath())
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(p, "/repository/commits"):
-			var body map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Errorf("decode commit body: %v", err)
-				w.WriteHeader(400)
-				return
-			}
-			*commits = append(*commits, body)
-			_, _ = w.Write([]byte(`{}`))
-		case strings.Contains(p, "/repository/files/"):
-			_ = json.NewEncoder(w).Encode(gitlab.File{
-				Content:      base64.StdEncoding.EncodeToString([]byte(fileContent)),
-				LastCommitID: "file-sha",
-				CommitID:     "repo-sha",
-			})
-		default:
-			t.Errorf("unexpected git request: %s %s", r.Method, p)
-			w.WriteHeader(404)
-		}
-	}))
-}
-
-func newImageTagApp(t *testing.T, gitURL string) (*ApplicationService, *model.Application) {
+func newImageTagFixture(t *testing.T) (*ApplicationService, *model.Application, model.DeploymentTarget, *kustomizeTestGitRepo) {
 	t.Helper()
 	db := testServiceDB(t)
 	tx := db.Begin()
 	t.Cleanup(func() { tx.Rollback() })
-	repo := model.GitLabRepo{Name: "image-tag-config", URL: gitURL + "/team/config.git", Purpose: model.GitLabRepoPurposeTemplate, Token: "fixture-token", DefaultBranch: "master"}
+
+	gitSrv, gitRepo := newKustomizeTestGitRepo(t)
+	dir := kustomize.EnvAppDir("dev", "office-bpm")
+	header := kustomize.HeaderMeta{
+		EnvName:      "dev",
+		Namespace:    "kr-local",
+		AppName:      "office-bpm",
+		WorkloadKind: model.WorkloadKindDeployment,
+		WorkloadName: "office-bpm",
+	}
+	files, _, err := kustomize.BuildGreenfieldManifests(kustomize.GreenfieldInput{
+		Header:          header,
+		WorkloadName:    "office-bpm",
+		TargetContainer: "office-bpm",
+		InitialImage:    "example.com/office-bpm:current",
+		Replicas:        2,
+		CPURequest:      "100m",
+		CPULimit:        "500m",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 构造含 sidecar 容器的基线 Deployment，验证仅覆盖 TargetContainer 的 image
+	var r2 int32 = 2
+	_, depWithSidecar, _, err := kustomize.SanitizeDeployment(&appsv1.Deployment{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+		ObjectMeta: metav1.ObjectMeta{Name: "office-bpm", Namespace: "kr-local", Labels: map[string]string{"app": "office-bpm"}},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &r2,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "office-bpm"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "office-bpm"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{Name: "office-bpm", Image: "example.com/office-bpm:current"},
+						{Name: "sidecar", Image: "example.com/sidecar:current"},
+					},
+				},
+			},
+		},
+	}, header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["deployment.yaml"] = depWithSidecar
+	gitRepo.setDirFiles(dir, files, "file-sha")
+
+	repo := model.GitLabRepo{
+		Name:          "image-tag-config",
+		URL:           gitSrv.URL + "/team/config.git",
+		Purpose:       model.GitLabRepoPurposeTemplate,
+		Token:         "fixture-token",
+		DefaultBranch: "master",
+	}
 	if err := tx.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}
-	app := model.Application{Name: "office-bpm", CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/office-bpm/values.yaml", Namespace: "kr-local"}}
+	app := model.Application{Name: "office-bpm", CreatedBy: "admin"}
 	if err := tx.Create(&app).Error; err != nil {
 		t.Fatal(err)
 	}
-	return &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx)}, &app
-}
-
-func imageTagTarget(app *model.Application) model.DeploymentTarget {
-	b := app.Takeover
-	return model.DeploymentTarget{RepoURL: b.RepoURL, Revision: b.Revision, Path: b.ChartPath, ValuesPath: b.ValuesPath, Namespace: b.Namespace}
+	target := model.DeploymentTarget{
+		RepoURL:         repo.URL,
+		Revision:        "master",
+		Path:            dir,
+		ValuesPath:      path.Join(dir, "kustomization.yaml"),
+		Namespace:       "kr-local",
+		WorkloadKind:    model.WorkloadKindDeployment,
+		WorkloadName:    "office-bpm",
+		TargetContainer: "office-bpm",
+	}
+	svc := &ApplicationService{
+		apps:    repository.NewApplicationRepository(tx),
+		gitlabs: repository.NewGitLabRepoRepository(tx),
+	}
+	return svc, &app, target, gitRepo
 }
 
 func commitActionOf(t *testing.T, commit map[string]any) map[string]any {
@@ -81,53 +113,39 @@ func commitContentOf(t *testing.T, commit map[string]any, wantPath string) strin
 	t.Helper()
 	action := commitActionOf(t, commit)
 	if action["file_path"] != wantPath {
-		t.Fatalf("wrong file path: %v", action["file_path"])
+		t.Fatalf("wrong file path: got %v, want %s", action["file_path"], wantPath)
 	}
 	if action["last_commit_id"] == "" {
 		t.Fatalf("optimistic lock missing: %v", action)
 	}
-	raw, _ := base64.StdEncoding.DecodeString(action["content"].(string))
-	return string(raw)
-}
-
-// gitCommitsHandler 假 GitLab 的提交分支：记录 POST /repository/commits 请求体
-func gitCommitsHandler(t *testing.T, commits *[]map[string]any, r *http.Request, p string, w http.ResponseWriter) bool {
-	if r.Method == http.MethodPost && strings.HasSuffix(p, "/repository/commits") {
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode commit body: %v", err)
-			w.WriteHeader(400)
-			return true
-		}
-		*commits = append(*commits, body)
-		_, _ = w.Write([]byte(`{}`))
-		return true
+	enc, _ := action["content"].(string)
+	if aEnc, _ := action["encoding"].(string); aEnc == "base64" {
+		raw, _ := base64.StdEncoding.DecodeString(enc)
+		return string(raw)
 	}
-	return false
+	return enc
 }
 
 func committedValuesTag(t *testing.T, commits []map[string]any, valuesPath, want, notWant string) {
 	t.Helper()
 	if len(commits) != 1 {
-		t.Fatalf("expected exactly 1 values commit, got %d", len(commits))
+		t.Fatalf("expected exactly 1 kustomization commit, got %d", len(commits))
 	}
 	content := commitContentOf(t, commits[0], valuesPath)
-	if !strings.Contains(content, want) || strings.Contains(content, notWant) {
-		t.Fatalf("committed values should contain %q without %q:\n%s", want, notWant, content)
+	if !strings.Contains(content, want) || (notWant != "" && strings.Contains(content, notWant)) {
+		t.Fatalf("committed kustomization should contain %q without %q:\n%s", want, notWant, content)
 	}
 }
 
-// 部署成功后 values 文件双写：image.tag 更新为新版本，注释/键序/其余字段原样保留
-func TestCommitImageTagUpdatesValuesFile(t *testing.T) {
-	var commits []map[string]any
-	server := imageTagGitServer(t, configFixture, &commits)
-	t.Cleanup(server.Close)
-	svc, app := newImageTagApp(t, server.URL)
+// 部署镜像写入：kustomization.yaml Strategic Merge Patch 仅覆盖目标容器镜像，保留基线 deployment.yaml 与 sidecar
+func TestCommitImageTagUpdatesKustomizationPatch(t *testing.T) {
+	svc, app, target, gitRepo := newImageTagFixture(t)
 
-	committed, err := svc.CommitImageTag(context.Background(), app.ID, imageTagTarget(app), "v2", "admin", "dep-1", nil)
+	committed, err := svc.CommitImageTag(context.Background(), app.ID, target, "v2", "admin", "dep-1", nil)
 	if err != nil || !committed {
 		t.Fatalf("commit image tag: committed=%v err=%v", committed, err)
 	}
+	commits := gitRepo.commits()
 	if len(commits) != 1 {
 		t.Fatalf("expected 1 commit, got %d", len(commits))
 	}
@@ -138,77 +156,65 @@ func TestCommitImageTagUpdatesValuesFile(t *testing.T) {
 	if commitActionOf(t, commit)["last_commit_id"] != "file-sha" {
 		t.Fatalf("optimistic lock must pass through file version")
 	}
-	msg, _ := commit["commit_message"].(string)
-	if !strings.Contains(msg, "office-bpm") || !strings.Contains(msg, "v2") || !strings.Contains(msg, "dep-1") || !strings.Contains(msg, "admin") {
-		t.Fatalf("commit message missing context: %q", msg)
+	content := commitContentOf(t, commit, "envs/dev/office-bpm/kustomization.yaml")
+	if !strings.Contains(content, "example.com/office-bpm:v2") {
+		t.Fatalf("committed kustomization missing target image:\n%s", content)
 	}
-	content := commitContentOf(t, commit, "apps/office-bpm/values.yaml")
-	for _, want := range []string{
-		"# retained comment",                 // 文件头注释保留
-		"repository: example.com/office-bpm", // 仓库地址不变
-		"tag: v2",                            // tag 更新
-		"replicas: 0 # scaled down",          // 行内注释保留
-		"image: example.com/sidecar:current", // sidecar 不受影响
-		"cpu: 500m # CPU comment",
-	} {
-		if !strings.Contains(content, want) {
-			t.Fatalf("committed values lost %q:\n%s", want, content)
-		}
+	// 基线 deployment.yaml 中的 sidecar 保持原样且渲染无误
+	rendered, err := kustomize.InspectManifests(map[string]string{
+		"kustomization.yaml": content,
+		"deployment.yaml":    gitRepo.fileContent("envs/dev/office-bpm/deployment.yaml"),
+	}, "office-bpm", "office-bpm")
+	if err != nil {
+		t.Fatalf("rendered kustomize failed: %v", err)
 	}
-	if strings.Contains(content, "tag: current") {
-		t.Fatalf("old tag still present:\n%s", content)
+	if rendered.Image != "example.com/office-bpm:v2" || rendered.Replicas != 2 || !strings.Contains(rendered.RenderedYAML, "example.com/sidecar:current") {
+		t.Fatalf("unexpected rendered summary: image=%s replicas=%d\n%s", rendered.Image, rendered.Replicas, rendered.RenderedYAML)
 	}
 }
 
 func TestCommitImageTagRejectedBeforeCommit(t *testing.T) {
-	var commits []map[string]any
-	server := imageTagGitServer(t, configFixture, &commits)
-	t.Cleanup(server.Close)
-	svc, app := newImageTagApp(t, server.URL)
+	svc, app, target, gitRepo := newImageTagFixture(t)
 	drift := errors.New("original application changed")
 	checks := 0
-	committed, err := svc.CommitImageTag(context.Background(), app.ID, imageTagTarget(app), "v2", "admin", "dep-1", func(context.Context) error {
+	committed, err := svc.CommitImageTag(context.Background(), app.ID, target, "v2", "admin", "dep-1", func(context.Context) error {
 		checks++
 		return drift
 	})
-	if !errors.Is(err, drift) || committed || checks != 1 || len(commits) != 0 {
-		t.Fatalf("rejected evidence must not commit: committed=%v checks=%d writes=%d err=%v", committed, checks, len(commits), err)
+	if !errors.Is(err, drift) || committed || checks != 1 || len(gitRepo.commits()) != 0 {
+		t.Fatalf("rejected evidence must not commit: committed=%v checks=%d writes=%d err=%v", committed, checks, len(gitRepo.commits()), err)
 	}
 }
 
-// tag 已是目标值时 no-op：不发提交
-func TestCommitImageTagNoOpWhenTagMatches(t *testing.T) {
-	var commits []map[string]any
-	server := imageTagGitServer(t, configFixture, &commits)
-	t.Cleanup(server.Close)
-	svc, app := newImageTagApp(t, server.URL)
+// tag 已是目标值时默认 no-op；非生产同名 Tag 重发（restartOnSameTag=true）自动写入新 restartedAt 触发滚动
+func TestCommitImageTagNoOpAndSameTagRestart(t *testing.T) {
+	svc, app, target, gitRepo := newImageTagFixture(t)
 
-	committed, err := svc.CommitImageTag(context.Background(), app.ID, imageTagTarget(app), "current", "admin", "dep-1", nil)
-	if err != nil || committed {
-		t.Fatalf("expected no-op: committed=%v err=%v", committed, err)
+	committed, err := svc.CommitImageTag(context.Background(), app.ID, target, "current", "admin", "dep-1", nil)
+	if err != nil || committed || len(gitRepo.commits()) != 0 {
+		t.Fatalf("expected no-op when tag matches and restartOnSameTag=false: committed=%v commits=%d err=%v", committed, len(gitRepo.commits()), err)
 	}
-	if len(commits) != 0 {
-		t.Fatalf("no-op must not commit: %d", len(commits))
+
+	committed, sha, err := svc.CommitImageTagForDeploy(context.Background(), app.ID, target, "current", "admin", "dep-2", true, false)
+	if err != nil || !committed || sha == "" || len(gitRepo.commits()) != 1 {
+		t.Fatalf("expected non-prod same-tag deploy to write restartedAt: committed=%v sha=%q err=%v", committed, sha, err)
+	}
+	content := commitContentOf(t, gitRepo.commits()[0], "envs/dev/office-bpm/kustomization.yaml")
+	if !strings.Contains(content, "kubectl.kubernetes.io/restartedAt") {
+		t.Fatalf("expected restartedAt annotation in kustomization.yaml:\n%s", content)
 	}
 }
 
-// 整串镜像结构（容器 image 标量）：改写 tag 段，仓库地址保留
-func TestCommitImageTagScalarContainerForm(t *testing.T) {
-	content := "app:\n  name: office-bpm\n  namespace: kr-local\nreplicas: 1\ncontainers:\n  - name: office-bpm\n    image: example.com/office-bpm:1.0.0\n"
-	var commits []map[string]any
-	server := imageTagGitServer(t, content, &commits)
-	t.Cleanup(server.Close)
-	svc, app := newImageTagApp(t, server.URL)
-
-	committed, err := svc.CommitImageTag(context.Background(), app.ID, imageTagTarget(app), "v2", "admin", "dep-1", nil)
+// 支持 tag@sha256:... 不可变镜像摘要引用
+func TestCommitImageTagSupportsDigestRef(t *testing.T) {
+	svc, app, target, gitRepo := newImageTagFixture(t)
+	tagWithDigest := "v2.1.0@sha256:" + strings.Repeat("d", 64)
+	committed, err := svc.CommitImageTag(context.Background(), app.ID, target, tagWithDigest, "admin", "dep-digest", nil)
 	if err != nil || !committed {
-		t.Fatalf("commit image tag: committed=%v err=%v", committed, err)
+		t.Fatalf("commit digest image tag failed: committed=%v err=%v", committed, err)
 	}
-	got := commitContentOf(t, commits[0], "apps/office-bpm/values.yaml")
-	if !strings.Contains(got, "image: example.com/office-bpm:v2") {
-		t.Fatalf("scalar image not rewritten:\n%s", got)
-	}
-	if strings.Contains(got, "1.0.0") {
-		t.Fatalf("old version still present:\n%s", got)
+	content := commitContentOf(t, gitRepo.commits()[0], "envs/dev/office-bpm/kustomization.yaml")
+	if !strings.Contains(content, "example.com/office-bpm:"+tagWithDigest) {
+		t.Fatalf("digest image not written:\n%s", content)
 	}
 }

@@ -152,11 +152,11 @@ type ExistingWorkloadCandidate struct {
 
 // AdoptInspection 原地收编单个 Deployment 时的集群实时快照（含伴生 Service/Ingress 与 HPA 状态）
 type AdoptInspection struct {
-	Deployment    *appsv1.Deployment
-	Services      []*corev1.Service
-	Ingresses     []*networkingv1.Ingress
-	HPAManaged    bool
-	HPAProbeError error
+	Deployment     *appsv1.Deployment
+	Services       []*corev1.Service
+	Ingresses      []*networkingv1.Ingress
+	HPAManaged     bool
+	HPAProbeError  error
 	ManagedByLabel bool
 }
 

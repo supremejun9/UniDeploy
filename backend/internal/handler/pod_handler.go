@@ -171,6 +171,14 @@ func (h *PodHandler) ListForApplication(c *gin.Context) {
 //	@Failure		403			{object}	response.ErrorEnvelope	"越权或 prod 环境无 pods:logs 权限"
 //	@Failure		404			{object}	response.ErrorEnvelope	"应用或 Pod 不存在"
 //	@Router			/api/v1/applications/{id}/pods/{namespace}/{name}/logs [get]
+func (h *PodHandler) hasProdPerm(c *gin.Context, perm string) bool {
+	user := middleware.GetUser(c)
+	if user.IsAdmin() || user.HasRole(model.RoleOps) {
+		return true
+	}
+	return h.guard != nil && h.guard.Has(c, perm)
+}
+
 func (h *PodHandler) AppLogs(c *gin.Context) {
 	if !h.requireAppVisible(c, c.Param("id")) {
 		return
@@ -180,25 +188,20 @@ func (h *PodHandler) AppLogs(c *gin.Context) {
 		response.Fail(c, errx.Validation("缺少 environment 参数，无法确定 Pod 所在环境"))
 		return
 	}
-	envName, isProduction, err := h.svc.AppPodEnvName(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Query("environment"))
+	env, err := h.svc.AppPodEnv(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Query("environment"))
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	if isProduction {
-		if !h.prodOpsEnabled {
-			response.Fail(c, errx.Forbidden("生产环境 Pod 日志已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）"))
-			return
-		}
-		if !h.guard.Has(c, model.PermPodsLogs) {
-			response.Fail(c, errx.Forbidden("生产环境 Pod 日志需要 pods:logs 权限"))
-			return
-		}
+	if env.IsProduction && !h.hasProdPerm(c, model.PermPodsLogs) {
+		response.Fail(c, errx.Forbidden("生产环境 Pod 日志需要 pods:logs 权限"))
+		return
 	}
 	since, _ := parseInt64Query(c, "since", 0)
 	tail, _ := parseInt64Query(c, "tail", 500)
+	previous, _ := strconv.ParseBool(c.DefaultQuery("previous", "false"))
 	result, err := h.svc.AppPodLog(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Param("name"),
-		c.Query("container"), envName, tail, since)
+		c.Query("container"), env.Name, tail, since, previous)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -230,27 +233,52 @@ func (h *PodHandler) AppPodEvents(c *gin.Context) {
 		response.Fail(c, errx.Validation("缺少 environment 参数，无法确定 Pod 所在环境"))
 		return
 	}
-	envName, isProduction, err := h.svc.AppPodEnvName(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Query("environment"))
+	env, err := h.svc.AppPodEnv(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Query("environment"))
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	if isProduction {
-		if !h.prodOpsEnabled {
-			response.Fail(c, errx.Forbidden("生产环境 Pod 诊断已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）"))
-			return
-		}
-		if !h.guard.Has(c, model.PermPodsLogs) {
-			response.Fail(c, errx.Forbidden("生产环境 Pod 诊断需要 pods:logs 权限"))
-			return
-		}
+	if env.IsProduction && !h.hasProdPerm(c, model.PermPodsLogs) {
+		response.Fail(c, errx.Forbidden("生产环境 Pod 诊断需要 pods:logs 权限"))
+		return
 	}
-	events, err := h.svc.AppPodEvents(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Param("name"), envName)
+	events, err := h.svc.AppPodEvents(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Param("name"), env.Name)
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
 	response.OK(c, events)
+}
+
+// DeleteAppPod 应用维度安全驱逐重建单个异常 Pod（DELETE /api/v1/applications/:id/pods/:namespace/:name）
+func (h *PodHandler) DeleteAppPod(c *gin.Context) {
+	if !h.requireAppVisible(c, c.Param("id")) {
+		return
+	}
+	envParam := strings.TrimSpace(c.Query("environment"))
+	if envParam == "" {
+		response.Fail(c, errx.Validation("缺少 environment 参数，无法确定 Pod 所在环境"))
+		return
+	}
+	env, err := h.svc.AppPodEnv(c.Request.Context(), c.Param("id"), c.Param("namespace"), envParam)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	if env.IsProduction && !h.hasProdPerm(c, model.PermPodsExec) {
+		response.Fail(c, errx.Forbidden("生产环境重建 Pod 需要运维/管理员或 pods:exec 权限"))
+		return
+	}
+	c.Set(middleware.CtxAuditDetail, map[string]any{
+		"environment": env.Name,
+		"namespace":   c.Param("namespace"),
+		"pod":         c.Param("name"),
+	})
+	if err := h.svc.DeletePod(c.Request.Context(), c.Param("id"), env.Name, c.Param("namespace"), c.Param("name")); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{"deleted": true})
 }
 
 type NetworkTestRequest struct {
@@ -322,23 +350,23 @@ func (h *PodHandler) AppNetworkTest(c *gin.Context) {
 		response.Fail(c, errx.Validation("缺少 environment 参数，无法确定 Pod 所在环境"))
 		return
 	}
-	envName, isProduction, err := h.svc.AppPodEnvName(c.Request.Context(), c.Param("id"), c.Param("namespace"), envParam)
+	env, err := h.svc.AppPodEnv(c.Request.Context(), c.Param("id"), c.Param("namespace"), envParam)
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	if isProduction {
-		if !h.prodOpsEnabled {
-			response.Fail(c, errx.Forbidden("生产环境 Pod 网络测试已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）"))
+	if env.IsProduction {
+		if !env.AllowPodExec && !h.prodOpsEnabled {
+			response.Fail(c, errx.Forbidden("生产环境 Pod 网络测试已被禁用（可在环境设置开启 allow_pod_exec 或配置 POD_PROD_OPERATIONS_ENABLED=true）"))
 			return
 		}
-		if !h.guard.Has(c, model.PermPodsExec) {
+		if !h.hasProdPerm(c, model.PermPodsExec) {
 			response.Fail(c, errx.Forbidden("生产环境 Pod 网络测试需要 pods:exec 权限"))
 			return
 		}
 	}
 	result, err := h.svc.AppNetworkTest(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Param("name"),
-		req.Container, envName, req.Host, req.Port)
+		req.Container, env.Name, req.Host, req.Port)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -368,23 +396,23 @@ func (h *PodHandler) AppExec(c *gin.Context) {
 		response.Fail(c, errx.Validation("缺少 environment 参数，无法确定 Pod 所在环境"))
 		return
 	}
-	envName, isProduction, err := h.svc.AppPodEnvName(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Query("environment"))
+	env, err := h.svc.AppPodEnv(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Query("environment"))
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	if isProduction {
-		if !h.prodOpsEnabled {
-			response.Fail(c, errx.Forbidden("生产环境 Pod 终端已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）"))
+	if env.IsProduction {
+		if !env.AllowPodExec && !h.prodOpsEnabled {
+			response.Fail(c, errx.Forbidden("生产环境 Pod 终端已被禁用（可在环境设置开启 allow_pod_exec 或配置 POD_PROD_OPERATIONS_ENABLED=true）"))
 			return
 		}
-		if !h.guard.Has(c, model.PermPodsExec) {
+		if !h.hasProdPerm(c, model.PermPodsExec) {
 			response.Fail(c, errx.Forbidden("生产环境 Pod 终端需要 pods:exec 权限"))
 			return
 		}
 	}
 	target, err := h.svc.ResolveAppExecTarget(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Param("name"),
-		c.Query("container"), envName)
+		c.Query("container"), env.Name)
 	if err != nil {
 		response.Fail(c, err)
 		return

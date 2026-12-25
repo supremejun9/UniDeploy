@@ -77,6 +77,14 @@ func (s *ApplicationService) RuntimeConfigs(ctx context.Context, id string) ([]A
 			envByID[e.ID] = e
 		}
 	}
+	bindingByEnvID := make(map[string]model.ApplicationGitOpsBinding)
+	if s.gitopsBindings != nil {
+		if rows, berr := s.gitopsBindings.ListByApp(ctx, app.ID); berr == nil {
+			for _, r := range rows {
+				bindingByEnvID[r.EnvironmentID] = r
+			}
+		}
+	}
 	for i := range app.DeploymentLocations {
 		wg.Add(1)
 		go func(i int, loc model.DeploymentLocation) {
@@ -104,7 +112,13 @@ func (s *ApplicationService) RuntimeConfigs(ctx context.Context, id string) ([]A
 				results[i] = item
 				return
 			}
-			summary, getErr := k8s.GetDeploymentSummary(ctx, []byte(env.K8sKubeconfig), loc.Namespace, app.Name)
+			workloadName := app.Name
+			if row, hasRow := bindingByEnvID[loc.EnvironmentID]; hasRow {
+				workloadName = row.EffectiveWorkloadName(app.Name)
+			} else if app.GitOps != nil && (app.GitOps.EnvironmentID == loc.EnvironmentID || app.GitOps.EnvironmentID == "") {
+				workloadName = effectiveWorkloadName(app.GitOps, app.Name)
+			}
+			summary, getErr := k8s.GetDeploymentSummary(ctx, []byte(env.K8sKubeconfig), loc.Namespace, workloadName)
 			switch {
 			case getErr == nil:
 				item.DesiredReplicas = summary.Desired
@@ -165,6 +179,34 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 			}
 		}
 	}
+	workloadByAppEnv := make(map[string]string)
+	if s.gitopsBindings != nil {
+		appIDs := make([]string, 0, len(apps))
+		for i := range apps {
+			if apps[i].ID != "" {
+				appIDs = append(appIDs, apps[i].ID)
+			}
+		}
+		if len(appIDs) > 0 {
+			if rows, berr := s.gitopsBindings.ListByAppIDs(ctx, appIDs); berr == nil {
+				for i := range rows {
+					if w := rows[i].EffectiveWorkloadName(""); w != "" {
+						workloadByAppEnv[rows[i].ApplicationID+"|"+rows[i].EnvironmentID] = w
+					}
+				}
+			}
+		}
+	}
+	resolveWorkload := func(appIdx int, envID string) string {
+		app := &apps[appIdx]
+		if w, ok := workloadByAppEnv[app.ID+"|"+envID]; ok && w != "" {
+			return w
+		}
+		if app.GitOps != nil && (app.GitOps.EnvironmentID == envID || app.GitOps.EnvironmentID == "") {
+			return effectiveWorkloadName(app.GitOps, app.Name)
+		}
+		return app.Name
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	// 同一（环境, 命名空间）合并为一次 LIST：应用数十级时集群调用数从 N 收敛到组合数
@@ -184,7 +226,8 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 			pending := make([]int, 0, len(idxs))
 			for _, idx := range idxs {
 				jb := jobs[idx]
-				key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + apps[jb.appIdx].Name
+				workloadName := resolveWorkload(jb.appIdx, jb.loc.EnvironmentID)
+				key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + workloadName
 				if st, ok := s.runtimeCache.get(key); ok {
 					states[idx] = st
 				} else {
@@ -219,9 +262,10 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 			}
 			for _, idx := range pending {
 				jb := jobs[idx]
-				key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + apps[jb.appIdx].Name
+				workloadName := resolveWorkload(jb.appIdx, jb.loc.EnvironmentID)
+				key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + workloadName
 				st := deploymentState{}
-				if summary, ok := summaries[apps[jb.appIdx].Name]; ok {
+				if summary, ok := summaries[workloadName]; ok {
 					st.Desired, st.Ready = summary.Desired, summary.Ready
 				} else {
 					st.NotFound = true
