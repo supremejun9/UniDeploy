@@ -411,10 +411,26 @@ func TestTakeoverDeploymentAdmissionUsesRecordedBinding(t *testing.T) {
 		ArgoURL: "https://argo.example.test", ArgoUID: "original-uid", RepoURL: "https://git.example.test/config.git",
 		Revision: "main", ChartPath: "templates/generic", ValuesPath: "apps/dev/existing/values.yaml",
 	}
-	app.Takeover = new(TakeoverItemBinding(&original))
-	if err := db.Model(app).Select("Takeover").Updates(app).Error; err != nil {
+	bindingRow := &model.ApplicationGitOpsBinding{
+		ApplicationID:     app.ID,
+		EnvironmentID:     env.ID,
+		Namespace:         original.Namespace,
+		RepoURL:           original.RepoURL,
+		Revision:          original.Revision,
+		KustomizePath:     "envs/dev/existing",
+		ChartPath:         original.ChartPath,
+		ValuesPath:        original.ValuesPath,
+		WorkloadKind:      model.WorkloadKindDeployment,
+		WorkloadName:      app.Name,
+		TargetContainer:   app.Name,
+		Origin:            model.GitOpsOriginImported,
+		ArgoCDApplication: original.ArgoCDAppName,
+		Project:           original.ArgoProject,
+	}
+	if err := db.Create(bindingRow).Error; err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(bindingRow).Error })
 	originalTarget := model.DeploymentTarget{
 		ArgoURL: original.ArgoURL, ArgoUID: original.ArgoUID, Name: original.ArgoCDAppName, Namespace: original.Namespace,
 		Project: original.ArgoProject, RepoURL: original.RepoURL, Revision: original.Revision, Path: original.ChartPath, ValuesPath: original.ValuesPath,
