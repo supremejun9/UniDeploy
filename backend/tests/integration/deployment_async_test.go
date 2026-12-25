@@ -16,7 +16,6 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
@@ -243,35 +242,25 @@ func mutateFakeDeployment(t *testing.T, f *fakeK8s, name string, mutate func(*ap
 	t.Fatalf("fake K8s 中不存在 Deployment %s", name)
 }
 
-// TestCreateDeploymentAsyncTakeoverConflict 接管迁移首部署干跑发现工作负载差异（40901）：
-// 受理后后台链拒绝写入（ArgoCD 无 patch），记录收敛 failed，用户改走强制执行重发
+// TestCreateDeploymentAsyncTakeoverConflict v2.0 导入应用纯 GitOps 异步部署写入阻断：
+// 受理后后台链写入 GitOps 仓失败（如分支受保护只读）时立即中止、绝不触碰 ArgoCD，
+// 记录收敛 failed 并落 deployment.failed 事件
 func TestCreateDeploymentAsyncTakeoverConflict(t *testing.T) {
 	// 环境名带运行内唯一后缀：fixture 不清理环境记录，固定名在共享测试库
 	// 上 -count=2 重跑会撞 idx_environments_name_active 唯一约束
 	fx := newTakeoverFixture(t, fmt.Sprintf("tk-async-%d", time.Now().UnixNano()),
 		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
 	)
-	// 完成接管绑定：ArgoCD Application 已创建（无 image.tag 参数）
+	// 完成导入绑定：ArgoCD Kustomize Application 已创建，application_gitops_bindings (origin=imported) 已落库
 	taskID := postExecute(t, fx, []string{"office-bpm"}, false)
 	waitTaskDone(t, fx.server, taskID)
-	// 清理接管任务残留：DORA 部署频率统计会计入
-	// status=success 且 argocd_app_name 非空的 item（共享测试库污染仪表盘用例）
-	t.Cleanup(func() {
-		_ = testDB.Unscoped().Where("task_id = ?", taskID).Delete(&model.TakeoverItem{}).Error
-		_ = testDB.Unscoped().Where("id = ?", taskID).Delete(&model.TakeoverTask{}).Error
-	})
 
-	// 绑定后集群 live 被外部修改：注入模板渲染外的容器环境变量 → 干跑必出非预期差异
-	mutateFakeDeployment(t, fx.k8s, "office-bpm", func(d *appsv1.Deployment) {
-		d.Spec.Template.Spec.Containers[0].Env = append(d.Spec.Template.Spec.Containers[0].Env,
-			corev1.EnvVar{Name: "EXTRA", Value: "external-edit"})
-	})
+	app, _ := findImportedApp(t, fx.envID, "office-bpm")
 
-	var app model.Application
-	if err := testDB.Where("name = ? AND takeover->>'environment_id' = ?", "office-bpm", fx.envID).
-		First(&app).Error; err != nil {
-		t.Fatalf("查询接管应用失败: %v", err)
-	}
+	// 导入完成后 GitOps 分支变为受保护只读：纯 GitOps 先写 Git 失败应立即中止，绝不向 ArgoCD 发 patch
+	fx.gl.mu.Lock()
+	fx.gl.branchReadOnly = true
+	fx.gl.mu.Unlock()
 
 	created := requireEnvelope(t, doRequest(t, fx.server, http.MethodPost, "/api/v1/deployments", adminTok, map[string]any{
 		"application_id": app.ID,
@@ -290,9 +279,9 @@ func TestCreateDeploymentAsyncTakeoverConflict(t *testing.T) {
 	if rec.FinishedAt == nil {
 		t.Fatal("失败收敛应写入 finished_at")
 	}
-	// 干跑拦截：ArgoCD Application 不得被 patch/重建（create 仍为接管时的 1 次）
+	// 纯 GitOps 先写 Git 阻断：ArgoCD Application 不得被 patch/重建（create 仍为导入时的 1 次）
 	if creates, puts, patches := fx.argo.writeCounts(); creates != 1 || puts != 0 || patches != 0 {
-		t.Fatalf("40901 拦截后不应写入 ArgoCD：create=%d put=%d patch=%d", creates, puts, patches)
+		t.Fatalf("纯 GitOps 写入拦截后不应写入 ArgoCD：create=%d put=%d patch=%d", creates, puts, patches)
 	}
 	waitDeploymentFailedEvent(t, rec.ID)
 }

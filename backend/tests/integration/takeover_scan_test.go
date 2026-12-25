@@ -50,8 +50,8 @@ func TestTakeoverScan(t *testing.T) {
 		if office.AlreadyManaged || office.OwnerReferenced {
 			t.Fatalf("office-bpm 应可接管: %+v", office)
 		}
-		if office.MatchedTemplate != "java-springboot" || office.Confidence != 0.9 {
-			t.Fatalf("office-bpm 应匹配 java-springboot@0.9: %+v", office)
+		if office.TargetContainer != "app" || len(office.Containers) != 1 {
+			t.Fatalf("office-bpm 主容器识别不正确: %+v", office)
 		}
 		if office.Namespace != "kr-local" || office.Replicas != 2 || office.Status != "running" {
 			t.Fatalf("office-bpm 基本字段不正确: %+v", office)
@@ -71,11 +71,10 @@ func TestTakeoverScan(t *testing.T) {
 		}
 	})
 
-	t.Run("未匹配模板标记", func(t *testing.T) {
-		// 镜像无 jdk/java 特征且无 initContainer → generic@0.5
+	t.Run("无公共模板依赖直接提取容器元数据", func(t *testing.T) {
 		byName := postScan(t, fx)
-		if byName["owned-app"].MatchedTemplate != "generic" || byName["owned-app"].Confidence != 0.5 {
-			t.Fatalf("无特征镜像应匹配 generic@0.5: %+v", byName["owned-app"])
+		if byName["owned-app"].TargetContainer == "" || len(byName["owned-app"].Containers) == 0 {
+			t.Fatalf("扫描应直接提取目标主容器元数据: %+v", byName["owned-app"])
 		}
 	})
 

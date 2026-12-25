@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,12 +102,16 @@ func (s *TakeoverService) ConfirmItemCleanup(ctx context.Context, itemID string,
 
 func verifyTakeoverGitAbsence(ctx context.Context, git *gitlab.Client, project, envName string, item *model.TakeoverItem) (string, error) {
 	target := item.CleanupTarget
-	paths, err := takeover.BoundAppFilePaths(envName, item.AppName, target.Binding.ValuesPath)
+	boundPath := strings.TrimSpace(target.Binding.ValuesPath)
+	if boundPath == "" {
+		boundPath = strings.TrimSpace(target.Binding.ChartPath)
+	}
+	paths, err := takeover.BoundAppFilePaths(envName, item.AppName, boundPath)
 	if err != nil {
 		return "", errx.Conflict("原模板目录不明确，保留接管记录")
 	}
 	for file, version := range target.FileVersions {
-		if version == "" || (file != paths[0] && file != paths[1] && file != paths[2]) {
+		if version == "" || !slices.Contains(paths, file) {
 			return "", errx.Conflict("原模板文件版本快照不匹配，保留接管记录")
 		}
 	}

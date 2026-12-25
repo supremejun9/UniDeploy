@@ -307,6 +307,23 @@ func BoundAppFilePaths(envName, appName, boundPath string) ([]string, error) {
 	return nil, fmt.Errorf("未绑定明确的 GitOps 目录: %w", ErrFileConflict)
 }
 
+// RequiredBoundAppFilePaths 返回手动同步前必须在 GitOps 仓中存在的必选清单文件列表：
+//   - v2.0 Kustomize 目录（envs/<env>/<app>）：仅 deployment.yaml 与 kustomization.yaml 为必选（service.yaml/ingress.yaml 为可选伴生资源）；
+//   - 存量 v1 Helm 目录（apps/.../values.yaml）：三件套（Chart.yaml/values.yaml/meta.yaml）均为必选。
+func RequiredBoundAppFilePaths(envName, appName, boundPath string) ([]string, error) {
+	paths, err := BoundAppFilePaths(envName, appName, boundPath)
+	if err != nil {
+		return nil, err
+	}
+	kustDir := kustomize.EnvAppDir(envName, appName)
+	kustFile := kustomize.EnvAppFilePath(envName, appName, "kustomization.yaml")
+	cleaned := strings.Trim(strings.TrimSpace(boundPath), "/")
+	if (cleaned == kustDir || cleaned == kustFile) && len(paths) >= 2 {
+		return paths[:2], nil
+	}
+	return paths, nil
+}
+
 func (w *TemplateWriter) AppFileVersions(ctx context.Context, envName, appName, valuesPath string) (map[string]string, error) {
 	paths, err := BoundAppFilePaths(envName, appName, valuesPath)
 	if err != nil {

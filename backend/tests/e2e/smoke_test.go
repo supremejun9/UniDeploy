@@ -271,7 +271,12 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 	authSvc := service.NewAuthService(cfg, userRepo, testJWT)
 	memberRepo := repository.NewApplicationMemberRepository(testDB)
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
+	buildConfigRepo := repository.NewApplicationBuildConfigRepository(testDB)
+	gitopsBindingRepo := repository.NewApplicationGitOpsBindingRepository(testDB)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
+	appSvc.SetBuildConfigRepo(buildConfigRepo)
+	appSvc.SetGitOpsBindingRepo(gitopsBindingRepo)
+	appSvc.SetAudits(auditRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo, userRepo)
 	userSvc := service.NewUserService(userRepo, roleRepo)
 	permSvc := service.NewPermissionService(roleRepo)
@@ -283,10 +288,13 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 	authSvc.SetLDAP(ldapSvc)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, nil, 48*time.Hour)
 	deploySvc.SetPermissionService(permSvc)
+	deploySvc.SetApplicationService(appSvc)
+	appSvc.SetConfigChangeSubmitter(deploySvc)
 	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsClient))
 	podSvc := service.NewPodService(appRepo, envRepo, false)
+	podSvc.SetApplicationService(appSvc)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
-	credentialSvc.SetBuildConfigRepo(repository.NewApplicationBuildConfigRepository(testDB))
+	credentialSvc.SetBuildConfigRepo(buildConfigRepo)
 	dashboardSvc := dashboard.NewService(testDB, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
 
@@ -407,6 +415,13 @@ func TestSmokeE2E(t *testing.T) {
 	}
 	if app.ID == "" {
 		t.Fatal("应返回应用 ID")
+	}
+	// v2.0 架构契约：旧毕业与模板同步端点已彻底移除（404）
+	if w := doRequest(t, server, http.MethodPost, "/api/v1/applications/"+app.ID+"/graduate", adminTok, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("v2.0 已移除 /graduate 端点，期望 404，实际 %d", w.Code)
+	}
+	if w := doRequest(t, server, http.MethodPost, "/api/v1/settings/gitlab/repos/00000000-0000-0000-0000-00000000e001/sync-templates", adminTok, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("v2.0 已移除 /sync-templates 端点，期望 404，实际 %d", w.Code)
 	}
 
 	// R01 归属模型：应用仅成员可见，developer 发起部署与环境配置的审批人

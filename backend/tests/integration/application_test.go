@@ -201,7 +201,13 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
 	buildConfigRepo := repository.NewApplicationBuildConfigRepository(testDB)
+	gitopsBindingRepo := repository.NewApplicationGitOpsBindingRepository(testDB)
+	takeoverRepo := repository.NewTakeoverRepository(testDB)
+	takeoverRepo.SetGitOpsBindingRepository(gitopsBindingRepo)
+	auditRepo := repository.NewAuditRepository(testDB)
 	appSvc.SetBuildConfigRepo(buildConfigRepo)
+	appSvc.SetGitOpsBindingRepo(gitopsBindingRepo)
+	appSvc.SetAudits(auditRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo, userRepo)
 	userSvc := service.NewUserService(userRepo, roleRepo)
 	permSvc := service.NewPermissionService(roleRepo)
@@ -213,18 +219,18 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	authSvc.SetLDAP(ldapSvc)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, repository.NewPlatformEventRepository(testDB), 48*time.Hour)
 	deploySvc.SetPermissionService(permSvc)
+	appSvc.SetConfigChangeSubmitter(deploySvc)
 	if testCfg.deploySvcHook != nil {
 		testCfg.deploySvcHook(deploySvc)
 	}
 	if testCfg.deployGitOpsServices {
-		// 接管应用部署链路专用装配（对齐 main.go 生产装配）：
-		// 干跑校验依赖 GitOps 发布服务与模板仓配置；普通测试场景不装配，
+		// GitOps 应用部署链路专用装配（对齐 wire.go 生产装配）：
+		// 干跑校验与配置变更单执行依赖 GitOps 发布服务与仓库配置；普通测试场景不装配，
 		// 避免应用创建路径引入 GitOps 初始化副作用
 		appSvc.SetGitLabRepositories(repository.NewGitLabRepoRepository(testDB))
-		appSvc.SetTakeoverRepository(repository.NewTakeoverRepository(testDB))
+		appSvc.SetTakeoverRepository(takeoverRepo)
 		appSvc.SetPlatformEvents(repository.NewPlatformEventRepository(testDB))
 		deploySvc.SetApplicationService(appSvc)
-		deploySvc.SetTakeoverGraduator(appSvc)
 	}
 	// 对齐 main.go 生产装配：Jenkins 触发快返回后由后台回调回填构建号（批次 3.3）
 	jenkinsProvider := service.NewJenkinsProvider(jenkinsTestClient)
@@ -235,17 +241,18 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	pipelineSvc.SetGitLabRepos(repository.NewGitLabRepoRepository(testDB))
 	pipelineApprovalSvc := service.NewPipelineApprovalService(repository.NewPipelineApprovalRepository(testDB), pipelineRepo)
 	podSvc := service.NewPodService(appRepo, envRepo, false)
+	podSvc.SetApplicationService(appSvc)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	credentialSvc.SetBuildConfigRepo(buildConfigRepo)
 	dashboardSvc := dashboard.NewService(testDB, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
-	auditRepo := repository.NewAuditRepository(testDB)
 	auditOutboxRepo := repository.NewAuditOutboxRepository(testDB)
 	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(testDB), userRepo)
 	tokenSvc.SetAudit(auditOutboxRepo)
-	gitlabRepoSvc := service.NewGitLabRepoService(repository.NewGitLabRepoRepository(testDB), appRepo, repository.NewApplicationGitOpsBindingRepository(testDB))
-	takeoverSvc := service.NewTakeoverService(envRepo, repository.NewGitLabRepoRepository(testDB), repository.NewTakeoverRepository(testDB))
+	gitlabRepoSvc := service.NewGitLabRepoService(repository.NewGitLabRepoRepository(testDB), appRepo, gitopsBindingRepo)
+	takeoverSvc := service.NewTakeoverService(envRepo, repository.NewGitLabRepoRepository(testDB), takeoverRepo)
 	takeoverSvc.SetApplicationRepository(appRepo)
+	takeoverSvc.SetGitOpsBindingRepository(gitopsBindingRepo)
 	// 对齐 main.go 生产装配：registered 两段式删除第二段的接管资源清理
 	userHandler := handler.NewUserHandler(userSvc, roleSvc)
 	userHandler.SetPermissionService(permSvc)

@@ -171,7 +171,8 @@ func (r *TakeoverRepository) FindItemByID(ctx context.Context, id string) (*mode
 func (r *TakeoverRepository) SaveExecutionItem(ctx context.Context, item *model.TakeoverItem, from string) error {
 	res := r.db.WithContext(ctx).Model(item).Where("status = ? AND application_id IS NULL AND cleanup_target IS NULL", from).
 		Select("Status", "Error", "FinishedAt", "RenderConsistent", "Severity", "Diff", "GitCommitSHA", "ArgoCDAppName",
-			"ArgoProject", "ArgoUID", "ArgoURL", "RepoURL", "Revision", "ChartPath", "ValuesPath", "EnvironmentID", "UpdatedAt").Updates(item)
+			"ArgoProject", "ArgoUID", "ArgoURL", "RepoURL", "Revision", "KustomizePath", "ChartPath", "ValuesPath",
+			"WorkloadKind", "WorkloadName", "TargetContainer", "HPAManaged", "EnvironmentID", "UpdatedAt").Updates(item)
 	if res.Error != nil {
 		return res.Error
 	}

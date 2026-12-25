@@ -11,9 +11,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -199,21 +199,31 @@ func startFakeK8sWithDeployments(t *testing.T, deps ...*appsv1.Deployment) *fake
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		status := http.StatusCreated
-		if r.Method == http.MethodPut {
+		switch r.Method {
+		case http.MethodPut:
 			if r.PathValue("name") != secret.Name || f.secrets[key] == nil {
 				notFound(w)
 				return
 			}
 			status = http.StatusOK
-		} else if f.secrets[key] != nil {
-			w.WriteHeader(http.StatusConflict)
-			return
+		case http.MethodPatch:
+			if r.PathValue("name") != secret.Name {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			status = http.StatusOK
+		default:
+			if f.secrets[key] != nil {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 		}
 		f.secrets[key] = &secret
 		writeJSON(w, status, &secret)
 	}
 	mux.HandleFunc("POST /api/v1/namespaces/{namespace}/secrets", writeSecret)
 	mux.HandleFunc("PUT /api/v1/namespaces/{namespace}/secrets/{name}", writeSecret)
+	mux.HandleFunc("PATCH /api/v1/namespaces/{namespace}/secrets/{name}", writeSecret)
 	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"major":"1","minor":"29","gitVersion":"v1.29.4"}`))
@@ -285,6 +295,7 @@ type fakeGitLab struct {
 	mu               sync.Mutex
 	files            map[string]string
 	versions         map[string]string
+	commitSnapshots  map[string]map[string]string
 	commits          []string
 	failAuth         bool
 	branchReadOnly   bool
@@ -337,41 +348,6 @@ func (f *fakeGitLab) SetFailAuth(on bool) {
 	f.failAuth = on
 }
 
-// seedTemplatesFromDisk 把 templates-seed 下的通用模板灌入假 GitLab
-func (f *fakeGitLab) seedTemplatesFromDisk(t *testing.T) {
-	t.Helper()
-	seedRoot := filepath.Join("..", "..", "..", "templates-seed")
-	entries, err := os.ReadDir(seedRoot)
-	if err != nil {
-		t.Fatalf("读取模板目录失败: %v", err)
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		tpl := e.Name()
-		err := filepath.Walk(filepath.Join(seedRoot, tpl), func(p string, info os.FileInfo, werr error) error {
-			if werr != nil || info.IsDir() {
-				return werr
-			}
-			rel, relErr := filepath.Rel(seedRoot, p)
-			if relErr != nil {
-				return relErr
-			}
-			content, readErr := os.ReadFile(p)
-			if readErr != nil {
-				return readErr
-			}
-			// 仓库内路径固定挂在 templates/ 下（与 chartRoot 约定一致）
-			f.seed(filepath.ToSlash(filepath.Join("templates", rel)), string(content))
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("灌入模板 %s 失败: %v", tpl, err)
-		}
-	}
-}
-
 // parseGitLabPath 解析 /api/v4/projects/{id}/repository/... 形态路径。
 // projectID 含斜杠（devops/deploy-templates），以锚点反向切割
 func parseGitLabPath(path, anchor string) (projectID, rest string, ok bool) {
@@ -422,7 +398,13 @@ func (f *fakeGitLab) readbackTree(dir string, page int) []map[string]string {
 
 func startFakeGitLab(t *testing.T) *fakeGitLab {
 	t.Helper()
-	f := &fakeGitLab{files: map[string]string{}, versions: map[string]string{}, committedSHAs: map[string]bool{}, treePageSize: 100}
+	f := &fakeGitLab{
+		files:           map[string]string{},
+		versions:        map[string]string{},
+		commitSnapshots: map[string]map[string]string{},
+		committedSHAs:   map[string]bool{},
+		treePageSize:    100,
+	}
 
 	writeJSON := func(w http.ResponseWriter, status int, v any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -488,11 +470,36 @@ func startFakeGitLab(t *testing.T) *fakeGitLab {
 				return
 			}
 			query := r.URL.Query()
+			ref := query.Get("ref")
 			prefix := strings.TrimSuffix(query.Get("path"), "/") + "/"
 			f.mu.Lock()
+			srcFiles := f.files
+			if ref != "" && ref != "main" {
+				snap, snapOK := f.commitSnapshots[ref]
+				if !snapOK {
+					f.mu.Unlock()
+					writeJSON(w, http.StatusNotFound, map[string]string{"message": "ref not found"})
+					return
+				}
+				srcFiles = snap
+			}
 			nodes := []map[string]string{}
-			for path := range f.files {
+			page := 1
+			if rawPage := query.Get("page"); rawPage != "" {
+				if parsed, perr := strconv.Atoi(rawPage); perr == nil && parsed >= 1 {
+					page = parsed
+				}
+			}
+			var matched []string
+			for path := range srcFiles {
 				if strings.HasPrefix(path, prefix) {
+					matched = append(matched, path)
+				}
+			}
+			slices.Sort(matched)
+			start := (page - 1) * f.treePageSize
+			if start < len(matched) {
+				for _, path := range matched[start:min(start+f.treePageSize, len(matched))] {
 					nodes = append(nodes, map[string]string{
 						"id": path, "name": filepath.Base(path), "type": "blob", "path": path, "mode": "100644",
 					})
@@ -509,18 +516,29 @@ func startFakeGitLab(t *testing.T) *fakeGitLab {
 				return
 			}
 			filePath := strings.Trim(rest, "/")
+			ref := r.URL.Query().Get("ref")
 			f.mu.Lock()
-			content, found := f.files[filePath]
-			version := f.versions[filePath]
+			var (
+				content string
+				found   bool
+				version string
+			)
+			if ref == "" || ref == "main" {
+				content, found = f.files[filePath]
+				version = f.versions[filePath]
+			} else if snap, snapOK := f.commitSnapshots[ref]; snapOK {
+				content, found = snap[filePath]
+				version = ref
+			}
 			f.mu.Unlock()
-			if !found || r.URL.Query().Get("ref") != "main" {
+			if !found {
 				writeJSON(w, http.StatusNotFound, map[string]string{"message": "file not found"})
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"file_name": filepath.Base(filePath), "file_path": filePath,
 				"size": len(content), "encoding": "base64",
-				"content": base64.StdEncoding.EncodeToString([]byte(content)), "ref": r.URL.Query().Get("ref"),
+				"content": base64.StdEncoding.EncodeToString([]byte(content)), "ref": ref,
 				"last_commit_id": version,
 			})
 
@@ -579,6 +597,7 @@ func startFakeGitLab(t *testing.T) *fakeGitLab {
 				}
 			}
 			f.committedSHAs[sha] = true
+			f.commitSnapshots[sha] = maps.Clone(f.files)
 			f.readbackHead = sha
 			f.commits = append(f.commits, body.CommitMessage)
 			writeJSON(w, http.StatusCreated, map[string]string{"id": sha})
@@ -806,8 +825,9 @@ func startFakeArgo(t *testing.T, mode string) *fakeArgo {
 				writeJSON(w, http.StatusBadRequest, nil)
 				return
 			}
-			if request.Project != "" && (request.Project != actualProject || len(request.Infos) != 1 ||
-				request.Infos[0]["name"] != "unideploy.sync-request" || request.Infos[0]["value"] == "") {
+			if request.Project != "" && (request.Project != actualProject ||
+				(len(request.Infos) > 0 && (len(request.Infos) != 1 ||
+					request.Infos[0]["name"] != "unideploy.sync-request" || request.Infos[0]["value"] == ""))) {
 				writeJSON(w, http.StatusBadRequest, nil)
 				return
 			}
@@ -946,7 +966,6 @@ func newTakeoverFixtureForServer(t *testing.T, server *gin.Engine, envName, argo
 		gl:      startFakeGitLab(t),
 		argo:    startFakeArgo(t, argoMode),
 	}
-	fx.gl.seedTemplatesFromDisk(t)
 
 	// 共享测试库中清除既有模板仓，保证 FindFirstByPurpose 恰好命中本 fixture 的假 GitLab
 	if err := testDB.Exec("DELETE FROM gitlab_repos WHERE purpose = 'template'").Error; err != nil {
@@ -977,27 +996,49 @@ func newTakeoverFixtureForServer(t *testing.T, server *gin.Engine, envName, argo
 		t.Fatalf("环境响应缺少 id: %v", created)
 	}
 	fx.envID = id
-	// 登记现在会创建真实应用与成员记录。清理本 fixture 的登记记录，
-	// 让下一个用例可以使用相同的 Deployment 名称而不被防重复校验拦截。
+	// v2.0 登记创建真实应用、成员记录与 application_gitops_bindings (origin=imported)。
+	// 清理本 fixture 的登记与接管任务记录，避免污染共享测试库上的后续同名 Deployment 或 DORA 用例。
 	t.Cleanup(func() {
-		apps := testDB.Model(&model.Application{}).Select("id").Where("takeover->>'environment_id' = ?", fx.envID)
-		if err := testDB.Where("application_id IN (?)", apps).Delete(&model.ApplicationMember{}).Error; err != nil {
-			t.Errorf("清理接管测试成员失败: %v", err)
+		var appIDs []string
+		_ = testDB.Unscoped().Model(&model.ApplicationGitOpsBinding{}).
+			Where("environment_id = ?", fx.envID).Pluck("application_id", &appIDs).Error
+		var itemAppIDs []string
+		_ = testDB.Unscoped().Model(&model.TakeoverItem{}).
+			Where("environment_id = ? AND application_id IS NOT NULL", fx.envID).Pluck("application_id", &itemAppIDs).Error
+		appIDs = append(appIDs, itemAppIDs...)
+
+		_ = testDB.Unscoped().Where("task_id IN (SELECT id FROM takeover_tasks WHERE env_id = ?)", fx.envID).
+			Delete(&model.TakeoverItem{}).Error
+		_ = testDB.Unscoped().Where("env_id = ?", fx.envID).Delete(&model.TakeoverTask{}).Error
+		_ = testDB.Unscoped().Where("environment_id = ?", fx.envID).Delete(&model.ApplicationGitOpsBinding{}).Error
+		_ = testDB.Unscoped().Where("environment_id = ?", fx.envID).Delete(&model.ApplicationBuildConfig{}).Error
+
+		if len(appIDs) > 0 {
+			_ = testDB.Where("aggregate_id IN ?", appIDs).Delete(&model.PlatformEvent{}).Error
+			_ = testDB.Unscoped().Where("application_id IN ?", appIDs).Delete(&model.ApplicationMember{}).Error
+			_ = testDB.Unscoped().Where("id IN ?", appIDs).Delete(&model.Application{}).Error
 		}
-		if err := testDB.Where("takeover->>'environment_id' = ?", fx.envID).Delete(&model.Application{}).Error; err != nil {
-			t.Errorf("清理接管测试应用失败: %v", err)
-		}
-		// 模板仓记录与上述环境/应用同生命周期：fixture 创建的
-		// <envName>-templates 指向本进程 httptest 假 GitLab 端口，
-		// 测试结束端口即关闭，残留会让后续按 purpose=template 查询
-		// 「唯一模板仓」的用例（本包或其他包）命中死地址而失败。
-		// Unscoped 硬删：软删记录仍占 idx_gitlab_repos_name_active
-		// 部分唯一索引的名额（deleted_at IS NULL 才唯一，虽不冲突但持续膨胀）
 		if err := testDB.Unscoped().Where("name = ?", envName+"-templates").Delete(&model.GitLabRepo{}).Error; err != nil {
 			t.Errorf("清理接管测试模板仓失败: %v", err)
 		}
 	})
 	return fx
+}
+
+// findImportedApp 按环境 ID 与应用名读取 v2.0 导入落库的 Application 及 application_gitops_bindings 行
+func findImportedApp(t *testing.T, envID, name string) (model.Application, model.ApplicationGitOpsBinding) {
+	t.Helper()
+	var binding model.ApplicationGitOpsBinding
+	if err := testDB.Joins("JOIN applications ON applications.id = application_gitops_bindings.application_id").
+		Where("applications.name = ? AND applications.deleted_at IS NULL AND application_gitops_bindings.environment_id = ? AND application_gitops_bindings.deleted_at IS NULL", name, envID).
+		Take(&binding).Error; err != nil {
+		t.Fatalf("查询导入应用 %s 的 GitOps 绑定失败: %v", name, err)
+	}
+	var app model.Application
+	if err := testDB.Take(&app, "id = ?", binding.ApplicationID).Error; err != nil {
+		t.Fatalf("读取导入应用 %s 失败: %v", name, err)
+	}
+	return app, binding
 }
 
 // takeoverTaskView GetTask 响应的解析结构
@@ -1016,6 +1057,10 @@ type takeoverTaskView struct {
 		ID               string `json:"id"`
 		AppName          string `json:"app_name"`
 		Namespace        string `json:"namespace"`
+		KustomizePath    string `json:"kustomize_path"`
+		WorkloadName     string `json:"workload_name"`
+		TargetContainer  string `json:"target_container"`
+		HPAManaged       bool   `json:"hpa_managed"`
 		Template         string `json:"template"`
 		Status           string `json:"status"`
 		SyncStatus       string `json:"sync_status"`
@@ -1109,13 +1154,17 @@ func postScan(t *testing.T, fx *takeoverFixture) map[string]ScannedDeploymentVie
 
 // ScannedDeploymentView 扫描响应条目（与后端 JSON 对齐）
 type ScannedDeploymentView struct {
-	Name            string  `json:"name"`
-	Namespace       string  `json:"namespace"`
-	Image           string  `json:"image"`
-	Replicas        int32   `json:"replicas"`
-	Status          string  `json:"status"`
-	AlreadyManaged  bool    `json:"already_managed"`
-	OwnerReferenced bool    `json:"owner_referenced"`
-	MatchedTemplate string  `json:"matched_template"`
-	Confidence      float64 `json:"confidence"`
+	Name                  string   `json:"name"`
+	Namespace             string   `json:"namespace"`
+	Image                 string   `json:"image"`
+	Containers            []string `json:"containers"`
+	TargetContainer       string   `json:"target_container"`
+	Replicas              int32    `json:"replicas"`
+	Status                string   `json:"status"`
+	AlreadyManaged        bool     `json:"already_managed"`
+	OwnerReferenced       bool     `json:"owner_referenced"`
+	HPAManaged            bool     `json:"hpa_managed"`
+	PlaintextSensitiveEnv []string `json:"plaintext_sensitive_env"`
+	MatchedTemplate       string   `json:"matched_template"`
+	Confidence            float64  `json:"confidence"`
 }
