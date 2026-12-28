@@ -183,6 +183,7 @@ export default function ApplicationDetailPage() {
           valuesQuery.data?.manifest_summary?.image,
         )}
         expectedValuesError={valuesQuery.isError}
+        expectedValuesLoading={valuesQuery.isLoading || (valuesQuery.isFetching && !valuesQuery.data)}
         expectedValuesUnbound={detail.valuesUnbound}
         runtimeLoading={runtimeQuery.isLoading}
         runtimeUpdatedAt={runtimeQuery.dataUpdatedAt}

@@ -571,7 +571,8 @@ func (p *NativeProvider) resolveGitToken(ctx context.Context, gitRepo string) (s
 	return "", errx.Validation("未找到该仓库所在 Git 实例的访问令牌（请在「系统设置 → 构建凭证」新增 Git Token 并填写对应 Host，也兼容存量 GitLab 代码克隆凭证），构建暂不支持该仓库")
 }
 
-// rewriteGitURL 将仓库地址改写为带克隆凭证的 HTTPS URL（凭证只进 Secret 不进日志）
+// rewriteGitURL 将仓库地址改写为带克隆凭证的 HTTP/HTTPS URL（凭证只进 Secret 不进日志）；
+// 显式配置为 http:// 的内网 GitLab 保留 http 协议，其余形态默认升级为 https。
 func rewriteGitURL(raw, token string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -591,7 +592,11 @@ func rewriteGitURL(raw, token string) (string, error) {
 	if parsed.Host == "" {
 		return "", fmt.Errorf("缺少主机名: %s", raw)
 	}
-	parsed.Scheme = "https"
+	if !strings.EqualFold(parsed.Scheme, "http") {
+		parsed.Scheme = "https"
+	} else {
+		parsed.Scheme = "http"
+	}
 	parsed.User = url.UserPassword("oauth2", token)
 	return parsed.String(), nil
 }

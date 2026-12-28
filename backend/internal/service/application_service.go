@@ -1351,18 +1351,32 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 }
 
 func confirmLiveCleanupArgoAbsent(ctx context.Context, client *argocd.Client, name, project string) error {
-	for attempt := 0; attempt < 10; attempt++ {
+	return confirmLiveCleanupArgoAbsentWait(ctx, client, name, project, 10*time.Second)
+}
+
+func confirmLiveCleanupArgoAbsentWait(ctx context.Context, client *argocd.Client, name, project string, maxWait time.Duration) error {
+	if maxWait <= 0 {
+		maxWait = 10 * time.Second
+	}
+	deadline := time.Now().Add(maxWait)
+	interval := 150 * time.Millisecond
+	for {
 		_, err := client.GetApplicationInProject(ctx, name, project)
 		if errors.Is(err, argocd.ErrApplicationAbsent) || errors.Is(err, argocd.ErrApplicationNotFound) {
 			return nil
 		}
+		if !time.Now().Before(deadline) {
+			return errx.Conflict("无法确认 ArgoCD 应用已删除，已中止 GitOps 目录清理以保护线上资源：" + name)
+		}
 		select {
 		case <-ctx.Done():
 			return errx.Conflict("等待确认 ArgoCD 应用删除超时，GitOps 目录未清理：" + name)
-		case <-time.After(150 * time.Millisecond):
+		case <-time.After(interval):
+		}
+		if interval < 500*time.Millisecond {
+			interval += 100 * time.Millisecond
 		}
 	}
-	return errx.Conflict("无法确认 ArgoCD 应用已删除，已中止 GitOps 目录清理以保护线上资源：" + name)
 }
 
 // cleanupLiveRepoFiles 持有 GitOps 仓库分布式/进程锁后删除该仓库下勾选环境的 envs/<env>/<app>/ 全部文件

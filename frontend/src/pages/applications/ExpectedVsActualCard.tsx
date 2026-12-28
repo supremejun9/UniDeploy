@@ -26,6 +26,8 @@ interface ExpectedVsActualCardProps {
   expectedImageTag?: string
   /** 本环境配置读取失败：期望列不得回退应用级快照比对，改标「读取失败」 */
   expectedValuesError?: boolean
+  /** 本环境配置仍在拉取中：暂展示加载态，避免拿应用级 default_replicas 误标「不一致」 */
+  expectedValuesLoading?: boolean
   /** 缺失原因属业务性（未绑定配置）：顶部提示用中性文案而非警示色 */
   expectedValuesUnbound?: boolean
   loading: boolean
@@ -76,6 +78,7 @@ export default function ExpectedVsActualCard({
   manifestSummary,
   expectedImageTag,
   expectedValuesError,
+  expectedValuesLoading,
   expectedValuesUnbound,
   loading,
   updatedAt,
@@ -106,8 +109,12 @@ export default function ExpectedVsActualCard({
     // values 读取失败时期望列不可用：展示读取失败占位而非比对回退快照，
     // 避免把其他环境的配置当成期望值误标「不一致」；
     // 未绑定模板/values 未生成属业务性缺失，用中性「未初始化」而非警示「读取失败」
-    const expectedLost = expectedValuesError === true
-    const expectedLostText = expectedValuesUnbound ? '未初始化' : '读取失败'
+    const expectedLost = expectedValuesError === true || expectedValuesLoading === true
+    const expectedLostText = expectedValuesLoading
+      ? '读取中…'
+      : expectedValuesUnbound
+        ? '未初始化'
+        : '读取失败'
 
     return rows.flatMap((r) => {
       const rowPrefix = `${r.environment_id}-${r.namespace}`
@@ -277,7 +284,18 @@ export default function ExpectedVsActualCard({
       })
       return rowsOut
     })
-  }, [app, rows, latestDeployment, pods, expectedConfig, manifestSummary, expectedImageTag, expectedValuesError, expectedValuesUnbound])
+  }, [
+    app,
+    rows,
+    latestDeployment,
+    pods,
+    expectedConfig,
+    manifestSummary,
+    expectedImageTag,
+    expectedValuesError,
+    expectedValuesLoading,
+    expectedValuesUnbound,
+  ])
 
   const columns: ColumnsType<CompareRow> = [
     { title: '项目', dataIndex: 'item', width: 190 },

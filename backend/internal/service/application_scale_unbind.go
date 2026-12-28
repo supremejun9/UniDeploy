@@ -438,7 +438,11 @@ func (s *ApplicationService) UnbindEnvironment(ctx context.Context, appID, envID
 				if derr := client.DeleteApplicationWithCascade(opCtx, argoName, project, in.DestroyWorkload); derr != nil {
 					return nil, errx.Conflict("删除 ArgoCD 应用失败，解绑已中止以保护线上负载: " + derr.Error())
 				}
-				if verr := confirmLiveCleanupArgoAbsent(opCtx, client, argoName, project); verr != nil {
+				wait := 10 * time.Second
+				if in.DestroyWorkload {
+					wait = 30 * time.Second
+				}
+				if verr := confirmLiveCleanupArgoAbsentWait(opCtx, client, argoName, project, wait); verr != nil {
 					return nil, verr
 				}
 				res.ArgoAppDeleted = argoName

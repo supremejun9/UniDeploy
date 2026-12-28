@@ -34,6 +34,7 @@ func TestRewriteGitURL(t *testing.T) {
 		{"scp形式", "git@gitlab.example.com:team/app.git", "https://oauth2:tok@gitlab.example.com/team/app.git"},
 		{"无scheme", "gitlab.example.com/team/app", "https://oauth2:tok@gitlab.example.com/team/app"},
 		{"已有https后缀", "https://gitlab.example.com/team/app", "https://oauth2:tok@gitlab.example.com/team/app"},
+		{"内网http保留scheme", "http://192.168.1.10:8080/team/app.git", "http://oauth2:tok@192.168.1.10:8080/team/app.git"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

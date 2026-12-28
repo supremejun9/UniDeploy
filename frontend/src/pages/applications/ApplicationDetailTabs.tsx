@@ -57,6 +57,7 @@ export interface ApplicationDetailTabsProps {
   manifestSummary?: ManifestSummary | null
   expectedImageTag?: string
   expectedValuesError?: boolean
+  expectedValuesLoading?: boolean
   expectedValuesUnbound?: boolean
   runtimeLoading: boolean
   runtimeUpdatedAt: number
@@ -122,6 +123,7 @@ export default function ApplicationDetailTabs({
   manifestSummary,
   expectedImageTag,
   expectedValuesError,
+  expectedValuesLoading,
   expectedValuesUnbound,
   runtimeLoading,
   runtimeUpdatedAt,
@@ -280,6 +282,7 @@ export default function ApplicationDetailTabs({
                   manifestSummary={manifestSummary}
                   expectedImageTag={expectedImageTag}
                   expectedValuesError={expectedValuesError}
+                  expectedValuesLoading={expectedValuesLoading}
                   expectedValuesUnbound={expectedValuesUnbound}
                   loading={runtimeLoading}
                   updatedAt={runtimeUpdatedAt}
@@ -293,6 +296,7 @@ export default function ApplicationDetailTabs({
                     argocdUrl={envArgocdUrl}
                     environmentId={envBinding.environment_id}
                     manifestSummary={manifestSummary}
+                    valuesLoading={expectedValuesLoading}
                     canManage={canManageIgnoreFields}
                     onRefresh={onRefreshIgnoreFields}
                   />

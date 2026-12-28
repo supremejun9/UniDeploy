@@ -19,6 +19,8 @@ interface GitOpsSourceCardProps {
   environmentId?: string
   /** krusty 渲染后的结构化运行态摘要 */
   manifestSummary?: ManifestSummary | null
+  /** 环境清单仍在拉取中时避免回退应用级 default_replicas 闪烁 */
+  valuesLoading?: boolean
   /** 免管字段与自愈开关管理权限（applications:edit） */
   canManage?: boolean
   /** 保存成功后的父级刷新 */
@@ -31,6 +33,7 @@ export default function GitOpsSourceCard({
   argocdUrl,
   environmentId,
   manifestSummary,
+  valuesLoading,
   canManage,
   onRefresh,
 }: GitOpsSourceCardProps) {
@@ -120,6 +123,8 @@ export default function GitOpsSourceCard({
             <Tag color="processing" style={{ marginInlineEnd: 0 }}>
               HPA 动态接管（hpa_managed）
             </Tag>
+          ) : valuesLoading && manifestSummary?.replicas == null ? (
+            <Typography.Text type="secondary">读取中…</Typography.Text>
           ) : (
             <CodeValue value={String(manifestSummary?.replicas ?? app.default_replicas)} />
           )}
