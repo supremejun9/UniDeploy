@@ -439,6 +439,17 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
     }
     return { upstream, downstream }
   }, [models, selectedId])
+  const logRelated = useMemo(() => {
+    const upstream: PipelineRunNodeView[] = []
+    const downstream: PipelineRunNodeView[] = []
+    if (logNodeId) {
+      for (const edge of models.edges) {
+        if (edge.target === logNodeId) upstream.push(models.sourceById.get(edge.source)!)
+        if (edge.source === logNodeId) downstream.push(models.sourceById.get(edge.target)!)
+      }
+    }
+    return { upstream, downstream }
+  }, [models, logNodeId])
   const run = runQuery.data
   const counts = useMemo(() => {
     const values: Record<PipelineNodeRunStatus, number> = { pending: 0, running: 0, success: 0, failed: 0, skipped: 0, aborted: 0 }
@@ -823,8 +834,8 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
                   }}
                   expanded={logExpanded}
                   onToggleExpand={() => setLogExpanded((v) => !v)}
-                  upstream={related.upstream}
-                  downstream={related.downstream}
+                  upstream={logRelated.upstream}
+                  downstream={logRelated.downstream}
                 />
               </div>
             </div>

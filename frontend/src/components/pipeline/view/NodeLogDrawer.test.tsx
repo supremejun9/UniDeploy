@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NodeLogDrawer from './NodeLogDrawer'
 import type { PipelineRunNodeView } from '../../../types/pipeline'
@@ -98,5 +98,67 @@ describe('NodeLogDrawer 日志快照', () => {
     })
     expect(wsInstances).toHaveLength(2)
     expect(screen.getByText('before-drop')).toBeInTheDocument()
+  })
+
+  it('切换节点时重置「仅看错误」过滤状态，且开启过滤后日志为空也不会禁用解除按钮', async () => {
+    const nodeA: PipelineRunNodeView = { ...failedView, id: 'rn-a', node_name: 'build-a' }
+    const nodeB: PipelineRunNodeView = { ...failedView, id: 'rn-b', node_name: 'build-b', status: 'success', failure_detail: null }
+    const { rerender } = render(<NodeLogDrawer node={nodeA} onClose={() => {}} />)
+    await waitFor(() => expect(wsInstances).toHaveLength(1))
+    act(() => {
+      wsInstances[0].onmessage?.({ data: JSON.stringify({ type: 'log', content: 'info line' }) })
+      wsInstances[0].onmessage?.({ data: JSON.stringify({ type: 'log', content: 'ERROR: boom' }) })
+    })
+    expect(await screen.findByText('ERROR: boom')).toBeInTheDocument()
+    const filterBtn = screen.getByRole('button', { name: /仅看错误/ })
+    fireEvent.click(filterBtn)
+    expect(screen.queryByText('info line')).not.toBeInTheDocument()
+    expect(filterBtn).toBeEnabled()
+
+    // 切换到无错误行的新节点后，过滤自动复位，完整展示普通日志
+    rerender(<NodeLogDrawer node={nodeB} onClose={() => {}} />)
+    await waitFor(() => expect(wsInstances).toHaveLength(2))
+    act(() => {
+      wsInstances[1].onmessage?.({ data: JSON.stringify({ type: 'log', content: 'all good ok' }) })
+    })
+    expect(await screen.findByText('all good ok')).toBeInTheDocument()
+  })
+
+  it('仅 argocd_deploy 节点展示「查看部署详情」跳转按钮，ssh_deploy 不误链接部署详情', async () => {
+    const onOpenDeployment = vi.fn()
+    const argoNode: PipelineRunNodeView = {
+      ...failedView,
+      id: 'rn-argo',
+      node_name: 'deploy-argo',
+      node_type: 'argocd_deploy',
+      external_ref: 'dep-uuid-123',
+    }
+    const sshNode: PipelineRunNodeView = {
+      ...failedView,
+      id: 'rn-ssh',
+      node_name: 'deploy-ssh',
+      node_type: 'ssh_deploy',
+      external_ref: 'k8s-job-ssh-1',
+    }
+    const { rerender } = render(
+      <NodeLogDrawer node={argoNode} onClose={() => {}} onOpenDeployment={onOpenDeployment} />,
+    )
+    await waitFor(() => expect(wsInstances).toHaveLength(1))
+    act(() => {
+      wsInstances[0].onmessage?.({ data: JSON.stringify({ type: 'error', reason: 'ws_unsupported' }) })
+    })
+    const btn = await screen.findByRole('button', { name: /查看部署详情/ })
+    fireEvent.click(btn)
+    expect(onOpenDeployment).toHaveBeenCalledWith('dep-uuid-123')
+
+    rerender(
+      <NodeLogDrawer node={sshNode} onClose={() => {}} onOpenDeployment={onOpenDeployment} />,
+    )
+    await waitFor(() => expect(wsInstances).toHaveLength(2))
+    act(() => {
+      wsInstances[1].onmessage?.({ data: JSON.stringify({ type: 'error', reason: 'ws_unsupported' }) })
+    })
+    await screen.findByTestId('node-log-notice')
+    expect(screen.queryByRole('button', { name: /查看部署详情/ })).not.toBeInTheDocument()
   })
 })

@@ -93,6 +93,27 @@ describe('Batch 2 晋升差异预警、回滚双模式 Diff 与外部 Git 标签
     expect(screen.getByText('deployment.yaml')).toBeInTheDocument()
   })
 
+  it('RollbackPreviewPanel 兼容后端单数 warning 字段并渲染警告提示', async () => {
+    vi.mocked(getRollbackPreview).mockResolvedValue({
+      mode: 'image_only',
+      affected_files: ['kustomization.yaml'],
+      rendered_diff: '- image: harbor/app:v2\n+ image: harbor/app:v1',
+      warning: '目标提交缺少完整快照，已降级为仅回滚镜像',
+    })
+
+    wrap(
+      <RollbackPreviewPanel
+        deploymentId="dep-warn"
+        mode="image_only"
+        onModeChange={vi.fn()}
+      />,
+    )
+
+    expect(
+      await screen.findByText('目标提交缺少完整快照，已降级为仅回滚镜像'),
+    ).toBeInTheDocument()
+  })
+
   it('DeploymentOriginTags 渲染「外部 Git 变更」与「休眠/扩缩容」标识', () => {
     wrap(
       <>

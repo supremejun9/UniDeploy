@@ -207,6 +207,25 @@ describe('部署历史回滚按钮权限显隐', () => {
     await user.click(await screen.findByRole('button', { name: '详情' }, { timeout: 5000 }))
     expect(await screen.findByText('/deployments/d1')).toBeInTheDocument()
   })
+
+  it('表格视图渲染观察期状态与金丝雀标签，且观察中记录触发自动刷新指示', async () => {
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['deployments:view'])
+    vi.mocked(listDeployments).mockResolvedValue({
+      items: [
+        {
+          ...makeSuccessRecord(),
+          post_watch_status: 'watching',
+          canary_enabled: true,
+        },
+      ],
+      total: 1,
+    } as never)
+    renderPage()
+    expect(await screen.findByTestId('post-watch-badge')).toHaveTextContent('观察中')
+    expect(screen.getByText('金丝雀')).toBeInTheDocument()
+    expect(screen.getByText('自动刷新')).toBeInTheDocument()
+  })
 })
 
 // 卡片/表格视图切换（与构建记录共用偏好键）

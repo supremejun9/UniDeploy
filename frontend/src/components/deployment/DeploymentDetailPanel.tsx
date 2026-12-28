@@ -666,6 +666,7 @@ export default function DeploymentDetailPanel({ deploymentId, onClose, onRecordL
 
             {record.status === 'failed' && (
               <DeploymentDiagnosisAlert
+                key={record.id}
                 deploymentId={record.id}
                 diagnosis={record.diagnosis}
                 onDiagnosed={() => {
@@ -779,7 +780,7 @@ export default function DeploymentDetailPanel({ deploymentId, onClose, onRecordL
             )}
 
             {activeViewMode === 'snapshot' && snapshot ? (
-              <DeploymentSnapshotSection snapshot={snapshot} />
+              <DeploymentSnapshotSection key={record.id} snapshot={snapshot} />
             ) : (
               <>
                 {!unconfirmedWrite && status?.argocd && (

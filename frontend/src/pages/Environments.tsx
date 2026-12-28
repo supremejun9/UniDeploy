@@ -181,6 +181,7 @@ export default function EnvironmentsPage() {
         ...prev,
         [env.id]: { status: isOK ? 'ok' : 'failed', result },
       }))
+      void queryClient.invalidateQueries({ queryKey: ['environments'] })
       // 失败信息（如 kubeconfig 报错）是长英文串，Tag 不换行会撑破弹窗，改块级红字
       const errMsg = (msg: string) => (
         <div

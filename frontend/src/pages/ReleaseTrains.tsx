@@ -76,6 +76,8 @@ const ITEM_STATUS_META: Record<ReleaseTrainItemStatus, { label: string; color: s
   rolled_back: { label: '已回滚', color: 'magenta' },
 }
 
+const TRAIN_ITEM_GRID_COLUMNS = 'minmax(0, 1.4fr) minmax(0, 1.1fr) 96px 32px'
+
 interface CreateTrainFormValues {
   name: string
   description?: string
@@ -157,6 +159,12 @@ export default function ReleaseTrainsPage() {
     void invalidateReleaseTrains(queryClient)
   }
 
+  const invalidateTrainSideEffects = () => {
+    void queryClient.invalidateQueries({ queryKey: ['deployments'] })
+    void queryClient.invalidateQueries({ queryKey: ['approvals'] })
+    void queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] })
+  }
+
   const createMutation = useMutation({
     mutationFn: async (values: CreateTrainFormValues) => {
       const items = (values.items ?? []).map((item) => ({
@@ -207,6 +215,7 @@ export default function ReleaseTrainsPage() {
     onSuccess: (updated) => {
       message.success('已启动第 1 批发布')
       syncTrainDetail(updated)
+      invalidateTrainSideEffects()
     },
     onError: (err) => message.error(extractErrorMessage(err)),
   })
@@ -216,6 +225,7 @@ export default function ReleaseTrainsPage() {
     onSuccess: (updated) => {
       message.success(`已推进至第 ${updated.current_wave} 批发布`)
       syncTrainDetail(updated)
+      invalidateTrainSideEffects()
     },
     onError: (err) => message.error(extractErrorMessage(err)),
   })
@@ -225,6 +235,7 @@ export default function ReleaseTrainsPage() {
     onSuccess: (updated) => {
       message.success('已触发组合发版单联动回滚')
       syncTrainDetail(updated)
+      invalidateTrainSideEffects()
     },
     onError: (err) => message.error(extractErrorMessage(err)),
   })
@@ -356,11 +367,14 @@ export default function ReleaseTrainsPage() {
   }, [detailTrain?.items])
 
   const maxWave = waveGroups.length > 0 ? waveGroups[waveGroups.length - 1][0] : 0
+  const nextWave = detailTrain
+    ? (waveGroups.find(([wave]) => wave > detailTrain.current_wave)?.[0] ?? null)
+    : null
   const canStart = detailTrain?.status === 'draft' && canCreate
   const canAdvance =
     detailTrain &&
     (detailTrain.status === 'running' || detailTrain.status === 'paused') &&
-    detailTrain.current_wave < maxWave &&
+    nextWave !== null &&
     canCreate
   const canTriggerRollback =
     detailTrain &&
@@ -526,7 +540,7 @@ export default function ReleaseTrainsPage() {
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr) 92px 32px',
+                    gridTemplateColumns: TRAIN_ITEM_GRID_COLUMNS,
                     gap: 8,
                     fontSize: 12,
                     color: 'var(--ud-text-secondary)',
@@ -543,7 +557,7 @@ export default function ReleaseTrainsPage() {
                     key={key}
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: '1.5fr 1.2fr 100px auto',
+                      gridTemplateColumns: TRAIN_ITEM_GRID_COLUMNS,
                       gap: 8,
                       alignItems: 'start',
                     }}
@@ -701,9 +715,9 @@ export default function ReleaseTrainsPage() {
                     </Button>
                   </Popconfirm>
                 )}
-                {canAdvance && (
+                {canAdvance && nextWave !== null && (
                   <Popconfirm
-                    title={`确认推进至第 ${detailTrain.current_wave + 1} 批？`}
+                    title={`确认推进至第 ${nextWave} 批？`}
                     description="请确保当前批次所有服务已稳定就绪后再推进下一批次。"
                     okText="推进下一批"
                     cancelText="取消"

@@ -191,6 +191,26 @@ it('预览按默认值预填参数，试渲染展示 build-arg 与正文', async
   expect(await screen.findByText('SERVER_PORT=8080')).toBeInTheDocument()
 })
 
+it('切换预览不同模板时重置参数，不泄露上一个模板的参数值', async () => {
+  show()
+  await screen.findAllByText('java-springboot')
+
+  // 先打开带 SERVER_PORT 参数的模板预览，修改值后关闭
+  await userEvent.click(screen.getAllByRole('button', { name: /预\s*览/ })[0])
+  const portInput = await screen.findByRole('textbox', { name: 'SERVER_PORT' })
+  await userEvent.clear(portInput)
+  await userEvent.type(portInput, '9999')
+  await userEvent.click(screen.getByRole('button', { name: /关\s*闭/ }))
+
+  // 再打开无参数的 node-frontend 模板预览并试渲染，不应携带上个模板的 SERVER_PORT
+  const nodeRow = screen.getAllByText('node-frontend')[0].closest('tr') as HTMLElement
+  await userEvent.click(within(nodeRow).getByRole('button', { name: /预\s*览/ }))
+  await screen.findByText(/预览模板：node-frontend/)
+  await userEvent.click(screen.getByRole('button', { name: '试渲染' }))
+
+  await waitFor(() => expect(previewBuildTemplate).toHaveBeenCalledWith('tpl-node', {}))
+})
+
 it('删除自定义模板需确认且调用删除接口', async () => {
   show()
   const row = (await screen.findAllByText('node-frontend'))[0].closest('tr') as HTMLElement

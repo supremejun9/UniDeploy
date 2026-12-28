@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AuditOutlined, QuestionCircleOutlined, RocketOutlined } from '@ant-design/icons'
 import {
   Alert,
@@ -57,6 +57,7 @@ export default function DeploymentConsolePage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { hash } = useLocation()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const userId = useAuthStore((s) => s.user?.id)
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
@@ -193,6 +194,9 @@ export default function DeploymentConsolePage() {
       setConfirmOpen(false)
       setWorkloadChange(null)
       setDeploymentId(record.id)
+      void queryClient.invalidateQueries({ queryKey: ['deployments'] })
+      void queryClient.invalidateQueries({ queryKey: ['approvals'] })
+      void queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] })
     },
     onError: (error) => {
       // 接管应用迁移首部署的安全校验（40901）：弹差异确认，而非普通报错
@@ -291,7 +295,9 @@ export default function DeploymentConsolePage() {
   }, [selectedApp, activeTakeover])
 
   const envOptions = useMemo(() => {
-    const list = (environments ?? []).filter((e) => !boundEnvironment || e.id === boundEnvironment)
+    const list = (environments ?? []).filter(
+      (e) => (e.env_type ?? 'gitops') !== 'host' && (!boundEnvironment || e.id === boundEnvironment),
+    )
     if (onboardedEnvIds.size === 0) {
       return list.map((e) => ({ label: e.name, value: e.id }))
     }
@@ -488,6 +494,20 @@ export default function DeploymentConsolePage() {
                   >
                     查看应用详情
                   </Button>
+                }
+              />
+            )}
+            {selectedEnv?.is_frozen && (
+              <Alert
+                type="error"
+                showIcon
+                data-testid="env-frozen-alert"
+                style={{ marginBottom: selectedEnv?.require_approval ? 12 : 0 }}
+                message="该环境已冻结，当前禁止发布"
+                description={
+                  selectedEnv.freeze_reason
+                    ? `冻结原因：${selectedEnv.freeze_reason}`
+                    : '请联系管理员在环境管理中解除冻结后再发起部署。'
                 }
               />
             )}

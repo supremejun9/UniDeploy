@@ -27,7 +27,7 @@ vi.mock('../../../api/pipelines', () => ({
 }))
 
 vi.mock('../../../api/users', () => ({
-  listUsers: vi.fn(),
+  listUserOptions: vi.fn(),
 }))
 
 vi.mock('../../../api/environments', () => ({
@@ -266,11 +266,12 @@ describe('PropertiesPanel 属性面板', () => {
     expect(testNotifyWebhook).not.toHaveBeenCalled()
   })
 
-  it('approval 节点审批人从用户列表搜索选择并回写 config', async () => {
-    const { listUsers } = await import('../../../api/users')
-    vi.mocked(listUsers).mockResolvedValue([
-      { id: 'u1', username: 'alice', email: '', role: 'admin', roles: ['admin'], auth_source: 'local', created_at: '', updated_at: '' },
-      { id: 'u2', username: 'bob', email: '', role: 'ops', roles: ['ops'], auth_source: 'local', created_at: '', updated_at: '' },
+  it('approval 节点审批人从轻量用户选项搜索选择、去重同名角色并回写 config', async () => {
+    const { listUserOptions } = await import('../../../api/users')
+    vi.mocked(listUserOptions).mockResolvedValue([
+      { id: 'u0', username: 'admin', email: 'admin@example.com' },
+      { id: 'u1', username: 'alice', email: 'alice@example.com' },
+      { id: 'u2', username: 'bob', email: '' },
     ])
     const onChange = vi.fn()
     withClient(
@@ -281,22 +282,24 @@ describe('PropertiesPanel 属性面板', () => {
     )
     // 打开下拉逐个选择用户，每次回写当前已选集合（后端 config 仍是逗号分隔字符串）
     fireEvent.mouseDown(screen.getByTestId('prop-approval-approvers').querySelector('.ant-select-selector')!)
-    expect(await screen.findByText('alice（admin）')).toBeInTheDocument()
-    // 候选按「用户 / 角色」分组展示，角色项 value 即角色名
+    expect(await screen.findByText('alice（alice@example.com）')).toBeInTheDocument()
+    // 候选按「用户 / 角色」分组展示，与角色同名的 admin 用户已去重避免重复 key
     expect(screen.getByText('用户')).toBeInTheDocument()
     expect(screen.getByText('角色')).toBeInTheDocument()
+    expect(screen.queryByText('admin（admin@example.com）')).not.toBeInTheDocument()
+    expect(screen.getAllByTitle('admin')).toHaveLength(1)
     expect(screen.getByTitle('ops')).toBeInTheDocument()
     expect(screen.getByTitle('developer')).toBeInTheDocument()
-    fireEvent.click(screen.getByTitle('alice（admin）'))
+    fireEvent.click(screen.getByTitle('alice（alice@example.com）'))
     await waitFor(() => expect(onChange).toHaveBeenCalledWith({ config: { approvers: 'alice', timeout_hours: '48' } }))
-    fireEvent.click(screen.getByTitle('bob（ops）'))
+    fireEvent.click(screen.getByTitle('bob'))
     await waitFor(() => expect(onChange).toHaveBeenLastCalledWith({ config: { approvers: 'bob', timeout_hours: '48' } }))
-    expect(listUsers).toHaveBeenCalled()
+    expect(listUserOptions).toHaveBeenCalled()
   })
 
   it('approval 审批人可选内置角色（value 即角色名写入 config）', async () => {
-    const { listUsers } = await import('../../../api/users')
-    vi.mocked(listUsers).mockResolvedValue([])
+    const { listUserOptions } = await import('../../../api/users')
+    vi.mocked(listUserOptions).mockResolvedValue([])
     const onChange = vi.fn()
     withClient(
       <PropertiesPanel

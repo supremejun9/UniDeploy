@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AppstoreOutlined,
   ArrowLeftOutlined,
@@ -96,6 +96,7 @@ function EditorInner({
   onTriggered,
   onOpenRun,
 }: PipelineEditorProps) {
+  const queryClient = useQueryClient()
   const flow = useStagedFlow()
   const features = usePlatformFeatures()
   const [messageApi, contextHolder] = message.useMessage()
@@ -289,6 +290,8 @@ function EditorInner({
     },
     onSuccess: ({ result, droppedStages }, submittedDraft) => {
       if (result.updated_at) savedVersion.current = result.updated_at
+      void queryClient.invalidateQueries({ queryKey: ['pipeline-nodes', pipelineId] })
+      void queryClient.invalidateQueries({ queryKey: ['pipeline-nodes-preview', pipelineId] })
       if (droppedStages.length > 0) {
         messageApi.info(`空阶段不会被保存（已忽略）：${droppedStages.join('、')}`)
       }
@@ -914,7 +917,7 @@ function EditorInner({
             fixedAppName,
             lockedEnvName,
           )
-          flow.load(loaded.model, false, { autoSelectFirst: false })
+          flow.load(loaded.model, loaded.corrected > 0, { autoSelectFirst: false })
         }}
       />
       <SaveAsTemplateModal

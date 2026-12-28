@@ -686,4 +686,32 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(1, 'prod')
     expect(screen.queryByText('当前环境处于接管托管状态')).not.toBeInTheDocument()
   })
+
+  it('过滤 host 主机环境，并在选中已冻结环境时展示冻结警告横幅', async () => {
+    mockedApps.mockResolvedValue([
+      {
+        id: 'app-1',
+        name: 'order-service',
+        gitops_bindings: [{ environment_id: 'env-frozen' }],
+      } as never,
+    ])
+    mockedEnvs.mockResolvedValue([
+      { ...makeEnv('env-host', 'host-prod', false), env_type: 'host' },
+      { ...makeEnv('env-frozen', 'prod', true), is_frozen: true, freeze_reason: '大促封网期间禁止变更' },
+    ])
+    mockedImages.mockResolvedValue([])
+    mockedRecent.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 5 } as never)
+
+    renderConsole()
+    await pickSelectOption(0, 'order-service')
+
+    fireEvent.mouseDown(screen.getAllByRole('combobox')[1])
+    expect(await screen.findByText('prod', { selector: '.ant-select-item-option-content' })).toBeInTheDocument()
+    expect(screen.queryByText('host-prod')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText('prod', { selector: '.ant-select-item-option-content' }))
+
+    const alert = await screen.findByTestId('env-frozen-alert')
+    expect(alert).toHaveTextContent('该环境已冻结，当前禁止发布')
+    expect(alert).toHaveTextContent('大促封网期间禁止变更')
+  })
 })

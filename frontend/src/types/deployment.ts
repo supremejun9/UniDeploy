@@ -200,6 +200,7 @@ export interface RollbackPreviewResult {
   rendered_diff?: string
   changed_files?: Array<string | { path: string; action?: string }>
   affected_files?: string[]
+  warning?: string
   warnings?: string[]
 }
 

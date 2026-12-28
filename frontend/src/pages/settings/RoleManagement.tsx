@@ -326,9 +326,11 @@ export default function RoleManagementPage() {
         styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto', paddingRight: 4 } }}
         open={editorOpen}
         onCancel={() => setEditorOpen(false)}
-        onOk={async () => {
-          const values = await form.validateFields()
-          saveMutation.mutate(values)
+        onOk={() => {
+          void form
+            .validateFields()
+            .then((values) => saveMutation.mutate(values))
+            .catch(() => undefined)
         }}
         confirmLoading={saveMutation.isPending}
         okText="保存角色"

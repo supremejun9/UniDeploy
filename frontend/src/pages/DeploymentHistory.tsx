@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { BugOutlined, CalendarOutlined, RedoOutlined, ReloadOutlined, RiseOutlined, RollbackOutlined } from '@ant-design/icons'
-import { Alert, Button, DatePicker, Input, Pagination, Segmented, Select, Skeleton, Space, Table, Tooltip, Typography } from 'antd'
+import { Alert, Button, DatePicker, Input, Pagination, Segmented, Select, Skeleton, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { extractErrorMessage } from '../api/client'
@@ -15,6 +15,7 @@ import { useAuthStore } from '../stores/authStore'
 import EmptyState from '../components/EmptyState'
 import StatusTag from '../components/StatusTag'
 import DeploymentOriginTags from '../components/deployment/DeploymentOriginTags'
+import { PostWatchStatusTag } from '../components/deployment/DeploymentDiagnosisAlert'
 import DeploymentRecordCard from '../components/deployment/DeploymentRecordCard'
 import { useDeploymentActions } from '../components/deployment/useDeploymentActions'
 import GlassCard from '../components/ui/GlassCard'
@@ -40,6 +41,8 @@ const statusOptions = [
 ]
 
 const activeStatuses = new Set(['pending', 'running', 'pending_approval', 'approved'])
+const isDeploymentPollingActive = (r: DeploymentRecord) =>
+  activeStatuses.has(r.status) || r.post_watch_status === 'watching'
 const defaultPageSize = 20
 
 export default function DeploymentHistoryPage({ embedded = false }: { embedded?: boolean } = {}) {
@@ -101,7 +104,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
     queryFn: () => listDeployments(queryParams),
     enabled: !invalidRange,
     refetchInterval: ({ state }) =>
-      state.data?.items.some((r) => activeStatuses.has(r.status))
+      state.data?.items.some(isDeploymentPollingActive)
         ? isSSEHealthy()
           ? 15000
           : 3000
@@ -181,8 +184,23 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
     {
       title: '状态',
       dataIndex: 'status',
-      width: 128,
-      render: (_, r) => <StatusTag status={r.status} text={queuePositionText(r)} />,
+      width: 176,
+      render: (_, r) => (
+        <Space size={4} wrap>
+          <StatusTag status={r.status} text={queuePositionText(r)} />
+          <PostWatchStatusTag
+            status={r.post_watch_status}
+            until={r.post_watch_until}
+            message={r.post_watch_message}
+            compact
+          />
+          {r.canary_enabled && (
+            <Tag color="gold" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px', paddingInline: 5 }}>
+              金丝雀
+            </Tag>
+          )}
+        </Space>
+      ),
     },
     {
       title: '环境 / 命名空间',
@@ -423,7 +441,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
         )}
         <div className="ud-record-results">
           <span role="status">{data ? `${data.total} 条部署` : '部署结果'}</span>
-          {items.some((r) => activeStatuses.has(r.status)) && (
+          {items.some(isDeploymentPollingActive) && (
             <StatusPill tone="running" pulsing>
               自动刷新
             </StatusPill>

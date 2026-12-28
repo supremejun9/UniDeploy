@@ -153,7 +153,7 @@ export default function NodeLogDrawer({
   const dockSubject = node
     ? `${node.node_name}${node.duration_seconds != null ? ` · ${formatDuration(node.duration_seconds)}` : ''}`
     : undefined
-  const isDeployNode = node?.node_type === 'argocd_deploy' || node?.node_type === 'ssh_deploy'
+  const isDeployNode = node?.node_type === 'argocd_deploy'
   const dockMeta = node ? (
     <>
       {nodeMeta && (
@@ -167,6 +167,7 @@ export default function NodeLogDrawer({
 
   return (
     <BuildLogModal
+      key={node?.id ?? 'closed'}
       isOpen={!!node}
       onClose={onClose}
       title="节点日志"
