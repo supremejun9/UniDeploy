@@ -10,7 +10,7 @@ import {
   listApplicationMembers,
 } from '../../api/applications'
 import { useAuthStore } from '../../stores/authStore'
-import type { Application } from '../../types/application'
+import type { Application, ApplicationEnvPermissions } from '../../types/application'
 import type { Environment } from '../../types/environment'
 
 vi.mock('../../api/applications', () => ({
@@ -27,7 +27,13 @@ resources:
 
 const app = { id: 'app-1', name: 'office-bpm' } as Application
 
-function show(props?: { environmentId?: string; environmentName?: string; env?: Environment }) {
+function show(props?: {
+  environmentId?: string
+  environmentName?: string
+  env?: Environment
+  envPermissions?: ApplicationEnvPermissions
+  onDirtyChange?: (dirty: boolean) => void
+}) {
   return render(
     <MemoryRouter>
       <QueryClientProvider
@@ -177,14 +183,73 @@ describe('多文件 Kustomize YAML 面板', () => {
     expect(await screen.findByText('YAML 变更审批单已提交')).toBeInTheDocument()
   })
 
-  it('普通成员只读', async () => {
+  it('普通成员只读；支持消费后端 envPermissions.can_edit_config 判定编辑权限', async () => {
     useAuthStore
       .getState()
       .setAuth({ id: 'u2', username: 'member', email: 'm@b.c', role: 'developer' })
     vi.mocked(listApplicationMembers).mockResolvedValue([
       { user_id: 'u2', username: 'member', role: 'member', created_at: '' },
     ])
-    show()
+    const { unmount } = show()
     expect(await screen.findByRole('button', { name: '编辑 YAML' })).toBeDisabled()
+    unmount()
+
+    // 项目组继承 owner 时后端返回 can_edit_config: true，应放开编辑
+    show({
+      envPermissions: {
+        effective_role: 'owner',
+        can_edit_config: true,
+      },
+    })
+    expect(await screen.findByRole('button', { name: '编辑 YAML' })).toBeEnabled()
+  })
+
+  it('编辑态切换至 rendered.yaml 只读页签时禁用提交，且审批提交成功后重置 dirty 为 false', async () => {
+    const onDirtyChange = vi.fn()
+    vi.mocked(getApplicationValues).mockResolvedValue({
+      repo_url: 'https://git.example/team/gitops-prod.git',
+      branch: 'main',
+      kustomize_path: 'envs/prod/office-bpm',
+      file_path: 'envs/prod/office-bpm/kustomization.yaml',
+      content,
+      files: {
+        'kustomization.yaml': content,
+        'deployment.yaml': 'apiVersion: apps/v1\nkind: Deployment\n',
+      },
+      rendered_yaml: 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: office-bpm\n',
+      last_commit_id: 'sha-prod-2',
+      requires_approval: true,
+    })
+    vi.mocked(saveApplicationValues).mockResolvedValue({
+      pending_approval: true,
+      deployment_id: 'dep-yaml-2',
+    })
+
+    show({
+      environmentId: 'env-prod',
+      environmentName: 'prod',
+      env: { id: 'env-prod', name: 'prod', is_production: true, require_approval: true } as Environment,
+      onDirtyChange,
+    })
+
+    await userEvent.click(await screen.findByRole('button', { name: '编辑 YAML' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'values YAML' }), {
+      target: { value: `${content}# dirty-change\n` },
+    })
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+
+    // 切到 rendered.yaml 时必须禁用提交按钮，防止提交合成 __rendered__ 路径
+    await userEvent.click(screen.getByRole('tab', { name: /rendered\.yaml/ }))
+    expect(screen.getByRole('button', { name: '提交 YAML 变更审批' })).toBeDisabled()
+
+    // 切回真实文件并提交审批单，成功后 dirty 应重置为 false
+    await userEvent.click(screen.getByRole('tab', { name: /kustomization\.yaml/ }))
+    await userEvent.click(screen.getByRole('button', { name: '提交 YAML 变更审批' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    await userEvent.click(dialog.getByRole('button', { name: '提交审批单' }))
+
+    await waitFor(() => expect(screen.getByText('YAML 变更审批单已提交')).toBeInTheDocument())
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    expect(screen.getByText('与已加载版本一致')).toBeInTheDocument()
   })
 })

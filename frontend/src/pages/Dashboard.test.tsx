@@ -532,10 +532,13 @@ describe('DashboardPage 交付效能与最近部署', () => {
 })
 
 describe('DashboardPage 趋势图（echarts）', () => {
-  it('数据就绪后 setOption 携带部署/构建与失败散点序列', async () => {
+  it('数据就绪后 setOption 携带部署/构建与失败散点序列，且仅合并 14 天窗口内的 DORA 失败数', async () => {
     vi.mocked(getDashboardDora).mockResolvedValue({
       ...doraData,
-      daily: [{ date: '2026-09-06', deployments: 5, failures: 1 }],
+      daily: [
+        { date: '2026-08-20', deployments: 4, failures: 9 },
+        { date: '2026-09-06', deployments: 5, failures: 1 },
+      ],
     })
     renderPage()
     await waitFor(() => {
@@ -552,7 +555,10 @@ describe('DashboardPage 趋势图（echarts）', () => {
     // 原型拍板：构建=蓝在左（series[0]）、部署=绿在右（series[1]）
     expect(option.series[0]).toMatchObject({ name: '构建', type: 'bar', data: [3, 7] })
     expect(option.series[1]).toMatchObject({ name: '部署', type: 'bar', data: [2, 5] })
+    // 窗口外 2026-08-20 的 9 次失败不应混入 14 天趋势图和汇总口径
     expect(option.series[2]).toMatchObject({ name: '部署失败', type: 'line', data: [0, 1] })
+    const failChip = document.querySelector('.is-fail-chip')
+    expect(failChip).toHaveTextContent('部署失败 1')
   })
 
   it('组件卸载时 dispose 图表实例', async () => {

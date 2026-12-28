@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Form, Modal, Select, Spin, Tag, Typography, message } from 'antd'
+import { Alert, Button, Form, Modal, Select, Spin, Tag, Typography, message } from 'antd'
 import { getGitOpsIgnoreFields, updateGitOpsIgnoreFields, updateTakeoverIgnoreFields } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import { fontMono } from '../../theme/tokens'
@@ -35,6 +35,8 @@ export function TakeoverIgnoreFieldsModal({
   const [value, setValue] = useState<string[]>([])
   const [checksumFields, setChecksumFields] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadSeq, setReloadSeq] = useState(0)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -42,10 +44,12 @@ export function TakeoverIgnoreFieldsModal({
     if (!useGitOpsApi) {
       setValue(fields ?? [])
       setChecksumFields([])
+      setLoadError(null)
       return
     }
     let active = true
     setLoading(true)
+    setLoadError(null)
     setChecksumFields([])
     getGitOpsIgnoreFields(appId, environmentId)
       .then((res) => {
@@ -53,8 +57,8 @@ export function TakeoverIgnoreFieldsModal({
         setValue(res.fields ?? [])
         setChecksumFields(res.checksum_fields ?? [])
       })
-      .catch(() => {
-        if (active) setValue(fields ?? [])
+      .catch((err) => {
+        if (active) setLoadError(extractErrorMessage(err) || '加载免管字段失败，请重试')
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -64,7 +68,7 @@ export function TakeoverIgnoreFieldsModal({
     }
     // useGitOpsApi 模式由接口拉取权威列表，避免父组件内联 [] 触发重复重置
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, appId, environmentId, useGitOpsApi])
+  }, [open, appId, environmentId, useGitOpsApi, reloadSeq])
 
   const handleSave = async () => {
     setSaving(true)
@@ -91,10 +95,25 @@ export function TakeoverIgnoreFieldsModal({
       onCancel={onClose}
       onOk={handleSave}
       okText="保存"
+      okButtonProps={{ disabled: loading || Boolean(loadError) }}
       confirmLoading={saving}
       width={640}
     >
       <Spin spinning={loading}>
+        {loadError && (
+          <Alert
+            type="error"
+            showIcon
+            message="免管字段加载失败"
+            description={loadError}
+            action={
+              <Button size="small" onClick={() => setReloadSeq((n) => n + 1)}>
+                重试
+              </Button>
+            }
+            style={{ marginBottom: 16 }}
+          />
+        )}
         <Alert
           type="warning"
           showIcon

@@ -154,7 +154,9 @@ export function useApplicationDetail(id?: string) {
     placeholderData: keepPreviousData,
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? []
-      const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
+      const hasActive = items.some(
+        (r) => r.status === 'pending' || r.status === 'running' || r.post_watch_status === 'watching',
+      )
       return hasActive ? 3000 : false
     },
   })

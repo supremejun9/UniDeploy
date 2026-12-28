@@ -293,4 +293,31 @@ describe('待审批角标', () => {
     expect(await screen.findByText('运维人员')).toBeInTheDocument()
     expect(await screen.findByText('开发人员')).toBeInTheDocument()
   })
+
+  it('登出清空 React Query 缓存，支持 /release-trains 标题与 qa 角色中文展示', async () => {
+    useAuthStore.setState({
+      user: {
+        id: 'u-qa',
+        username: 'qa-user',
+        email: 'qa@example.com',
+        role: 'qa',
+        roles: ['qa'],
+      },
+      permissions: ['deployments:view'],
+    })
+
+    const { queryClient } = renderLayout('/release-trains')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('组合发版单')
+    expect(document.title).toContain('组合发版单')
+
+    queryClient.setQueryData(['sensitive-cache'], { secret: 'cached' })
+    const clearSpy = vi.spyOn(queryClient, 'clear')
+
+    await userEvent.click(screen.getByRole('button', { name: /qa-user/ }))
+    expect(await screen.findByText('测试人员')).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('menuitem', { name: /退出登录/ }))
+
+    expect(clearSpy).toHaveBeenCalledTimes(1)
+    expect(queryClient.getQueryData(['sensitive-cache'])).toBeUndefined()
+  })
 })

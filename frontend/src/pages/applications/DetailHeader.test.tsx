@@ -243,7 +243,7 @@ describe('DetailHeader v2.0 头部交互、滚动重启与访问入口', () => {
 
   it('非生产 K8s 环境支持「休眠停机」与「恢复运行」一键切换', async () => {
     const user = userEvent.setup()
-    vi.mocked(scaleApplication).mockResolvedValue({ replicas: 0, last_nonzero_replicas: 2 })
+    vi.mocked(scaleApplication).mockResolvedValue({ commit_id: 'sha-scale-1' })
 
     const devEnv = { id: 'env-dev', name: 'dev', is_production: false } as Environment
     const { unmount } = renderHeader(app({}), deployment, {
@@ -318,6 +318,59 @@ describe('DetailHeader v2.0 头部交互、滚动重启与访问入口', () => {
         reason: undefined,
       }),
     )
+  })
+
+  it('后端真实扁平权限字段生效且 Commit 链接优先取合法十六进制 git_commit_sha', async () => {
+    const user = userEvent.setup()
+    vi.mocked(scaleApplication).mockResolvedValue({ pending_approval: true, deployment_id: 'dep-scale-1' })
+
+    const { unmount } = renderHeader(
+      app({}),
+      {
+        ...deployment,
+        git_commit_sha: 'a1b2c3d4e5f60123456789abcdef0123456789ab',
+        target_revision: 'main',
+      },
+      {
+        environmentId: 'env-dev',
+        environmentName: 'dev',
+        environments: [{ id: 'env-dev', name: 'dev', is_production: false } as Environment],
+        envPermissions: {
+          effective_role: 'member',
+          can_deploy: false,
+          deploy_reason: '封网期间禁止发布',
+          can_unbind: true,
+        },
+      },
+    )
+
+    const commitLink = screen.getByRole('link', { name: 'a1b2c3d' })
+    expect(commitLink).toHaveAttribute(
+      'href',
+      'https://git.example.com/team/app-a/-/commit/a1b2c3d4e5f60123456789abcdef0123456789ab',
+    )
+    const publishBtn = screen.getByRole('button', { name: /发\s?布/ })
+    expect(publishBtn).toBeDisabled()
+    await user.hover(publishBtn.parentElement as HTMLElement)
+    expect(await screen.findByText('封网期间禁止发布')).toBeInTheDocument()
+    unmount()
+
+    // 非十六进制 target_revision（如分支名 main）不生成错误 /-/commit/main 链接
+    renderHeader(
+      app({}),
+      {
+        ...deployment,
+        git_commit_sha: undefined,
+        target_revision: 'main',
+      },
+      {
+        environmentId: 'env-dev',
+        environmentName: 'dev',
+        environments: [{ id: 'env-dev', name: 'dev', is_production: false } as Environment],
+      },
+    )
+    expect(screen.getByText('main')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'main' })).not.toBeInTheDocument()
   })
 
   it('更多菜单「解绑此环境」提示保留集群 Pod 并调用 unbindApplicationEnvironment，受限按钮用 DisabledWithReason 解释原因', async () => {

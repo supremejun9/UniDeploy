@@ -18,14 +18,19 @@ export async function getPlatformFeatures(): Promise<PlatformFeatures> {
   return res.data ?? DEFAULT_PLATFORM_FEATURES
 }
 
-/** 全局复用特性开关查询（5 分钟缓存，失败安全降级为默认关闭） */
-export function usePlatformFeatures(enabled = true): PlatformFeatures {
-  const query = useQuery({
+/** 全局复用特性开关查询 Hook（返回完整 query 对象，便于路由守卫识别加载态） */
+export function usePlatformFeaturesQuery(enabled = true) {
+  return useQuery({
     queryKey: ['platform-features'],
     queryFn: getPlatformFeatures,
     enabled,
     staleTime: 5 * 60_000,
     retry: false,
   })
+}
+
+/** 全局复用特性开关查询（5 分钟缓存，失败安全降级为默认关闭） */
+export function usePlatformFeatures(enabled = true): PlatformFeatures {
+  const query = usePlatformFeaturesQuery(enabled)
   return query.data ?? DEFAULT_PLATFORM_FEATURES
 }

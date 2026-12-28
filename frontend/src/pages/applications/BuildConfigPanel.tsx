@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Form, Button, Alert, AutoComplete, Descriptions, Space, Tag, Typography, Skeleton, Modal } from 'antd'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Form, Button, Alert, AutoComplete, Descriptions, Space, Tag, Typography, Skeleton, Modal, message } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getApplicationBuildConfig, saveApplicationBuildConfig } from '../../api/applications'
 import { getApplicationPipeline, listPipelineNodes, savePipelineNodes } from '../../api/pipelines'
@@ -95,15 +95,19 @@ export default function BuildConfigPanel({
     [baseImagesQuery.data],
   )
   const cfg = query.data
+  const initializedRef = useRef<string | null>(null)
   useEffect(() => {
-    if (cfg) {
-      form.setFieldsValue({
-        ...cfgFormValues(cfg),
-        ...(isHostEnv ? { base_image: buildBaseImage, runtime_base_image: runtimeBaseImage } : {}),
-      })
-      setDirty(false)
-    }
-  }, [cfg, form, isHostEnv, buildBaseImage, runtimeBaseImage])
+    if (!cfg) return
+    if (editing) return
+    const key = `${app.id}:${environmentId ?? ''}:${buildBaseImage}:${runtimeBaseImage}`
+    if (initializedRef.current === key && dirty) return
+    initializedRef.current = key
+    form.setFieldsValue({
+      ...cfgFormValues(cfg),
+      ...(isHostEnv ? { base_image: buildBaseImage, runtime_base_image: runtimeBaseImage } : {}),
+    })
+    setDirty(false)
+  }, [cfg, form, isHostEnv, buildBaseImage, runtimeBaseImage, editing, dirty, app.id, environmentId])
   const mutation = useMutation({
     mutationFn: async (values: {
       registry_type?: string
@@ -168,10 +172,15 @@ export default function BuildConfigPanel({
     onSuccess: (saved) => {
       setEditing(false)
       setDirty(false)
+      message.success('构建配置已保存')
       queryClient.setQueryData(
         ['application-build-config', user?.id, app.id, environmentId ?? ''],
         saved,
       )
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['application-build-config-overview'] }),
+        queryClient.invalidateQueries({ queryKey: ['pipeline-nodes-preview'] }),
+      ])
     },
   })
   if (!environmentId) {

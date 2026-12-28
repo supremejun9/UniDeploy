@@ -29,12 +29,13 @@ import {
   listApplicationMembers,
 } from '../../api/applications'
 import type { ApplicationValues, ConfigChangeSaveResult } from '../../api/applications'
-import type { Application } from '../../types/application'
+import type { Application, ApplicationEnvPermissions } from '../../types/application'
 import type { Environment } from '../../types/environment'
 import { extractErrorMessage } from '../../api/client'
 import DiffView from '../../components/takeover/DiffView'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
+import { resolveEnvActionPermission } from '../../utils/envPermissions'
 import { fontMono } from '../../theme/tokens'
 
 const RENDERED_TAB_KEY = '__rendered__'
@@ -152,6 +153,7 @@ export default function DeploymentTemplatePanel({
   environmentId,
   environmentName,
   env,
+  envPermissions,
   onDirtyChange,
   onOpenRuntimeConfig,
 }: {
@@ -160,6 +162,7 @@ export default function DeploymentTemplatePanel({
   environmentId?: string
   environmentName?: string
   env?: Environment
+  envPermissions?: ApplicationEnvPermissions
   onDirtyChange?: (dirty: boolean) => void
   onOpenRuntimeConfig?: () => void
 }) {
@@ -191,11 +194,18 @@ export default function DeploymentTemplatePanel({
     queryFn: () => listApplicationMembers(app.id),
     enabled: valid && !isAdminUser(user),
   })
-  const permitted =
+  const fallbackCanEdit =
     hasPerm(user, permissions, PERM.ApplicationsEdit) &&
     hasPerm(user, permissions, PERM.DeploymentsCreate) &&
     (isAdminUser(user) ||
-      members.data?.some((m) => m.user_id === user?.id && m.role === 'owner'))
+      Boolean(members.data?.some((m) => m.user_id === user?.id && m.role === 'owner')))
+  const editPerm = resolveEnvActionPermission(
+    envPermissions,
+    'edit_config',
+    fallbackCanEdit,
+    '当前账号无编辑部署配置权限，请联系管理员',
+  )
+  const permitted = editPerm.allowed
 
   const normalizedBaseline = useMemo(
     () => (snapshot ? normalizeSnapshotFiles(snapshot) : null),
@@ -229,7 +239,7 @@ export default function DeploymentTemplatePanel({
   const modifiedFileKeys = useMemo(() => {
     if (!normalizedBaseline) return []
     return Object.keys(draftFiles).filter(
-      (k) => draftFiles[k] !== (normalizedBaseline.files[k] ?? ''),
+      (k) => k !== RENDERED_TAB_KEY && draftFiles[k] !== (normalizedBaseline.files[k] ?? ''),
     )
   }, [draftFiles, normalizedBaseline])
 
@@ -309,12 +319,20 @@ export default function DeploymentTemplatePanel({
     mutationFn: () => {
       if (!snapshot || !normalizedBaseline) throw new Error('尚未加载配置快照')
       if (normalizedBaseline.isMultiFile) {
+        const sanitizedFiles: Record<string, string> = {}
+        for (const [k, v] of Object.entries(draftFiles)) {
+          if (k !== RENDERED_TAB_KEY) sanitizedFiles[k] = v
+        }
+        const targetFileKey =
+          activeFile !== RENDERED_TAB_KEY && sanitizedFiles[activeFile] !== undefined
+            ? activeFile
+            : (modifiedFileKeys[0] ?? normalizedBaseline.primaryKey)
         return saveApplicationValues(
           app.id,
           {
-            files: draftFiles,
-            content: draftFiles[activeFile] ?? snapshot.content,
-            file_path: `${kustomizeDir}/${activeFile}`,
+            files: sanitizedFiles,
+            content: sanitizedFiles[targetFileKey] ?? snapshot.content,
+            file_path: `${kustomizeDir}/${targetFileKey}`,
             last_commit_id: snapshot.last_commit_id,
             base_commit_sha: snapshot.last_commit_id,
             message: commitMessage,
@@ -337,11 +355,15 @@ export default function DeploymentTemplatePanel({
       setReview(false)
       setEditing(false)
       if (result.pending_approval || (!result.commit_id && result.deployment_id)) {
+        if (normalizedBaseline) {
+          setDraftFiles(normalizedBaseline.files)
+        }
         setPendingApprovalRes(result)
         setCommit('')
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['application-detail-deployments', app.id] }),
           queryClient.invalidateQueries({ queryKey: ['approvals'] }),
+          queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] }),
         ])
         return
       }
@@ -693,7 +715,7 @@ export default function DeploymentTemplatePanel({
           <>
             <Button
               type="primary"
-              disabled={!dirty || !permitted || !!effectiveReadOnlyReason || !!yamlSyntaxError}
+              disabled={!dirty || !permitted || !!effectiveReadOnlyReason || !!yamlSyntaxError || isRenderedTab}
               onClick={() => {
                 mutation.reset()
                 setReview(true)

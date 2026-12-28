@@ -1,16 +1,17 @@
 import dayjs from 'dayjs'
 
 export function formatDuration(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined) return '-'
-  if (seconds < 60) return `${seconds}s`
-  if (seconds < 3600) {
-    const m = Math.floor(seconds / 60)
-    const s = seconds % 60
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '-'
+  const total = Math.max(0, Math.round(seconds))
+  if (total < 60) return `${total}s`
+  if (total < 3600) {
+    const m = Math.floor(total / 60)
+    const s = total % 60
     return s > 0 ? `${m}m ${s}s` : `${m}m`
   }
   // 超过 1 小时升为 h/m，避免 MTTR 3476m 这类不可读的大分钟数（审查设计项 9）
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
   return m > 0 ? `${h}h ${m}m` : `${h}h`
 }
 
@@ -32,7 +33,9 @@ export function localizeLogTimestamp(line: string): string {
 
 /** 记录按天分组标签（今天 / 昨天 / 具体日期），供发布历史与构建历史复用 */
 export function dayLabel(value: string): string {
+  if (!value) return '-'
   const d = dayjs(value)
+  if (!d.isValid()) return '-'
   if (d.isSame(dayjs(), 'day')) return `今天 · ${d.format('M 月 D 日')}`
   if (d.isSame(dayjs().subtract(1, 'day'), 'day')) return `昨天 · ${d.format('M 月 D 日')}`
   return d.format('YYYY 年 M 月 D 日')

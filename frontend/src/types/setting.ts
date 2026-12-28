@@ -213,16 +213,22 @@ export interface GitLabRepo {
 // ---- 基建治理：引用反查 / 到期预警 / PullSecret 重推 / 通知测试 ----
 
 export interface ResourceReferenceItem {
+  resource_type?: string
+  resource_id?: string
+  resource_name?: string
+  application_id?: string
+  application_name?: string
   kind?: string
   type?: string
-  id: string
-  name: string
+  id?: string
+  name?: string
   environment_id?: string
   environment_name?: string
   detail?: string
 }
 
 export interface ResourceReferencesResult {
+  credential_id?: string
   total?: number
   applications?: ResourceReferenceItem[]
   environments?: ResourceReferenceItem[]

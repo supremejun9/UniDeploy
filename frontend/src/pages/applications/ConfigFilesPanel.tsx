@@ -95,7 +95,11 @@ export default function ConfigFilesPanel({
     if (res.approval_required) {
       setApprovalResult(res)
       message.success('审批单已提交，审批通过后将自动写入配置仓并触发滚动更新')
-      void queryClient.invalidateQueries({ queryKey: queryKeys.deployments.detailForApp })
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.deployments.detailForApp }),
+        queryClient.invalidateQueries({ queryKey: ['approvals'] }),
+        queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] }),
+      ])
       return
     }
     setApprovalResult(null)
@@ -105,6 +109,7 @@ export default function ConfigFilesPanel({
         queryKey: queryKeys.configFiles.byAppEnv(app.id, environmentId),
       })
     }
+    void queryClient.invalidateQueries({ queryKey: ['application-values'] })
   }
 
   const upsertMutation = useMutation({

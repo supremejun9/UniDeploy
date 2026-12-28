@@ -250,7 +250,11 @@ export default function UnifiedPublishModal({
     },
     onSuccess: (run) => {
       message.success('已触发构建并发布流程，正在跳转查看实时日志')
-      void queryClient.invalidateQueries({ queryKey: ['application-detail-deployments', app.id] })
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['application-detail-deployments', app.id] }),
+        queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] }),
+        queryClient.invalidateQueries({ queryKey: ['pipeline-runs-all'] }),
+      ])
       onClose()
       if (pipelineQuery.data?.provider === 'dag') {
         navigate(`/pipelines/dag-runs/${run.id}`)
@@ -262,7 +266,8 @@ export default function UnifiedPublishModal({
   })
 
   const isSubmitting = imageDeployMutation.isPending || buildPublishMutation.isPending
-  const freezeBlocked = isFrozen && !(isAdmin && freezeOverrideConfirmed)
+  const canOverrideFreezeInCurrentMode = mode === 'image' && isAdmin
+  const freezeBlocked = isFrozen && !(canOverrideFreezeInCurrentMode && freezeOverrideConfirmed)
   const canSubmit =
     !!env?.id &&
     !freezeBlocked &&
@@ -272,11 +277,16 @@ export default function UnifiedPublishModal({
 
   const handleOk = () => {
     if (mode === 'image') {
+      const effectiveForce = forceRepull || (isFrozen && isAdmin && freezeOverrideConfirmed)
       void imageForm
         .validateFields()
-        .then((vals) => imageDeployMutation.mutate({ values: vals, force: forceRepull }))
+        .then((vals) => imageDeployMutation.mutate({ values: vals, force: effectiveForce }))
+        .catch(() => undefined)
     } else {
-      void buildForm.validateFields().then((vals) => buildPublishMutation.mutate(vals))
+      void buildForm
+        .validateFields()
+        .then((vals) => buildPublishMutation.mutate(vals))
+        .catch(() => undefined)
     }
   }
 
@@ -312,6 +322,7 @@ export default function UnifiedPublishModal({
           onChange={(v) => {
             setMode(v as PublishMode)
             setProdConfirmed(false)
+            setFreezeOverrideConfirmed(false)
           }}
           options={[
             {
@@ -373,13 +384,32 @@ export default function UnifiedPublishModal({
               <div>
                 <div>封网原因：{env?.freeze_reason || '运维变更封网期间暂停常规发布，保障线上稳定'}</div>
                 {isAdmin ? (
-                  <Checkbox
-                    style={{ marginTop: 8 }}
-                    checked={freezeOverrideConfirmed}
-                    onChange={(e) => setFreezeOverrideConfirmed(e.target.checked)}
-                  >
-                    管理员紧急放行：我确认本次发布属于授权紧急热修
-                  </Checkbox>
+                  mode === 'image' ? (
+                    <Checkbox
+                      style={{ marginTop: 8 }}
+                      checked={freezeOverrideConfirmed}
+                      onChange={(e) => setFreezeOverrideConfirmed(e.target.checked)}
+                    >
+                      管理员紧急放行：我确认本次发布属于授权紧急热修（将携带 force: true 强推跳过封网）
+                    </Checkbox>
+                  ) : (
+                    <div style={{ marginTop: 6 }}>
+                      从代码构建并发布流水线不支持封网强推；如需管理员紧急热修，请
+                      <Button
+                        type="link"
+                        size="small"
+                        style={{ padding: '0 4px', height: 'auto' }}
+                        onClick={() => {
+                          setMode('image')
+                          setProdConfirmed(false)
+                          setFreezeOverrideConfirmed(false)
+                        }}
+                      >
+                        切换至「选择已有镜像版本」
+                      </Button>
+                      并勾选管理员紧急放行。
+                    </div>
+                  )
                 ) : (
                   <div style={{ marginTop: 4 }}>如需紧急热修上线，请联系平台管理员放行。</div>
                 )}

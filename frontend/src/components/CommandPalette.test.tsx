@@ -112,6 +112,10 @@ describe('CommandPalette', () => {
     fireEvent.change(input, { target: { value: '触发构建' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/applications'))
+    // 搜「告警事件」→ 跳转到真实存在的 /settings?tab=notifications
+    fireEvent.change(input, { target: { value: '告警事件' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/settings?tab=notifications'))
   })
 
   it('键盘上下导航严格遵循 GROUP_ORDER（动作组优先于页面组）', async () => {

@@ -101,11 +101,14 @@ interface DetailHeaderProps {
 // 右侧操作组：同步（主）、控制台日志、编辑、···（回滚 / 在 ArgoCD 中打开）。
 // 所有胶囊统一走 StatusPill，语义 tone 由 statusMeta 提供。
 
-// Commit 短哈希跳转链接：按 GitLab 仓库规则拼 {repo}/-/commit/{sha}；非 GitLab 仓库不做跳转
+const HEX_COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i
+
+// Commit 短哈希跳转链接：按 GitLab 仓库规则拼 {repo}/-/commit/{sha}；仅对十六进制 SHA 生成跳转链接
 function gitCommitUrl(gitRepo: string, sha: string): string | undefined {
-  if (!gitRepo || !sha) return undefined
+  const trimmed = sha.trim()
+  if (!gitRepo || !trimmed || !HEX_COMMIT_SHA_RE.test(trimmed)) return undefined
   const base = gitRepo.replace(/\.git$/, '').replace(/\/+$/, '')
-  return `${base}/-/commit/${sha}`
+  return `${base}/-/commit/${trimmed}`
 }
 
 export default function DetailHeader({
@@ -213,9 +216,8 @@ export default function DetailHeader({
   ]
   const branch = binding?.revision
 
-  const commitUrl = latestDeployment?.target_revision
-    ? gitCommitUrl(app.git_repo, latestDeployment.target_revision)
-    : undefined
+  const commitSha = latestDeployment?.git_commit_sha || latestDeployment?.target_revision
+  const commitUrl = commitSha ? gitCommitUrl(app.git_repo, commitSha) : undefined
 
   // 回滚目标候选项：优先取本环境「除当前最新记录外的历史成功版本」（即真正的上一稳定版），
   // 若仅有一条成功记录或未传 envDeployments 时回退到 latestDeployment，兼顾安全对比与兼容
@@ -254,10 +256,15 @@ export default function DetailHeader({
       rollbackDeployment(targetId, reason, { mode }),
     onSuccess: () => {
       message.success('已触发回滚，可在发布记录中查看进度')
-      void queryClient.invalidateQueries({
-        queryKey: ['application-detail-deployments', app.id, environmentId ?? 'all'],
-      })
-      void queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] })
+      void Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ['application-detail-deployments', app.id, environmentId ?? 'all'],
+        }),
+        queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] }),
+        queryClient.invalidateQueries({ queryKey: ['application-values'] }),
+        queryClient.invalidateQueries({ queryKey: ['approvals'] }),
+        queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] }),
+      ])
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
@@ -382,19 +389,33 @@ export default function DetailHeader({
         ...(action === 'wake' ? { replicas: lastNonzeroReplicas } : {}),
         reason: scaleReason.trim() || undefined,
       }),
-    onSuccess: (_, action) => {
+    onSuccess: (res, action) => {
       setScaleModalAction(null)
       setScaleReason('')
-      message.success(
-        action === 'sleep'
-          ? '已触发休眠停机，目标副本将缩容至 0'
-          : `已触发恢复运行，目标副本将恢复为 ${lastNonzeroReplicas}`,
+      const isPendingApproval = Boolean(
+        res?.pending_approval || res?.record?.status === 'pending_approval',
       )
+      if (isPendingApproval) {
+        message.success(
+          action === 'sleep'
+            ? '已提交休眠停机审批单，批准后将自动缩容至 0'
+            : `已提交恢复运行审批单，批准后将恢复为 ${lastNonzeroReplicas} 副本`,
+        )
+      } else {
+        message.success(
+          action === 'sleep'
+            ? '已触发休眠停机，目标副本将缩容至 0'
+            : `已触发恢复运行，目标副本将恢复为 ${lastNonzeroReplicas}`,
+        )
+      }
       void Promise.all([
         queryClient.invalidateQueries({ queryKey: ['application', app.id] }),
         queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] }),
         queryClient.invalidateQueries({ queryKey: ['application-detail-deployments', app.id] }),
         queryClient.invalidateQueries({ queryKey: ['application-detail-pods', app.id] }),
+        queryClient.invalidateQueries({ queryKey: ['application-values'] }),
+        queryClient.invalidateQueries({ queryKey: ['approvals'] }),
+        queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] }),
       ])
     },
     onError: (err) => message.error(extractErrorMessage(err)),
@@ -637,14 +658,20 @@ export default function DetailHeader({
               {' · '}
               {latestDeployment.operator}
             </Typography.Text>
-            {commitUrl ? (
+            {commitSha ? (
               <Typography.Text type="secondary" style={{ fontSize: 13 }}>
                 Commit{' '}
-                <a href={commitUrl} target="_blank" rel="noreferrer">
+                {commitUrl ? (
+                  <a href={commitUrl} target="_blank" rel="noreferrer">
+                    <Typography.Text className="ud-mono" style={{ fontSize: 12.5 }} code>
+                      {commitSha.slice(0, 7)}
+                    </Typography.Text>
+                  </a>
+                ) : (
                   <Typography.Text className="ud-mono" style={{ fontSize: 12.5 }} code>
-                    {(latestDeployment.git_commit_sha || latestDeployment.target_revision)?.slice(0, 7)}
+                    {commitSha.slice(0, 7)}
                   </Typography.Text>
-                </a>
+                )}
               </Typography.Text>
             ) : null}
           </Space>
@@ -1151,15 +1178,18 @@ export default function DetailHeader({
           if (!promoteMutation.isPending) setPromoteOpen(false)
         }}
         onOk={() => {
-          void promoteForm.validateFields().then((vals) => {
-            promoteMutation.mutate({
-              body: {
-                target_environment_id: vals.target_environment_id,
-                description: vals.description?.trim() || undefined,
-                ...(promoteCrossRegistry ? { auto_sync_image: true } : {}),
-              },
+          void promoteForm
+            .validateFields()
+            .then((vals) => {
+              promoteMutation.mutate({
+                body: {
+                  target_environment_id: vals.target_environment_id,
+                  description: vals.description?.trim() || undefined,
+                  ...(promoteCrossRegistry ? { auto_sync_image: true } : {}),
+                },
+              })
             })
-          })
+            .catch(() => undefined)
         }}
         destroyOnHidden
       >

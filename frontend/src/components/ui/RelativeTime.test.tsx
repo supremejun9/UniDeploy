@@ -8,10 +8,19 @@ describe('RelativeTime', () => {
     const v = dayjs().subtract(2, 'hour').toISOString()
     render(<RelativeTime value={v} />)
     expect(screen.getByText('2 小时前')).toBeInTheDocument()
-    // Tooltip 内容懒渲染：触发 hover 后断言绝对值
   })
+
   it('suffix 拼接在相对时间之后', () => {
     render(<RelativeTime value={new Date().toISOString()} suffix=" 检出" />)
     expect(screen.getByText(/检出$/)).toBeInTheDocument()
+  })
+
+  it('无效或空时间字符串安全降级为 -，避免渲染 Invalid Date', () => {
+    const { rerender } = render(<RelativeTime value="invalid-timestamp" />)
+    expect(screen.getByText('-')).toBeInTheDocument()
+    expect(screen.queryByText(/Invalid Date/i)).not.toBeInTheDocument()
+
+    rerender(<RelativeTime value="" />)
+    expect(screen.getByText('-')).toBeInTheDocument()
   })
 })

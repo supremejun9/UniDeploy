@@ -56,18 +56,18 @@ export default function TakeoverPreviewPage() {
   const [executeTarget, setExecuteTarget] = useState<string[]>()
   const [targetContainers, setTargetContainers] = useState<Record<string, string>>({})
 
-  const { data: environments } = useQuery({
+  const { data: environments, isLoading: envsLoading } = useQuery({
     queryKey: ['environments-active-preview'],
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: !!envId,
   })
   const isProdEnv = Boolean(environments?.find((e) => e.id === envId)?.is_production)
-  const effectiveAllowPlaintextEnv = allowPlaintextParam && !isProdEnv
+  const effectiveAllowPlaintextEnv = Boolean(environments && !isProdEnv && allowPlaintextParam)
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['takeover-preview', envId, apps.join(',')],
     queryFn: () => previewTakeover(envId, apps),
-    enabled: !!envId && apps.length > 0,
+    enabled: !!envId && apps.length > 0 && !!environments,
   })
 
   const previews = useMemo(() => data?.previews ?? [], [data])
@@ -232,7 +232,7 @@ export default function TakeoverPreviewPage() {
         />
       ) : null}
 
-      {isLoading ? (
+      {envsLoading || isLoading ? (
         <GlassCard>
           <div style={{ textAlign: 'center', padding: 32 }}>
             <Spin tip="正在清洗集群 YAML 并执行 krusty 内存试渲染校验…" size="large">
