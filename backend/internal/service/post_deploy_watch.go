@@ -153,6 +153,57 @@ func (s *DeploymentService) startPostDeployWatch(ctx context.Context, record *mo
 	})
 }
 
+// RecoverExpiredPostWatches 进程重启/多副本故障补偿：扫描已超过 post_watch_until 仍停留在 watching 的记录，
+// 执行一次 Pod 终检后收敛为 healthy 或 alerted，避免后端滚动重启导致观察窗永久卡死在「观察中」。
+func (s *DeploymentService) RecoverExpiredPostWatches(ctx context.Context) error {
+	if s.deploys == nil {
+		return nil
+	}
+	records, err := s.deploys.FindExpiredPostWatches(ctx, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if len(records) == 0 {
+		return nil
+	}
+	collect := s.CollectPodHealthFn
+	if collect == nil {
+		collect = defaultCollectPodHealth
+	}
+	for i := range records {
+		rec := &records[i]
+		var env *model.Environment
+		if s.envs != nil {
+			env, _ = s.envs.FindByID(ctx, rec.EnvironmentID)
+		}
+		var app *model.Application
+		if s.apps != nil {
+			app, _ = s.apps.FindByID(ctx, rec.ApplicationID)
+		}
+		if env != nil && app != nil && !env.IsHost() && (s.CollectPodHealthFn != nil || strings.TrimSpace(env.K8sKubeconfig) != "") {
+			binding, _ := s.envBinding(ctx, app, env.ID)
+			ns := deploymentNamespace(rec, app)
+			workloadKind := model.WorkloadKindDeployment
+			if binding != nil && strings.TrimSpace(binding.WorkloadKind) != "" {
+				workloadKind = binding.WorkloadKind
+			} else if rec.Target != nil && strings.TrimSpace(rec.Target.WorkloadKind) != "" {
+				workloadKind = rec.Target.WorkloadKind
+			}
+			workloadName := recordEffectiveWorkloadName(rec, binding, app.Name)
+			if ns != "" && workloadKind != model.WorkloadKindCronJob {
+				if alerted, msg := s.checkPostWatchOnce(collect, []byte(env.K8sKubeconfig), ns, workloadKind, workloadName, nil); alerted {
+					s.markPostWatchAlerted(rec, app.Name, env.Name, ns, msg)
+					continue
+				}
+			}
+		}
+		if uerr := s.deploys.UpdatePostWatch(ctx, rec.ID, model.PostWatchStatusHealthy, nil, "观察窗内无异常重启或 OOM"); uerr != nil {
+			logger.L.Warn("补偿收敛上线后观察窗状态失败", zap.String("deployment", rec.ID), zap.Error(uerr))
+		}
+	}
+	return nil
+}
+
 func (s *DeploymentService) runPostDeployWatch(
 	record *model.DeploymentRecord,
 	appName, envName string,

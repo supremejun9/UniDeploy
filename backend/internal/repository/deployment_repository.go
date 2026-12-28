@@ -629,6 +629,18 @@ func (r *DeploymentRepository) UpdatePostWatch(ctx context.Context, id, status s
 		Updates(updates).Error
 }
 
+// FindExpiredPostWatches 查询已超过观察截止时间仍停留在 watching 状态的部署记录（进程重启补偿收敛用）。
+func (r *DeploymentRepository) FindExpiredPostWatches(ctx context.Context, now time.Time) ([]model.DeploymentRecord, error) {
+	var records []model.DeploymentRecord
+	err := r.db.WithContext(ctx).
+		Where("post_watch_status = ? AND (post_watch_until IS NULL OR post_watch_until <= ?)",
+			model.PostWatchStatusWatching, now).
+		Order("post_watch_until ASC").
+		Limit(100).
+		Find(&records).Error
+	return records, err
+}
+
 // FindLatestSuccessByAppAndEnv 查找应用在指定环境最近一次成功上线的部署记录（供组合发版单记录回滚基线）。
 func (r *DeploymentRepository) FindLatestSuccessByAppAndEnv(ctx context.Context, appID, envID string) (*model.DeploymentRecord, error) {
 	var record model.DeploymentRecord
