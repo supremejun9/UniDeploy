@@ -342,6 +342,9 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 	// 执行进程中断遗留的悬挂接管任务收敛 failed（未完结明细同步收敛，恢复重试入口）
 	drainTasks["接管任务恢复"] = startLeaderTicker(ctx, "takeover.staleTaskRecover", 0, 5*time.Minute, 30*time.Second, d.takeoverSvc.RecoverStaleTasks)
 
+	// 进程重启/故障后补偿收敛已超过观察截止时间仍停留在 watching 的部署观察窗
+	drainTasks["部署观察窗收敛"] = startLeaderTicker(ctx, "deployment.postWatchRecover", 15*time.Second, time.Minute, 30*time.Second, d.deploySvc.RecoverExpiredPostWatches)
+
 	// 高频轮询截止后保留五分钟宽限，再由对账确认发布终态。
 	drainTasks["部署终态收敛"] = startLeaderTicker(ctx, "deployment.terminalReconciler", time.Minute, 10*time.Minute, 5*time.Minute, func(runCtx context.Context) error {
 		n, err := d.deploySvc.ReconcileTimedOutDeployments(runCtx)
