@@ -146,7 +146,7 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 	// The Application is always created with manual sync. A request from an older
 	// frontend must not silently turn automated sync back on.
 	if req.Options.AutoSync {
-		return nil, fmt.Errorf("接管后请在任务详情中手动确认同步，不支持自动同步")
+		return nil, errx.Validation("接管后请在任务详情中手动确认同步，不支持自动同步")
 	}
 	if req.Options.CreateMR {
 		return nil, fmt.Errorf("接管前需将资源清单写入 ArgoCD 所引用的分支，暂不支持 MR 模式")

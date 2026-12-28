@@ -16,6 +16,7 @@ import (
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/safego"
 	"go.uber.org/zap"
 	appsv1 "k8s.io/api/apps/v1"
 )
@@ -328,6 +329,14 @@ func (s *DeploymentService) SubmitConfigChange(ctx context.Context, req ConfigCh
 	if err := s.deploys.Create(ctx, record); err != nil {
 		return nil, err
 	}
+	snapRec := *record
+	snapRec.Application = app
+	snapRec.Environment = env
+	safego.Go("deployment.config_change.snapshot", func() {
+		capCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		s.captureTerminalSnapshot(capCtx, &snapRec, now, nil)
+	})
 	return record, nil
 }
 

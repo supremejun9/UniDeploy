@@ -38,8 +38,8 @@ beforeEach(() => {
   useAuthStore.getState().setAuth({ id: 'u1', username: 'admin', email: 'a@b.c', role: 'admin' })
 })
 
-describe('UnifiedPublishModal 金丝雀验证开关', () => {
-  it('GitOps Deployment 工作负载展示「先发 1 台金丝雀验证」开关并透传 canary: true', async () => {
+describe('UnifiedPublishModal 默认构建页签与金丝雀验证开关', () => {
+  it('默认打开「从代码构建并发布」页签，切到「选择已有镜像版本」后展示金丝雀开关并透传 canary: true', async () => {
     const user = userEvent.setup()
     vi.mocked(createDeployment).mockResolvedValue({ id: 'dep-canary-1', status: 'running' } as never)
 
@@ -60,6 +60,9 @@ describe('UnifiedPublishModal 金丝雀验证开关', () => {
     )
 
     const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('button', { name: '开始构建并发布' })).toBeInTheDocument()
+
+    await user.click(within(dialog).getByText('选择已有镜像版本'))
     expect(within(dialog).getByTestId('publish-canary-option')).toBeInTheDocument()
 
     await user.type(within(dialog).getByRole('combobox'), 'v2.5.0')
@@ -78,7 +81,8 @@ describe('UnifiedPublishModal 金丝雀验证开关', () => {
     )
   })
 
-  it('StatefulSet / CronJob 工作负载不展示金丝雀验证开关', async () => {
+  it('StatefulSet / CronJob 工作负载在镜像发布页签不展示金丝雀验证开关', async () => {
+    const user = userEvent.setup()
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
@@ -96,6 +100,7 @@ describe('UnifiedPublishModal 金丝雀验证开关', () => {
     )
 
     const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByText('选择已有镜像版本'))
     expect(within(dialog).queryByTestId('publish-canary-option')).not.toBeInTheDocument()
   })
 })

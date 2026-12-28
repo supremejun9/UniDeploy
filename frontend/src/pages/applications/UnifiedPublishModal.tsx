@@ -117,7 +117,7 @@ export default function UnifiedPublishModal({
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const isAdmin = isAdminUser(user)
-  const [mode, setMode] = useState<PublishMode>('image')
+  const [mode, setMode] = useState<PublishMode>('build')
   const [prodConfirmed, setProdConfirmed] = useState(false)
   const [freezeOverrideConfirmed, setFreezeOverrideConfirmed] = useState(false)
   const [forceRepull, setForceRepull] = useState(false)
@@ -185,6 +185,7 @@ export default function UnifiedPublishModal({
 
   useEffect(() => {
     if (!open) return
+    setMode('build')
     setProdConfirmed(false)
     setFreezeOverrideConfirmed(false)
     setForceRepull(false)
@@ -314,20 +315,20 @@ export default function UnifiedPublishModal({
           }}
           options={[
             {
-              value: 'image',
-              label: (
-                <Space size={6}>
-                  <CloudUploadOutlined />
-                  <span>选择已有镜像版本</span>
-                </Space>
-              ),
-            },
-            {
               value: 'build',
               label: (
                 <Space size={6}>
                   <BranchesOutlined />
                   <span>从代码构建并发布</span>
+                </Space>
+              ),
+            },
+            {
+              value: 'image',
+              label: (
+                <Space size={6}>
+                  <CloudUploadOutlined />
+                  <span>选择已有镜像版本</span>
                 </Space>
               ),
             },

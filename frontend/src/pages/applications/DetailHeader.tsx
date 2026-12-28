@@ -549,10 +549,8 @@ export default function DetailHeader({
         borderRadius: 16,
         padding: '20px 24px',
         display: 'flex',
-        alignItems: 'flex-start',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: 16,
+        flexDirection: 'column',
+        gap: 14,
         marginBottom: 16,
       }}
     >
@@ -615,14 +613,14 @@ export default function DetailHeader({
         </Space>
         {latestDeployment ? (
           <Space
-            size={10}
+            size={12}
             wrap
-            split={<span style={{ color: 'var(--ud-border)' }}>|</span>}
-            style={{ marginTop: 10, display: 'flex' }}
+            split={<span style={{ color: 'var(--ud-border)', margin: '0 2px' }}>|</span>}
+            style={{ marginTop: 12, display: 'flex', alignItems: 'center', lineHeight: '22px' }}
           >
             <Typography.Text type="secondary" style={{ fontSize: 13 }}>
               镜像{' '}
-              <Typography.Text className="ud-mono" style={{ fontSize: 13 }}>
+              <Typography.Text className="ud-mono" style={{ fontSize: 13, fontWeight: 500 }}>
                 {latestDeployment.image_tag}
               </Typography.Text>
             </Typography.Text>
@@ -643,8 +641,8 @@ export default function DetailHeader({
               <Typography.Text type="secondary" style={{ fontSize: 13 }}>
                 Commit{' '}
                 <a href={commitUrl} target="_blank" rel="noreferrer">
-                  <Typography.Text className="ud-mono" style={{ fontSize: 13 }} code>
-                    {latestDeployment.target_revision?.slice(0, 7)}
+                  <Typography.Text className="ud-mono" style={{ fontSize: 12.5 }} code>
+                    {(latestDeployment.git_commit_sha || latestDeployment.target_revision)?.slice(0, 7)}
                   </Typography.Text>
                 </a>
               </Typography.Text>
@@ -653,23 +651,34 @@ export default function DetailHeader({
         ) : null}
         {!isHostEnv && (services.length > 0 || ingresses.length > 0) ? (
           <Space
-            size={8}
+            size={10}
             wrap
             data-testid="access-entrypoints"
-            style={{ marginTop: 8, display: 'flex', alignItems: 'center' }}
+            style={{ marginTop: 10, display: 'flex', alignItems: 'center' }}
           >
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              <GlobalOutlined style={{ marginRight: 4 }} />
+            <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+              <GlobalOutlined style={{ marginRight: 5 }} />
               访问入口：
             </Typography.Text>
             {services.map((svc) => {
               const internalEndpoint = `${svc.service_name}.${primaryNamespace}.svc:${svc.port}`
               return (
-                <Tag key={`${svc.service_name}-${svc.port}`} style={{ marginInlineEnd: 0 }}>
-                  集群内{' '}
+                <Tag
+                  key={`${svc.service_name}-${svc.port}`}
+                  style={{
+                    marginInlineEnd: 0,
+                    padding: '3px 10px',
+                    borderRadius: 6,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    lineHeight: '20px',
+                  }}
+                >
+                  <span style={{ color: 'var(--ud-text-secondary)', fontSize: 12 }}>集群内</span>
                   <Typography.Text
                     className="ud-mono"
-                    style={{ fontSize: 12 }}
+                    style={{ fontSize: 12.5 }}
                     copyable={{ text: internalEndpoint }}
                   >
                     {internalEndpoint}
@@ -682,9 +691,21 @@ export default function DetailHeader({
               const path = ing.path && ing.path !== '/' ? ing.path : ''
               const url = `${scheme}://${ing.host}${path}`
               return (
-                <Tag color="cyan" key={`${ing.ingress_name}-${ing.host}-${ing.path}`} style={{ marginInlineEnd: 0 }}>
-                  外部域名{' '}
-                  <a href={url} target="_blank" rel="noreferrer" className="ud-mono">
+                <Tag
+                  color="cyan"
+                  key={`${ing.ingress_name}-${ing.host}-${ing.path}`}
+                  style={{
+                    marginInlineEnd: 0,
+                    padding: '3px 10px',
+                    borderRadius: 6,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    lineHeight: '20px',
+                  }}
+                >
+                  <span style={{ fontSize: 12 }}>外部域名</span>
+                  <a href={url} target="_blank" rel="noreferrer" className="ud-mono" style={{ fontSize: 12.5 }}>
                     {url}
                   </a>
                 </Tag>
@@ -693,7 +714,13 @@ export default function DetailHeader({
           </Space>
         ) : null}
       </div>
-      <Space wrap>
+      <div
+        style={{
+          paddingTop: 14,
+          borderTop: '1px solid var(--ud-border-soft)',
+        }}
+      >
+      <Space size={10} wrap>
         {!deployPerm.allowed ? (
           <DisabledWithReason reason={deployPerm.reason}>
             <Button
@@ -869,6 +896,7 @@ export default function DetailHeader({
           <Button icon={<DownOutlined />} aria-label="更多操作" />
         </Dropdown>
       </Space>
+      </div>
 
       <Modal
         title={`一键滚动重启 · ${activeEnvLabel || app.name}`}

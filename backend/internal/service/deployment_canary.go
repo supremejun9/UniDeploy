@@ -16,6 +16,7 @@ import (
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/safego"
 )
 
 // CanaryPromoteResult 金丝雀转全量发布响应。
@@ -157,6 +158,14 @@ func (s *DeploymentService) createCanaryDeployment(
 	if err := s.deploys.Create(ctx, record); err != nil {
 		return nil, err
 	}
+	snapRec := *record
+	snapRec.Application = app
+	snapRec.Environment = env
+	safego.Go("deployment.canary.snapshot", func() {
+		capCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		s.captureTerminalSnapshot(capCtx, &snapRec, now, nil)
+	})
 	return record, nil
 }
 

@@ -1010,9 +1010,10 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     expect(await screen.findByText(/配置变更审批单已生成/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /^关\s?闭$/ }))
 
-    // 2. 打开发布弹窗验证封网提示与生产 :latest 拦截
+    // 2. 打开发布弹窗（默认「从代码构建并发布」），切到「选择已有镜像版本」验证封网提示与生产 :latest 拦截
     await userEvent.click(screen.getByRole('button', { name: /^发\s?布$/ }))
     expect(await screen.findByTestId('publish-freeze-banner')).toHaveTextContent('年终结算封网')
+    await userEvent.click(screen.getByText('选择已有镜像版本'))
     const tagInput = screen.getByLabelText(/镜像版本号/)
     await userEvent.type(tagInput, 'latest')
     expect(await screen.findByTestId('prod-latest-blocked')).toBeInTheDocument()
