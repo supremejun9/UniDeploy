@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { BranchesOutlined, ExportOutlined, SettingOutlined } from '@ant-design/icons'
-import { Button, Space, Switch, Tag, Tooltip, Typography, message } from 'antd'
+import { Button, Segmented, Space, Tag, Tooltip, Typography, message } from 'antd'
 import { updateGitOpsSyncPolicy } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import GlassCard from '../../components/ui/GlassCard'
@@ -63,27 +63,26 @@ export default function GitOpsSourceCard({
   const hpaManaged = Boolean(manifestSummary?.hpa_managed || v2Binding?.hpa_managed)
   const autoSync = v2Binding?.auto_sync ?? true
   const selfHeal = v2Binding?.self_heal ?? false
+  const syncMode: 'manual' | 'auto' | 'self_heal' = autoSync
+    ? selfHeal
+      ? 'self_heal'
+      : 'auto'
+    : 'manual'
 
   const syncPolicyMutation = useMutation({
-    mutationFn: (next: { auto_sync: boolean; self_heal: boolean }) =>
+    mutationFn: (mode: 'manual' | 'auto' | 'self_heal') =>
       updateGitOpsSyncPolicy(app.id, {
         environment_id: ignoreEnvId!,
-        auto_sync: next.auto_sync,
-        self_heal: next.self_heal,
+        auto_sync: mode !== 'manual',
+        self_heal: mode === 'self_heal',
       }),
-    onSuccess: (updated, next) => {
+    onSuccess: (updated) => {
       if (updated?.self_heal) {
-        message.success(
-          !autoSync && next.auto_sync
-            ? '已联动开启 ArgoCD 自动同步（AutoSync）与自动自愈（Self-Heal）'
-            : '已开启 ArgoCD 自动自愈（Self-Heal）',
-        )
+        message.success('已切换为「自动同步 + 自愈」')
       } else if (updated?.auto_sync) {
-        message.success(
-          selfHeal ? '已关闭 ArgoCD 自动自愈（保留 AutoSync）' : '已开启 ArgoCD 自动同步（AutoSync）',
-        )
+        message.success('已切换为「自动同步」（集群手改仅报漂移，不自动覆盖）')
       } else {
-        message.success('已切换为手动同步（同时关闭自动自愈）')
+        message.success('已切换为「手动同步」')
       }
       void queryClient.invalidateQueries({ queryKey: ['application', app.id] })
       onRefresh?.()
@@ -142,45 +141,23 @@ export default function GitOpsSourceCard({
           )}
         </InfoRow>
         {binding && (
-          <InfoRow label="同步与自愈">
-            <Space size={12} wrap>
-              <Tooltip title="开启后 GitOps 配置仓变更将由 ArgoCD 自动同步到集群；关闭后需手动触发同步（同时关闭自愈）">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-                  <Switch
-                    size="small"
-                    aria-label="自动同步开关"
-                    checked={autoSync}
-                    loading={syncPolicyMutation.isPending}
-                    disabled={!canManage || !ignoreEnvId}
-                    onChange={(checked) =>
-                      syncPolicyMutation.mutate({
-                        auto_sync: checked,
-                        self_heal: checked ? selfHeal : false,
-                      })
-                    }
-                  />
-                  <span>{autoSync ? 'AutoSync 自动同步' : '手动同步'}</span>
-                </span>
-              </Tooltip>
-              <Tooltip title="开启后集群被旁路手改的受管字段将由 ArgoCD 自动纠偏还原（依赖 AutoSync，开启时自动联动启用）">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-                  <Switch
-                    size="small"
-                    aria-label="自动自愈开关"
-                    checked={selfHeal}
-                    loading={syncPolicyMutation.isPending}
-                    disabled={!canManage || !ignoreEnvId}
-                    onChange={(checked) =>
-                      syncPolicyMutation.mutate({
-                        auto_sync: checked ? true : autoSync,
-                        self_heal: checked,
-                      })
-                    }
-                  />
-                  <span>Self-Heal 自愈</span>
-                </span>
-              </Tooltip>
-            </Space>
+          <InfoRow label="同步策略">
+            <Tooltip title="手动同步：仅平台发布/同步时更新；自动同步：Git 变更自动上线，手改集群仅告警不覆盖；自动同步 + 自愈：手改集群也会自动还原为 Git 版本">
+              <Segmented<'manual' | 'auto' | 'self_heal'>
+                size="small"
+                aria-label="同步策略切换"
+                value={syncMode}
+                disabled={!canManage || !ignoreEnvId || syncPolicyMutation.isPending}
+                options={[
+                  { value: 'manual', label: '手动同步' },
+                  { value: 'auto', label: '自动同步' },
+                  { value: 'self_heal', label: '自动同步 + 自愈' },
+                ]}
+                onChange={(mode) => {
+                  if (mode !== syncMode) syncPolicyMutation.mutate(mode)
+                }}
+              />
+            </Tooltip>
           </InfoRow>
         )}
         {canConfigureIgnore && (
