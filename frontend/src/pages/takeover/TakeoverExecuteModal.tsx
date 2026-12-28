@@ -12,6 +12,8 @@ export interface TakeoverExecuteModalProps {
   isError: boolean
   error: unknown
   description: string
+  /** 本次选中项中是否包含非生产放行的明文敏感 env 工作负载 */
+  plaintextEnvNotice?: string
   onConfirm: (opts: ExecuteFormValues) => void
   onCancel: () => void
 }
@@ -22,6 +24,7 @@ export default function TakeoverExecuteModal({
   isError,
   error,
   description,
+  plaintextEnvNotice,
   onConfirm,
   onCancel,
 }: TakeoverExecuteModalProps) {
@@ -59,6 +62,15 @@ export default function TakeoverExecuteModal({
           {(targetNames ?? []).join('、')}
         </Typography.Paragraph>
       </Typography.Paragraph>
+      {plaintextEnvNotice ? (
+        <Alert
+          style={{ marginBottom: 12 }}
+          type="warning"
+          showIcon
+          message="已启用非生产环境明文敏感 env 放行"
+          description={plaintextEnvNotice}
+        />
+      ) : null}
       <Form form={form} layout="vertical" initialValues={{ overwrite: false }}>
         <Form.Item name="overwrite" valuePropName="checked" style={{ marginBottom: 8 }}>
           <Checkbox>GitOps 清单文件已存在时允许覆盖</Checkbox>

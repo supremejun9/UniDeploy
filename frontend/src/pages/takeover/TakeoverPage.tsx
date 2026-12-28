@@ -36,10 +36,10 @@ import TakeoverHistory from './TakeoverHistory'
 import { defaults, filterResources, readPreferences, resourceKey } from './workbench'
 import type { Preferences } from './workbench'
 
-/** 是否可选：未被本平台占用、未被 ArgoCD 纳管、无其它 ownerReferences，且无明文敏感 env 阻断（v2.0 原生 YAML 不再要求匹配通用 Helm 模板，HPA 负载自动以副本免管态兼容导入） */
-function isSelectable(d: ScannedDeployment): boolean {
+/** 是否可选：未被本平台占用、未被 ArgoCD 纳管、无其它 ownerReferences；存在明文敏感 env 时仅非生产环境显式确认后可选 */
+function isSelectable(d: ScannedDeployment, allowPlaintextEnv = false): boolean {
   if (d.platform_managed) return false
-  if ((d.plaintext_sensitive_env?.length ?? 0) > 0) return false
+  if ((d.plaintext_sensitive_env?.length ?? 0) > 0 && !allowPlaintextEnv) return false
   return !d.already_managed && !d.owner_referenced
 }
 
@@ -146,11 +146,23 @@ function Workbench({ userID }: { userID: string }) {
 
   const [executeTarget, setExecuteTarget] = useState<string[]>()
   const [introExpanded, setIntroExpanded] = useState(false)
+  const [allowPlaintextEnv, setAllowPlaintextEnv] = useState(false)
 
   const { data: environments, isLoading: envLoading } = useQuery({
     queryKey: ['environments-active', userID],
     queryFn: () => listEnvironments({ is_active: true }),
   })
+
+  const currentEnv = useMemo(
+    () => environments?.find((e) => e.id === envId),
+    [environments, envId],
+  )
+  const isProdEnv = Boolean(currentEnv?.is_production)
+  const effectiveAllowPlaintextEnv = !isProdEnv && allowPlaintextEnv
+
+  useEffect(() => {
+    setAllowPlaintextEnv(false)
+  }, [envId, isProdEnv])
 
   useEffect(() => {
     if (!environments) return
@@ -190,6 +202,7 @@ function Workbench({ userID }: { userID: string }) {
         create_mr: false,
         commit_message: '',
         overwrite: opts.overwrite,
+        ...(effectiveAllowPlaintextEnv ? { allow_plaintext_sensitive_env: true } : {}),
       }),
     onSuccess: (result) => {
       message.success(`接管任务已创建（共 ${result.total} 个应用）`)
@@ -202,24 +215,36 @@ function Workbench({ userID }: { userID: string }) {
   })
 
   const deployments = useMemo(() => scanQuery.data?.deployments ?? [], [scanQuery.data])
-  const selectable = useMemo(() => deployments.filter(isSelectable), [deployments])
+  const selectable = useMemo(
+    () => deployments.filter((d) => isSelectable(d, effectiveAllowPlaintextEnv)),
+    [deployments, effectiveAllowPlaintextEnv],
+  )
   const selectedRows = useMemo(
-    () => deployments.filter((d) => selectedNames.includes(resourceKey(d)) && isSelectable(d)),
-    [deployments, selectedNames],
+    () =>
+      deployments.filter(
+        (d) => selectedNames.includes(resourceKey(d)) && isSelectable(d, effectiveAllowPlaintextEnv),
+      ),
+    [deployments, selectedNames, effectiveAllowPlaintextEnv],
+  )
+  const selectedPlaintextCount = useMemo(
+    () => selectedRows.filter((d) => (d.plaintext_sensitive_env?.length ?? 0) > 0).length,
+    [selectedRows],
   )
 
   const summaryCounts = useMemo(() => {
     let blocked = 0
+    let plaintextBlocked = 0
     let managed = 0
     for (const d of deployments) {
       if (d.platform_managed || d.already_managed || d.owner_referenced) {
         managed += 1
       } else if ((d.plaintext_sensitive_env?.length ?? 0) > 0) {
-        blocked += 1
+        plaintextBlocked += 1
+        if (!effectiveAllowPlaintextEnv) blocked += 1
       }
     }
-    return { total: deployments.length, ready: selectable.length, blocked, managed }
-  }, [deployments, selectable.length])
+    return { total: deployments.length, ready: selectable.length, blocked, plaintextBlocked, managed }
+  }, [deployments, selectable.length, effectiveAllowPlaintextEnv])
 
   const openExecute = (names: string[]) => {
     if (names.length === 0) return
@@ -231,6 +256,7 @@ function Workbench({ userID }: { userID: string }) {
     const names = selectedRows.map(resourceKey)
     if (names.length === 0) return
     const params = new URLSearchParams({ env_id: envId!, apps: names.join(',') })
+    if (effectiveAllowPlaintextEnv) params.set('allow_plaintext_env', '1')
     queryClient.setQueryData(selectionKey, selectedNames)
     navigate(`/takeover/preview?${params.toString()}`)
   }
@@ -245,7 +271,7 @@ function Workbench({ userID }: { userID: string }) {
       dataIndex: 'name',
       width: 180,
       render: (v: string, record) =>
-        isSelectable(record) ? (
+        isSelectable(record, effectiveAllowPlaintextEnv) ? (
           <Typography.Text strong>{v}</Typography.Text>
         ) : (
           <Tooltip title={blockReason(record)}>
@@ -321,7 +347,13 @@ function Workbench({ userID }: { userID: string }) {
         if (record.already_managed) return <Tag>已有管理标记</Tag>
         if (record.owner_referenced) return <Tag color="warning">被管理</Tag>
         if ((record.plaintext_sensitive_env?.length ?? 0) > 0)
-          return (
+          return effectiveAllowPlaintextEnv ? (
+            <Tooltip
+              title={`已开启非生产放行：包含明文敏感环境变量（${record.plaintext_sensitive_env!.join('、')}），接管后将写入私有 GitOps 仓`}
+            >
+              <Tag color="warning">放行待接管</Tag>
+            </Tooltip>
+          ) : (
             <Tooltip title={blockReason(record)}>
               <Tag color="error">护栏阻断</Tag>
             </Tooltip>
@@ -543,6 +575,41 @@ function Workbench({ userID }: { userID: string }) {
 
                   {scanQuery.data && validEnv ? (
                     <>
+                      {!isProdEnv && summaryCounts.plaintextBlocked > 0 && canTakeover ? (
+                        <Alert
+                          type={effectiveAllowPlaintextEnv ? 'warning' : 'info'}
+                          showIcon
+                          style={{ marginBottom: 14 }}
+                          message={`检测到 ${summaryCounts.plaintextBlocked} 个非生产工作负载包含明文敏感环境变量，默认被安全护栏阻断`}
+                          description={
+                            <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                              <span>
+                                生产环境强制禁止明文敏感 env 入 Git；当前为非生产环境（
+                                {currentEnv?.name}
+                                ），若配置仓为私有内网 GitLab 且确认需零重启批量纳管，可勾选下方开关放行（接管后可在应用「加密 Secret」中逐步迁移）。
+                              </span>
+                              <Checkbox
+                                checked={allowPlaintextEnv}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                  setAllowPlaintextEnv(next)
+                                  if (!next) {
+                                    setSelectedNames((prev) =>
+                                      prev.filter((k) => {
+                                        const row = deployments.find((d) => resourceKey(d) === k)
+                                        return row ? isSelectable(row, false) : false
+                                      }),
+                                    )
+                                  }
+                                }}
+                              >
+                                允许非生产环境放行明文敏感 env（已知晓将导出至私有 GitOps 仓）
+                              </Checkbox>
+                            </Space>
+                          }
+                        />
+                      ) : null}
+
                       <Space
                         className="takeover-filters"
                         direction="vertical"
@@ -663,7 +730,7 @@ function Workbench({ userID }: { userID: string }) {
                             selectedRowKeys: selectedNames,
                             onChange: setSelectedNames,
                             getCheckboxProps: (record) => ({
-                              disabled: !isSelectable(record) || !canTakeover,
+                              disabled: !isSelectable(record, effectiveAllowPlaintextEnv) || !canTakeover,
                             }),
                           }}
                         />
@@ -688,6 +755,11 @@ function Workbench({ userID }: { userID: string }) {
         isError={executeMutation.isError}
         error={executeMutation.error}
         description={EXECUTE_DESCRIPTION}
+        plaintextEnvNotice={
+          effectiveAllowPlaintextEnv && selectedPlaintextCount > 0
+            ? `本次选中项中有 ${selectedPlaintextCount} 个工作负载含明文敏感环境变量，将按非生产放行策略原样写入私有 GitOps 仓（零重启接管），建议后续迁移至平台「加密 Secret」。`
+            : undefined
+        }
         onConfirm={(opts) => executeMutation.mutate({ names: executeTarget!, opts })}
         onCancel={() => setExecuteTarget(undefined)}
       />

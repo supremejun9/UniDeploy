@@ -127,10 +127,11 @@ type ExecuteRequest struct {
 	EnvID       string   `json:"env_id" binding:"required"`
 	Deployments []string `json:"deployments" binding:"required,min=1"`
 	Options     struct {
-		AutoSync      bool   `json:"auto_sync"`
-		CreateMR      bool   `json:"create_mr"`
-		CommitMessage string `json:"commit_message"`
-		Overwrite     bool   `json:"overwrite"`
+		AutoSync                   bool   `json:"auto_sync"`
+		CreateMR                   bool   `json:"create_mr"`
+		CommitMessage              string `json:"commit_message"`
+		Overwrite                  bool   `json:"overwrite"`
+		AllowPlaintextSensitiveEnv bool   `json:"allow_plaintext_sensitive_env"`
 	} `json:"options"`
 }
 
@@ -158,10 +159,11 @@ func (h *TakeoverHandler) Execute(c *gin.Context) {
 		EnvID:       req.EnvID,
 		Deployments: req.Deployments,
 		Options: service.ExecuteOptions{
-			AutoSync:      req.Options.AutoSync,
-			CreateMR:      req.Options.CreateMR,
-			CommitMessage: req.Options.CommitMessage,
-			Overwrite:     req.Options.Overwrite,
+			AutoSync:                   req.Options.AutoSync,
+			CreateMR:                   req.Options.CreateMR,
+			CommitMessage:              req.Options.CommitMessage,
+			Overwrite:                  req.Options.Overwrite,
+			AllowPlaintextSensitiveEnv: req.Options.AllowPlaintextSensitiveEnv,
 		},
 	}, operator.Username, operator.Role, operator.Roles...)
 	if err != nil {

@@ -33,6 +33,8 @@ type TakeoverTaskOptions struct {
 	CommitMessage string `json:"commit_message"`
 	// Overwrite 模板文件已存在且内容不同时允许覆盖
 	Overwrite bool `json:"overwrite"`
+	// AllowPlaintextSensitiveEnv 仅非生产环境允许管理员显式放行明文敏感环境变量护栏（生产环境强制拒绝）
+	AllowPlaintextSensitiveEnv bool `json:"allow_plaintext_sensitive_env,omitempty"`
 }
 
 // Value 实现 driver.Valuer（JSONB 存储）

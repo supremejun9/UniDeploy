@@ -16,6 +16,7 @@ import {
   Typography,
   message,
 } from 'antd'
+import { listEnvironments } from '../../api/environments'
 import { executeTakeover, previewTakeover } from '../../api/takeover'
 import { extractErrorMessage } from '../../api/client'
 import YamlBlock from '../../components/takeover/YamlBlock'
@@ -47,12 +48,21 @@ export default function TakeoverPreviewPage() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const envId = searchParams.get('env_id') ?? ''
+  const allowPlaintextParam = searchParams.get('allow_plaintext_env') === '1'
   const apps = useMemo(
     () => (searchParams.get('apps') ?? '').split(',').filter(Boolean),
     [searchParams],
   )
   const [executeTarget, setExecuteTarget] = useState<string[]>()
   const [targetContainers, setTargetContainers] = useState<Record<string, string>>({})
+
+  const { data: environments } = useQuery({
+    queryKey: ['environments-active-preview'],
+    queryFn: () => listEnvironments({ is_active: true }),
+    enabled: !!envId,
+  })
+  const isProdEnv = Boolean(environments?.find((e) => e.id === envId)?.is_production)
+  const effectiveAllowPlaintextEnv = allowPlaintextParam && !isProdEnv
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['takeover-preview', envId, apps.join(',')],
@@ -81,11 +91,12 @@ export default function TakeoverPreviewPage() {
   }, [previews])
 
   const isBlocked = (item: TakeoverPreviewItem) =>
-    Boolean(item.error) || (item.plaintext_sensitive_env?.length ?? 0) > 0
+    Boolean(item.error) ||
+    (!effectiveAllowPlaintextEnv && (item.plaintext_sensitive_env?.length ?? 0) > 0)
 
   const eligiblePreviews = useMemo(
     () => previews.filter((p) => !isBlocked(p)),
-    [previews],
+    [previews, effectiveAllowPlaintextEnv],
   )
 
   const executeMutation = useMutation({
@@ -99,6 +110,7 @@ export default function TakeoverPreviewPage() {
         create_mr: false,
         commit_message: '',
         overwrite: opts.overwrite,
+        ...(effectiveAllowPlaintextEnv ? { allow_plaintext_sensitive_env: true } : {}),
         ...(Object.keys(selectedContainerMap).length > 0
           ? { target_containers: selectedContainerMap }
           : {}),
@@ -299,6 +311,14 @@ export default function TakeoverPreviewPage() {
                 }
               />
             )}
+            {!blocked && effectiveAllowPlaintextEnv && (item.plaintext_sensitive_env?.length ?? 0) > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 10 }}
+                message={`已开启非生产放行：包含明文敏感环境变量（${item.plaintext_sensitive_env?.join('、')}），接管后将写入私有 GitOps 仓`}
+              />
+            )}
 
             <Tabs items={appTabs(item)} size="small" />
           </GlassCard>
@@ -311,6 +331,11 @@ export default function TakeoverPreviewPage() {
         isError={executeMutation.isError}
         error={executeMutation.error}
         description={PREVIEW_EXECUTE_DESCRIPTION}
+        plaintextEnvNotice={
+          effectiveAllowPlaintextEnv
+            ? '已开启非生产环境明文敏感 env 放行：敏感环境变量将写入私有 GitOps 仓，建议后续迁移至平台「加密 Secret」。'
+            : undefined
+        }
         onConfirm={(opts) => executeMutation.mutate({ names: executeTarget!, opts })}
         onCancel={() => setExecuteTarget(undefined)}
       />
