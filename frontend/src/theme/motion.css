@@ -1378,8 +1378,8 @@
 
 /* 输入框与按钮统一 42px 高度与 12px 圆角 */
 .login-form .ant-input-affix-wrapper,
-.login-form .ant-input {
-  background: var(--ud-bg-faint);
+.login-form > .ant-form-item .ant-input {
+  background: var(--ud-bg-faint) !important;
   border-color: var(--ud-border);
   border-radius: 12px;
 }
@@ -1389,9 +1389,13 @@
   padding: 0 14px;
 }
 
-.login-form .ant-input-affix-wrapper .ant-input {
-  background: transparent;
-  border-radius: 0;
+.login-form .ant-input-affix-wrapper > input.ant-input,
+.login-form .ant-input-affix-wrapper > input.ant-input:focus,
+.login-form .ant-input-affix-wrapper > input.ant-input:hover {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
 }
 
 .login-submit-btn.ant-btn,
@@ -1402,9 +1406,8 @@
   font-size: 14px;
 }
 
-.login-form .ant-input-affix-wrapper:focus-within,
-.login-form .ant-input:focus {
-  background: var(--ud-glass-bg);
+.login-form .ant-input-affix-wrapper:focus-within {
+  background: var(--ud-glass-bg) !important;
   border-color: var(--ud-primary);
   box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.1);
 }
@@ -1825,16 +1828,21 @@
 /* ---- 长页面回到顶部 ---- */
 .ud-back-top {
   position: fixed;
-  inset-inline-end: 32px;
-  bottom: 88px;
+  inset-inline-end: 20px;
+  bottom: 24px;
   z-index: 900;
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  opacity: 0.88;
   box-shadow: var(--ud-shadow-card-hover);
   animation: ud-back-top-in var(--ud-dur-fast) var(--ud-easing);
+}
+
+.ud-back-top:hover {
+  opacity: 1;
 }
 
 @keyframes ud-back-top-in {

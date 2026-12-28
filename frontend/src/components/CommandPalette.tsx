@@ -256,6 +256,21 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
           </div>
         ))}
       </div>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          padding: '8px 16px',
+          borderTop: '1px solid var(--ud-border)',
+          fontSize: 11.5,
+          color: 'var(--ud-text-tertiary)',
+        }}
+      >
+        <span>↑↓ 选择项 · Enter 跳转 · Esc 关闭</span>
+        <span>全局命令面板</span>
+      </div>
     </Modal>
   )
 }

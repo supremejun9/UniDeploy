@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -227,18 +227,22 @@ export default function DeploymentConsolePage() {
     deployMutation.mutate({ ...lastDeployPayload.current, force: true })
   }
 
-  // 由 DeploymentDetailPanel 单一查询回调记住正在跟踪的部署 id，避免控制台重复发 60s 轮询请求
-  const handleRecordLoaded = (loadedId: string) => {
-    if (!deploymentId || loadedId !== deploymentId) return
-    setResumedDeploymentId(loadedId)
-    if (resumeKey) {
-      try {
-        sessionStorage.setItem(resumeKey, loadedId)
-      } catch {
-        /* optional resume */
+  // 由 DeploymentDetailPanel 单一查询回调记住正在跟踪的部署 id，避免控制台重复发 60s 轮询请求；
+  // 必须保持引用稳定（useCallback），避免控制台重渲染或「收起详情」过程中误重触发写入 sessionStorage 导致面板复活
+  const handleRecordLoaded = useCallback(
+    (loadedId: string) => {
+      if (!deploymentId || loadedId !== deploymentId) return
+      setResumedDeploymentId(loadedId)
+      if (resumeKey) {
+        try {
+          sessionStorage.setItem(resumeKey, loadedId)
+        } catch {
+          /* optional resume */
+        }
       }
-    }
-  }
+    },
+    [deploymentId, resumeKey],
+  )
 
   const appOptions = (apps ?? []).map((a) => ({ label: a.name, value: a.id }))
   const targetEnvironmentId = boundEnvironment ?? environmentId
@@ -274,9 +278,37 @@ export default function DeploymentConsolePage() {
     })
   }, [remoteTags])
 
-  const envOptions = (environments ?? [])
-    .filter((e) => !boundEnvironment || e.id === boundEnvironment)
-    .map((e) => ({ label: e.name, value: e.id }))
+  const onboardedEnvIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const b of selectedApp?.gitops_bindings ?? []) {
+      if (b.environment_id) ids.add(b.environment_id)
+    }
+    for (const loc of selectedApp?.deployment_locations ?? []) {
+      if (loc.environment_id) ids.add(loc.environment_id)
+    }
+    if (activeTakeover?.environment_id) ids.add(activeTakeover.environment_id)
+    return ids
+  }, [selectedApp, activeTakeover])
+
+  const envOptions = useMemo(() => {
+    const list = (environments ?? []).filter((e) => !boundEnvironment || e.id === boundEnvironment)
+    if (onboardedEnvIds.size === 0) {
+      return list.map((e) => ({ label: e.name, value: e.id }))
+    }
+    const sorted = [...list].sort((a, b) => {
+      const aOn = onboardedEnvIds.has(a.id) ? 0 : 1
+      const bOn = onboardedEnvIds.has(b.id) ? 0 : 1
+      return aOn - bOn
+    })
+    return sorted.map((e) => {
+      const onboarded = onboardedEnvIds.has(e.id) || e.id === targetEnvironmentId
+      return {
+        label: onboarded ? e.name : `${e.name}（未接入）`,
+        value: e.id,
+        disabled: !onboarded,
+      }
+    })
+  }, [environments, boundEnvironment, onboardedEnvIds, targetEnvironmentId])
   const canDeploy = canCreate && !!selectedApp && !!selectedEnv && !!imageTag
 
   // 右侧上下文：该应用在此环境的最近部署，用于展示当前版本与再次发布
@@ -295,7 +327,18 @@ export default function DeploymentConsolePage() {
     enabled: !!applicationId && !!targetEnvironmentId,
   })
   const recent = recentDeployments?.items ?? []
-  const currentVersion = recent.find((r) => r.status === 'success')?.image_tag
+  const envRuntimeTag = selectedApp?.env_versions?.find(
+    (v) => v.environment_id === targetEnvironmentId && !!v.image_tag,
+  )?.image_tag
+  const currentVersion = recent.find((r) => r.status === 'success')?.image_tag || envRuntimeTag
+  const tagsErrorMessage = useMemo(() => {
+    if (!tagsError) return null
+    const raw = extractErrorMessage(tagsError)
+    if (raw.includes('registry_type')) {
+      return '当前环境尚未配置镜像仓库类型，请先在应用详情「应用设置 → 构建配置」中完成镜像仓库配置'
+    }
+    return raw
+  }, [tagsError])
   const envHealthy =
     selectedEnv?.last_connection_status === 'healthy'
       ? { tone: 'success' as const, text: '健康' }
@@ -421,9 +464,7 @@ export default function DeploymentConsolePage() {
                 options={imageTagOptions}
                 loading={tagsLoading}
                 notFoundContent={
-                  tagsError
-                    ? extractErrorMessage(tagsError)
-                    : '该环境暂无镜像版本，请先完成一次构建推送'
+                  tagsErrorMessage ?? '该环境暂无镜像版本，请先完成一次构建推送'
                 }
               />
             </Tooltip>
@@ -529,7 +570,7 @@ export default function DeploymentConsolePage() {
             type="warning"
             showIcon
             style={{ marginTop: 16 }}
-            message={`镜像版本加载失败：${extractErrorMessage(tagsError)}`}
+            message={`镜像版本加载失败：${tagsErrorMessage}`}
           />
         )}
       </GlassCard>

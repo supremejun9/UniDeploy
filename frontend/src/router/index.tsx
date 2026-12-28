@@ -3,6 +3,7 @@ import { Navigate, createBrowserRouter, useLocation } from 'react-router-dom'
 import type { RecordsTab } from '../utils/params'
 import ProtectedRoute from '../components/ProtectedRoute'
 import PermRoute from '../components/PermRoute'
+import FeatureRoute from '../components/FeatureRoute'
 import LazyPage from '../components/LazyPage'
 import { PERM } from '../auth/permissions'
 import MainLayout from '../layouts/MainLayout'
@@ -118,8 +119,19 @@ export const router = createBrowserRouter(
           },
           {
             path: 'artifacts',
-            element: <PermRoute perm={PERM.ArtifactsView} />,
-            children: [{ index: true, element: <LazyPage><ArtifactsPage /></LazyPage> }],
+            element: (
+              <FeatureRoute
+                feature="artifacts_enabled"
+                title="制品管理未开启"
+                description="当前平台未启用内置制品库（artifacts_enabled = false），如需使用请联系管理员开启。"
+              />
+            ),
+            children: [
+              {
+                element: <PermRoute perm={PERM.ArtifactsView} />,
+                children: [{ index: true, element: <LazyPage><ArtifactsPage /></LazyPage> }],
+              },
+            ],
           },
           {
             path: 'environments',

@@ -124,7 +124,7 @@ export default function UserManagementPage() {
     {
       title: '用户名',
       dataIndex: 'username',
-      width: 196,
+      width: 168,
       ellipsis: true,
       render: (name: string, record) => (
         <Space size={6} wrap={false}>
@@ -136,14 +136,14 @@ export default function UserManagementPage() {
     {
       title: '邮箱',
       dataIndex: 'email',
-      width: 220,
+      width: 184,
       ellipsis: true,
       render: (v: string) => (v ? <Typography.Text ellipsis={{ tooltip: v }}>{v}</Typography.Text> : '-'),
     },
     {
       title: '角色',
       dataIndex: 'roles',
-      width: 240,
+      width: 204,
       render: (_, record) => {
         const roles = record.roles?.length ? record.roles : [record.role]
         if (record.username === currentUser?.username) {
@@ -190,8 +190,7 @@ export default function UserManagementPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 110,
-      fixed: 'right',
+      width: 96,
       render: (_, record) =>
         record.username === currentUser?.username ? (
           <Typography.Text type="secondary">-</Typography.Text>
@@ -287,7 +286,8 @@ export default function UserManagementPage() {
       )}
       <Table<User>
         rowKey="id"
-        scroll={{ x: 'max-content' }}
+        tableLayout="fixed"
+        scroll={{ x: 720 }}
         columns={columns}
         dataSource={filteredUsers}
         loading={isFetching && !data}

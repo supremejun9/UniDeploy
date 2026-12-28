@@ -133,7 +133,7 @@ export default function AuditLogSettingsPage() {
     {
       title: '动作',
       dataIndex: 'action',
-      width: 176,
+      width: 156,
       ellipsis: true,
       render: (val: string) => (
         <Tooltip title={val}>
@@ -146,7 +146,7 @@ export default function AuditLogSettingsPage() {
     {
       title: '资源',
       dataIndex: 'resource_type',
-      width: 156,
+      width: 136,
       ellipsis: true,
       render: (type: string, row) => (
         <Tooltip title={row.resource_id ? `${type} · ${row.resource_id}` : type}>
@@ -183,8 +183,7 @@ export default function AuditLogSettingsPage() {
     {
       title: '详情',
       key: 'detail',
-      width: 74,
-      fixed: 'right',
+      width: 68,
       render: (_, row) => (
         <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setSelected(row)}>
           查看
@@ -279,7 +278,8 @@ export default function AuditLogSettingsPage() {
         <Table<AuditLogItem>
           rowKey="id"
           size="middle"
-          scroll={{ x: 'max-content' }}
+          tableLayout="fixed"
+          scroll={{ x: 760 }}
           columns={columns}
           dataSource={query.data?.items ?? []}
           loading={query.isLoading}
@@ -302,19 +302,26 @@ export default function AuditLogSettingsPage() {
       <Modal
         title="审计日志详情"
         open={!!selected}
+        centered
         onCancel={() => setSelected(null)}
         footer={[
           <Button key="close" onClick={() => setSelected(null)}>
             关闭
           </Button>,
         ]}
-        width={640}
+        width={720}
       >
         {selected && (
           <>
-            <Descriptions bordered size="small" column={2} style={{ marginBottom: 12 }}>
+            <Descriptions
+              bordered
+              size="small"
+              column={2}
+              labelStyle={{ width: 96, whiteSpace: 'nowrap' }}
+              style={{ marginBottom: 12 }}
+            >
               <Descriptions.Item label="时间">
-                <span style={{ fontFamily: fontMono, fontSize: 12 }}>
+                <span style={{ fontFamily: fontMono, fontSize: 12, whiteSpace: 'nowrap' }}>
                   {dayjs(selected.created_at).format('YYYY-MM-DD HH:mm:ss')}
                 </span>
               </Descriptions.Item>
@@ -327,15 +334,17 @@ export default function AuditLogSettingsPage() {
               <Descriptions.Item label="来源 IP">
                 <span style={{ fontFamily: fontMono, fontSize: 12 }}>{selected.ip || '-'}</span>
               </Descriptions.Item>
-              <Descriptions.Item label="动作">
-                <Typography.Text code>{selected.action}</Typography.Text>
+              <Descriptions.Item label="动作" span={2}>
+                <Typography.Text code style={{ wordBreak: 'break-all' }}>{selected.action}</Typography.Text>
               </Descriptions.Item>
-              <Descriptions.Item label="资源">
-                {selected.resource_type}
-                {selected.resource_id ? ` / ${selected.resource_id}` : ''}
+              <Descriptions.Item label="资源" span={2}>
+                <span style={{ wordBreak: 'break-all' }}>
+                  {selected.resource_type}
+                  {selected.resource_id ? ` / ${selected.resource_id}` : ''}
+                </span>
               </Descriptions.Item>
               <Descriptions.Item label="Request ID" span={2}>
-                <span style={{ fontFamily: fontMono, fontSize: 12 }}>
+                <span style={{ fontFamily: fontMono, fontSize: 12, wordBreak: 'break-all' }}>
                   {selected.request_id || '-'}
                 </span>
               </Descriptions.Item>

@@ -1358,6 +1358,15 @@ html[data-density='comfortable'] body {
   background: #0B1220 !important;
 }
 
+.ud-log-ts {
+  display: inline-block;
+  flex: none;
+  margin-inline-end: 12px;
+  color: #94A3B8;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
 .ud-log-dock .ud-log-ts { flex: none; margin-inline-end: 12px; color: #94A3B8; }
 
 /* 工具栏行内的「跳到错误」按钮：行内元素，不悬浮在日志区上（避免遮住错误行本身） */
@@ -3089,6 +3098,8 @@ html[data-density='comfortable'] body {
 /* 全站 Ant Design Modal / Drawer / Popover / Select / Dropdown 强制不透明实体底，彻底杜绝底色透出 */
 .ant-modal .ant-modal-content,
 .ant-modal .ant-modal-header,
+.ant-modal .ant-modal-body,
+.ant-modal .ant-modal-footer,
 .ant-drawer .ant-drawer-content,
 .ant-drawer .ant-drawer-header,
 .ant-popover .ant-popover-inner,
@@ -3096,9 +3107,15 @@ html[data-density='comfortable'] body {
 .ant-dropdown .ant-dropdown-menu {
   background-color: #ffffff !important;
   backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.ant-modal .ant-modal-content {
+  opacity: 1;
 }
 :root[data-theme='dark'] .ant-modal .ant-modal-content,
 :root[data-theme='dark'] .ant-modal .ant-modal-header,
+:root[data-theme='dark'] .ant-modal .ant-modal-body,
+:root[data-theme='dark'] .ant-modal .ant-modal-footer,
 :root[data-theme='dark'] .ant-drawer .ant-drawer-content,
 :root[data-theme='dark'] .ant-drawer .ant-drawer-header,
 :root[data-theme='dark'] .ant-popover .ant-popover-inner,
@@ -3107,10 +3124,11 @@ html[data-density='comfortable'] body {
   background-color: #1f1f1f !important;
 }
 
-/* 抽屉与弹窗遮罩轻微柔化底层高对比度数字，降低视觉穿透干扰 */
+/* 抽屉与弹窗遮罩使用均匀半透明压暗（禁用 backdrop-filter 避免过渡期与底层高对比度文字叠加透出） */
 .ant-modal-root .ant-modal-mask,
 .ant-drawer .ant-drawer-mask {
-  backdrop-filter: blur(2px);
+  background-color: rgba(15, 23, 42, 0.45);
+  backdrop-filter: none !important;
 }
 
 /* 复选框统一 4px 圆角方框，避免全局 borderRadius=8 派生出近似圆形 */

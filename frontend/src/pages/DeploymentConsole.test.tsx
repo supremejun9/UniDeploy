@@ -275,7 +275,9 @@ describe('DeploymentConsole 部署发起', () => {
       image_tag: 'v9.9.9',
       description: undefined,
     })
-    expect(screen.getByTestId('current-url')).toHaveTextContent('deployment=new-1')
+    await waitFor(() =>
+      expect(screen.getByTestId('current-url')).toHaveTextContent('deployment=new-1'),
+    )
   })
 
   it('接管应用预填镜像链接可直接发布，切换应用清除镜像与环境', async () => {
@@ -434,7 +436,9 @@ describe('DeploymentConsole 部署发起', () => {
     await waitFor(() =>
       expect(screen.queryByText('迁移首部署工作负载差异确认')).not.toBeInTheDocument(),
     )
-    expect(screen.getByTestId('current-url')).toHaveTextContent('deployment=new-1')
+    await waitFor(() =>
+      expect(screen.getByTestId('current-url')).toHaveTextContent('deployment=new-1'),
+    )
   })
 
   it('迁移差异确认 Modal 点取消关闭，不带 force 重复提交', async () => {

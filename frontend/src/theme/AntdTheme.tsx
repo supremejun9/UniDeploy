@@ -88,6 +88,14 @@ function buildTheme(isDark: boolean, density: Density = 'compact'): ThemeConfig 
       },
       Card: { bodyPadding: 20, paddingLG: 20 },
       Checkbox: { borderRadiusSM: 4 },
+      Modal: {
+        contentBg: isDark ? '#1f1f1f' : '#ffffff',
+        headerBg: isDark ? '#1f1f1f' : '#ffffff',
+        footerBg: 'transparent',
+      },
+      Drawer: {
+        colorBgElevated: isDark ? '#1f1f1f' : '#ffffff',
+      },
     },
   }
 }

@@ -303,7 +303,8 @@ export default function BuildTemplateSettingsPage() {
         <Table<BuildTemplate>
           rowKey="id"
           size="middle"
-          scroll={{ x: 'max-content' }}
+          tableLayout="fixed"
+          scroll={{ x: 760 }}
           columns={columns}
           dataSource={listQuery.data ?? []}
           loading={listQuery.isLoading}

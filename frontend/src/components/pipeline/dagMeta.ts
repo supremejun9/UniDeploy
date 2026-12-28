@@ -318,7 +318,23 @@ export function nodeSummary(
   }
   if (nodeType === 'buildkit') {
     const tag = str('image_tag')
-    return tag ? `Target: ${tag}` : undefined
+    if (tag) return `Target: ${tag}`
+    const shortImg = (ref: string) => {
+      const last = ref.split('/').pop() ?? ref
+      return last.length > 26 ? `${last.slice(0, 26)}…` : last
+    }
+    const baseImg = str('base_image')
+    const runImg = str('runtime_image')
+    if (baseImg && runImg) return `${shortImg(baseImg)} → ${shortImg(runImg)}`
+    if (baseImg) return `基础镜像: ${shortImg(baseImg)}`
+    if (runImg) return `运行镜像: ${shortImg(runImg)}`
+    const tpl = str('template_id') || str('build_template_id')
+    if (tpl) return '平台构建模板'
+    const df = str('dockerfile_path')
+    if (df) return `Dockerfile: ${df}`
+    const src = str('source')
+    if (src === 'git_repo') return '直连仓库构建'
+    return undefined
   }
   if (nodeType === 'ssh_deploy') {
     // SSH 部署：目标机优先（部署位置是关键信息），容器名次之

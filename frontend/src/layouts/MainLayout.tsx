@@ -76,9 +76,9 @@ const pageTitles: Record<string, string> = {
   // DAG 流水线详情族：/dag 前缀只命中编排页，不误吞 /dag-runs（后续以 - 相连）
   '/pipelines/dag': '流水线编排',
   '/pipelines/dag-runs': 'DAG 运行详情',
-  '/takeover/tasks': '接管任务详情',
-  '/takeover/preview': '反推结果预览',
-  '/takeover': '接管工作台',
+  '/takeover/tasks': '纳管任务详情',
+  '/takeover/preview': '清单预览',
+  '/takeover': '存量纳管',
   '/artifacts': '制品管理',
   '/environments': '环境管理',
   '/settings': '系统设置',
@@ -317,9 +317,9 @@ const ROUTE_TITLES: ReadonlyArray<readonly [string, string]> = [
   ['/artifacts', '制品管理'],
   ['/environments', '环境管理'],
   ['/pipelines', '流水线'],
-  ['/takeover/tasks', '接管任务详情'],
-  ['/takeover/preview', '反推结果预览'],
-  ['/takeover', '接管工作台'],
+  ['/takeover/tasks', '纳管任务详情'],
+  ['/takeover/preview', '清单预览'],
+  ['/takeover', '存量纳管'],
   ['/settings', '系统设置'],
 ]
 
@@ -689,11 +689,11 @@ export default function MainLayout() {
                 aria-label="面包屑"
               >
                 <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/takeover')}>
-                  接管工作台
+                  存量纳管
                 </Typography.Link>
                 <Typography.Text type="secondary">/</Typography.Text>
                 <Typography.Text strong data-testid="page-title">
-                  反推结果预览
+                  清单预览
                 </Typography.Text>
               </nav>
             ) : location.pathname.startsWith('/takeover/tasks/') ? (
@@ -702,11 +702,11 @@ export default function MainLayout() {
                 aria-label="面包屑"
               >
                 <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/takeover')}>
-                  接管工作台
+                  存量纳管
                 </Typography.Link>
                 <Typography.Text type="secondary">/</Typography.Text>
                 <Typography.Text strong data-testid="page-title">
-                  接管任务详情
+                  纳管任务详情
                 </Typography.Text>
               </nav>
             ) : (
@@ -779,7 +779,7 @@ export default function MainLayout() {
             </Dropdown>
             <span className="ud-header-divider" aria-hidden="true" />
             <Dropdown
-              open={userMenuOpen}
+              open={userMenuOpen && !tokensOpen && !pwdOpen}
               onOpenChange={(open) => setUserMenuOpen(open && !tokensOpen && !pwdOpen)}
               trigger={['click']}
               placement="bottomRight"

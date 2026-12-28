@@ -274,13 +274,13 @@ describe('待审批角标', () => {
     })
 
     const { unmount: u1 } = renderLayout('/takeover/preview')
-    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('接管工作台')
-    expect(screen.getByTestId('page-title')).toHaveTextContent('反推结果预览')
+    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('存量纳管')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('清单预览')
     u1()
 
     const { unmount: u2 } = renderLayout('/takeover/tasks/task-1')
-    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('接管工作台')
-    expect(screen.getByTestId('page-title')).toHaveTextContent('接管任务详情')
+    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('存量纳管')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('纳管任务详情')
     u2()
 
     renderLayout('/deployments/dep-99')

@@ -19,6 +19,7 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { createRole, deleteRole, listRoles, updateRole } from '../../api/settings'
+import { usePlatformFeatures } from '../../api/features'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
 import QueryState from '../../components/ui/QueryState'
@@ -38,12 +39,25 @@ interface RoleFormValues {
 function PermissionMatrix({
   value,
   onChange,
+  showArtifacts = true,
 }: {
   value?: string[]
   onChange?: (perms: string[]) => void
+  showArtifacts?: boolean
 }) {
   const perms = value ?? []
   const setPerms = (next: string[]) => onChange?.(next)
+
+  const visibleGroups = useMemo(
+    () =>
+      PERMISSION_GROUPS.filter(
+        (g) =>
+          g.module !== 'artifacts' ||
+          showArtifacts ||
+          g.items.some((item) => perms.includes(item.key)),
+      ),
+    [showArtifacts, perms],
+  )
 
   const toggle = (key: string, checked: boolean) => {
     setPerms(checked ? [...perms, key] : perms.filter((p) => p !== key))
@@ -76,7 +90,7 @@ function PermissionMatrix({
         <span>模块</span>
         <span>操作权限（多选，勾选模块名整行全选）</span>
       </div>
-      {PERMISSION_GROUPS.map((group, idx) => {
+      {visibleGroups.map((group, idx) => {
         const keys = group.items.map((i) => i.key)
         const checkedCount = keys.filter((k) => perms.includes(k)).length
         const allChecked = checkedCount === keys.length
@@ -86,13 +100,13 @@ function PermissionMatrix({
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 16,
-              padding: '10px 16px',
+              gap: 12,
+              padding: '10px 14px',
               background: idx % 2 === 1 ? 'var(--ud-bg-faint)' : 'var(--ud-glass-bg)',
               borderTop: idx === 0 ? 'none' : '1px solid var(--ud-bg-subtle)',
             }}
           >
-            <span style={{ width: 112, flexShrink: 0 }}>
+            <span style={{ width: 104, flexShrink: 0 }}>
               <Checkbox
                 checked={allChecked}
                 indeterminate={checkedCount > 0 && !allChecked}
@@ -106,9 +120,10 @@ function PermissionMatrix({
             <div
               style={{
                 flex: 1,
+                minWidth: 0,
                 display: 'grid',
                 gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                gap: '8px 16px',
+                gap: '8px 12px',
               }}
             >
               {group.items.map((item) => (
@@ -137,6 +152,7 @@ function PermissionMatrix({
 
 export default function RoleManagementPage() {
   const queryClient = useQueryClient()
+  const features = usePlatformFeatures(true)
   const [editorOpen, setEditorOpen] = useState(false)
   const [editing, setEditing] = useState<Role | null>(null)
   const [form] = Form.useForm<RoleFormValues>()
@@ -281,7 +297,8 @@ export default function RoleManagementPage() {
       >
         <Table<Role>
           rowKey="id"
-          scroll={{ x: 'max-content' }}
+          tableLayout="fixed"
+          scroll={{ x: 680 }}
           columns={columns}
           dataSource={roles}
           loading={isFetching && !data}
@@ -297,7 +314,11 @@ export default function RoleManagementPage() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 36 }}>
             <span>{editing ? `编辑角色：${editing.name}` : '新建角色'}</span>
             <Typography.Text style={{ fontSize: 12, color: ui.primaryText, fontWeight: 500 }}>
-              已选 {selectedPerms?.length ?? 0} / {ALL_PERMISSIONS.length} 项权限
+              已选 {selectedPerms?.length ?? 0} /{' '}
+              {features.artifacts_enabled
+                ? ALL_PERMISSIONS.length
+                : ALL_PERMISSIONS.filter((p) => !p.startsWith('artifacts:')).length}{' '}
+              项权限
             </Typography.Text>
           </div>
         }
@@ -338,7 +359,7 @@ export default function RoleManagementPage() {
             style={{ marginBottom: 0 }}
             rules={[{ required: true, message: '至少勾选一项权限' }]}
           >
-            <PermissionMatrix />
+            <PermissionMatrix showArtifacts={features.artifacts_enabled} />
           </Form.Item>
         </Form>
       </Modal>

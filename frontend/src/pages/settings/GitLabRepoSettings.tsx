@@ -183,7 +183,7 @@ export default function GitLabRepoSettingsPage() {
     {
       title: '名称',
       dataIndex: 'name',
-      width: 136,
+      width: 116,
       ellipsis: true,
       render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
     },
@@ -214,13 +214,13 @@ export default function GitLabRepoSettingsPage() {
     {
       title: '到期状态',
       dataIndex: 'expires_at',
-      width: 112,
+      width: 100,
       render: (v?: string | null) => <ExpiryStatusTag expiresAt={v} />,
     },
     {
       title: '连通状态',
       key: 'status',
-      width: 102,
+      width: 88,
       render: (_, record) => {
         const res = testResults[record.id]
         if (!res) return <Tag color="default">未测试</Tag>
@@ -242,8 +242,7 @@ export default function GitLabRepoSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 296,
-      fixed: 'right',
+      width: 232,
       render: (_, record) => (
         <Space size={6}>
           <Button
@@ -333,7 +332,8 @@ export default function GitLabRepoSettingsPage() {
         <Table<GitLabRepo>
           rowKey="id"
           size="middle"
-          scroll={{ x: 'max-content' }}
+          tableLayout="fixed"
+          scroll={{ x: 780 }}
           columns={columns}
           dataSource={listQuery.data ?? []}
           loading={listQuery.isLoading}
