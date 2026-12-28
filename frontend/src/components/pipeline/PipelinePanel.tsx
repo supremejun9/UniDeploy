@@ -38,6 +38,7 @@ import {
 import { listApplicationGitRefs } from '../../api/applications'
 import { listEnvironments } from '../../api/environments'
 import { listBaseImageOptions, listBuildCredentialOptions } from '../../api/settings'
+import { toUniqueBaseImageSelectOptions } from '../../utils/baseImageOptions'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
@@ -278,13 +279,9 @@ export default function PipelinePanel({
     retry: false,
   })
   const [legacyBaseImage, setLegacyBaseImage] = useState('')
-  const baseImageOptions = (() => {
-    const opts = (baseImageOptionsQuery.data ?? []).map((o) => ({ value: o.image_ref, label: o.name }))
-    if (legacyBaseImage && !opts.some((o) => o.value === legacyBaseImage)) {
-      opts.push({ value: legacyBaseImage, label: legacyBaseImage })
-    }
-    return opts
-  })()
+  const baseImageOptions = toUniqueBaseImageSelectOptions(baseImageOptionsQuery.data, {
+    extraValues: legacyBaseImage ? [legacyBaseImage] : [],
+  })
 
   // 「进入编排画布」时置位：保存成功后先落库引擎切换，再跳转画布路由
   const canvasRedirectRef = useRef(false)

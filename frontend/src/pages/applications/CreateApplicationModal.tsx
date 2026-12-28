@@ -6,6 +6,7 @@ import { ReloadOutlined } from '@ant-design/icons'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
 import { listProjectGroups } from '../../api/projectGroups'
+import { toUniqueBaseImageSelectOptions } from '../../utils/baseImageOptions'
 import {
   listBaseImageOptions,
   listBuildTemplateOptions,
@@ -231,11 +232,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     retry: false,
   })
   const baseImageAutoOptions = useMemo(
-    () =>
-      (baseImagesQuery.data ?? []).map((img) => ({
-        value: img.image_ref,
-        label: `${img.name}（${img.image_ref}）`,
-      })),
+    () => toUniqueBaseImageSelectOptions(baseImagesQuery.data, { includeRefInLabel: true }),
     [baseImagesQuery.data],
   )
   const deployHostOptions = useMemo(
