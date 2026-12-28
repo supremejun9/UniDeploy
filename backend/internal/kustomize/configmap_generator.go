@@ -371,6 +371,108 @@ func renderDiffLabel(header HeaderMeta) string {
 	return "rendered.yaml"
 }
 
+func extractPatchedSecretRefs(kust *KustomizationFile) map[string]bool {
+	out := map[string]bool{}
+	if kust == nil {
+		return out
+	}
+	for _, p := range kust.Patches {
+		if p.Patch == "" {
+			continue
+		}
+		var obj map[string]any
+		if err := sigsyaml.Unmarshal([]byte(p.Patch), &obj); err != nil {
+			continue
+		}
+		spec, _ := obj["spec"].(map[string]any)
+		var tpl map[string]any
+		if jt, ok := spec["jobTemplate"].(map[string]any); ok {
+			if js, ok := jt["spec"].(map[string]any); ok {
+				tpl, _ = js["template"].(map[string]any)
+			}
+		} else {
+			tpl, _ = spec["template"].(map[string]any)
+		}
+		tplSpec, _ := tpl["spec"].(map[string]any)
+		containers, _ := tplSpec["containers"].([]any)
+		for _, item := range containers {
+			c, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if efs, ok := c["envFrom"].([]any); ok {
+				for _, ef := range efs {
+					if m, ok := ef.(map[string]any); ok {
+						if sr, has := m["secretRef"].(map[string]any); has {
+							if name := strings.TrimSpace(fmt.Sprint(sr["name"])); name != "" && name != "<nil>" {
+								out[name] = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func matchesGeneratedConfigMapName(actual, base string) bool {
+	if actual == "" || base == "" {
+		return false
+	}
+	if actual == base {
+		return true
+	}
+	return strings.HasPrefix(actual, base+"-") && len(actual) == len(base)+11
+}
+
+func cloneConfigMapGeneratorsForTarget(
+	sourceFiles map[string]string,
+	srcKust *KustomizationFile,
+	oldWorkloadName, targetWorkloadName, targetNamespace string,
+) ([]ConfigMapGeneratorArgs, map[string]string, map[string]string) {
+	if srcKust == nil || len(srcKust.ConfigMapGenerator) == 0 {
+		return nil, nil, nil
+	}
+	oldDefaultCM := defaultConfigMapName(oldWorkloadName)
+	targetDefaultCM := defaultConfigMapName(targetWorkloadName)
+	oldToNew := make(map[string]string, len(srcKust.ConfigMapGenerator))
+	clonedGens := make([]ConfigMapGeneratorArgs, 0, len(srcKust.ConfigMapGenerator))
+	extraFiles := map[string]string{}
+
+	for _, gen := range srcKust.ConfigMapGenerator {
+		oldCM := strings.TrimSpace(gen.Name)
+		if oldCM == "" {
+			continue
+		}
+		newCM := oldCM
+		if oldCM == oldDefaultCM && oldWorkloadName != targetWorkloadName {
+			newCM = targetDefaultCM
+		}
+		oldToNew[oldCM] = newCM
+
+		cpGen := gen
+		cpGen.Name = newCM
+		cpGen.Namespace = targetNamespace
+		if len(gen.Files) > 0 {
+			cpGen.Files = append([]string(nil), gen.Files...)
+			for _, f := range gen.Files {
+				clean := strings.TrimLeft(path.Clean(strings.TrimSpace(f)), "/")
+				if clean != "" {
+					if content, ok := sourceFiles[clean]; ok {
+						extraFiles[clean] = content
+					}
+				}
+			}
+		}
+		if len(gen.Literals) > 0 {
+			cpGen.Literals = append([]string(nil), gen.Literals...)
+		}
+		clonedGens = append(clonedGens, cpGen)
+	}
+	return clonedGens, oldToNew, extraFiles
+}
+
 func extractConfigMountHints(kust *KustomizationFile) (mountPath string, asEnvFrom bool) {
 	for _, p := range kust.Patches {
 		if p.Patch == "" {

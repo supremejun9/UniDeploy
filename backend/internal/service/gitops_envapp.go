@@ -123,6 +123,10 @@ func (t *envAppTarget) requiresApproval() bool {
 // resolveEnvAppTarget 解析应用在目标环境的 Kustomize 目录读写目标：
 // 必须存在绑定行，目录必须为标准 envs/<env>/<app>（即便环境按分支隔离也不降级）。
 func (s *ApplicationService) resolveEnvAppTarget(ctx context.Context, appID, envID string) (*envAppTarget, error) {
+	return s.resolveEnvAppTargetWithOpts(ctx, appID, envID, false)
+}
+
+func (s *ApplicationService) resolveEnvAppTargetWithOpts(ctx context.Context, appID, envID string, allowSelfExternalWrite bool) (*envAppTarget, error) {
 	appID, envID = strings.TrimSpace(appID), strings.TrimSpace(envID)
 	app, err := s.apps.FindByID(ctx, appID)
 	if err != nil {
@@ -132,7 +136,7 @@ func (s *ApplicationService) resolveEnvAppTarget(ctx context.Context, appID, env
 		return nil, err
 	}
 	if len(app.DeletionPlan) > 0 || (app.DeletionClaimUntil != nil && app.DeletionClaimUntil.After(time.Now())) ||
-		(app.ExternalWriteUntil != nil && app.ExternalWriteUntil.After(time.Now())) {
+		(!allowSelfExternalWrite && app.ExternalWriteUntil != nil && app.ExternalWriteUntil.After(time.Now())) {
 		return nil, errx.Conflict("应用正在执行删除或清理操作，暂不可修改配置")
 	}
 	if s.gitopsBindings == nil {

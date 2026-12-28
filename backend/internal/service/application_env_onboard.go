@@ -239,6 +239,7 @@ func (s *ApplicationService) PreflightEnvironmentOnboard(ctx context.Context, ap
 	if err != nil {
 		return nil, err
 	}
+	existing = s.filterOtherEnvManagedDeployments(probeCtx, app, env.ID, "", existing)
 	if len(namespaces) == 0 {
 		if nss, nerr := k8s.ListNamespaces(probeCtx, []byte(env.K8sKubeconfig)); nerr == nil {
 			namespaces = nss
@@ -292,6 +293,49 @@ func (s *ApplicationService) probeClusterForOnboard(ctx context.Context, env *mo
 		return nil, nil, errx.ServiceUnavailable("读取目标环境 K8s 名称空间失败，请检查环境连接与 namespaces 的 list 权限")
 	}
 	return nil, namespaces, nil
+}
+
+// filterOtherEnvManagedDeployments 排除本应用已在其他环境正式纳管且位于不同命名空间的 Deployment，
+// 防止同集群按 Namespace 隔离多环境（如 dev/uat 共用集群）时误将其他环境的受管负载判为存量冲突。
+func (s *ApplicationService) filterOtherEnvManagedDeployments(
+	ctx context.Context,
+	app *model.Application,
+	targetEnvID, targetNamespace string,
+	existing []k8s.ExistingDeployment,
+) []k8s.ExistingDeployment {
+	if len(existing) == 0 || s.gitopsBindings == nil || app == nil {
+		return existing
+	}
+	bindings, err := s.gitopsBindings.ListByApp(ctx, app.ID)
+	if err != nil || len(bindings) == 0 {
+		return existing
+	}
+	otherManaged := make(map[string]struct{}, len(bindings))
+	for _, b := range bindings {
+		if b.EnvironmentID == "" || b.EnvironmentID == targetEnvID {
+			continue
+		}
+		ns := strings.TrimSpace(b.Namespace)
+		wn := strings.TrimSpace(b.EffectiveWorkloadName(app.Name))
+		if ns != "" && wn != "" {
+			otherManaged[ns+"/"+wn] = struct{}{}
+		}
+	}
+	if len(otherManaged) == 0 {
+		return existing
+	}
+	filtered := make([]k8s.ExistingDeployment, 0, len(existing))
+	for _, d := range existing {
+		if targetNamespace != "" && d.Namespace == targetNamespace {
+			filtered = append(filtered, d)
+			continue
+		}
+		if _, managedByOtherEnv := otherManaged[d.Namespace+"/"+d.Name]; managedByOtherEnv {
+			continue
+		}
+		filtered = append(filtered, d)
+	}
+	return filtered
 }
 
 // BindEnvironment 显式接入新环境：复核无接管锁、无重复绑定、目标集群无存量同名负载、
@@ -409,6 +453,7 @@ func (s *ApplicationService) BindEnvironment(ctx context.Context, appID string, 
 		if err != nil {
 			return nil, err
 		}
+		existing = s.filterOtherEnvManagedDeployments(probeCtx, app, env.ID, namespace, existing)
 		if len(existing) > 0 {
 			return nil, errx.Conflict(fmt.Sprintf("目标环境 %s 集群中已存在同名存量 Deployment（%s/%s），请使用「原地收编」（mode=adopt）", env.Name, existing[0].Namespace, existing[0].Name))
 		}
@@ -460,6 +505,9 @@ func (s *ApplicationService) initEnvBuildConfigFromDefaults(ctx context.Context,
 	if s.creds != nil {
 		if cred, err := s.creds.FindByID(ctx, row.RegistryCredentialID); err == nil && cred != nil {
 			row.RegistryType = cred.Type
+			if derived := buildRegistryURLFromCredential(cred, row.RegistryProject); derived != "" {
+				row.RegistryURL = derived
+			}
 		}
 	}
 	if row.DockerfileSource == "" {

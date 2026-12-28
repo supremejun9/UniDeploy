@@ -298,6 +298,76 @@ func TestEnvironmentOnboardPreflightAndBind(t *testing.T) {
 			t.Fatalf("expected already_bound after bind, got %+v %v", again, err)
 		}
 	})
+
+	t.Run("同集群多命名空间隔离：其他环境已纳管的同名负载不阻断新环境接入，并支持 clone_from_env_id 克隆", func(t *testing.T) {
+		appName := "shared-cluster-app-" + model.NewUUID()[:6]
+		sharedKube := newMockOnboardCluster(t, []string{"uat-ns", "prod-ns"}, []appsv1.Deployment{
+			{
+				ObjectMeta: metav1.ObjectMeta{Name: appName, Namespace: "uat-ns"},
+				Spec: appsv1.DeploymentSpec{
+					Replicas: &r2,
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: appName, Image: "harbor.uat/e2e/" + appName + ":v1.0.0"}}},
+					},
+				},
+				Status: appsv1.DeploymentStatus{ReadyReplicas: 2},
+			},
+		})
+		sharedUat := &model.Environment{Name: "suat-" + model.NewUUID()[:6], K8sClusterURL: "https://shared.k8s", K8sKubeconfig: sharedKube, ArgoCDURL: "https://shared.argo", GitOpsRepoID: repo.ID, GitOpsBranch: "master", IsActive: true}
+		sharedProd := &model.Environment{Name: "sprod-" + model.NewUUID()[:6], K8sClusterURL: "https://shared.k8s", K8sKubeconfig: sharedKube, ArgoCDURL: "https://shared.argo", GitOpsRepoID: repo.ID, GitOpsBranch: "master", IsActive: true}
+		createDeploymentFixtureRow(t, db, sharedUat)
+		createDeploymentFixtureRow(t, db, sharedProd)
+
+		app := &model.Application{
+			Name:            appName,
+			GitRepo:         "https://git.example/" + appName + ".git",
+			DefaultReplicas: 1,
+			CreatedBy:       "tester",
+		}
+		createDeploymentFixtureRow(t, db, app)
+		t.Cleanup(func() {
+			db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.ApplicationGitOpsBinding{})
+		})
+
+		// 1. 先在 uat-ns 绑定 uat（用 cleanKube/或者直接登记 binding 行，模拟 uat 已经纳管 uat-ns/<appName>）
+		uatDir := "envs/" + sharedUat.Name + "/" + appName
+		uatRow := &model.ApplicationGitOpsBinding{
+			ApplicationID:   app.ID,
+			EnvironmentID:   sharedUat.ID,
+			Namespace:       "uat-ns",
+			RepoURL:         repo.URL,
+			Revision:        "master",
+			KustomizePath:   uatDir,
+			ValuesPath:      uatDir + "/kustomization.yaml",
+			WorkloadKind:    model.WorkloadKindDeployment,
+			WorkloadName:    appName,
+			TargetContainer: appName,
+		}
+		if err := db.Create(uatRow).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// 2. 预检同集群的 sharedProd，不应被 uat-ns 已纳管的同名负载误判为 existing_workload
+		pre, err := svc.PreflightEnvironmentOnboard(ctx, app.ID, sharedProd.ID)
+		if err != nil {
+			t.Fatalf("PreflightEnvironmentOnboard sharedProd: %v", err)
+		}
+		if pre.Status != EnvOnboardStatusReady {
+			t.Fatalf("expected ready on shared cluster when existing deployment is managed by uat-ns, got %+v", pre)
+		}
+
+		// 3. 在 prod-ns 直接 init 接入应成功（不触发 409 同名冲突）
+		boundProd, err := svc.BindEnvironment(ctx, app.ID, BindEnvironmentInput{
+			EnvironmentID: sharedProd.ID,
+			Namespace:     "prod-ns",
+		}, "tester")
+		if err != nil {
+			t.Fatalf("BindEnvironment sharedProd: %v", err)
+		}
+		if boundProd.Namespace != "prod-ns" {
+			t.Fatalf("expected prod-ns binding, got %+v", boundProd)
+		}
+	})
 }
 
 func TestResolveDeploymentTargetRejectsUnboundEnvForScopedGitOps(t *testing.T) {

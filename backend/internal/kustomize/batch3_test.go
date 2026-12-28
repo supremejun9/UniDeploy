@@ -270,3 +270,111 @@ func TestBuildCanaryDeployment(t *testing.T) {
 		t.Fatalf("unexpected canary image: %s", canary.Spec.Template.Spec.Containers[0].Image)
 	}
 }
+
+func TestCloneEnvManifestsWithConfigMapGeneratorAndSecretRef(t *testing.T) {
+	srcFiles, _, err := BuildGreenfieldManifests(GreenfieldInput{
+		Header: HeaderMeta{
+			EnvName:   "uat",
+			AppName:   "order-api",
+			Namespace: "v2-e2e-uat",
+		},
+		WorkloadName:    "order-api",
+		TargetContainer: "order-api",
+		InitialImage:    "harbor.uat/e2e/order-api:v2.0.0",
+		Replicas:        1,
+		ServicePort:     8080,
+		CreateService:   true,
+	})
+	if err != nil {
+		t.Fatalf("BuildGreenfieldManifests: %v", err)
+	}
+
+	// Add configMapGenerator file in uat
+	updated, _, _, err := UpsertConfigFile(srcFiles, ConfigFileUpsertRequest{
+		Header:          HeaderMeta{EnvName: "uat", AppName: "order-api", Namespace: "v2-e2e-uat"},
+		WorkloadKind:    "Deployment",
+		WorkloadName:    "order-api",
+		TargetContainer: "order-api",
+		Name:            "application.yaml",
+		Content:         "app:\n  mode: uat\n",
+		MountPath:       "/etc/order-api",
+		AsEnvFrom:       false,
+	})
+	if err != nil {
+		t.Fatalf("UpsertConfigFile: %v", err)
+	}
+	for k, v := range updated {
+		srcFiles[k] = v
+	}
+
+	// Attach a uat-only platform business Secret ref via kustomization.yaml patch
+	refs := []string{"order-db-secret"}
+	kustWithSec, _, _, err := ApplyPatchUpdate(srcFiles, PatchUpdateRequest{
+		Header:          HeaderMeta{EnvName: "uat", AppName: "order-api", Namespace: "v2-e2e-uat"},
+		WorkloadKind:    "Deployment",
+		WorkloadName:    "order-api",
+		TargetContainer: "order-api",
+		SecretRefs:      &refs,
+	})
+	if err != nil {
+		t.Fatalf("ApplyPatchUpdate SecretRefs: %v", err)
+	}
+	srcFiles["kustomization.yaml"] = kustWithSec
+
+	// Clone uat -> prod with target prod image and namespace
+	prodFiles, prodRendered, err := CloneEnvManifests(srcFiles, CloneEnvInput{
+		Header: HeaderMeta{
+			EnvName:   "prod",
+			AppName:   "order-api",
+			Namespace: "v2-e2e-prod",
+		},
+		TargetWorkloadName: "order-api",
+		TargetContainer:    "order-api",
+		TargetImage:        "harbor.prod/e2e/order-api:v2.0.0",
+	})
+	if err != nil {
+		t.Fatalf("CloneEnvManifests: %v", err)
+	}
+
+	// 1. configs/application.yaml must be copied into prod
+	if prodFiles["configs/application.yaml"] != "app:\n  mode: uat\n" {
+		t.Fatalf("expected configs/application.yaml copied to prod, got %q", prodFiles["configs/application.yaml"])
+	}
+	// 2. Rendered prod resources must contain hashed ConfigMap IN v2-e2e-prod namespace
+	var prodCMName string
+	for _, r := range prodRendered.Resources {
+		if r.Kind == "ConfigMap" && strings.HasPrefix(r.Name, "order-api-config-") {
+			if r.Namespace != "v2-e2e-prod" {
+				t.Fatalf("expected cloned ConfigMap in v2-e2e-prod, got %s", r.Namespace)
+			}
+			prodCMName = r.Name
+		}
+	}
+	if prodCMName == "" {
+		t.Fatalf("expected hashed ConfigMap in prod rendered output, got:\n%s", prodRendered.YAML)
+	}
+	// 3. Prod deployment must mount prodCMName, use prod image, and NOT carry uat secretRef
+	dep := prodRendered.PrimaryDeployment("order-api")
+	if dep == nil {
+		t.Fatalf("missing Deployment in prod rendered output")
+	}
+	if dep.Namespace != "v2-e2e-prod" || dep.Spec.Template.Spec.Containers[0].Image != "harbor.prod/e2e/order-api:v2.0.0" {
+		t.Fatalf("unexpected prod deployment ns/image: %s / %s", dep.Namespace, dep.Spec.Template.Spec.Containers[0].Image)
+	}
+	if len(dep.Spec.Template.Spec.Volumes) != 1 || dep.Spec.Template.Spec.Volumes[0].ConfigMap == nil || dep.Spec.Template.Spec.Volumes[0].ConfigMap.Name != prodCMName {
+		t.Fatalf("expected volume referencing %s, got %+v", prodCMName, dep.Spec.Template.Spec.Volumes)
+	}
+	for _, ef := range dep.Spec.Template.Spec.Containers[0].EnvFrom {
+		if ef.SecretRef != nil && ef.SecretRef.Name == "order-db-secret" {
+			t.Fatalf("uat-only platform secretRef order-db-secret must NOT be cloned into prod!")
+		}
+	}
+	// 4. Prod ListConfigFiles must recognize application.yaml and /etc/order-api cleanly
+	listed, err := ListConfigFiles(prodFiles)
+	if err != nil {
+		t.Fatalf("ListConfigFiles(prodFiles): %v", err)
+	}
+	if len(listed) != 1 || listed[0].Name != "application.yaml" || listed[0].MountPath != "/etc/order-api" {
+		t.Fatalf("unexpected prod ListConfigFiles: %+v", listed)
+	}
+}

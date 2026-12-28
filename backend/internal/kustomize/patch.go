@@ -692,6 +692,81 @@ func CloneEnvManifests(sourceFiles map[string]string, in CloneEnvInput) (map[str
 	oldName := clonedDep.Name
 	clonedDep.Name = targetWorkload
 	clonedDep.Namespace = ns
+
+	// 解析源环境 kustomization.yaml：提取 configMapGenerator、挂载方式与平台按环境注入的 secretRef。
+	var srcKust KustomizationFile
+	if rawKust := strings.TrimSpace(sourceFiles["kustomization.yaml"]); rawKust != "" {
+		_ = sigsyaml.Unmarshal([]byte(rawKust), &srcKust)
+	}
+	srcMountPath, srcAsEnvFrom := extractConfigMountHints(&srcKust)
+	patchedSecretRefs := extractPatchedSecretRefs(&srcKust)
+	clonedGenerators, oldToNewCM, extraConfigFiles := cloneConfigMapGeneratorsForTarget(
+		sourceFiles, &srcKust, oldName, targetWorkload, ns,
+	)
+	oldDefaultCM := defaultConfigMapName(oldName)
+
+	// 1. 剥离已由源 kustomization 注入的托管 app-configs 卷/挂载（克隆后改由目标 kustomization 补丁声明，
+	//    避免哈希 ConfigMap 名被固化进目标 deployment.yaml 导致跨命名空间 FailedMount）。
+	// 2. 其他手写 configMapGenerator 引用还原为无哈希基名，供目标环境 krusty 重新生成目标命名空间哈希。
+	if srcMountPath != "" || len(oldToNewCM) > 0 {
+		filteredVols := make([]corev1.Volume, 0, len(clonedDep.Spec.Template.Spec.Volumes))
+		for _, v := range clonedDep.Spec.Template.Spec.Volumes {
+			if srcMountPath != "" && v.Name == configVolumeName {
+				continue
+			}
+			if v.ConfigMap != nil {
+				for oldCM, newCM := range oldToNewCM {
+					if matchesGeneratedConfigMapName(v.ConfigMap.Name, oldCM) {
+						v.ConfigMap.Name = newCM
+						break
+					}
+				}
+			}
+			filteredVols = append(filteredVols, v)
+		}
+		clonedDep.Spec.Template.Spec.Volumes = filteredVols
+	}
+
+	// 清理各容器中的托管 app-configs volumeMount、跨环境平台 secretRef 与哈希化 configMapRef。
+	cleanContainerRefs := func(containers []corev1.Container) {
+		for i := range containers {
+			if srcMountPath != "" && len(containers[i].VolumeMounts) > 0 {
+				keptMounts := make([]corev1.VolumeMount, 0, len(containers[i].VolumeMounts))
+				for _, vm := range containers[i].VolumeMounts {
+					if vm.Name == configVolumeName {
+						continue
+					}
+					keptMounts = append(keptMounts, vm)
+				}
+				containers[i].VolumeMounts = keptMounts
+			}
+			if len(containers[i].EnvFrom) > 0 {
+				keptEnvFrom := make([]corev1.EnvFromSource, 0, len(containers[i].EnvFrom))
+				for _, ef := range containers[i].EnvFrom {
+					// 平台按环境加密的业务 Secret 严禁跨环境克隆，避免新环境缺少同名 Secret 导致 CreateContainerConfigError。
+					if ef.SecretRef != nil && patchedSecretRefs[ef.SecretRef.Name] {
+						continue
+					}
+					if ef.ConfigMapRef != nil {
+						if srcAsEnvFrom && matchesGeneratedConfigMapName(ef.ConfigMapRef.Name, oldDefaultCM) {
+							continue
+						}
+						for oldCM, newCM := range oldToNewCM {
+							if matchesGeneratedConfigMapName(ef.ConfigMapRef.Name, oldCM) {
+								ef.ConfigMapRef.Name = newCM
+								break
+							}
+						}
+					}
+					keptEnvFrom = append(keptEnvFrom, ef)
+				}
+				containers[i].EnvFrom = keptEnvFrom
+			}
+		}
+	}
+	cleanContainerRefs(clonedDep.Spec.Template.Spec.Containers)
+	cleanContainerRefs(clonedDep.Spec.Template.Spec.InitContainers)
+
 	if clonedDep.Spec.Template.Annotations != nil {
 		delete(clonedDep.Spec.Template.Annotations, "kubectl.kubernetes.io/restartedAt")
 		if len(clonedDep.Spec.Template.Annotations) == 0 {
@@ -759,6 +834,35 @@ func CloneEnvManifests(sourceFiles map[string]string, in CloneEnvInput) (map[str
 	if err != nil {
 		return nil, nil, err
 	}
+
+	needsRerender := false
+	for relPath, content := range extraConfigFiles {
+		bfOut.Files[relPath] = content
+		needsRerender = true
+	}
+	if len(clonedGenerators) > 0 {
+		kust, err := parseOrInitKustomization(bfOut.Files)
+		if err != nil {
+			return nil, nil, err
+		}
+		kust.ConfigMapGenerator = clonedGenerators
+		if srcMountPath != "" || srcAsEnvFrom {
+			if err := applyConfigMountPatch(
+				&kust, "apps", "v1", "Deployment", "apps/v1",
+				targetWorkload, targetContainer, defaultConfigMapName(targetWorkload),
+				srcMountPath, srcAsEnvFrom, false,
+			); err != nil {
+				return nil, nil, err
+			}
+		}
+		newKustYAML, err := marshalKustomizationWithHeader(kust, header, "Deployment", targetWorkload, ns)
+		if err != nil {
+			return nil, nil, err
+		}
+		bfOut.Files["kustomization.yaml"] = newKustYAML
+		needsRerender = true
+	}
+
 	if ps := strings.TrimSpace(in.PullSecretName); ps != "" {
 		kustYAML, rendered, _, err := ApplyPatchUpdate(bfOut.Files, PatchUpdateRequest{
 			Header:          header,
@@ -772,6 +876,13 @@ func CloneEnvManifests(sourceFiles map[string]string, in CloneEnvInput) (map[str
 			return nil, nil, err
 		}
 		bfOut.Files["kustomization.yaml"] = kustYAML
+		return bfOut.Files, rendered, nil
+	}
+	if needsRerender {
+		rendered, err := RenderInMemory(bfOut.Files, true)
+		if err != nil {
+			return nil, nil, fmt.Errorf("校验克隆目标环境清单渲染失败: %w", err)
+		}
 		return bfOut.Files, rendered, nil
 	}
 	return bfOut.Files, bfOut.Rendered, nil
@@ -933,21 +1044,30 @@ func ApplyPatchUpdate(existingFiles map[string]string, req PatchUpdateRequest) (
 		}
 	}
 
-	// 5. envFrom secretRef 引用列表（Git 仅存引用名，绝不存明文）
+	// 5. envFrom secretRef 引用列表（Git 仅存引用名，绝不存明文；保留已有 configMapRef）
 	if req.SecretRefs != nil {
 		refs := *req.SecretRefs
-		if len(refs) == 0 {
-			delete(containerPatch, "envFrom")
-		} else {
-			envFrom := make([]any, 0, len(refs))
-			for _, ref := range refs {
-				if name := strings.TrimSpace(ref); name != "" {
-					envFrom = append(envFrom, map[string]any{
-						"secretRef": map[string]any{"name": name},
-					})
+		existingEnvFrom, _ := containerPatch["envFrom"].([]any)
+		preserved := make([]any, 0, len(existingEnvFrom)+len(refs))
+		for _, ef := range existingEnvFrom {
+			if m, ok := ef.(map[string]any); ok {
+				if _, isSec := m["secretRef"]; isSec {
+					continue
 				}
 			}
-			containerPatch["envFrom"] = envFrom
+			preserved = append(preserved, ef)
+		}
+		for _, ref := range refs {
+			if name := strings.TrimSpace(ref); name != "" {
+				preserved = append(preserved, map[string]any{
+					"secretRef": map[string]any{"name": name},
+				})
+			}
+		}
+		if len(preserved) == 0 {
+			delete(containerPatch, "envFrom")
+		} else {
+			containerPatch["envFrom"] = preserved
 		}
 	}
 

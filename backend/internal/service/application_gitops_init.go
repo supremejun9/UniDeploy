@@ -84,8 +84,26 @@ func (s *ApplicationService) envInitialImage(ctx context.Context, app *model.App
 		return "", "", err
 	}
 	imageURL := cfg.RegistryURL
+	regType := cfg.RegistryType
 	credID := cfg.RegistryCredentialID
-	if credID == "" {
+	proj := strings.Trim(cfg.RegistryProject, "/")
+
+	// 若目标环境配置了专属默认镜像凭证且应用尚未针对该环境单独覆盖 build_config，
+	// 优先使用目标环境的默认镜像仓（如 UAT 用 Harbor、Prod 用华为云 SWR/生产仓）。
+	hasEnvOverride := false
+	if s.buildConfigs != nil && env != nil {
+		if existingCfg, berr := s.buildConfigs.Find(ctx, app.ID, env.ID); berr == nil && existingCfg != nil {
+			hasEnvOverride = true
+		}
+	}
+	if !hasEnvOverride && env != nil && strings.TrimSpace(env.DefaultRegistryCredentialID) != "" {
+		credID = strings.TrimSpace(env.DefaultRegistryCredentialID)
+		if p := strings.Trim(env.DefaultRegistryProject, "/"); p != "" {
+			proj = p
+		}
+		imageURL = ""
+	}
+	if credID == "" && env != nil {
 		credID = strings.TrimSpace(env.DefaultRegistryCredentialID)
 	}
 	if imageURL == "" && credID != "" && s.creds != nil {
@@ -93,13 +111,10 @@ func (s *ApplicationService) envInitialImage(ctx context.Context, app *model.App
 		if err != nil {
 			return "", "", err
 		}
-		if cred.Type == model.CredentialTypeHuaweiCloudSWR && cred.Region != "" {
-			imageURL = "swr." + cred.Region + ".myhuaweicloud.com/" + strings.Trim(cfg.RegistryProject, "/")
-		} else {
-			imageURL = cred.RegistryURL
-		}
+		regType = cred.Type
+		imageURL = buildRegistryURLFromCredential(cred, proj)
 	}
-	repo, err := defaultImageRepository(app, cfg.RegistryType, imageURL)
+	repo, err := defaultImageRepository(app, regType, imageURL)
 	if err != nil {
 		return "", "", err
 	}
@@ -108,6 +123,28 @@ func (s *ApplicationService) envInitialImage(ctx context.Context, app *model.App
 		pullSecret = registryPullSecretName(app.Name)
 	}
 	return repo + ":latest", pullSecret, nil
+}
+
+func buildRegistryURLFromCredential(cred *model.RegistryCredential, project string) string {
+	if cred == nil {
+		return ""
+	}
+	proj := strings.Trim(project, "/")
+	if cred.Type == model.CredentialTypeHuaweiCloudSWR && strings.TrimSpace(cred.Region) != "" {
+		base := "swr." + strings.TrimSpace(cred.Region) + ".myhuaweicloud.com"
+		if proj != "" {
+			return base + "/" + proj
+		}
+		return base
+	}
+	base := strings.TrimRight(strings.TrimSpace(cred.RegistryURL), "/")
+	if base == "" {
+		return proj
+	}
+	if proj != "" && !strings.HasSuffix(base, "/"+proj) {
+		return base + "/" + proj
+	}
+	return base
 }
 
 // initializeEnvGitOps 在环境 GitOps 配置仓初始化 envs/<env>/<app>/（新建 BuildGreenfieldManifests，
@@ -144,7 +181,7 @@ func (s *ApplicationService) initializeEnvGitOps(ctx context.Context, app *model
 	}
 	var files map[string]string
 	if strings.TrimSpace(opts.CloneFromEnvID) != "" {
-		files, err = s.cloneEnvFiles(ctx, app, strings.TrimSpace(opts.CloneFromEnvID), env, header, workload, container, pullSecret)
+		files, err = s.cloneEnvFiles(ctx, app, strings.TrimSpace(opts.CloneFromEnvID), env, header, workload, container, image, pullSecret)
 		if err != nil {
 			return nil, err
 		}
@@ -235,12 +272,13 @@ func (s *ApplicationService) initializeEnvGitOps(ctx context.Context, app *model
 	}, nil
 }
 
-// cloneEnvFiles 读取源环境绑定目录并克隆为目标环境骨架（替换 Namespace/Workload/横幅，剥离 restartedAt）。
-func (s *ApplicationService) cloneEnvFiles(ctx context.Context, app *model.Application, sourceEnvID string, target *model.Environment, header kustomize.HeaderMeta, workload, container, pullSecret string) (map[string]string, error) {
+// cloneEnvFiles 读取源环境绑定目录并克隆为目标环境骨架（替换 Namespace/Workload/横幅/目标环境镜像仓库，剥离 restartedAt）。
+func (s *ApplicationService) cloneEnvFiles(ctx context.Context, app *model.Application, sourceEnvID string, target *model.Environment, header kustomize.HeaderMeta, workload, container, targetImage, pullSecret string) (map[string]string, error) {
 	if sourceEnvID == target.ID {
 		return nil, errx.Validation("clone_from_env_id 不能是目标环境本身")
 	}
-	src, err := s.resolveEnvAppTarget(ctx, app.ID, sourceEnvID)
+	// BindEnvironment 已持有当前应用的 claimApplicationWrite 锁，克隆读源环境须跳过同应用外部写租约自拦截
+	src, err := s.resolveEnvAppTargetWithOpts(ctx, app.ID, sourceEnvID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +288,7 @@ func (s *ApplicationService) cloneEnvFiles(ctx context.Context, app *model.Appli
 	}
 	files, _, err := kustomize.CloneEnvManifests(snap.files, kustomize.CloneEnvInput{
 		Header: header, TargetWorkloadName: workload, TargetContainer: container,
-		PullSecretName: pullSecret, HPAManaged: src.binding.HPAManaged,
+		TargetImage: targetImage, PullSecretName: pullSecret, HPAManaged: src.binding.HPAManaged,
 	})
 	if err != nil {
 		return nil, errx.Validation("克隆环境清单失败: " + err.Error())
