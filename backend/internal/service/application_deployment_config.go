@@ -304,6 +304,10 @@ func (s *ApplicationService) updateBindingSyncPolicy(ctx context.Context, t *env
 	}
 	if selfHeal != nil {
 		row.SelfHeal = *selfHeal
+		// ArgoCD 的 selfHeal 依赖 syncPolicy.automated：仅开启 selfHeal 且未显式关闭 autoSync 时自动联动开启 autoSync
+		if *selfHeal && autoSync == nil {
+			row.AutoSync = true
+		}
 	}
 	if !row.AutoSync {
 		row.SelfHeal = false
