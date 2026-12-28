@@ -141,6 +141,7 @@ type DeploymentTarget struct {
 	Revision               string `json:"revision"`
 	Path                   string `json:"path"`
 	ValuesPath             string `json:"values_path,omitempty"`
+	ImageRepository        string `json:"image_repository,omitempty"`
 	WorkloadKind           string `json:"workload_kind,omitempty"`
 	WorkloadName           string `json:"workload_name,omitempty"`
 	TargetContainer        string `json:"target_container,omitempty"`

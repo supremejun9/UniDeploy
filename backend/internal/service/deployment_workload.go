@@ -187,7 +187,7 @@ func (s *DeploymentService) commitPureGitOpsImageTag(ctx context.Context, app *m
 		return false, errx.ServiceUnavailable("GitOps 配置服务未装配，无法写入 Kustomize 配置")
 	}
 	if record.RollbackFrom == nil && env != nil {
-		if digest, merr := s.applicationSvc.VerifyDeployImageManifest(ctx, app, env.ID, record.ImageTag); merr != nil {
+		if digest, merr := s.applicationSvc.VerifyDeployImageManifestForRepo(ctx, app, env.ID, target.ImageRepository, record.ImageTag); merr != nil {
 			return false, merr
 		} else if record.ImageDigest == "" && digest != "" {
 			record.ImageDigest = digest

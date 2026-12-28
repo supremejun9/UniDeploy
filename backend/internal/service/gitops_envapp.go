@@ -867,7 +867,7 @@ func (s *ApplicationService) commitTargetImage(ctx context.Context, appID string
 		if err != nil {
 			return false, "", valuesGitError(err)
 		}
-		next, changed, err := patchEnvAppImageWithOpts(t, snap.files, imageTag, restartedAt, restartOnSameTag)
+		next, changed, err := patchEnvAppImageWithOpts(t, snap.files, target.ImageRepository, imageTag, restartedAt, restartOnSameTag)
 		if err != nil {
 			return false, "", err
 		}
@@ -895,15 +895,18 @@ func (s *ApplicationService) commitTargetImage(ctx context.Context, appID string
 
 // patchEnvAppImage 计算主容器镜像更新后的目录文件集（kustomization.yaml Strategic Merge Patch + krusty 门禁）。
 func patchEnvAppImage(t *envAppTarget, files map[string]string, imageTag, restartedAt string) (map[string]string, bool, error) {
-	return patchEnvAppImageWithOpts(t, files, imageTag, restartedAt, false)
+	return patchEnvAppImageWithOpts(t, files, "", imageTag, restartedAt, false)
 }
 
-func patchEnvAppImageWithOpts(t *envAppTarget, files map[string]string, imageTag, restartedAt string, restartOnSameTag bool) (map[string]string, bool, error) {
+func patchEnvAppImageWithOpts(t *envAppTarget, files map[string]string, imageRepoOverride, imageTag, restartedAt string, restartOnSameTag bool) (map[string]string, bool, error) {
 	sum, err := kustomize.InspectManifests(files, t.binding.EffectiveWorkloadName(t.app.Name), t.binding.TargetContainer)
 	if err != nil {
 		return nil, false, errx.Validation("Kustomize 清单无法渲染: " + err.Error())
 	}
-	repo := imageRepository(sum.Image)
+	repo := imageRepository(imageRepoOverride)
+	if repo == "" {
+		repo = imageRepository(sum.Image)
+	}
 	if repo == "" {
 		return nil, false, errx.Validation("Kustomize 主容器镜像地址无效")
 	}
