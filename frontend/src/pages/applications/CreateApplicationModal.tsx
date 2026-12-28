@@ -624,15 +624,34 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                         },
                       ]}
                       extra={
-                        isNewNamespace ? (
-                          <Tag color="cyan" style={{ marginTop: 4 }}>
-                            首次部署将自动创建该 Namespace（{namespaceValue}）
-                          </Tag>
-                        ) : allowCreateNamespace ? (
-                          '支持从已有 Namespace 下拉选择，或直接输入符合 RFC1123 的新 Namespace 名称'
-                        ) : (
-                          '当前环境已关闭新建命名空间，仅可从集群已有命名空间列表中选择'
-                        )
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
+                          <span>
+                            {isNewNamespace ? (
+                              <Tag color="cyan" style={{ marginTop: 2 }}>
+                                首次部署将自动创建该 Namespace（{namespaceValue}）
+                              </Tag>
+                            ) : allowCreateNamespace ? (
+                              '支持从已有 Namespace 下拉选择，或直接输入符合 RFC1123 的新 Namespace 名称'
+                            ) : (
+                              '当前环境已关闭新建命名空间，仅可从集群已有命名空间列表中选择'
+                            )}
+                          </span>
+                          {environmentId && (
+                            <Button
+                              size="small"
+                              type="link"
+                              icon={<ReloadOutlined />}
+                              loading={namespacesQuery.isFetching}
+                              onClick={() => {
+                                form.setFieldValue('namespace', undefined)
+                                void namespacesQuery.refetch()
+                              }}
+                              style={{ paddingInline: 4, height: 'auto' }}
+                            >
+                              刷新命名空间
+                            </Button>
+                          )}
+                        </div>
                       }
                     >
                       <Select
@@ -869,20 +888,6 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                     style={{ marginBottom: 12 }}
                   />
                 )}
-                {environmentId && !isHostEnv && (
-                  <Button
-                    size="small"
-                    icon={<ReloadOutlined />}
-                    loading={namespacesQuery.isFetching}
-                    onClick={() => {
-                      form.setFieldValue('namespace', undefined)
-                      void namespacesQuery.refetch()
-                    }}
-                    style={{ marginBottom: 12 }}
-                  >
-                    刷新命名空间
-                  </Button>
-                )}
 
                 <div className="ud-wz-infobar">
                   应用标识将生成为{' '}
@@ -897,10 +902,18 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
               <div className={`ud-wz-panel${step === 1 ? ' is-active' : ''}`}>
                 {appliedEnvDefaults && (
                   <Alert
-                    type="success"
+                    type={
+                      isHostEnv || registryType === 'dockerhub' || Boolean(form.getFieldValue('registry_project'))
+                        ? 'success'
+                        : 'info'
+                    }
                     showIcon
                     style={{ marginBottom: 14 }}
-                    message={`已自动带入环境「${environmentName}」的默认镜像仓库配置，如无需调整可直接点击下一步`}
+                    message={
+                      isHostEnv || registryType === 'dockerhub' || Boolean(form.getFieldValue('registry_project'))
+                        ? `已自动带入环境「${environmentName}」的默认镜像仓库配置，如无需调整可直接点击下一步`
+                        : `已自动带入环境「${environmentName}」的默认镜像仓库凭证，请继续选择或填写项目名称`
+                    }
                   />
                 )}
                 <div className="ud-wz-grid">

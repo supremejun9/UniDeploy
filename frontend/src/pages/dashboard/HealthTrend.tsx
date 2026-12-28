@@ -115,8 +115,13 @@ export function HealthPanel({ query, loading }: { query: { data?: DashboardHealt
   }
 
   const dims = health.dimensions
+  // 样本不足（0 < sample < 5）的维度页面已明确标注「样本不足，不计入总分」，
+  // 计算短板告警时同步剔除，避免出现「不计入总分」与「该项偏低请先处理」文案自相矛盾
   const weakest = dims
-    .filter((d): d is HealthDimension & { value: number } => d.value != null)
+    .filter(
+      (d): d is HealthDimension & { value: number } =>
+        d.value != null && !(d.sample != null && d.sample > 0 && d.sample < 5),
+    )
     .sort((a, b) => a.value - b.value)[0]
   const allClean = !weakest || weakest.value >= 90
   const note = allClean
@@ -176,7 +181,9 @@ export function HealthPanel({ query, loading }: { query: { data?: DashboardHealt
               <span className="ud-health-score">
                 {health.score != null ? Math.round(health.score) : '—'}
               </span>
-              <span className="ud-health-total">/ 100</span>
+              <span className="ud-health-total" style={{ marginInlineStart: 3 }}>
+                / 100
+              </span>
             </div>
           </div>
           {health.grade ? (
@@ -397,7 +404,13 @@ export function TrendCard({
         data: labels,
         axisLine: { lineStyle: { color: palette.axisLine } },
         axisTick: { show: false },
-        axisLabel: { color: palette.axisLabel, fontSize: 11, margin: 10, hideOverlap: true },
+        axisLabel: {
+          color: palette.axisLabel,
+          fontSize: 11,
+          margin: 10,
+          hideOverlap: true,
+          showMaxLabel: true,
+        },
       },
       yAxis: {
         type: 'value',
@@ -425,7 +438,7 @@ export function TrendCard({
           emphasis: { focus: 'none', itemStyle: { opacity: 1 } },
         },
         {
-          name: '失败',
+          name: '部署失败',
           type: 'line',
           data: failCounts,
           smooth: 0.35,
@@ -465,7 +478,12 @@ export function TrendCard({
         <span className="ud-trend-chips">
           <span className="ud-trend-chip"><i className="is-build" />构建 <b>{sumB}</b></span>
           <span className="ud-trend-chip"><i className="is-deploy" />部署 <b>{sumD}</b></span>
-          <span className={`ud-trend-chip${sumF > 0 ? ' is-fail-chip' : ''}`}><i className="is-fail" />失败 <b>{sumF}</b></span>
+          <span
+            className={`ud-trend-chip${sumF > 0 ? ' is-fail-chip' : ''}`}
+            title="统计 DORA 部署变更失败次数；构建失败请查看下方「失败原因分布」"
+          >
+            <i className="is-fail" />部署失败 <b>{sumF}</b>
+          </span>
         </span>
       </div>
       <div ref={chartRef} style={{ width: '100%', flex: 1, minHeight: 220 }} />

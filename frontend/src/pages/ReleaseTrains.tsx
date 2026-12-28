@@ -447,7 +447,8 @@ export default function ReleaseTrainsPage() {
           loading={listQuery.isLoading}
           dataSource={listQuery.data?.items ?? []}
           columns={columns}
-          scroll={{ x: 'max-content' }}
+          tableLayout="fixed"
+          scroll={{ x: 820 }}
           pagination={{
             current: page,
             pageSize: 20,
@@ -522,6 +523,21 @@ export default function ReleaseTrainsPage() {
           <Form.List name="items">
             {(fields, { add, remove }) => (
               <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr) 92px 32px',
+                    gap: 8,
+                    fontSize: 12,
+                    color: 'var(--ud-text-secondary)',
+                    paddingInline: 2,
+                  }}
+                >
+                  <span>应用</span>
+                  <span>目标镜像 Tag</span>
+                  <span>发布批次</span>
+                  <span />
+                </div>
                 {fields.map(({ key, name, ...restField }) => (
                   <div
                     key={key}

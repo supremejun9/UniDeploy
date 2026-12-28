@@ -32,6 +32,7 @@ import PrimaryButton from '../../components/ui/PrimaryButton'
 import GlassCard from '../../components/ui/GlassCard'
 import PageHeader from '../../components/ui/PageHeader'
 import RelativeTime from '../../components/ui/RelativeTime'
+import { useIsMobile } from '../../theme/hooks'
 import { ui } from '../../theme/tokens'
 import { pageParam } from '../../utils/params'
 import type { Application, ApplicationEnvVersion } from '../../types/application'
@@ -243,6 +244,7 @@ export default function ApplicationListPage() {
   const [searchText, setSearchText] = useState(() => searchParams.get('q') ?? '')
   const [createOpen, setCreateOpen] = useState(false)
   const [deleting, setDeleting] = useState<Application | null>(null)
+  const isMobile = useIsMobile()
 
   // 地址栏外部更新（如从漂移治理抽屉带 ?q= 跳转）时同步搜索输入框
   useEffect(() => {
@@ -376,7 +378,7 @@ export default function ApplicationListPage() {
     {
       title: '应用',
       dataIndex: 'name',
-      width: 264,
+      width: 224,
       render: (_, record) => {
         const repo = record.git_repo?.trim()
         const st = record.runtime_status?.status ?? 'unknown'
@@ -425,7 +427,7 @@ export default function ApplicationListPage() {
     {
       title: '部署环境',
       dataIndex: 'deployment_locations',
-      width: 210,
+      width: 176,
       responsive: ['md'],
       render: (_, record) => {
         const envItems = buildEnvItems(record)
@@ -481,7 +483,7 @@ export default function ApplicationListPage() {
     {
       title: '命名空间',
       key: 'namespaces',
-      width: 112,
+      width: 104,
       responsive: ['lg'],
       render: (_, record) => {
         if (isHostOnlyApp(record)) {
@@ -507,7 +509,7 @@ export default function ApplicationListPage() {
     {
       title: '当前版本',
       key: 'latest_version',
-      width: 196,
+      width: 172,
       responsive: ['md'],
       render: (_, record) => {
         const ld = record.latest_deployment
@@ -536,7 +538,7 @@ export default function ApplicationListPage() {
     {
       title: '运行状态',
       key: 'runtime_summary',
-      width: 118,
+      width: 108,
       responsive: ['md'],
       render: (_, record) => {
         const rs = record.runtime_status
@@ -576,7 +578,7 @@ export default function ApplicationListPage() {
     {
       title: '最近发布',
       key: 'latest_deployed_at',
-      width: 124,
+      width: 114,
       responsive: ['xl'],
       render: (_, record) => {
         const ld = record.latest_deployment
@@ -604,9 +606,9 @@ export default function ApplicationListPage() {
     {
       title: '操作',
       key: 'action',
-      width: canDelete ? 110 : 78,
+      width: canDelete ? 104 : 74,
       align: 'right' as const,
-      fixed: 'right' as const,
+      fixed: isMobile ? undefined : ('right' as const),
       render: (_: unknown, record: Application) => (
         <Space size={4}>
           <Link to={`/applications/${record.id}`}>
@@ -641,8 +643,8 @@ export default function ApplicationListPage() {
     {
       title: '应用',
       dataIndex: 'name',
-      width: 240,
-      fixed: 'left',
+      width: 220,
+      fixed: isMobile ? undefined : 'left',
       render: (_, record) => (
         <div className="ud-applist-cell">
           <Link to={`/applications/${record.id}`} className="ud-applist-name">
@@ -937,7 +939,13 @@ export default function ApplicationListPage() {
           dataSource={data?.items ?? []}
           loading={isFetching && !!data}
           pagination={pagination}
-          scroll={{ x: viewMode === 'matrix' ? Math.max(820, 240 + matrixEnvs.length * 196) : 1020 }}
+          scroll={
+            viewMode === 'matrix'
+              ? { x: Math.max(820, 220 + matrixEnvs.length * 196) }
+              : isMobile
+                ? { x: 'max-content' }
+                : undefined
+          }
           rowClassName={(record) =>
             record.runtime_status?.status === 'unhealthy' ? 'ud-row-bad' : ''
           }

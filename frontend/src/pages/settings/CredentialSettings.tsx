@@ -196,20 +196,20 @@ export default function CredentialSettingsPage() {
     {
       title: '名称',
       dataIndex: 'name',
-      width: 132,
+      width: 116,
       ellipsis: true,
       render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
     },
     {
       title: '类型',
       dataIndex: 'type',
-      width: 102,
+      width: 92,
       render: (t: CredentialType) => <Tag color="geekblue">{typeLabels[t] ?? t}</Tag>,
     },
     {
       title: '用户名 / AK',
       dataIndex: 'username',
-      width: 120,
+      width: 100,
       ellipsis: true,
       render: (v: string) => <Typography.Text code>{v}</Typography.Text>,
     },
@@ -243,13 +243,13 @@ export default function CredentialSettingsPage() {
     {
       title: '到期状态',
       dataIndex: 'expires_at',
-      width: 112,
+      width: 100,
       render: (v?: string | null) => <ExpiryStatusTag expiresAt={v} />,
     },
     {
       title: '验证状态',
       key: 'status',
-      width: 96,
+      width: 88,
       render: (_, record) => {
         const res = testResults[record.id]
         if (!res) return <Tag color="default">未测试</Tag>
@@ -271,8 +271,7 @@ export default function CredentialSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 318,
-      fixed: 'right',
+      width: 248,
       render: (_, record) => (
         <Space size={6}>
           <Button
@@ -364,7 +363,8 @@ export default function CredentialSettingsPage() {
         <Table<RegistryCredential>
           rowKey="id"
           size="middle"
-          scroll={{ x: 'max-content' }}
+          tableLayout="fixed"
+          scroll={{ x: 820 }}
           columns={columns}
           dataSource={listQuery.data ?? []}
           loading={listQuery.isLoading}

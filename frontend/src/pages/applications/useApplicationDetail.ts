@@ -213,7 +213,13 @@ export function useApplicationDetail(id?: string) {
   }
 
   const onOpenLogs = () =>
-    confirmDiscardDrafts(() => updateParams((p) => p.set('tab', isHostEnv ? 'docker' : 'pods')))
+    confirmDiscardDrafts(() => {
+      updateParams((p) => p.set('tab', isHostEnv ? 'docker' : 'pods'))
+      window.requestAnimationFrame(() => {
+        const target = document.getElementById('app-instances-section')
+        target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+      })
+    })
   const onOpenArtifacts = () =>
     confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'artifacts')))
   const onOpenDeployments = () =>

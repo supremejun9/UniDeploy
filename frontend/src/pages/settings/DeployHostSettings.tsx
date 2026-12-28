@@ -341,14 +341,7 @@ export default function DeployHostSettingsPage() {
         />
       ) : filteredHosts.length === 0 ? (
         <EmptyState
-          description="暂无部署主机。新增目标 Linux/Docker 主机后，即可在 Docker 主机环境与 DAG 流水线中引用。"
-          action={{
-            label: '新增部署主机',
-            onClick: () => {
-              setEditing(null)
-              setModalOpen(true)
-            },
-          }}
+          description="暂无部署主机。点击右上角「新增部署主机」添加目标 Linux/Docker 主机后，即可在 Docker 主机环境与 DAG 流水线中引用。"
         />
       ) : (
         <Table

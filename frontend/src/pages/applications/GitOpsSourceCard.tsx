@@ -65,14 +65,26 @@ export default function GitOpsSourceCard({
   const selfHeal = v2Binding?.self_heal ?? false
 
   const syncPolicyMutation = useMutation({
-    mutationFn: (nextSelfHeal: boolean) =>
+    mutationFn: (next: { auto_sync: boolean; self_heal: boolean }) =>
       updateGitOpsSyncPolicy(app.id, {
         environment_id: ignoreEnvId!,
-        auto_sync: autoSync,
-        self_heal: nextSelfHeal,
+        auto_sync: next.auto_sync,
+        self_heal: next.self_heal,
       }),
-    onSuccess: (_, nextSelfHeal) => {
-      message.success(nextSelfHeal ? '已开启 ArgoCD 自动自愈（Self-Heal）' : '已关闭 ArgoCD 自动自愈')
+    onSuccess: (updated, next) => {
+      if (updated?.self_heal) {
+        message.success(
+          !autoSync && next.auto_sync
+            ? '已联动开启 ArgoCD 自动同步（AutoSync）与自动自愈（Self-Heal）'
+            : '已开启 ArgoCD 自动自愈（Self-Heal）',
+        )
+      } else if (updated?.auto_sync) {
+        message.success(
+          selfHeal ? '已关闭 ArgoCD 自动自愈（保留 AutoSync）' : '已开启 ArgoCD 自动同步（AutoSync）',
+        )
+      } else {
+        message.success('已切换为手动同步（同时关闭自动自愈）')
+      }
       void queryClient.invalidateQueries({ queryKey: ['application', app.id] })
       onRefresh?.()
     },
@@ -131,11 +143,26 @@ export default function GitOpsSourceCard({
         </InfoRow>
         {binding && (
           <InfoRow label="同步与自愈">
-            <Space size={8} wrap>
-              <Tag color={autoSync ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
-                {autoSync ? 'AutoSync 开启' : '手动同步'}
-              </Tag>
-              <Tooltip title="开启后集群被旁路手改的受管字段将由 ArgoCD 自动纠偏还原">
+            <Space size={12} wrap>
+              <Tooltip title="开启后 GitOps 配置仓变更将由 ArgoCD 自动同步到集群；关闭后需手动触发同步（同时关闭自愈）">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+                  <Switch
+                    size="small"
+                    aria-label="自动同步开关"
+                    checked={autoSync}
+                    loading={syncPolicyMutation.isPending}
+                    disabled={!canManage || !ignoreEnvId}
+                    onChange={(checked) =>
+                      syncPolicyMutation.mutate({
+                        auto_sync: checked,
+                        self_heal: checked ? selfHeal : false,
+                      })
+                    }
+                  />
+                  <span>{autoSync ? 'AutoSync 自动同步' : '手动同步'}</span>
+                </span>
+              </Tooltip>
+              <Tooltip title="开启后集群被旁路手改的受管字段将由 ArgoCD 自动纠偏还原（依赖 AutoSync，开启时自动联动启用）">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
                   <Switch
                     size="small"
@@ -143,7 +170,12 @@ export default function GitOpsSourceCard({
                     checked={selfHeal}
                     loading={syncPolicyMutation.isPending}
                     disabled={!canManage || !ignoreEnvId}
-                    onChange={(checked) => syncPolicyMutation.mutate(checked)}
+                    onChange={(checked) =>
+                      syncPolicyMutation.mutate({
+                        auto_sync: checked ? true : autoSync,
+                        self_heal: checked,
+                      })
+                    }
                   />
                   <span>Self-Heal 自愈</span>
                 </span>

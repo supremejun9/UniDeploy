@@ -177,7 +177,7 @@ export default function DeveloperWorkspace({
                         className={`ud-recent-avatar is-av-${avatarBucket(app.name)}`}
                         aria-hidden="true"
                       >
-                        {app.name.slice(0, 2)}
+                        {(app.name.trim()[0] ?? 'A').toUpperCase()}
                       </i>
                       <span className="ud-ws-appname">{app.name}</span>
                     </button>

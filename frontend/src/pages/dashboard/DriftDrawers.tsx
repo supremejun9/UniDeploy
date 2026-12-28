@@ -146,7 +146,11 @@ export function DriftDrawer({
       open={open}
       onClose={onClose}
       width="min(820px, 94vw)"
-      title={`GitOps 漂移（${filteredItems.length}/${items.length}）`}
+      title={
+        filteredItems.length === items.length
+          ? `GitOps 漂移（共 ${items.length} 项）`
+          : `GitOps 漂移（已筛选 ${filteredItems.length} / 共 ${items.length} 项）`
+      }
       extra={
         onRefresh ? (
           <Button size="small" icon={<ReloadOutlined />} loading={refreshing} onClick={onRefresh}>

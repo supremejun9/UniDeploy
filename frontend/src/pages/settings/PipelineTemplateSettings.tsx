@@ -478,13 +478,16 @@ export default function PipelineTemplateSettingsPage() {
           columns={columns}
           dataSource={listQuery.data}
           pagination={{ pageSize: 10, showSizeChanger: false }}
-          scroll={{ x: 'max-content' }}
+          tableLayout="fixed"
+          scroll={{ x: 760 }}
         />
       )}
 
       <Modal
         title={previewing ? `模板拓扑预览：${previewing.name}` : '预览'}
         open={!!previewing}
+        centered
+        styles={{ body: { maxHeight: '72vh', overflowY: 'auto', paddingRight: 4 } }}
         footer={<Button onClick={() => setPreviewing(null)}>关闭</Button>}
         onCancel={() => setPreviewing(null)}
         width={680}
@@ -547,8 +550,10 @@ export default function PipelineTemplateSettingsPage() {
       <Modal
         title={editing ? `编辑自定义模板：${editing.name}` : '新增自定义流水线模板'}
         open={modalOpen}
+        centered
         destroyOnHidden
         width={780}
+        styles={{ body: { maxHeight: '70vh', overflowY: 'auto', paddingRight: 4 } }}
         onCancel={() => {
           setModalOpen(false)
           setEditing(null)

@@ -244,7 +244,6 @@ export default function ExpectedVsActualCard({
             ? '未知'
             : expectedContainer.cpu_limit === actualContainer.cpu_limit &&
                 (!expectedContainer.cpu_request ||
-                  !actualContainer.cpu_request ||
                   expectedContainer.cpu_request === actualContainer.cpu_request)
               ? '一致'
               : '不一致',
@@ -254,7 +253,6 @@ export default function ExpectedVsActualCard({
           !!actualContainer?.cpu_limit &&
           (expectedContainer.cpu_limit !== actualContainer.cpu_limit ||
             (!!expectedContainer.cpu_request &&
-              !!actualContainer.cpu_request &&
               expectedContainer.cpu_request !== actualContainer.cpu_request)),
       })
       rowsOut.push({
@@ -269,7 +267,6 @@ export default function ExpectedVsActualCard({
             ? '未知'
             : expectedContainer.memory_limit === actualContainer.memory_limit &&
                 (!expectedContainer.memory_request ||
-                  !actualContainer.memory_request ||
                   expectedContainer.memory_request === actualContainer.memory_request)
               ? '一致'
               : '不一致',
@@ -279,7 +276,6 @@ export default function ExpectedVsActualCard({
           !!actualContainer?.memory_limit &&
           (expectedContainer.memory_limit !== actualContainer.memory_limit ||
             (!!expectedContainer.memory_request &&
-              !!actualContainer.memory_request &&
               expectedContainer.memory_request !== actualContainer.memory_request)),
       })
       return rowsOut

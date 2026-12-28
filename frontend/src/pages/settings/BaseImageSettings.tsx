@@ -95,7 +95,7 @@ export default function BaseImageSettingsPage() {
     {
       title: '名称',
       dataIndex: 'name',
-      width: 180,
+      width: 156,
       render: (name: string, record) => (
         <div style={{ minWidth: 0 }}>
           <Typography.Text strong style={{ display: 'block', wordBreak: 'break-word' }}>
@@ -131,7 +131,7 @@ export default function BaseImageSettingsPage() {
     {
       title: '状态',
       key: 'status',
-      width: 72,
+      width: 64,
       render: () => <Tag color="green">可用</Tag>,
     },
     {
@@ -144,8 +144,7 @@ export default function BaseImageSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 124,
-      fixed: 'right',
+      width: 116,
       render: (_, record) => (
         <Space size={6}>
           <Button
@@ -209,7 +208,8 @@ export default function BaseImageSettingsPage() {
         <Table<BaseImage>
           rowKey="id"
           size="middle"
-          scroll={{ x: 'max-content' }}
+          tableLayout="fixed"
+          scroll={{ x: 720 }}
           columns={columns}
           dataSource={listQuery.data ?? []}
           loading={listQuery.isLoading}
