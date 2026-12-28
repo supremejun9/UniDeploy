@@ -23,12 +23,12 @@ func NewReleaseTrainHandler(svc *service.ReleaseTrainService) *ReleaseTrainHandl
 // List GET /api/v1/release-trains
 func (h *ReleaseTrainHandler) List(c *gin.Context) {
 	page, pageSize := parsePagination(c, 20)
-	res, err := h.svc.List(c.Request.Context(), repository.ReleaseTrainListFilter{
+	res, err := h.svc.ListForUser(c.Request.Context(), repository.ReleaseTrainListFilter{
 		EnvironmentID: c.Query("environment_id"),
 		Status:        c.Query("status"),
 		Page:          page,
 		PageSize:      pageSize,
-	})
+	}, middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -53,7 +53,7 @@ func (h *ReleaseTrainHandler) Create(c *gin.Context) {
 
 // Get GET /api/v1/release-trains/:id
 func (h *ReleaseTrainHandler) Get(c *gin.Context) {
-	train, err := h.svc.Get(c.Request.Context(), c.Param("id"))
+	train, err := h.svc.GetForUser(c.Request.Context(), c.Param("id"), middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -63,7 +63,7 @@ func (h *ReleaseTrainHandler) Get(c *gin.Context) {
 
 // Delete DELETE /api/v1/release-trains/:id
 func (h *ReleaseTrainHandler) Delete(c *gin.Context) {
-	if err := h.svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
+	if err := h.svc.DeleteForUser(c.Request.Context(), c.Param("id"), middleware.GetUser(c)); err != nil {
 		response.Fail(c, err)
 		return
 	}

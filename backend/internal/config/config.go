@@ -52,6 +52,10 @@ type ServerConfig struct {
 	Mode        string
 	CORSOrigins []string
 	DocsEnabled bool
+	// CookieSecure 可选覆盖会话/OAuth2 Cookie 的 Secure 属性（COOKIE_SECURE）：
+	// 未设置（nil）时按请求是否 HTTPS（TLS / X-Forwarded-Proto=https / FRONTEND_URL=https://）动态判定，
+	// 既保障公网 HTTPS 自动携带 Secure，又避免内网明文 HTTP Compose 出现登录 401 循环。
+	CookieSecure *bool
 	// TrustedProxies 可信反向代理 IP/CIDR（TRUSTED_PROXIES，逗号分隔）：
 	// 仅当 TCP 对端命中时才采信 X-Forwarded-For/真实 IP 头；默认空=不信任任何代理头，
 	// 防止伪造 XFF 绕过登录限流、污染审计来源 IP。部署在 LB/Nginx 之后按实际入口地址配置。
@@ -438,6 +442,7 @@ func Load() *Config {
 			Mode:           mode,
 			CORSOrigins:    splitCSV(getEnvString("CORS_ORIGINS", "http://localhost:5173")),
 			DocsEnabled:    getEnvBool("SWAGGER_ENABLED", mode != "release", release),
+			CookieSecure:   getEnvOptionalBool("COOKIE_SECURE", release),
 			TrustedProxies: splitCSV(getEnvString("TRUSTED_PROXIES", "")),
 		},
 		Features: FeaturesConfig{
@@ -909,6 +914,24 @@ func getEnvBool(key string, def bool, release bool) bool {
 		return def
 	}
 	return b
+}
+
+// getEnvOptionalBool 解析可选三态布尔环境变量：未设置返回 nil；
+// 已设置时与 getEnvBool 相同执行严格解析（release 非法即中止启动）。
+func getEnvOptionalBool(key string, release bool) *bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		if release {
+			log.Fatalf("环境变量 %s=%q 不是合法布尔值（1/t/T/true/0/f/F/false），release 模式拒绝启动", key, v)
+		}
+		log.Printf("警告: 环境变量 %s=%q 不是合法布尔值（1/t/T/true/0/f/F/false），已忽略并回退动态判定", key, v)
+		return nil
+	}
+	return &b
 }
 
 // getEnvDuration 解析时长环境变量（支持 "24h"/"30m"/"48" 小时数字）：fail-fast 策略同 getEnvBool

@@ -261,4 +261,30 @@ func TestPodHandlerProdLogsUnboundPreviousAllowPodExecAndDelete(t *testing.T) {
 	if w := callAs(opsUser, http.MethodDelete, basePodURL+"?environment="+prodEnv.Name, ""); w.Code != http.StatusOK || deletedCount != 1 {
 		t.Fatalf("DeleteAppPod for owned pod should succeed with 200, got %d deleted=%d: %s", w.Code, deletedCount, w.Body.String())
 	}
+
+	// 4. P1-10：AllowedDeployRoles 非空时，具备 PermPodsExec 的非 admin/ops 成员（如 qa）应放行，
+	//    此前因传入 nil perms 导致 CanOperateAppInEnv 在生产环境误拒；角色不在白名单内则被拒。
+	qaExecUser := &model.User{Username: "qa-exec-" + suffix, Email: "qa-exec-" + suffix + "@test.local", Role: model.RoleQA}
+	if err := db.Create(qaExecUser).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ApplicationMember{ApplicationID: app.ID, UserID: qaExecUser.ID, Role: model.AppMemberRoleMember}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(prodEnv).Update("allowed_deploy_roles", model.StringList{model.RoleQA, model.RoleOps}).Error; err != nil {
+		t.Fatal(err)
+	}
+	guardWithQAExec := middleware.NewPermissionGuard(&staticPermChecker{
+		grants: map[string]map[string]bool{
+			qaExecUser.ID:  {model.PermPodsLogs: true, model.PermPodsExec: true},
+			devLogsPerm.ID: {model.PermPodsLogs: true},
+		},
+	})
+	podHandler.guard = guardWithQAExec
+	if w := callAs(qaExecUser, http.MethodDelete, basePodURL+"?environment="+prodEnv.Name, ""); w.Code != http.StatusOK || deletedCount != 2 {
+		t.Fatalf("P1-10: qa with PermPodsExec and allowed role must succeed in DeleteAppPod, got %d deleted=%d: %s", w.Code, deletedCount, w.Body.String())
+	}
+	if w := callAs(devLogsPerm, http.MethodDelete, basePodURL+"?environment="+prodEnv.Name, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("P1-10: developer outside AllowedDeployRoles must be rejected with 403, got %d", w.Code)
+	}
 }

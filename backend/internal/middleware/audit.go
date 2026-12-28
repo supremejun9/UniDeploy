@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -287,6 +288,37 @@ func isBlankValue(v any) bool {
 	}
 }
 
+// isSecretPayloadRoute 判定是否为业务 Secret 写入路由（请求体 data 内含任意明文键值，必须整段脱敏）。
+func isSecretPayloadRoute(ruleAction, ruleResourceType, fullPath string) bool {
+	if ruleResourceType == "application_secret" ||
+		ruleAction == "application.create_secret" ||
+		ruleAction == "application.update_secret" {
+		return true
+	}
+	return strings.Contains(fullPath, "/secrets")
+}
+
+// redactSecretAuditData 脱敏业务 Secret 审计详情中的 data 字段：
+// 仅保留排序后的键名列表 data_keys，原 data 整体替换为 [REDACTED]，严禁任何明文值进入审计库或 outbox。
+func redactSecretAuditData(detail model.JSONValue) {
+	if detail == nil {
+		return
+	}
+	rawData, hasData := detail["data"]
+	if !hasData {
+		return
+	}
+	if dataMap, ok := rawData.(map[string]any); ok {
+		keys := make([]string, 0, len(dataMap))
+		for k := range dataMap {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		detail["data_keys"] = keys
+	}
+	detail["data"] = redactedValue
+}
+
 // extractUsername 从登录请求体提取 username（仅取键名，不做打码——username 非敏感）
 func extractUsername(body []byte) string {
 	var parsed struct {
@@ -356,12 +388,11 @@ func Audit(rec AuditRecorder) gin.HandlerFunc {
 		} else {
 			entry.ActorUsername = "anonymous"
 		}
+		secretRoute := isSecretPayloadRoute(rule.Action, rule.ResourceType, c.FullPath())
 		if len(body) > 0 {
 			entry.Detail = sanitizeForAudit(body)
-			if rule.ResourceType == "application_secret" && entry.Detail != nil {
-				if _, hasData := entry.Detail["data"]; hasData {
-					entry.Detail["data"] = redactedValue
-				}
+			if secretRoute {
+				redactSecretAuditData(entry.Detail)
 			}
 		}
 		// B11 environment_id 审计留痕：query 中的环境 ID 一并写入 Detail，
@@ -385,6 +416,9 @@ func Audit(rec AuditRecorder) gin.HandlerFunc {
 				}
 				for k, v := range sanitizeValue(m).(map[string]any) {
 					entry.Detail[k] = v
+				}
+				if secretRoute {
+					redactSecretAuditData(entry.Detail)
 				}
 			}
 		}

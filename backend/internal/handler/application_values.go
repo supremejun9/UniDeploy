@@ -194,6 +194,11 @@ func (h *ApplicationHandler) UpdateGitOpsSyncPolicy(c *gin.Context) {
 	if envID == "" {
 		envID = strings.TrimSpace(c.Query("environment_id"))
 	}
+	user := middleware.GetUser(c)
+	if err := h.svc.CheckEnvPermission(c.Request.Context(), c.Param("id"), envID, user, service.EnvActionEditConfig); err != nil {
+		response.Fail(c, err)
+		return
+	}
 	binding, err := h.svc.UpdateGitOpsSyncPolicy(c.Request.Context(), c.Param("id"), envID, req.AutoSync, req.SelfHeal)
 	if err != nil {
 		response.Fail(c, err)

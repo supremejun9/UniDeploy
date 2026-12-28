@@ -183,8 +183,20 @@ func (h *ApplicationConfigSecretHandler) UpdateSecret(c *gin.Context) {
 		response.Fail(c, errx.Validation("业务 Secret 更新参数无效: "+err.Error()))
 		return
 	}
+	secretID := c.Param("secretId")
+	existing, err := h.svc.GetSecret(c.Request.Context(), appID, secretID)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
 	user := middleware.GetUser(c)
-	secret, err := h.svc.UpdateSecret(c.Request.Context(), appID, c.Param("secretId"), req, user.Username)
+	if h.appSvc != nil {
+		if err := h.appSvc.CheckEnvPermission(c.Request.Context(), appID, existing.EnvironmentID, user, service.EnvActionEditConfig); err != nil {
+			response.Fail(c, err)
+			return
+		}
+	}
+	secret, err := h.svc.UpdateSecret(c.Request.Context(), appID, secretID, req, user.Username)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -198,8 +210,20 @@ func (h *ApplicationConfigSecretHandler) DeleteSecret(c *gin.Context) {
 	if !h.requireManageable(c, appID) {
 		return
 	}
+	secretID := c.Param("secretId")
+	existing, err := h.svc.GetSecret(c.Request.Context(), appID, secretID)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
 	user := middleware.GetUser(c)
-	if err := h.svc.DeleteSecret(c.Request.Context(), appID, c.Param("secretId"), user.Username); err != nil {
+	if h.appSvc != nil {
+		if err := h.appSvc.CheckEnvPermission(c.Request.Context(), appID, existing.EnvironmentID, user, service.EnvActionEditConfig); err != nil {
+			response.Fail(c, err)
+			return
+		}
+	}
+	if err := h.svc.DeleteSecret(c.Request.Context(), appID, secretID, user.Username); err != nil {
 		response.Fail(c, err)
 		return
 	}
@@ -212,7 +236,20 @@ func (h *ApplicationConfigSecretHandler) SyncSecret(c *gin.Context) {
 	if !h.requireManageable(c, appID) {
 		return
 	}
-	secret, err := h.svc.SyncSecret(c.Request.Context(), appID, c.Param("secretId"))
+	secretID := c.Param("secretId")
+	existing, err := h.svc.GetSecret(c.Request.Context(), appID, secretID)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	user := middleware.GetUser(c)
+	if h.appSvc != nil {
+		if err := h.appSvc.CheckEnvPermission(c.Request.Context(), appID, existing.EnvironmentID, user, service.EnvActionEditConfig); err != nil {
+			response.Fail(c, err)
+			return
+		}
+	}
+	secret, err := h.svc.SyncSecret(c.Request.Context(), appID, secretID)
 	if err != nil {
 		response.Fail(c, err)
 		return
