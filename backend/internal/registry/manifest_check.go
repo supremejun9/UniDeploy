@@ -212,7 +212,7 @@ func checkRegistryV2Manifest(
 	if err != nil {
 		return false, "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusUnauthorized {
 		challenges := resp.Header.Values("Www-Authenticate")
@@ -229,7 +229,7 @@ func checkRegistryV2Manifest(
 			if err != nil {
 				return false, "", err
 			}
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 		default:
 			if username == "" && password == "" {
 				return false, "", ErrUnauthorized
@@ -238,7 +238,7 @@ func checkRegistryV2Manifest(
 			if err != nil {
 				return false, "", err
 			}
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 		}
 	}
 
@@ -392,7 +392,7 @@ func exchangeBearerChallenge(
 	if err != nil {
 		return "", fmt.Errorf("%w: Bearer Token 换取请求失败: %w", ErrRegistryConnectionFailed, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	switch resp.StatusCode {
 	case http.StatusOK:

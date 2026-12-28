@@ -244,6 +244,7 @@ export default function ReleaseTrainsPage() {
     {
       title: '发版单名称',
       dataIndex: 'name',
+      width: 200,
       render: (name: string, row) => (
         <div>
           <Button
@@ -446,6 +447,7 @@ export default function ReleaseTrainsPage() {
           loading={listQuery.isLoading}
           dataSource={listQuery.data?.items ?? []}
           columns={columns}
+          scroll={{ x: 'max-content' }}
           pagination={{
             current: page,
             pageSize: 20,

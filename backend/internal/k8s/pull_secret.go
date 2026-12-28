@@ -96,7 +96,7 @@ func ApplySecretWithOptions(
 		return errors.New("目标命名空间与 Secret 名称不能为空")
 	}
 	if ownerID == "" {
-		return errors.New("Secret 归属应用 ID（ownerID）不能为空")
+		return errors.New("目标 Secret 归属应用 ID（ownerID）不能为空")
 	}
 
 	client, err := newClientset(kubeconfig)

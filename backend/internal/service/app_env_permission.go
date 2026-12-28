@@ -111,7 +111,7 @@ func CanOperateAppInEnv(
 	// 2. 环境封网（IsFrozen）：常规 deploy/edit_config/scale/restart 拦截并给出 freeze_reason；
 	// rollback 放行；admin 带 force 可放行
 	if env.IsFrozen && action != EnvActionRollback && action != EnvActionUnbind && action != EnvActionDeletePod {
-		if !(isAdmin && opt.Force) {
+		if !isAdmin || !opt.Force {
 			reason := strings.TrimSpace(env.FreezeReason)
 			if reason == "" {
 				reason = "环境已进入封网窗口"

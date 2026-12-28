@@ -43,9 +43,10 @@ func TestInitializeEnvGitOpsSelectedNamespaceAndCreate(t *testing.T) {
 				var srv *httptest.Server
 				srv, gitRepo = newKustomizeTestGitRepo(t)
 				gitURL = srv.URL
-				if mode == "reuse" {
+				switch mode {
+				case "reuse":
 					gitRepo.seedDir(t, envName, appName, "kr-local", "harbor.example/team/"+appName+":v1", 3)
-				} else if mode == "incompatible" {
+				case "incompatible":
 					gitRepo.setDirFiles(dir, map[string]string{
 						"kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - missing.yaml\n",
 						"deployment.yaml":    "invalid",

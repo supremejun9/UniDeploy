@@ -40,7 +40,7 @@ func SanitizeObjectMeta(meta *metav1.ObjectMeta, header HeaderMeta) {
 	meta.CreationTimestamp = metav1.Time{}
 	meta.DeletionTimestamp = nil
 	meta.DeletionGracePeriodSeconds = nil
-	meta.SelfLink = ""
+	meta.SelfLink = "" //nolint:staticcheck // strip deprecated selfLink from legacy cluster objects
 	meta.ManagedFields = nil
 	meta.OwnerReferences = nil
 	meta.GenerateName = ""

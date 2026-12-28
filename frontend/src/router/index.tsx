@@ -172,7 +172,4 @@ export const router = createBrowserRouter(
     ],
   },
   { path: '*', element: <NotFoundPage /> },
-  ],
-  // opt-in React Router v7 future flags：消除升级警告（v7_startTransition 在 RouterProvider 上配置）
-  { future: { v7_relativeSplatPath: true } },
-)
+])

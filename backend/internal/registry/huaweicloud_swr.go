@@ -332,7 +332,7 @@ func (c *SWRClient) fetchDockerV2Token(ctx context.Context, scope string) (strin
 	if err != nil {
 		return "", fmt.Errorf("%w: SWR Docker V2 认证请求失败: %w", ErrRegistryConnectionFailed, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -379,7 +379,7 @@ func (c *SWRClient) listTagsViaDockerV2(ctx context.Context, v2Repo string, limi
 	if err != nil {
 		return nil, fmt.Errorf("%w: SWR V2 Tag 列表请求失败: %w", ErrRegistryConnectionFailed, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -449,7 +449,7 @@ func (c *SWRClient) ListTags(ctx context.Context, repo string, limit int) ([]Tag
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -485,7 +485,7 @@ func (c *SWRClient) TestConnection(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -537,7 +537,7 @@ func (c *SWRClient) ListNamespaces(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	switch resp.StatusCode {
 	case http.StatusOK:

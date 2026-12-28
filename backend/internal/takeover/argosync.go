@@ -60,14 +60,14 @@ type ArgoAppConfig struct {
 // 输出 spec.source: { repoURL, targetRevision, path: "envs/<env>/<app>" }（不输出 helm 块、不挂载级联删除 finalizer）。
 func RenderTakeoverApplication(cfg ArgoAppConfig) (map[string]any, error) {
 	if cfg.Project == "" {
-		return nil, fmt.Errorf("Application 的 project 不能为空")
+		return nil, fmt.Errorf("argocd Application 的 project 不能为空")
 	}
 	kustPath := strings.TrimSpace(cfg.KustomizePath)
 	if kustPath == "" && cfg.EnvironmentName != "" && cfg.AppName != "" {
 		kustPath = kustomize.EnvAppDir(cfg.EnvironmentName, cfg.AppName)
 	}
 	if kustPath == "" {
-		return nil, fmt.Errorf("Application 的 kustomize_path 不能为空")
+		return nil, fmt.Errorf("argocd Application 的 kustomize_path 不能为空")
 	}
 	destServer := strings.TrimSpace(cfg.DestinationServer)
 	if destServer == "" {

@@ -10,8 +10,6 @@ import (
 	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
-	"github.com/unideploy/unideploy/pkg/logger"
-	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -379,8 +377,4 @@ func (s *ApplicationService) loadDeploymentConfigs(ctx context.Context, apps []m
 	for i := range apps {
 		s.loadDeploymentConfig(ctx, &apps[i])
 	}
-}
-
-func logSnapshotWarn(app *model.Application, msg string, err error) {
-	logger.L.Warn(msg, zap.String("application", app.Name), zap.Error(err))
 }

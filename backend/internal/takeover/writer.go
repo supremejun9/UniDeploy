@@ -138,7 +138,7 @@ func (w *TemplateWriter) Write(ctx context.Context, files AppTemplateFiles, opts
 func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles, opts WriteOptions) (*WriteResult, error) {
 	if local := extractKustomizeLocalFiles(files); len(local) > 0 {
 		if _, err := kustomize.RenderInMemory(local, true); err != nil {
-			return nil, fmt.Errorf("Kustomize 渲染门禁校验失败: %w", err)
+			return nil, fmt.Errorf("kustomize 渲染门禁校验失败: %w", err)
 		}
 	}
 

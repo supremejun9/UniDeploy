@@ -208,7 +208,7 @@ func (s *ApplicationService) fetchGitLabCommitMeta(ctx context.Context, repoURL,
 	if err != nil {
 		return "external-git", "外部 GitLab 直接修改配置"
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "external-git", "外部 GitLab 直接修改配置"
 	}

@@ -160,8 +160,8 @@ func TestTakeoverExecuteMajorSkipped(t *testing.T) {
 	if skipped.Status != "skipped" {
 		t.Fatalf("冲突项应 skipped: %+v", skipped)
 	}
-	if skipped.GitCommitSHA != "" || skipped.ArgoCDAppName != "conflict-app-tk-exec-major" && skipped.ArgoCDAppName != "" {
-		// conflict 发生在创建 ArgoCD 之前，不应提交 Git 或创建 ArgoCD
+	if skipped.GitCommitSHA != "" {
+		t.Fatalf("skipped 项不应提交 Git: %s", skipped.GitCommitSHA)
 	}
 	if fx.argo.Has("conflict-app-tk-exec-major") {
 		t.Fatal("skipped 项不应创建 ArgoCD Application")

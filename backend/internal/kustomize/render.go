@@ -288,12 +288,12 @@ func VerifyZeroPodTemplateSpecDiff(liveTpl, renderedTpl *corev1.PodTemplateSpec)
 }
 
 func normalizePodTemplate(tpl *corev1.PodTemplateSpec) *corev1.PodTemplateSpec {
-	tpl.ObjectMeta.CreationTimestamp = metav1.Time{}
-	if len(tpl.ObjectMeta.Labels) == 0 {
-		tpl.ObjectMeta.Labels = nil
+	tpl.CreationTimestamp = metav1.Time{}
+	if len(tpl.Labels) == 0 {
+		tpl.Labels = nil
 	}
-	if len(tpl.ObjectMeta.Annotations) == 0 {
-		tpl.ObjectMeta.Annotations = nil
+	if len(tpl.Annotations) == 0 {
+		tpl.Annotations = nil
 	}
 	normalizeContainers(tpl.Spec.InitContainers)
 	normalizeContainers(tpl.Spec.Containers)

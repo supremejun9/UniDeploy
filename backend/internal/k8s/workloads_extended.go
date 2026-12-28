@@ -245,13 +245,8 @@ func resolveWorkloadLabelSelector(ctx context.Context, clientset kubernetes.Inte
 }
 
 func snapshotContainerStatus(podName string, cs corev1.ContainerStatus) PodRestartSnapshot {
-	oom := false
-	if cs.LastTerminationState.Terminated != nil && cs.LastTerminationState.Terminated.Reason == "OOMKilled" {
-		oom = true
-	}
-	if cs.State.Terminated != nil && cs.State.Terminated.Reason == "OOMKilled" {
-		oom = true
-	}
+	oom := (cs.LastTerminationState.Terminated != nil && cs.LastTerminationState.Terminated.Reason == "OOMKilled") ||
+		(cs.State.Terminated != nil && cs.State.Terminated.Reason == "OOMKilled")
 
 	waitingReason := ""
 	if cs.State.Waiting != nil {

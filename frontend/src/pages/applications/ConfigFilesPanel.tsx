@@ -395,6 +395,7 @@ export default function ConfigFilesPanel({
         loading={listQuery.isLoading}
         dataSource={items}
         columns={columns}
+        scroll={{ x: 'max-content' }}
         pagination={false}
         locale={{
           emptyText: (

@@ -247,6 +247,7 @@ export default function BusinessSecretsPanel({
     {
       title: '密钥键名（只写不回显）',
       dataIndex: 'keys',
+      width: 220,
       render: (keys: string[]) =>
         keys && keys.length > 0 ? (
           <Space size={[4, 4]} wrap>
@@ -439,6 +440,7 @@ export default function BusinessSecretsPanel({
         loading={listQuery.isLoading}
         dataSource={items}
         columns={columns}
+        scroll={{ x: 'max-content' }}
         pagination={false}
         locale={{
           emptyText: (

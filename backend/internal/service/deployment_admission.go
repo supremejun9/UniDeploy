@@ -171,7 +171,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
 	}
-	if env.IsFrozen && !(in.Force && user.IsAdmin()) {
+	if env.IsFrozen && (!in.Force || !user.IsAdmin()) {
 		reason := strings.TrimSpace(env.FreezeReason)
 		if reason == "" {
 			reason = "环境已进入封网窗口"

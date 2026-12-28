@@ -1,6 +1,6 @@
 # UniDeploy 架构文档
 
-> 面向研发与 SRE。本文描述平台当前（2026-11-16，`7ec656d0`，55 个迁移）的完整架构，配全套 mermaid 架构图。旧 PlantUML 图已废弃删除，以本文图为准。模块划分与代码统计见 [PLATFORM_SNAPSHOT.md](PLATFORM_SNAPSHOT.md)，部署细节见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+> 面向研发与 SRE。本文描述平台架构概览；**v2.0 完整重构方案（原生 Kustomize GitOps、多环境隔离、跨仓晋升、加密 Secret、组合发版单、一键部署）请以 [V2_ARCHITECTURE_UPGRADE_PLAN.md](V2_ARCHITECTURE_UPGRADE_PLAN.md) 为最新权威**。模块划分与代码统计见 [PLATFORM_SNAPSHOT.md](PLATFORM_SNAPSHOT.md)，部署细节见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
 ## 1. 平台定位与设计原则
 
@@ -8,7 +8,7 @@ UniDeploy 在 Jenkins / 原生构建 + ArgoCD 之上封装自服务交付平台�
 
 设计原则：
 
-- **GitOps 为执行面**：部署最终由 ArgoCD 对 Git 模板仓 apply，平台不直接写集群工作负载（原生构建产物走镜像 + Helm values）。
+- **GitOps 为执行面**：部署最终由 ArgoCD 对 Git 配置仓 `envs/<env>/<app>/` 原生 Kustomize 目录 apply（通过 `krusty` 内存试渲染校验，已全面废除公共 Helm 模板仓）；平台仅通过窄权限 SSA 下发镜像拉取 Secret 与加密业务 Secret（绝不落 Git）。
 - **多副本安全优先**：DAG 引擎租约 fencing、部署幂等键、审计/通知 outbox、advisory lock 迁移——所有写路径假设多副本并发。
 - **fail-fast 配置**：release 模式缺 JWT/密钥/DB TLS/S3 凭证/默认密码直接拒绝启动。
 - **可观测闭环**：结构化日志 + Prometheus 指标 + platform_events 事件总线（SSE / 出站 Webhook / 通知 outbox 三消费端）。
@@ -239,17 +239,17 @@ flowchart LR
 
 ## 8. 存量应用接管流程
 
-**图型**：flowchart 流程图。**说明**：零侵入接管：只读扫描 → 反推 values → 一致性验证 → 原子写入 GitLab → ArgoCD 纳管，全程不改现有 Deployment。
+**图型**：flowchart 流程图。**说明**：零侵入接管：只读扫描 → 清洗为原生 YAML + `kustomization.yaml` → `krusty` 首同步零差异校验 → 原子写入 GitLab `envs/<env>/<app>/` → ArgoCD 纳管，全程现网 Pod 0 重启。
 
 ```mermaid
 flowchart TD
-    scan["扫描集群存量 Deployment"] --> preview["反推 Helm values + 渲染一致性验证"]
+    scan["扫描集群存量 Deployment / StatefulSet / CronJob"] --> preview["清洗原生 YAML + krusty 首同步零差异校验"]
     preview --> reg{"预览确认"}
-    reg -->|"接管"| write["GitLab 原子写入模板 values"]
-    write --> argo["ArgoCD Application 纳管"]
-    argo --> track["任务跟踪 / 重试 / 回滚"]
+    reg -->|"接管"| write["GitLab 原子写入 envs/<env>/<app>/"]
+    write --> argo["ArgoCD Application 纳管（无级联 Finalizer）"]
+    argo --> track["任务跟踪 / 同步 / 重试"]
     reg -->|"跳过"| skip["不改动集群"]
-    track -.->|"接管绑定 registered 才可编辑模板"| tpl["部署模板编辑入口"]
+    track -.->|"已绑定环境可直接维护多文件 YAML 与运行配置"| tpl["多文件 Kustomize YAML 面板"]
 ```
 
 **关键假设**：接管失败可重试且不产生第二条 Application；回滚接管应用后模板不可编辑。

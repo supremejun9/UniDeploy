@@ -7,7 +7,7 @@ export default function App() {
   useSSEInvalidation()
   return (
     <ErrorBoundary>
-      <RouterProvider router={router} future={{ v7_startTransition: true }} />
+      <RouterProvider router={router} />
     </ErrorBoundary>
   )
 }
