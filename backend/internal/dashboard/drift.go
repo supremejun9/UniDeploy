@@ -101,9 +101,9 @@ func (s *Service) loadBindingArgoOwners(ctx context.Context) map[string]string {
 		return nil
 	}
 	var rows []struct {
-		EnvironmentID     string
-		ArgoCDURL         string
-		ArgoCDApplication string
+		EnvironmentID     string `gorm:"column:environment_id"`
+		ArgoCDURL         string `gorm:"column:argocd_url"`
+		ArgoCDApplication string `gorm:"column:argocd_application"`
 	}
 	err := s.db.WithContext(ctx).Raw(`
 SELECT b.environment_id, e.argocd_url, b.argocd_application
