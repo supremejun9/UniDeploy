@@ -564,7 +564,7 @@ func (s *Service) degradedApps(ctx context.Context, env *model.Environment, grou
 	health := argoHealth{}
 	for i := range snap.apps {
 		app := &snap.apps[i]
-		if !argoAppOwnedByEnvWithBindings(app, env, group, bindingOwners) {
+		if !argoAppManagedByPlatform(app, env, group, bindingOwners) {
 			continue
 		}
 		health.total++

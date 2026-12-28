@@ -155,3 +155,37 @@ func TestArgoAppOwnedByEnvWithBindingsAndLabels(t *testing.T) {
 		t.Fatal("绑定在 env-uat 的应用应精确归属 uat")
 	}
 }
+
+// 非平台管辖的外部 ArgoCD 应用（未在 application_gitops_bindings 绑定）不得被纳入漂移或降级统计
+func TestArgoAppManagedByPlatformExcludesExternalApps(t *testing.T) {
+	devEnv := &model.Environment{ID: "env-dev", Name: "dev", ArgoCDURL: "https://argocd.dev.example.com"}
+	uatEnv := &model.Environment{ID: "env-uat", Name: "uat", ArgoCDURL: "https://argocd.uat.example.com"}
+	externalApp := &argocd.ApplicationSummary{
+		Name:              "svf-app-mc",
+		DestinationServer: "https://kubernetes.default.svc",
+	}
+	managedApp := &argocd.ApplicationSummary{
+		Name:              "office-bpm-uat",
+		DestinationServer: "https://kubernetes.default.svc",
+	}
+
+	// 空绑定表（非 nil）：全部外部应用均不纳入
+	emptyBindings := map[string]string{}
+	if argoAppManagedByPlatform(externalApp, devEnv, nil, emptyBindings) {
+		t.Fatal("未绑定的外部 ArgoCD 应用不应纳入平台漂移统计")
+	}
+
+	// 仅命中本环境绑定记录的应用才放行
+	bindings := map[string]string{
+		"https://argocd.uat.example.com|office-bpm-uat": "env-uat",
+	}
+	if argoAppManagedByPlatform(externalApp, devEnv, nil, bindings) {
+		t.Fatal("非管辖外部应用不应归属 dev")
+	}
+	if argoAppManagedByPlatform(managedApp, devEnv, nil, bindings) {
+		t.Fatal("绑定在 uat 的应用不应归属 dev")
+	}
+	if !argoAppManagedByPlatform(managedApp, uatEnv, nil, bindings) {
+		t.Fatal("绑定在 uat 的平台应用应纳入统计")
+	}
+}

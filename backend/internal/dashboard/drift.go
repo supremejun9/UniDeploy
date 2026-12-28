@@ -95,6 +95,7 @@ func buildArgoEnvGroups(envs []model.Environment) map[string]*argoEnvGroup {
 
 // loadBindingArgoOwners 加载活跃的 application_gitops_bindings 映射：
 // key = normalizeArgoURL(env.ArgoCDURL) + "|" + argocd_application -> value = environment_id
+// 返回非 nil map（哪怕 0 条绑定也返回空 map）表示数据库已成功查询，调用方据此严格仅纳入平台纳管应用。
 func (s *Service) loadBindingArgoOwners(ctx context.Context) map[string]string {
 	if s.db == nil {
 		return nil
@@ -110,7 +111,7 @@ FROM application_gitops_bindings b
 JOIN environments e ON e.id = b.environment_id AND e.deleted_at IS NULL
 JOIN applications a ON a.id = b.application_id AND a.deleted_at IS NULL
 WHERE b.deleted_at IS NULL AND b.argocd_application <> ''`).Scan(&rows).Error
-	if err != nil || len(rows) == 0 {
+	if err != nil {
 		return nil
 	}
 	owners := make(map[string]string, len(rows))
@@ -121,6 +122,25 @@ WHERE b.deleted_at IS NULL AND b.argocd_application <> ''`).Scan(&rows).Error
 		}
 	}
 	return owners
+}
+
+// argoAppManagedByPlatform 严格判定 ArgoCD 应用是否为本平台在目标环境已绑定纳管的应用：
+// 当 bindingOwners != nil（已成功查询 application_gitops_bindings）时，仅放行命中本环境绑定记录的应用，
+// 彻底排除集群内非本平台管辖的外部 ArgoCD 应用（如其他 Jenkins/手工自建应用）；
+// 当 bindingOwners == nil（无 DB 上下文的单测或查询降级）时回退 argoAppOwnedByEnvWithBindings。
+func argoAppManagedByPlatform(app *argocd.ApplicationSummary, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]string) bool {
+	if app == nil || env == nil {
+		return false
+	}
+	if bindingOwners != nil {
+		normURL := normalizeArgoURL(env.ArgoCDURL)
+		if normURL == "" {
+			return false
+		}
+		ownerEnvID, ok := bindingOwners[normURL+"|"+app.Name]
+		return ok && ownerEnvID != "" && ownerEnvID == env.ID
+	}
+	return argoAppOwnedByEnvWithBindings(app, env, group, nil)
 }
 
 // argoAppTargetsEnv 判定 ArgoCD 应用是否指向该环境（无共享组上下文时的单环境口径）
@@ -313,18 +333,19 @@ func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment, gr
 	names := make([]string, 0, len(snap.apps))
 	for i := range snap.apps {
 		app := &snap.apps[i]
-		if !argoAppOwnedByEnvWithBindings(app, env, group, bindingOwners) {
-			continue // 只统计归属本环境的应用
+		if !argoAppManagedByPlatform(app, env, group, bindingOwners) {
+			continue // 仅统计本平台已绑定纳管的应用，排除集群内非管辖/外部游离应用
 		}
 		names = append(names, app.Name)
 		if app.Sync == "OutOfSync" {
+			// 存量接管刚完成导入、尚未完成首次手动同步的应用不属于配置漂移，不计入漂移告警
+			if app.Takeover && !app.AutoSync {
+				continue
+			}
 			syncing := app.OperationPhase == "Running" || app.OperationPhase == "Terminating"
 			category := "drift"
-			switch {
-			case syncing:
+			if syncing {
 				category = "syncing"
-			case app.Takeover && !app.AutoSync:
-				category = "takeover_pending_sync"
 			}
 			items = append(items, DriftItem{
 				Application: app.Name,
