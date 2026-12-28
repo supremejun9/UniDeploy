@@ -18,12 +18,21 @@ func newRuntimeStateCache() *simpleTTLCache[deploymentState] {
 	return newSimpleTTLCache[deploymentState](15*time.Second, 1024)
 }
 
+func runtimeCacheKey(envID, namespace, workloadKind, workloadName string) string {
+	if workloadKind == "" || workloadKind == model.WorkloadKindDeployment {
+		return envID + "|" + namespace + "|" + workloadName
+	}
+	return envID + "|" + namespace + "|" + workloadKind + "|" + workloadName
+}
+
 // deploymentState 单个部署位置的集群读取结果（runtimeCache 缓存载荷）
 type deploymentState struct {
-	Desired  int32
-	Ready    int32
-	NotFound bool
-	Error    string
+	Desired   int32
+	Ready     int32
+	NotFound  bool
+	Error     string
+	IsCronJob bool
+	Suspended bool
 }
 
 // ApplicationRuntimeConfig 应用在单个部署位置的实际运行配置(集群读取,只读运维视角,
@@ -112,13 +121,18 @@ func (s *ApplicationService) RuntimeConfigs(ctx context.Context, id string) ([]A
 				results[i] = item
 				return
 			}
+			workloadKind := model.WorkloadKindDeployment
 			workloadName := app.Name
 			if row, hasRow := bindingByEnvID[loc.EnvironmentID]; hasRow {
+				workloadKind = row.EffectiveWorkloadKind()
 				workloadName = row.EffectiveWorkloadName(app.Name)
 			} else if app.GitOps != nil && (app.GitOps.EnvironmentID == loc.EnvironmentID || app.GitOps.EnvironmentID == "") {
+				if app.GitOps.WorkloadKind != "" {
+					workloadKind = app.GitOps.WorkloadKind
+				}
 				workloadName = effectiveWorkloadName(app.GitOps, app.Name)
 			}
-			summary, getErr := k8s.GetDeploymentSummary(ctx, []byte(env.K8sKubeconfig), loc.Namespace, workloadName)
+			summary, getErr := k8s.GetWorkloadSummary(ctx, []byte(env.K8sKubeconfig), loc.Namespace, workloadKind, workloadName)
 			switch {
 			case getErr == nil:
 				item.DesiredReplicas = summary.Desired
@@ -131,7 +145,7 @@ func (s *ApplicationService) RuntimeConfigs(ctx context.Context, id string) ([]A
 			case apierrors.IsNotFound(getErr):
 				item.NotFound = true
 			default:
-				item.Error = "读取集群 Deployment 失败，请检查环境连接"
+				item.Error = "读取集群工作负载失败，请检查环境连接"
 			}
 			results[i] = item
 		}(i, app.DeploymentLocations[i])
@@ -180,6 +194,7 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 		}
 	}
 	workloadByAppEnv := make(map[string]string)
+	workloadKindByAppEnv := make(map[string]string)
 	if s.gitopsBindings != nil {
 		appIDs := make([]string, 0, len(apps))
 		for i := range apps {
@@ -190,22 +205,30 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 		if len(appIDs) > 0 {
 			if rows, berr := s.gitopsBindings.ListByAppIDs(ctx, appIDs); berr == nil {
 				for i := range rows {
+					key := rows[i].ApplicationID + "|" + rows[i].EnvironmentID
 					if w := rows[i].EffectiveWorkloadName(""); w != "" {
-						workloadByAppEnv[rows[i].ApplicationID+"|"+rows[i].EnvironmentID] = w
+						workloadByAppEnv[key] = w
 					}
+					workloadKindByAppEnv[key] = rows[i].EffectiveWorkloadKind()
 				}
 			}
 		}
 	}
-	resolveWorkload := func(appIdx int, envID string) string {
+	resolveWorkload := func(appIdx int, envID string) (string, string) {
 		app := &apps[appIdx]
+		kind := model.WorkloadKindDeployment
+		if k, ok := workloadKindByAppEnv[app.ID+"|"+envID]; ok && k != "" {
+			kind = k
+		} else if app.GitOps != nil && (app.GitOps.EnvironmentID == envID || app.GitOps.EnvironmentID == "") && app.GitOps.WorkloadKind != "" {
+			kind = app.GitOps.WorkloadKind
+		}
+		name := app.Name
 		if w, ok := workloadByAppEnv[app.ID+"|"+envID]; ok && w != "" {
-			return w
+			name = w
+		} else if app.GitOps != nil && (app.GitOps.EnvironmentID == envID || app.GitOps.EnvironmentID == "") {
+			name = effectiveWorkloadName(app.GitOps, app.Name)
 		}
-		if app.GitOps != nil && (app.GitOps.EnvironmentID == envID || app.GitOps.EnvironmentID == "") {
-			return effectiveWorkloadName(app.GitOps, app.Name)
-		}
-		return app.Name
+		return kind, name
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -224,14 +247,23 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 			defer wg.Done()
 			// 缓存命中的位置直接回填，未命中的才参与本次 LIST
 			pending := make([]int, 0, len(idxs))
+			needDeploy, needSTS, needCJ := false, false, false
 			for _, idx := range idxs {
 				jb := jobs[idx]
-				workloadName := resolveWorkload(jb.appIdx, jb.loc.EnvironmentID)
-				key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + workloadName
+				wKind, workloadName := resolveWorkload(jb.appIdx, jb.loc.EnvironmentID)
+				key := runtimeCacheKey(jb.loc.EnvironmentID, jb.loc.Namespace, wKind, workloadName)
 				if st, ok := s.runtimeCache.get(key); ok {
 					states[idx] = st
 				} else {
 					pending = append(pending, idx)
+					switch wKind {
+					case model.WorkloadKindStatefulSet:
+						needSTS = true
+					case model.WorkloadKindCronJob:
+						needCJ = true
+					default:
+						needDeploy = true
+					}
 				}
 			}
 			if len(pending) == 0 {
@@ -247,7 +279,7 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 			case limit <- struct{}{}:
 				defer func() { <-limit }()
 			case <-ctx.Done():
-				fillNoCache(deploymentState{Error: "读取集群 Deployment 超时"})
+				fillNoCache(deploymentState{Error: "读取集群工作负载超时"})
 				return
 			}
 			kubeconfig := kubeconfigs[k.envID]
@@ -255,18 +287,38 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 				fillNoCache(deploymentState{Error: "环境不存在或 kubeconfig 缺失"})
 				return
 			}
-			summaries, err := k8s.ListDeploymentSummaries(ctx, kubeconfig, k.namespace)
-			if err != nil {
-				fillNoCache(deploymentState{Error: "读取集群 Deployment 失败"})
-				return
+			var deploySummaries, stsSummaries, cjSummaries map[string]*k8s.DeploymentSummary
+			var deployErr, stsErr, cjErr error
+			if needDeploy {
+				deploySummaries, deployErr = k8s.ListDeploymentSummaries(ctx, kubeconfig, k.namespace)
+			}
+			if needSTS {
+				stsSummaries, stsErr = k8s.ListStatefulSetSummaries(ctx, kubeconfig, k.namespace)
+			}
+			if needCJ {
+				cjSummaries, cjErr = k8s.ListCronJobSummaries(ctx, kubeconfig, k.namespace)
 			}
 			for _, idx := range pending {
 				jb := jobs[idx]
-				workloadName := resolveWorkload(jb.appIdx, jb.loc.EnvironmentID)
-				key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + workloadName
-				st := deploymentState{}
+				wKind, workloadName := resolveWorkload(jb.appIdx, jb.loc.EnvironmentID)
+				key := runtimeCacheKey(jb.loc.EnvironmentID, jb.loc.Namespace, wKind, workloadName)
+				var summaries map[string]*k8s.DeploymentSummary
+				var listErr error
+				switch wKind {
+				case model.WorkloadKindStatefulSet:
+					summaries, listErr = stsSummaries, stsErr
+				case model.WorkloadKindCronJob:
+					summaries, listErr = cjSummaries, cjErr
+				default:
+					summaries, listErr = deploySummaries, deployErr
+				}
+				if listErr != nil {
+					states[idx] = deploymentState{Error: "读取集群工作负载失败"}
+					continue
+				}
+				st := deploymentState{IsCronJob: wKind == model.WorkloadKindCronJob}
 				if summary, ok := summaries[workloadName]; ok {
-					st.Desired, st.Ready = summary.Desired, summary.Ready
+					st.Desired, st.Ready, st.Suspended = summary.Desired, summary.Ready, summary.Suspended
 				} else {
 					st.NotFound = true
 				}
@@ -278,12 +330,15 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 	wg.Wait()
 	// 按 appIdx 回填聚合：多位置副本数求和；unhealthy 优先，其余存在读取失败抬升 unknown
 	agg := make(map[int]*model.ApplicationRuntimeStatus, len(apps))
+	hasNonCronJob := make(map[int]bool, len(apps))
+	allCronJobSuspended := make(map[int]bool, len(apps))
 	for idx, jb := range jobs {
 		st := states[idx]
 		rs, ok := agg[jb.appIdx]
 		if !ok {
 			rs = &model.ApplicationRuntimeStatus{Status: model.RuntimeHealthy}
 			agg[jb.appIdx] = rs
+			allCronJobSuspended[jb.appIdx] = true
 			for _, loc := range apps[jb.appIdx].DeploymentLocations {
 				rs.Locations = append(rs.Locations, model.ApplicationRuntimeLocation{
 					EnvironmentName: loc.EnvironmentName,
@@ -291,12 +346,18 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 				})
 			}
 		}
+		if !st.IsCronJob {
+			hasNonCronJob[jb.appIdx] = true
+			allCronJobSuspended[jb.appIdx] = false
+		} else if !st.Suspended && !st.NotFound {
+			allCronJobSuspended[jb.appIdx] = false
+		}
 		rs.DesiredReplicas += st.Desired
 		rs.ReadyReplicas += st.Ready
 		entry := &rs.Locations[jb.locIdx]
 		entry.DesiredReplicas, entry.ReadyReplicas = st.Desired, st.Ready
 		entry.NotFound, entry.Error = st.NotFound, st.Error
-		if st.Ready < st.Desired {
+		if !st.IsCronJob && st.Ready < st.Desired {
 			rs.Status = model.RuntimeUnhealthy
 		} else if st.Error != "" && rs.Status == model.RuntimeHealthy {
 			rs.Status = model.RuntimeUnknown
@@ -320,7 +381,7 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 					break
 				}
 			}
-			if hasActiveWorkload && allZero {
+			if hasActiveWorkload && ((hasNonCronJob[i] && allZero) || (!hasNonCronJob[i] && allCronJobSuspended[i])) {
 				rs.Status = model.RuntimeSleeping
 				rs.Sleeping = true
 			}

@@ -214,6 +214,44 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 			}
 		}
 
+		// 若目标环境配置了默认镜像仓库凭证且该应用在此环境尚无构建配置行，
+		// 自动落一条初始 application_build_configs，避免接管后首次原生构建报缺凭证。
+		if tx.Migrator().HasTable(&model.ApplicationBuildConfig{}) {
+			var envRow model.Environment
+			if eerr := tx.Select("id", "default_registry_credential_id", "default_registry_project").
+				Take(&envRow, "id = ?", binding.EnvironmentID).Error; eerr == nil &&
+				strings.TrimSpace(envRow.DefaultRegistryCredentialID) != "" {
+				var existingBC model.ApplicationBuildConfig
+				bcErr := tx.Where("application_id = ? AND environment_id = ?", app.ID, binding.EnvironmentID).First(&existingBC).Error
+				if errors.Is(bcErr, gorm.ErrRecordNotFound) {
+					credID := strings.TrimSpace(envRow.DefaultRegistryCredentialID)
+					regType, regURL := "", ""
+					if tx.Migrator().HasTable(&model.RegistryCredential{}) {
+						var cred model.RegistryCredential
+						if cerr := tx.Select("id", "type", "registry_url").Take(&cred, "id = ?", credID).Error; cerr == nil {
+							regType = strings.TrimSpace(cred.Type)
+							regURL = strings.TrimSpace(cred.RegistryURL)
+						}
+					}
+					bcRow := &model.ApplicationBuildConfig{
+						ApplicationID:        app.ID,
+						EnvironmentID:        binding.EnvironmentID,
+						RegistryType:         regType,
+						RegistryURL:          regURL,
+						RegistryProject:      strings.TrimSpace(envRow.DefaultRegistryProject),
+						RegistryCredentialID: credID,
+						DockerfileSource:     "repo",
+						DockerfilePath:       "/Dockerfile",
+					}
+					if cerr := tx.Create(bcRow).Error; cerr != nil {
+						return cerr
+					}
+				} else if bcErr != nil {
+					return bcErr
+				}
+			}
+		}
+
 		if err := tx.Model(&item).Updates(map[string]any{
 			"application_id":               app.ID,
 			"registration_error":           "",

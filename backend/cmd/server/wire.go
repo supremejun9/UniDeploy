@@ -324,6 +324,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	nativeProvider.SetBuildCredentials(buildCredentialRepo)
 	nativeProvider.SetBuildTemplates(buildTemplateRepo)
 	nativeProvider.SetBuildConfigRepo(buildConfigRepo)
+	nativeProvider.SetEnvironmentRepo(envRepo)
 	nativeProvider.SetClusterResolver(nativeClusterResolver)
 	pipelineSvc.SetBuildCredentials(buildCredentialRepo)
 	pipelineSvc.RegisterProvider(nativeProvider)

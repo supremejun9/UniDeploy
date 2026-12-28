@@ -1398,31 +1398,25 @@ func (s *ApplicationService) cleanupLiveRepoFiles(ctx context.Context, app *mode
 		if !kustomize.IsManagedEnvAppDir(t.ValuesDir, t.EnvironmentName, app.Name) {
 			return nil, errx.Conflict("GitOps 目录不是标准受管目录，拒绝清理：" + t.ValuesDir)
 		}
-		entries, err := client.ListTreeEntries(gitCtx, projectID, t.ValuesDir, t.Revision)
+		blobPaths, err := listEnvAppDirBlobs(gitCtx, client, projectID, t.ValuesDir, t.Revision)
 		if err != nil {
 			if errors.Is(err, gitlab.ErrNotFound) {
 				continue
 			}
 			return nil, errx.Conflict("GitOps 目录读取失败，应用未删除：" + t.ValuesDir + "：" + err.Error())
 		}
-		actions := make([]gitlab.CommitAction, 0, len(entries))
-		for _, e := range entries {
-			if e.Type == "blob" {
-				actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: e.Path})
-			}
-		}
-		if len(actions) == 0 {
+		if len(blobPaths) == 0 {
 			continue
+		}
+		actions := make([]gitlab.CommitAction, 0, len(blobPaths))
+		for _, p := range blobPaths {
+			actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: p})
 		}
 		msg := kustomize.FormatCommitMessage("cleanup", t.EnvironmentName, app.Name, "remove kustomize manifests on application delete", operator)
 		if _, err := client.CommitFiles(gitCtx, projectID, t.Revision, msg, actions); err != nil {
 			return nil, errx.Conflict("GitOps 目录删除失败，应用未删除：" + t.ValuesDir + "：" + err.Error())
 		}
-		for _, e := range entries {
-			if e.Type == "blob" {
-				deletedFiles = append(deletedFiles, e.Path)
-			}
-		}
+		deletedFiles = append(deletedFiles, blobPaths...)
 	}
 	return deletedFiles, nil
 }

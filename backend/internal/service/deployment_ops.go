@@ -496,6 +496,35 @@ func (s *DeploymentService) PromoteDeployment(ctx context.Context, sourceID stri
 	if targetEnv.IsHost() {
 		return nil, errx.Validation("环境晋升仅支持 K8s / GitOps 目标环境")
 	}
+	if !targetEnv.IsActive {
+		return nil, errx.Validation("环境已停用: " + targetEnv.Name)
+	}
+	app, err := s.apps.FindByID(ctx, source.ApplicationID)
+	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在")
+		}
+		return nil, err
+	}
+	if err := EnforceAppEnvPermission(ctx, s.members, s.perms, user, app, targetEnv, EnvActionDeploy, EnvPermissionOptions{
+		Force:      in.Force,
+		IsPromoted: true,
+	}); err != nil {
+		return nil, err
+	}
+	if err := s.authorize(ctx, targetEnv, user); err != nil {
+		return nil, err
+	}
+	if targetEnv.IsFrozen && (!in.Force || !user.IsAdmin()) {
+		reason := strings.TrimSpace(targetEnv.FreezeReason)
+		if reason == "" {
+			reason = "环境已进入封网窗口"
+		}
+		return nil, errx.Conflict("目标环境 " + targetEnv.Name + " 已封网，暂停常规发版（" + reason + "）；紧急修复可由管理员开启强制发版或使用回滚").WithDetail(map[string]any{
+			"is_frozen":     true,
+			"freeze_reason": targetEnv.FreezeReason,
+		})
+	}
 	syncedDigest, err := s.syncCrossRegistryImageIfNeeded(ctx, source, targetEnv, in.AutoSyncImage)
 	if err != nil {
 		return nil, err

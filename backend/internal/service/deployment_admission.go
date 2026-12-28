@@ -191,6 +191,9 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if env.RequireApproval && in.DisallowPendingApproval {
 		return nil, errx.Validation("目标环境需要审批，部署节点的 wait_timeout_hours 必须大于 0")
 	}
+	if in.Canary && env.RequireApproval {
+		return nil, errx.Validation("开启审批的环境暂不支持跳过审批直接发起金丝雀发布")
+	}
 	// 部署并发互斥：同应用同环境只允许一条在途部署（审批流/执行中均算在途）
 	if active, err := s.deploys.FindActiveByAppAndEnv(ctx, app.ID, env.ID); err != nil {
 		return nil, err

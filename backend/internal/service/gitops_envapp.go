@@ -453,7 +453,8 @@ func (s *ApplicationService) commitEnvAppFiles(ctx context.Context, t *envAppTar
 	defer release()
 	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
 	defer cancel()
-	if _, err := t.client.GetBranch(opCtx, t.project, t.branch); err != nil {
+	branchInfo, err := t.client.GetBranch(opCtx, t.project, t.branch)
+	if err != nil {
 		return "", false, valuesGitError(err)
 	}
 	cur, err := readEnvAppDir(opCtx, t.client, t.project, t.dir, t.branch)
@@ -465,7 +466,14 @@ func (s *ApplicationService) commitEnvAppFiles(ctx context.Context, t *envAppTar
 	}
 	actions := envAppCommitActions(t.dir, cur, next)
 	if len(actions) == 0 {
-		return cur.token, false, nil
+		headSHA := ""
+		if branchInfo != nil {
+			headSHA = strings.TrimSpace(branchInfo.Commit.ID)
+		}
+		if headSHA == "" {
+			headSHA = singleRealVersionSHA(cur.versions)
+		}
+		return headSHA, false, nil
 	}
 	sha, err := t.client.CommitFiles(opCtx, t.project, t.branch, message, actions)
 	if err != nil {
@@ -809,6 +817,19 @@ func (s *ApplicationService) targetEnvAppTarget(ctx context.Context, appID strin
 		HPAManaged: target.HPAManaged, AutoSync: target.AutoSync, SelfHeal: target.SelfHeal,
 		ArgoCDApplication: target.Name, Project: target.Project,
 	}
+	if s.gitopsBindings != nil {
+		if rows, berr := s.gitopsBindings.ListByApp(ctx, appID); berr == nil {
+			for i := range rows {
+				if rows[i].KustomizePath == target.Path || rows[i].ChartPath == target.Path ||
+					(rows[i].ArgoCDApplication != "" && rows[i].ArgoCDApplication == target.Name) {
+					binding.ID = rows[i].ID
+					binding.ApplicationID = rows[i].ApplicationID
+					binding.EnvironmentID = rows[i].EnvironmentID
+					break
+				}
+			}
+		}
+	}
 	env := &model.Environment{Name: envName}
 	return &envAppTarget{app: app, env: env, binding: binding, client: c, project: project, repoURL: target.RepoURL, branch: target.Revision, dir: target.Path}, nil
 }
@@ -872,7 +893,7 @@ func (s *ApplicationService) commitTargetImage(ctx context.Context, appID string
 			return false, "", err
 		}
 		if !changed {
-			return false, snap.token, nil
+			return false, realBranchHeadCommitSHA(opCtx, t.client, t.project, t.branch, snap.versions), nil
 		}
 		if beforeCommit != nil {
 			if err := beforeCommit(opCtx); err != nil {
@@ -883,7 +904,12 @@ func (s *ApplicationService) commitTargetImage(ctx context.Context, appID string
 		actions := envAppCommitActions(t.dir, snap, next)
 		sha, err := t.client.CommitFiles(opCtx, t.project, t.branch, msg, actions)
 		if err == nil {
-			return true, strings.TrimSpace(sha), nil
+			trimmedSHA := strings.TrimSpace(sha)
+			if trimmedSHA != "" && t.binding != nil && t.binding.ID != "" && s.gitopsBindings != nil {
+				_ = s.gitopsBindings.UpdateLastSyncedCommitSHA(opCtx, t.binding.ID, trimmedSHA)
+				t.binding.LastSyncedCommitSHA = trimmedSHA
+			}
+			return true, trimmedSHA, nil
 		}
 		lastErr = err
 		if !errors.Is(err, gitlab.ErrBadRequest) {
@@ -891,6 +917,33 @@ func (s *ApplicationService) commitTargetImage(ctx context.Context, appID string
 		}
 	}
 	return false, "", valuesGitError(lastErr)
+}
+
+func realBranchHeadCommitSHA(ctx context.Context, client *gitlab.Client, project, branch string, fallbackVersions map[string]string) string {
+	if client != nil {
+		if branchInfo, err := client.GetBranch(ctx, project, branch); err == nil && branchInfo != nil {
+			if sha := strings.TrimSpace(branchInfo.Commit.ID); sha != "" {
+				return sha
+			}
+		}
+	}
+	return singleRealVersionSHA(fallbackVersions)
+}
+
+func singleRealVersionSHA(versions map[string]string) string {
+	unique := ""
+	for _, v := range versions {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		if unique == "" {
+			unique = v
+		} else if unique != v {
+			return ""
+		}
+	}
+	return unique
 }
 
 // patchEnvAppImage 计算主容器镜像更新后的目录文件集（kustomization.yaml Strategic Merge Patch + krusty 门禁）。
@@ -980,11 +1033,16 @@ func (s *ApplicationService) CommitValuesFromCommit(ctx context.Context, appID s
 		}
 		actions := envAppCommitActions(t.dir, cur, restored)
 		if len(actions) == 0 {
-			return false, cur.token, nil
+			return false, realBranchHeadCommitSHA(opCtx, t.client, t.project, t.branch, cur.versions), nil
 		}
 		sha, err := t.client.CommitFiles(opCtx, t.project, t.branch, msg, actions)
 		if err == nil {
-			return true, strings.TrimSpace(sha), nil
+			trimmedSHA := strings.TrimSpace(sha)
+			if trimmedSHA != "" && t.binding != nil && t.binding.ID != "" && s.gitopsBindings != nil {
+				_ = s.gitopsBindings.UpdateLastSyncedCommitSHA(opCtx, t.binding.ID, trimmedSHA)
+				t.binding.LastSyncedCommitSHA = trimmedSHA
+			}
+			return true, trimmedSHA, nil
 		}
 		lastErr = err
 		if !errors.Is(err, gitlab.ErrBadRequest) {

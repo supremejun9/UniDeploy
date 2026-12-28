@@ -360,6 +360,7 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 		return false, false, deploymentArgoWriteError(err)
 	}
 	appliedAt := time.Now()
+	syncedOutOfSync := false
 	if spec.PureGitOps && gitChanged {
 		if rerr := client.RefreshApplicationInProject(ctx, target.Name, target.Project); rerr != nil {
 			logger.WithCtx(ctx).Warn("纯 GitOps 触发 ArgoCD 刷新失败（等待 ArgoCD 定时轮询收敛）",
@@ -370,8 +371,21 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 				return false, false, deploymentArgoWriteError(serr)
 			}
 		}
+	} else if spec.PureGitOps && !gitChanged && !rollback && !spec.AutomatedEnabled() {
+		if live, lerr := client.GetApplicationInProject(ctx, target.Name, target.Project); lerr == nil {
+			if argocd.StatusFromApplication(live).Sync == "OutOfSync" {
+				if rerr := client.RefreshApplicationInProject(ctx, target.Name, target.Project); rerr != nil {
+					logger.WithCtx(ctx).Warn("纯 GitOps 触发 ArgoCD 刷新失败（等待 ArgoCD 定时轮询收敛）",
+						zap.String("deployment", record.ID), zap.String("argocd_app", target.Name), zap.Error(rerr))
+				}
+				if serr := client.SyncApplicationInProjectWithRevision(ctx, target.Name, target.Project, strings.TrimSpace(record.GitCommitSHA)); serr != nil {
+					return false, false, deploymentArgoWriteError(serr)
+				}
+				syncedOutOfSync = true
+			}
+		}
 	}
-	if rollback && !envTakeover {
+	if rollback && (!envTakeover || spec.PureGitOps) {
 		live, err := readAppliedDeployment(ctx, client, record, spec)
 		if err != nil {
 			return false, false, err
@@ -379,6 +393,12 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 		if !liveHasAutomatedSync(live) {
 			if takeoverArgoOperationActive(live) {
 				return false, false, errx.Conflict("ArgoCD 应用正在执行其他操作，未发送回滚同步")
+			}
+			if spec.PureGitOps && !gitChanged {
+				if rerr := client.RefreshApplicationInProject(ctx, target.Name, target.Project); rerr != nil {
+					logger.WithCtx(ctx).Warn("纯 GitOps 回滚触发 ArgoCD 刷新失败（等待 ArgoCD 定时轮询收敛）",
+						zap.String("deployment", record.ID), zap.String("argocd_app", target.Name), zap.Error(rerr))
+				}
 			}
 			claimed, err := s.deploys.ClaimRollbackSync(ctx, record.ID, appliedAt)
 			if err != nil || !claimed {
@@ -394,7 +414,7 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 		}
 	}
 	ok, err := s.deploys.MarkApplied(ctx, record.ID, appliedAt)
-	return ok, !specChanged && !gitChanged, err
+	return ok, !specChanged && !gitChanged && !syncedOutOfSync, err
 }
 
 func checkDeploymentArgoUID(live map[string]any, uid string) error {

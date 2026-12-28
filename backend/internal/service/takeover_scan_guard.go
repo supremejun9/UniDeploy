@@ -41,17 +41,19 @@ func (s *TakeoverService) Preview(ctx context.Context, envID string, appNames []
 			return nil, fmt.Errorf("反推 %s/%s 失败: %w", d.Info.Namespace, d.Info.Name, err)
 		}
 		item := takeover.PreviewItem{
-			App:               d.Info.Name,
-			WorkloadName:      files.WorkloadName,
-			Namespace:         d.Info.Namespace,
-			KustomizePath:     files.KustomizePath,
-			TargetContainer:   files.TargetContainer,
-			HPAManaged:        files.HPAManaged,
-			DeploymentYAML:    files.DeploymentYAML,
-			KustomizationYAML: files.KustomizationYAML,
-			Files:             files.LocalFiles,
-			RenderedYAML:      files.RenderedYAML,
-			ValuesYAML:        files.KustomizationYAML,
+			App:                   d.Info.Name,
+			WorkloadName:          files.WorkloadName,
+			Namespace:             d.Info.Namespace,
+			KustomizePath:         files.KustomizePath,
+			TargetContainer:       files.TargetContainer,
+			Containers:            d.Info.Containers,
+			PlaintextSensitiveEnv: d.Info.PlaintextSensitiveEnv,
+			HPAManaged:            files.HPAManaged,
+			DeploymentYAML:        files.DeploymentYAML,
+			KustomizationYAML:     files.KustomizationYAML,
+			Files:                 files.LocalFiles,
+			RenderedYAML:          files.RenderedYAML,
+			ValuesYAML:            files.KustomizationYAML,
 		}
 		validation, err := validateTakeoverFiles(files, d)
 		if err != nil {

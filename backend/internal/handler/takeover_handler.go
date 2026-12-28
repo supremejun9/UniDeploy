@@ -127,11 +127,14 @@ type ExecuteRequest struct {
 	EnvID       string   `json:"env_id" binding:"required"`
 	Deployments []string `json:"deployments" binding:"required,min=1"`
 	Options     struct {
-		AutoSync                   bool   `json:"auto_sync"`
-		CreateMR                   bool   `json:"create_mr"`
-		CommitMessage              string `json:"commit_message"`
-		Overwrite                  bool   `json:"overwrite"`
-		AllowPlaintextSensitiveEnv bool   `json:"allow_plaintext_sensitive_env"`
+		AutoSync                   bool              `json:"auto_sync"`
+		CreateMR                   bool              `json:"create_mr"`
+		CommitMessage              string            `json:"commit_message"`
+		Overwrite                  bool              `json:"overwrite"`
+		AllowPlaintextSensitiveEnv bool              `json:"allow_plaintext_sensitive_env"`
+		TargetContainers           map[string]string `json:"target_containers,omitempty"`
+		IncludeServices            *bool             `json:"include_services,omitempty"`
+		IncludeIngresses           *bool             `json:"include_ingresses,omitempty"`
 	} `json:"options"`
 }
 
@@ -164,6 +167,9 @@ func (h *TakeoverHandler) Execute(c *gin.Context) {
 			CommitMessage:              req.Options.CommitMessage,
 			Overwrite:                  req.Options.Overwrite,
 			AllowPlaintextSensitiveEnv: req.Options.AllowPlaintextSensitiveEnv,
+			TargetContainers:           req.Options.TargetContainers,
+			IncludeServices:            req.Options.IncludeServices,
+			IncludeIngresses:           req.Options.IncludeIngresses,
 		},
 	}, operator.Username, operator.Role, operator.Roles...)
 	if err != nil {

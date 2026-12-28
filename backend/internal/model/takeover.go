@@ -34,7 +34,10 @@ type TakeoverTaskOptions struct {
 	// Overwrite 模板文件已存在且内容不同时允许覆盖
 	Overwrite bool `json:"overwrite"`
 	// AllowPlaintextSensitiveEnv 仅非生产环境允许管理员显式放行明文敏感环境变量护栏（生产环境强制拒绝）
-	AllowPlaintextSensitiveEnv bool `json:"allow_plaintext_sensitive_env,omitempty"`
+	AllowPlaintextSensitiveEnv bool              `json:"allow_plaintext_sensitive_env,omitempty"`
+	TargetContainers           map[string]string `json:"target_containers,omitempty"`
+	IncludeServices            *bool             `json:"include_services,omitempty"`
+	IncludeIngresses           *bool             `json:"include_ingresses,omitempty"`
 }
 
 // Value 实现 driver.Valuer（JSONB 存储）

@@ -228,6 +228,7 @@ func (s *DeploymentService) SubmitConfigChange(ctx context.Context, req ConfigCh
 	if err != nil {
 		return nil, err
 	}
+	var liveArgoApp map[string]any
 	if strings.TrimSpace(env.ArgoCDURL) != "" && s.argo != nil {
 		readCtx, cancel := context.WithTimeout(ctx, deploymentAdmissionReadTimeout)
 		live, lerr := s.argo(env).GetApplicationInProject(readCtx, target.Name, target.Project)
@@ -241,6 +242,7 @@ func (s *DeploymentService) SubmitConfigChange(ctx context.Context, req ConfigCh
 				return nil, uerr
 			}
 			target.ArgoUID = uid
+			liveArgoApp = live
 		} else if !errors.Is(lerr, argocd.ErrApplicationAbsent) {
 			return nil, deploymentArgoWriteError(lerr)
 		}
@@ -303,7 +305,48 @@ func (s *DeploymentService) SubmitConfigChange(ctx context.Context, req ConfigCh
 		return nil, err
 	}
 	now := time.Now()
-	zero := 0
+	shouldTrackArgo := changeType != model.DeploymentChangeTypeDriftBackfill &&
+		strings.TrimSpace(env.ArgoCDURL) != "" &&
+		s.argo != nil &&
+		liveArgoApp != nil
+	if !shouldTrackArgo {
+		zero := 0
+		record := &model.DeploymentRecord{
+			ApplicationID:         app.ID,
+			EnvironmentID:         env.ID,
+			ImageTag:              imageTag,
+			GitCommitSHA:          sha,
+			ChangeType:            changeType,
+			TriggerSource:         model.DeploymentTriggerManual,
+			BaseCommitSHA:         req.BaseCommitSHA,
+			RenderedDiff:          req.RenderedDiff,
+			Status:                model.DeploymentStatusSuccess,
+			Description:           req.Description,
+			Operator:              operator,
+			StartedAt:             &now,
+			FinishedAt:            &now,
+			AppliedAt:             &now,
+			DurationSeconds:       &zero,
+			ArgoCDApplicationName: target.Name,
+			Namespace:             target.Namespace,
+			TargetRevision:        &target.Revision,
+			Path:                  &target.Path,
+			Target:                &target,
+		}
+		if err := s.deploys.Create(ctx, record); err != nil {
+			return nil, err
+		}
+		snapRec := *record
+		snapRec.Application = app
+		snapRec.Environment = env
+		safego.Go("deployment.config_change.snapshot", func() {
+			capCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			s.captureTerminalSnapshot(capCtx, &snapRec, now, nil)
+		})
+		return record, nil
+	}
+
 	record := &model.DeploymentRecord{
 		ApplicationID:         app.ID,
 		EnvironmentID:         env.ID,
@@ -313,13 +356,11 @@ func (s *DeploymentService) SubmitConfigChange(ctx context.Context, req ConfigCh
 		TriggerSource:         model.DeploymentTriggerManual,
 		BaseCommitSHA:         req.BaseCommitSHA,
 		RenderedDiff:          req.RenderedDiff,
-		Status:                model.DeploymentStatusSuccess,
+		Status:                model.DeploymentStatusRunning,
 		Description:           req.Description,
 		Operator:              operator,
 		StartedAt:             &now,
-		FinishedAt:            &now,
 		AppliedAt:             &now,
-		DurationSeconds:       &zero,
 		ArgoCDApplicationName: target.Name,
 		Namespace:             target.Namespace,
 		TargetRevision:        &target.Revision,
@@ -329,14 +370,23 @@ func (s *DeploymentService) SubmitConfigChange(ctx context.Context, req ConfigCh
 	if err := s.deploys.Create(ctx, record); err != nil {
 		return nil, err
 	}
-	snapRec := *record
-	snapRec.Application = app
-	snapRec.Environment = env
-	safego.Go("deployment.config_change.snapshot", func() {
-		capCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		s.captureTerminalSnapshot(capCtx, &snapRec, now, nil)
-	})
+	argoClient := s.argo(env)
+	syncCtx, syncCancel := context.WithTimeout(ctx, 15*time.Second)
+	defer syncCancel()
+	if rerr := argoClient.RefreshApplicationInProject(syncCtx, target.Name, target.Project); rerr != nil {
+		logger.WithCtx(ctx).Warn("配置变更触发 ArgoCD 硬刷新失败（等待定时轮询收敛）",
+			zap.String("deployment", record.ID), zap.String("argocd_app", target.Name), zap.Error(rerr))
+	}
+	if !liveHasAutomatedSync(liveArgoApp) {
+		if serr := argoClient.SyncApplicationInProjectWithRevision(syncCtx, target.Name, target.Project, sha); serr != nil {
+			wrapped := deploymentArgoWriteError(serr)
+			s.finish(record.ID, model.DeploymentStatusFailed, wrapped.Error())
+			return nil, wrapped
+		}
+	}
+	record.Application = app
+	record.Environment = env
+	s.trackAppliedDeployment(ctx, record, false, false)
 	return record, nil
 }
 

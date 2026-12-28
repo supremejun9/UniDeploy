@@ -56,7 +56,7 @@ func (s *TakeoverService) RegisterApplication(ctx context.Context, itemID string
 	if (item.ArgoUID == "" || item.ArgoURL == "") && labels[takeover.LabelTakeoverItem] != item.ID {
 		return nil, errx.Conflict("缺少原 ArgoCD 实例和对象标识或原接管明细标记，未登记")
 	}
-	if item.RegistrationReviewRequired && (item.RepoURL == "" || item.Revision == "" || item.ChartPath == "" || item.ValuesPath == "" || item.EnvironmentID != env.ID) {
+	if item.RegistrationReviewRequired && (strings.TrimSpace(item.RepoURL) == "" || strings.TrimSpace(item.Revision) == "" || (strings.TrimSpace(item.KustomizePath) == "" && strings.TrimSpace(item.ChartPath) == "") || item.EnvironmentID != env.ID) {
 		return nil, errx.Conflict("缺少可核对的原接管来源快照，未登记")
 	}
 	return s.takeoverRepo.ConfirmRegistration(ctx, item, task, env, *binding, uid)
@@ -130,7 +130,7 @@ func takeoverBinding(live map[string]any, item *model.TakeoverItem, env *model.E
 	if !kustomize.IsManagedEnvAppDir(b.ChartPath, envName, item.AppName) {
 		return nil, invalid
 	}
-	if item != nil && strings.TrimSpace(item.ValuesPath) != "" {
+	if item != nil && (strings.TrimSpace(item.ValuesPath) != "" || strings.TrimSpace(item.KustomizePath) != "") {
 		b.ValuesPath = path.Join(b.ChartPath, "kustomization.yaml")
 	}
 	return b, nil

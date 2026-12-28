@@ -939,12 +939,18 @@ func upsertHelmParameter(source map[string]any, key, value string) (bool, error)
 	return true, nil
 }
 
+type ApplicationHistoryRef struct {
+	Revision   string    `json:"revision,omitempty"`
+	DeployedAt time.Time `json:"deployed_at,omitempty"`
+}
+
 type ApplicationStatus struct {
-	Images       []string  `json:"images,omitempty"`
-	Health       string    `json:"health"`
-	Sync         string    `json:"sync"`
-	SyncRevision string    `json:"sync_revision,omitempty"`
-	ReconciledAt time.Time `json:"reconciled_at,omitempty"`
+	Images       []string                `json:"images,omitempty"`
+	Health       string                  `json:"health"`
+	Sync         string                  `json:"sync"`
+	SyncRevision string                  `json:"sync_revision,omitempty"`
+	ReconciledAt time.Time               `json:"reconciled_at,omitempty"`
+	History      []ApplicationHistoryRef `json:"history,omitempty"`
 }
 
 func StatusFromApplication(app map[string]any) *ApplicationStatus {
@@ -964,6 +970,27 @@ func StatusFromApplication(app map[string]any) *ApplicationStatus {
 	if reconciled, _ := status["reconciledAt"].(string); reconciled != "" {
 		if ts, err := time.Parse(time.RFC3339, reconciled); err == nil {
 			out.ReconciledAt = ts
+		}
+	}
+	if rawHistory, _ := status["history"].([]any); len(rawHistory) > 0 {
+		out.History = make([]ApplicationHistoryRef, 0, len(rawHistory))
+		for _, item := range rawHistory {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			rev, _ := m["revision"].(string)
+			rev = strings.TrimSpace(rev)
+			if rev == "" {
+				continue
+			}
+			entry := ApplicationHistoryRef{Revision: rev}
+			if deployedAt, _ := m["deployedAt"].(string); deployedAt != "" {
+				if ts, err := time.Parse(time.RFC3339, deployedAt); err == nil {
+					entry.DeployedAt = ts
+				}
+			}
+			out.History = append(out.History, entry)
 		}
 	}
 	for _, image := range images {

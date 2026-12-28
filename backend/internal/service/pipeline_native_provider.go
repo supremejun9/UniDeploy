@@ -58,6 +58,7 @@ type NativeProvider struct {
 	// buildConfigs 按环境构建配置仓储（可选装配）：镜像仓库/Dockerfile 按 (应用×环境) 解析，
 	// 无行回退应用级初始值；nil 时全部走应用级字段
 	buildConfigs  *repository.ApplicationBuildConfigRepository
+	envs          *repository.EnvironmentRepository
 	buildkitImage string
 	gitCloneImage string
 	buildkitdToml string
@@ -116,6 +117,31 @@ func (p *NativeProvider) SetBuildTemplates(r *repository.BuildTemplateRepository
 // 未注入时保持历史行为：镜像仓库/Dockerfile 全走应用级字段
 func (p *NativeProvider) SetBuildConfigRepo(r *repository.ApplicationBuildConfigRepository) {
 	p.buildConfigs = r
+}
+
+// SetEnvironmentRepo 注入环境仓储，用于镜像凭证/项目为空时回退环境默认镜像仓库配置。
+func (p *NativeProvider) SetEnvironmentRepo(r *repository.EnvironmentRepository) {
+	p.envs = r
+}
+
+func (p *NativeProvider) findEnv(ctx context.Context, envID string) *model.Environment {
+	envID = strings.TrimSpace(envID)
+	if envID == "" {
+		return nil
+	}
+	if p.envs != nil {
+		if env, err := p.envs.FindByID(ctx, envID); err == nil {
+			return env
+		}
+		return nil
+	}
+	if p.apps != nil && p.apps.DB() != nil {
+		var env model.Environment
+		if err := p.apps.DB().WithContext(ctx).First(&env, "id = ?", envID).Error; err == nil {
+			return &env
+		}
+	}
+	return nil
 }
 
 // SetClusterResolver 注入按环境解析构建集群的解析器（main 装配）。
@@ -313,7 +339,18 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 			return nil, cerr
 		}
 		if row != nil {
-			buildCfg = row
+			copied := *row
+			buildCfg = &copied
+		}
+	}
+	if envID != "" && (strings.TrimSpace(buildCfg.RegistryCredentialID) == "" || strings.TrimSpace(buildCfg.RegistryProject) == "") {
+		if env := p.findEnv(ctx, envID); env != nil {
+			if strings.TrimSpace(buildCfg.RegistryCredentialID) == "" && strings.TrimSpace(env.DefaultRegistryCredentialID) != "" {
+				buildCfg.RegistryCredentialID = strings.TrimSpace(env.DefaultRegistryCredentialID)
+			}
+			if strings.TrimSpace(buildCfg.RegistryProject) == "" && strings.TrimSpace(env.DefaultRegistryProject) != "" {
+				buildCfg.RegistryProject = strings.TrimSpace(env.DefaultRegistryProject)
+			}
 		}
 	}
 	var gitURL string
@@ -338,6 +375,12 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	cred, err := p.creds.FindByID(ctx, buildCfg.RegistryCredentialID)
 	if err != nil {
 		return nil, errx.Validation("镜像仓库凭证不存在或已删除")
+	}
+	if strings.TrimSpace(buildCfg.RegistryURL) == "" && strings.TrimSpace(cred.RegistryURL) != "" {
+		buildCfg.RegistryURL = strings.TrimSpace(cred.RegistryURL)
+	}
+	if strings.TrimSpace(buildCfg.RegistryType) == "" && strings.TrimSpace(cred.Type) != "" {
+		buildCfg.RegistryType = strings.TrimSpace(cred.Type)
 	}
 	registryHost := registryURLHost(buildCfg.RegistryURL)
 	if registryHost == "" {

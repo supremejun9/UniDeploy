@@ -127,6 +127,40 @@ func (r *TakeoverRepository) RecoverStaleTasks(ctx context.Context, staleBefore 
 	return recovered, err
 }
 
+// FailTaskAndInFlightItems 在后台 goroutine panic 等异常中断时，原子将未完结明细（pending/running）
+// 与任务头表一并收敛为 failed，避免明细永久滞留 running 阻塞重试与在途去重。
+func (r *TakeoverRepository) FailTaskAndInFlightItems(ctx context.Context, taskID, reason string) error {
+	now := time.Now()
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.TakeoverItem{}).
+			Where("task_id = ? AND status IN ?", taskID, []string{model.TakeoverStatusPending, model.TakeoverStatusRunning}).
+			Updates(map[string]any{
+				"status":      model.TakeoverStatusFailed,
+				"error":       reason,
+				"finished_at": now,
+			}).Error; err != nil {
+			return err
+		}
+		var completed, failed int64
+		if err := tx.Model(&model.TakeoverItem{}).Where("task_id = ? AND status = ?", taskID, model.TakeoverStatusSuccess).
+			Count(&completed).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.TakeoverItem{}).Where("task_id = ? AND status = ?", taskID, model.TakeoverStatusFailed).
+			Count(&failed).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.TakeoverTask{}).
+			Where("id = ? AND status IN ?", taskID, []string{model.TakeoverStatusPending, model.TakeoverStatusRunning}).
+			Updates(map[string]any{
+				"status":      model.TakeoverStatusFailed,
+				"completed":   completed,
+				"failed":      failed,
+				"finished_at": now,
+			}).Error
+	})
+}
+
 func (r *TakeoverRepository) ListItemsByTask(ctx context.Context, taskID string) ([]model.TakeoverItem, error) {
 	var items []model.TakeoverItem
 	if err := r.db.WithContext(ctx).Where("task_id = ?", taskID).Order("created_at ASC").Find(&items).Error; err != nil {

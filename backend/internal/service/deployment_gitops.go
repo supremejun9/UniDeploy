@@ -144,7 +144,7 @@ func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Applic
 		target.ImageRepository = record.Target.ImageRepository
 	}
 	if record.EnvironmentID != env.ID || record.ApplicationID != app.ID ||
-		record.ArgoCDApplicationName != target.Name || (record.Target != nil && (*record.Target != target || record.Namespace != target.Namespace)) {
+		record.ArgoCDApplicationName != target.Name || (record.Target != nil && (!deploymentTargetIdentityMatches(*record.Target, target) || record.Namespace != target.Namespace)) {
 		return model.DeploymentTarget{}, errx.Conflict("发布目标与受理时不一致，请重新发起部署")
 	}
 	// 早期误存应用名的旧记录兼容：接管绑定与毕业后的 GitOps 绑定都会把工作负载
@@ -155,6 +155,23 @@ func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Applic
 		return model.DeploymentTarget{}, errx.Conflict("发布记录的命名空间与当前目标不一致")
 	}
 	return target, nil
+}
+
+// deploymentTargetIdentityMatches 仅校验不可变身份/来源/目标字段，
+// 允许在途部署期间切换 AutoSync/SelfHeal/HPAManaged/TargetContainer 等运行策略开关而不误杀在途部署。
+func deploymentTargetIdentityMatches(a, b model.DeploymentTarget) bool {
+	return a.ArgoURL == b.ArgoURL &&
+		a.Project == b.Project &&
+		a.Name == b.Name &&
+		a.Namespace == b.Namespace &&
+		a.ClusterURL == b.ClusterURL &&
+		a.Server == b.Server &&
+		a.RepoURL == b.RepoURL &&
+		a.Revision == b.Revision &&
+		a.Path == b.Path &&
+		a.ValuesPath == b.ValuesPath &&
+		a.WorkloadKind == b.WorkloadKind &&
+		a.WorkloadName == b.WorkloadName
 }
 
 const (
