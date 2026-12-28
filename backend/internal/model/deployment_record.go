@@ -24,7 +24,45 @@ const (
 	DeploymentWriteCreate       = "application_create"
 	DeploymentWriteRollbackSync = "rollback_sync"
 	AuditDeploymentConfirmWrite = "deployment.confirm_argo_write"
+
+	DeploymentChangeTypeImage         = "image"
+	DeploymentChangeTypeConfig        = "config"
+	DeploymentChangeTypeRestart       = "restart"
+	DeploymentChangeTypeScale         = "scale"
+	DeploymentChangeTypeRollback      = "rollback"
+	DeploymentChangeTypeDriftBackfill = "drift_backfill"
+	DeploymentChangeTypeCanary        = "canary"
+
+	CanaryStatusVerifying = "verifying"
+	CanaryStatusPromoted  = "promoted"
+	CanaryStatusAborted   = "aborted"
+
+	PostWatchStatusWatching = "watching"
+	PostWatchStatusHealthy  = "healthy"
+	PostWatchStatusAlerted  = "alerted"
+
+	DeploymentTriggerManual      = "manual"
+	DeploymentTriggerPipeline    = "pipeline"
+	DeploymentTriggerPromote     = "promote"
+	DeploymentTriggerWebhook     = "webhook"
+	DeploymentTriggerExternalGit = "external_git"
 )
+
+// DeploymentPendingFile 待审批配置变更单中暂存的 GitOps 文件快照（审批通过后才提交至 GitLab）。
+type DeploymentPendingFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content,omitempty"`
+	Delete  bool   `json:"delete,omitempty"`
+}
+
+// DeploymentDiagnosis 部署失败一句话自动根因诊断结果（§7.4 ③）。
+type DeploymentDiagnosis struct {
+	Category    string    `json:"category"` // oom | crash | image_pull | scheduling | probe | timeout | unknown
+	Summary     string    `json:"summary"`
+	Evidence    string    `json:"evidence,omitempty"`
+	Suggestion  string    `json:"suggestion,omitempty"`
+	DiagnosedAt time.Time `json:"diagnosed_at"`
+}
 
 type DeploymentSnapshotResource struct {
 	Group     string `json:"group,omitempty"`
@@ -103,42 +141,60 @@ type DeploymentTarget struct {
 	Revision               string `json:"revision"`
 	Path                   string `json:"path"`
 	ValuesPath             string `json:"values_path,omitempty"`
+	WorkloadKind           string `json:"workload_kind,omitempty"`
+	WorkloadName           string `json:"workload_name,omitempty"`
+	TargetContainer        string `json:"target_container,omitempty"`
+	HPAManaged             bool   `json:"hpa_managed,omitempty"`
+	AutoSync               bool   `json:"auto_sync,omitempty"`
+	SelfHeal               bool   `json:"self_heal,omitempty"`
 	ReleaseName            string `json:"release_name,omitempty"`
 	RestoreValuesCommitSHA string `json:"restore_values_commit_sha,omitempty"`
 }
 
 type DeploymentRecord struct {
-	ID             string  `gorm:"primaryKey;type:uuid" json:"id"`
-	ApplicationID  string  `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
-	EnvironmentID  string  `gorm:"column:environment_id;type:uuid;not null;index" json:"environment_id"`
-	GitOpsImage    string  `gorm:"column:git_ops_image;size:1024;default:''" json:"gitops_image,omitempty"`
-	ImageTag       string  `gorm:"column:image_tag;size:255;not null" json:"image_tag"`
-	ImageDigest    string  `gorm:"column:image_digest;size:128;not null;default:''" json:"image_digest,omitempty"`
-	GitCommitSHA   string  `gorm:"column:git_commit_sha;size:64;not null;default:''" json:"git_commit_sha,omitempty"`
-	PromotedFromID *string `gorm:"column:promoted_from_id;type:uuid;index:idx_deployment_records_promoted_from_id" json:"promoted_from_id,omitempty"`
-	Status         string  `gorm:"size:50;not null;default:pending;index" json:"status"`
-	Description    string  `gorm:"type:text" json:"description"`
+	ID             string                  `gorm:"primaryKey;type:uuid" json:"id"`
+	ApplicationID  string                  `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
+	EnvironmentID  string                  `gorm:"column:environment_id;type:uuid;not null;index" json:"environment_id"`
+	GitOpsImage    string                  `gorm:"column:git_ops_image;size:1024;default:''" json:"gitops_image,omitempty"`
+	ImageTag       string                  `gorm:"column:image_tag;size:255;not null" json:"image_tag"`
+	ImageDigest    string                  `gorm:"column:image_digest;size:128;not null;default:''" json:"image_digest,omitempty"`
+	GitCommitSHA   string                  `gorm:"column:git_commit_sha;size:64;not null;default:''" json:"git_commit_sha,omitempty"`
+	ChangeType     string                  `gorm:"column:change_type;size:32;not null;default:'image'" json:"change_type"`
+	TriggerSource  string                  `gorm:"column:trigger_source;size:32;not null;default:'manual'" json:"trigger_source"`
+	BaseCommitSHA  string                  `gorm:"column:base_commit_sha;size:64;not null;default:''" json:"base_commit_sha,omitempty"`
+	PendingFiles   []DeploymentPendingFile `gorm:"column:pending_files;serializer:json;type:jsonb" json:"pending_files,omitempty"`
+	RenderedDiff   string                  `gorm:"column:rendered_diff;type:text;not null;default:''" json:"rendered_diff,omitempty"`
+	PromotedFromID *string                 `gorm:"column:promoted_from_id;type:uuid;index:idx_deployment_records_promoted_from_id" json:"promoted_from_id,omitempty"`
+	Status         string                  `gorm:"size:50;not null;default:pending;index" json:"status"`
+	Description    string                  `gorm:"type:text" json:"description"`
 	// ErrorMessage 系统写入的失败原因（终态收敛/执行失败路径落库）；
 	// description 为用户发布备注，两者不可混用
-	ErrorMessage          string     `gorm:"column:error_message;type:text" json:"error_message,omitempty"`
-	Operator              string     `gorm:"size:255;not null" json:"operator"`
-	StartedAt             *time.Time `gorm:"column:started_at" json:"started_at"`
-	FinishedAt            *time.Time `gorm:"column:finished_at" json:"finished_at"`
-	DurationSeconds       *int       `gorm:"column:duration_seconds" json:"duration_seconds"`
-	ArgoCDApplicationName string     `gorm:"column:argocd_application_name;size:255" json:"argocd_application_name"`
+	ErrorMessage          string               `gorm:"column:error_message;type:text" json:"error_message,omitempty"`
+	Diagnosis             *DeploymentDiagnosis `gorm:"column:diagnosis;serializer:json;type:jsonb" json:"diagnosis,omitempty"`
+	CanaryEnabled         bool                 `gorm:"column:canary_enabled;not null;default:false" json:"canary_enabled,omitempty"`
+	CanaryStatus          string               `gorm:"column:canary_status;size:32;not null;default:''" json:"canary_status,omitempty"`
+	CanaryWorkloadName    string               `gorm:"column:canary_workload_name;size:253;not null;default:''" json:"canary_workload_name,omitempty"`
+	PostWatchStatus       string               `gorm:"column:post_watch_status;size:32;not null;default:''" json:"post_watch_status,omitempty"`
+	PostWatchUntil        *time.Time           `gorm:"column:post_watch_until" json:"post_watch_until,omitempty"`
+	PostWatchMessage      string               `gorm:"column:post_watch_message;type:text;not null;default:''" json:"post_watch_message,omitempty"`
+	Operator              string               `gorm:"size:255;not null" json:"operator"`
+	StartedAt             *time.Time           `gorm:"column:started_at" json:"started_at"`
+	FinishedAt            *time.Time           `gorm:"column:finished_at" json:"finished_at"`
+	DurationSeconds       *int                 `gorm:"column:duration_seconds" json:"duration_seconds"`
+	ArgoCDApplicationName string               `gorm:"column:argocd_application_name;size:255" json:"argocd_application_name"`
 	// Namespace 部署目标命名空间（部署时落库为权威值；旧记录为空，读取时回退应用名）。
 	// 修复应用改名后运行时查询（日志/事件/终端）指向新 namespace 的失真问题
 	Namespace    string  `gorm:"column:namespace;size:255;not null;default:''" json:"namespace"`
 	RollbackFrom *string `gorm:"column:rollback_from;type:uuid" json:"rollback_from"`
 	// 审批通过后执行部署所需的原始参数
-	TargetRevision     *string           `gorm:"column:target_revision;size:255" json:"target_revision"`
-	Path               *string           `gorm:"column:path;size:255" json:"path"`
-	Target             *DeploymentTarget           `gorm:"serializer:json;type:jsonb" json:"-"`
+	TargetRevision *string           `gorm:"column:target_revision;size:255" json:"target_revision"`
+	Path           *string           `gorm:"column:path;size:255" json:"path"`
+	Target         *DeploymentTarget `gorm:"serializer:json;type:jsonb" json:"-"`
 	// TerminalSnapshot 部署终态只读快照：列表接口不序列化（json:"-"），由详情接口按权限返回
 	TerminalSnapshot   *DeploymentTerminalSnapshot `gorm:"column:terminal_snapshot;serializer:json;type:jsonb" json:"-"`
 	AppliedAt          *time.Time                  `json:"-"`
-	RollbackSyncSentAt *time.Time        `json:"-"`
-	ReconcileCheckedAt *time.Time        `json:"-"`
+	RollbackSyncSentAt *time.Time                  `json:"-"`
+	ReconcileCheckedAt *time.Time                  `json:"-"`
 	// Force 仅跳过接管迁移的工作负载差异检查，不跳过目标归属校验。
 	Force bool `gorm:"column:force;not null;default:false" json:"force,omitempty"`
 	// IdempotencyKey DAG 部署节点的创建幂等键（dag:<node_run_id>:<attempt>）：
@@ -220,6 +276,12 @@ func (d *DeploymentRecord) BeforeCreate(tx *gorm.DB) error {
 	}
 	if d.Status == "" {
 		d.Status = DeploymentStatusPending
+	}
+	if d.ChangeType == "" {
+		d.ChangeType = DeploymentChangeTypeImage
+	}
+	if d.TriggerSource == "" {
+		d.TriggerSource = DeploymentTriggerManual
 	}
 	return nil
 }

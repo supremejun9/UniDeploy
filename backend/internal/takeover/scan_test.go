@@ -3,7 +3,6 @@ package takeover
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -126,10 +125,14 @@ func TestScanAlreadyManagedByLabel(t *testing.T) {
 		newDeployment("app-meta", "ns", "repo/app:1", func(d *appsv1.Deployment) {
 			d.Labels["app.kubernetes.io/instance"] = "app-meta"
 		}),
-		newDeployment("app-template", "ns", "repo/app:2", func(d *appsv1.Deployment) {
+		newDeployment("app-argo-meta", "ns", "repo/app:2", func(d *appsv1.Deployment) {
+			d.Labels["argocd.argoproj.io/instance"] = "app-argo-meta"
+		}),
+		newDeployment("app-template", "ns", "repo/app:3", func(d *appsv1.Deployment) {
+			// v2.0 关键修复：仅 Pod 模板带 app.kubernetes.io/instance 绝不能误判为已被 ArgoCD 纳管
 			d.Spec.Template.Labels["app.kubernetes.io/instance"] = "app-template"
 		}),
-		newDeployment("app-free", "ns", "repo/app:3", nil),
+		newDeployment("app-free", "ns", "repo/app:4", nil),
 	)
 	result, err := scanWithArgs(lister, fakeArgoApps{})
 	if err != nil {
@@ -139,8 +142,11 @@ func TestScanAlreadyManagedByLabel(t *testing.T) {
 	for _, r := range result {
 		byName[r.Info.Name] = r.Info
 	}
-	if !byName["app-meta"].AlreadyManaged || !byName["app-template"].AlreadyManaged {
-		t.Fatalf("metadata/podTemplate 任一位置带 instance 标签都应标记 already_managed")
+	if !byName["app-meta"].AlreadyManaged || !byName["app-argo-meta"].AlreadyManaged {
+		t.Fatalf("顶层 metadata.labels 带实例标签应标记 already_managed")
+	}
+	if byName["app-template"].AlreadyManaged {
+		t.Fatalf("仅 spec.template.labels 带 instance 标签不得误判为 already_managed")
 	}
 	if byName["app-free"].AlreadyManaged {
 		t.Fatalf("无标签无 ArgoCD 应用不应标记 already_managed")
@@ -193,62 +199,6 @@ func TestScanOwnerReferenced(t *testing.T) {
 	}
 	if !result[0].Info.OwnerReferenced {
 		t.Fatalf("有 ownerReferences 应标记 owner_referenced")
-	}
-}
-
-func TestMatchTemplates(t *testing.T) {
-	cases := []struct {
-		image     string
-		initConts int
-		wantTpl   string
-		wantConf  float64
-	}{
-		{"registry/jdk17-app:1", 0, "java-springboot", 0.9},
-		{"registry/openjdk/dist/app:2", 0, "java-springboot", 0.9},
-		{"registry/OpenJDK/app:1", 0, "java-springboot", 0.9}, // 大小写不敏感
-		{"registry/golang-builder:1.22", 0, "go-generic", 0.9},
-		{"registry/go-web:1", 0, "go-generic", 0.9},
-		{"registry/node20/app:1", 0, "node-generic", 0.9},
-		{"registry/npm-cache:1", 0, "node-generic", 0.9},
-		{"registry/plain:1", 1, "generic", 0.6},
-		{"registry/plain:1", 0, "generic", 0.5},
-	}
-	for _, tc := range cases {
-		spec := appsv1.DeploymentSpec{}
-		for i := 0; i < tc.initConts; i++ {
-			spec.Template.Spec.InitContainers = append(spec.Template.Spec.InitContainers,
-				corev1.Container{Name: fmt.Sprintf("init-%d", i)})
-		}
-		gotTpl, gotConf := MatchTemplate(tc.image, spec)
-		if gotTpl != tc.wantTpl || gotConf != tc.wantConf {
-			t.Errorf("MatchTemplate(%q, init=%d) = (%s, %v), want (%s, %v)",
-				tc.image, tc.initConts, gotTpl, gotConf, tc.wantTpl, tc.wantConf)
-		}
-	}
-}
-
-// TestMatchTemplateByJavaEnv 镜像名无特征时，按 Java 运行时环境变量识别 java-springboot
-func TestMatchTemplateByJavaEnv(t *testing.T) {
-	javaVars := []string{"JAVA_OPTS", "JAVA_HOME", "SPRING_PROFILES_ACTIVE", "JAVA_TOOL_OPTIONS", "CATALINA_HOME"}
-	for _, name := range javaVars {
-		spec := appsv1.DeploymentSpec{}
-		spec.Template.Spec.Containers = []corev1.Container{{
-			Name:  "app",
-			Image: "registry/office-bpm:RC_1",
-			Env:   []corev1.EnvVar{{Name: name, Value: "x"}},
-		}}
-		gotTpl, gotConf := MatchTemplate("registry/office-bpm:RC_1", spec)
-		if gotTpl != "java-springboot" || gotConf != 0.7 {
-			t.Errorf("env %s 应匹配 java-springboot(0.7)，得到 (%s, %v)", name, gotTpl, gotConf)
-		}
-	}
-	// 无特征变量仍走兜底
-	spec := appsv1.DeploymentSpec{}
-	spec.Template.Spec.Containers = []corev1.Container{{
-		Name: "app", Env: []corev1.EnvVar{{Name: "PATH", Value: "/usr/bin"}},
-	}}
-	if tpl, conf := MatchTemplate("registry/office-bpm:RC_1", spec); tpl != "generic" {
-		t.Errorf("无 Java 特征变量应匹配 generic，得到 (%s, %v)", tpl, conf)
 	}
 }
 

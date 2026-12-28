@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/takeover"
@@ -89,59 +91,47 @@ func (s *TakeoverService) RegisterTaskFailedRegistrations(ctx context.Context, t
 	return registered, failures, nil
 }
 
-func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID, envName string) (*model.TakeoverBinding, error) {
+func takeoverBinding(live map[string]any, item *model.TakeoverItem, env *model.Environment) (*model.TakeoverBinding, error) {
+	envID, envName := "", ""
+	destServer := model.DefaultArgoCDDestinationServer
+	if env != nil {
+		envID, envName, destServer = env.ID, env.Name, env.EffectiveArgoCDDestinationServer()
+	}
 	meta, _ := live["metadata"].(map[string]any)
 	labels, _ := meta["labels"].(map[string]any)
 	spec, _ := live["spec"].(map[string]any)
 	dest, _ := spec["destination"].(map[string]any)
-	if meta["deletionTimestamp"] != nil || meta["name"] != item.ArgoCDAppName || labels[takeover.LabelManagedBy] != takeover.LabelManagedByValue || labels[takeover.LabelTakeover] != "true" || labels[takeover.LabelSourceDeployment] != item.AppName || dest["namespace"] != item.Namespace || dest["server"] != "https://kubernetes.default.svc" ||
+	sourceWorkload := item.WorkloadName
+	if sourceWorkload == "" {
+		sourceWorkload = item.AppName
+	}
+	if meta["deletionTimestamp"] != nil || meta["name"] != item.ArgoCDAppName || labels[takeover.LabelManagedBy] != takeover.LabelManagedByValue || labels[takeover.LabelTakeover] != "true" ||
+		(labels[takeover.LabelSourceDeployment] != sourceWorkload && labels[takeover.LabelSourceDeployment] != item.AppName) ||
+		dest["namespace"] != item.Namespace || (dest["server"] != destServer && dest["server"] != model.DefaultArgoCDDestinationServer) ||
 		(labels[takeover.LabelTakeoverItem] != nil && labels[takeover.LabelTakeoverItem] != item.ID) {
 		return nil, errx.Conflict("ArgoCD 应用与接管记录不匹配，未登记")
 	}
 	b := &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, EnvironmentID: envID, Namespace: item.Namespace, ArgoCDApplication: item.ArgoCDAppName}
 	b.Project, _ = spec["project"].(string)
-	invalid := errx.Conflict("ArgoCD 模板与 values 配置不完整或不匹配")
-	chart, _ := spec["source"].(map[string]any)
-	prefix := "../../"
-	var values map[string]any
+	invalid := errx.Conflict("ArgoCD Kustomize 目录配置不完整或不匹配")
 	if sources, _ := spec["sources"].([]any); len(sources) != 0 {
-		if len(sources) != 2 || chart != nil {
-			return nil, invalid
-		}
-		for _, raw := range sources {
-			source, _ := raw.(map[string]any)
-			if source["ref"] == "values" {
-				values = source
-			} else {
-				chart = source
-			}
-		}
-		chartRepo, _ := chart["repoURL"].(string)
-		chartRevision, _ := chart["targetRevision"].(string)
-		valuesRepo, _ := values["repoURL"].(string)
-		valuesRevision, _ := values["targetRevision"].(string)
-		if values == nil || values["path"] != nil || values["chart"] != nil || values["helm"] != nil ||
-			valuesRepo != chartRepo || valuesRevision != chartRevision {
-			return nil, invalid
-		}
-		prefix = "$values/"
-	}
-	b.ChartPath, _ = chart["path"].(string)
-	b.RepoURL, _ = chart["repoURL"].(string)
-	b.Revision, _ = chart["targetRevision"].(string)
-	helm, _ := chart["helm"].(map[string]any)
-	files, _ := helm["valueFiles"].([]any)
-	if b.Project == "" || b.RepoURL == "" || b.Revision == "" || item.Template == "" || strings.ContainsAny(item.Template, "/\\") ||
-		b.ChartPath != "templates/"+item.Template || chart["ref"] != nil || chart["chart"] != nil || len(files) != 1 {
 		return nil, invalid
 	}
-	file, _ := files[0].(string)
-	if !strings.HasPrefix(file, prefix) {
+	source, _ := spec["source"].(map[string]any)
+	if source == nil || source["helm"] != nil || source["chart"] != nil || source["ref"] != nil {
 		return nil, invalid
 	}
-	b.ValuesPath = strings.TrimPrefix(file, prefix)
-	if _, err := takeover.BoundAppFilePaths(envName, item.AppName, b.ValuesPath); err != nil {
+	b.ChartPath, _ = source["path"].(string)
+	b.RepoURL, _ = source["repoURL"].(string)
+	b.Revision, _ = source["targetRevision"].(string)
+	if b.Project == "" || b.RepoURL == "" || b.Revision == "" || b.ChartPath == "" {
 		return nil, invalid
+	}
+	if !kustomize.IsManagedEnvAppDir(b.ChartPath, envName, item.AppName) {
+		return nil, invalid
+	}
+	if item != nil && strings.TrimSpace(item.ValuesPath) != "" {
+		b.ValuesPath = path.Join(b.ChartPath, "kustomization.yaml")
 	}
 	return b, nil
 }
@@ -149,7 +139,7 @@ func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID, envNa
 func takeoverArgoURL(url string) string { return strings.TrimRight(strings.TrimSpace(url), "/") }
 
 func verifyTakeoverApp(live map[string]any, item *model.TakeoverItem, env *model.Environment) (*model.TakeoverBinding, string, error) {
-	binding, err := takeoverBinding(live, item, env.ID, env.Name)
+	binding, err := takeoverBinding(live, item, env)
 	if err != nil {
 		return nil, "", err
 	}

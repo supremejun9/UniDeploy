@@ -12,7 +12,7 @@ func TestAlpineImageConfig(t *testing.T) {
 	t.Setenv("APP_MODE", "debug")
 	t.Setenv("ALPINE_IMAGE", "")
 	cfg := Load()
-	if cfg.Build.AlpineImage != "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh" {
+	if cfg.Build.AlpineImage != "alpine:3.20" {
 		t.Fatalf("默认任务镜像不符: %s", cfg.Build.AlpineImage)
 	}
 
@@ -27,7 +27,7 @@ func TestBuildkitImageConfig(t *testing.T) {
 	t.Setenv("APP_MODE", "debug")
 	t.Setenv("BUILDKIT_IMAGE", "")
 	cfg := Load()
-	if cfg.Build.BuildkitImage != "zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless" {
+	if cfg.Build.BuildkitImage != "moby/buildkit:buildx-stable-1-rootless" {
 		t.Fatalf("默认构建镜像不符: %s", cfg.Build.BuildkitImage)
 	}
 
@@ -42,7 +42,7 @@ func TestGitCloneImageConfig(t *testing.T) {
 	t.Setenv("APP_MODE", "debug")
 	t.Setenv("GIT_CLONE_IMAGE", "")
 	cfg := Load()
-	if cfg.Build.GitCloneImage != "zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1" {
+	if cfg.Build.GitCloneImage != "alpine/git:latest" {
 		t.Fatalf("默认克隆镜像不符: %s", cfg.Build.GitCloneImage)
 	}
 
@@ -662,5 +662,78 @@ func TestTrustedProxiesConfig(t *testing.T) {
 	got := Load().Server.TrustedProxies
 	if len(got) != 2 || got[0] != "10.0.0.0/8" || got[1] != "172.16.1.5" {
 		t.Fatalf("TRUSTED_PROXIES 解析不符: %v", got)
+	}
+}
+
+func TestExternalMiddlewareConfigFields(t *testing.T) {
+	t.Setenv("APP_MODE", "debug")
+	t.Setenv("S3_REGION", "")
+	t.Setenv("S3_BUCKET_LOOKUP", "")
+	t.Setenv("S3_EXTERNAL", "")
+	t.Setenv("S3_SKIP_MAKE_BUCKET", "")
+	t.Setenv("REDIS_USERNAME", "")
+	t.Setenv("REDIS_TLS_ENABLED", "")
+	t.Setenv("DB_EXTERNAL", "")
+	t.Setenv("DB_ALLOW_INSECURE_SSL", "")
+
+	def := Load()
+	if def.S3.Region != "us-east-1" || def.S3.BucketLookup != "auto" || def.S3.External || def.S3.SkipMakeBucket {
+		t.Fatalf("S3 默认配置不符: %+v", def.S3)
+	}
+	if def.Redis.Username != "" || def.Redis.TLSEnabled {
+		t.Fatalf("Redis 默认配置不符: %+v", def.Redis)
+	}
+	if def.Database.External || def.Database.AllowInsecureSSL {
+		t.Fatalf("DB 默认配置不符: %+v", def.Database)
+	}
+
+	t.Setenv("S3_REGION", "cn-hangzhou")
+	t.Setenv("S3_BUCKET_LOOKUP", "DNS")
+	t.Setenv("S3_EXTERNAL", "true")
+	t.Setenv("REDIS_USERNAME", "acl-user")
+	t.Setenv("REDIS_TLS_ENABLED", "true")
+	t.Setenv("DB_EXTERNAL", "true")
+	t.Setenv("DB_ALLOW_INSECURE_SSL", "true")
+
+	ext := Load()
+	if ext.S3.Region != "cn-hangzhou" || ext.S3.BucketLookup != "dns" || !ext.S3.External || !ext.S3.SkipMakeBucket {
+		t.Fatalf("S3 外置配置解析不符: %+v", ext.S3)
+	}
+	if ext.Redis.Username != "acl-user" || !ext.Redis.TLSEnabled {
+		t.Fatalf("Redis 外置配置解析不符: %+v", ext.Redis)
+	}
+	if !ext.Database.External || !ext.Database.AllowInsecureSSL {
+		t.Fatalf("DB 外置配置解析不符: %+v", ext.Database)
+	}
+
+	t.Setenv("S3_SKIP_MAKE_BUCKET", "false")
+	if Load().S3.SkipMakeBucket {
+		t.Fatal("显式 S3_SKIP_MAKE_BUCKET=false 应优先于 S3_EXTERNAL 默认值")
+	}
+
+	badLookup := &Config{S3: S3Config{BucketLookup: "invalid-style"}}
+	if err := badLookup.ValidateS3BucketLookup(); err == nil {
+		t.Fatal("非法 S3_BUCKET_LOOKUP 应返回校验错误")
+	}
+
+	builtinInsecure := &Config{
+		Server:   ServerConfig{Mode: "release"},
+		Database: DatabaseConfig{SSLMode: "disable", External: false, AllowInsecureSSL: true, Password: "strong-random-db-password-123"},
+	}
+	if err := builtinInsecure.ValidateDatabaseSecurity(); err == nil {
+		t.Fatal("内置数据库在 release 模式下绝不允许 sslmode=disable")
+	}
+
+	extInsecure := &Config{
+		Server:   ServerConfig{Mode: "release"},
+		Database: DatabaseConfig{SSLMode: "disable", External: true, AllowInsecureSSL: true, Password: "strong-random-db-password-123"},
+	}
+	if err := extInsecure.ValidateDatabaseSecurity(); err != nil {
+		t.Fatalf("外置数据库显式 AllowInsecureSSL=true 应放行: %v", err)
+	}
+	extWeakPass := *extInsecure
+	extWeakPass.Database.Password = "unideploy"
+	if err := extWeakPass.ValidateDatabaseSecurity(); err == nil {
+		t.Fatal("外置数据库放行非 TLS 时仍须拦截弱默认密码")
 	}
 }

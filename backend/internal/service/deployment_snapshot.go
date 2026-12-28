@@ -196,12 +196,14 @@ func (s *DeploymentService) captureTerminalSnapshot(ctx context.Context, record 
 	// 2) K8s 工作负载 Pod、Events 与容器末尾日志快照
 	if hasKube && ns != "" && capCtx.Err() == nil {
 		kubeconfig := []byte(env.K8sKubeconfig)
+		binding, _ := s.envBinding(capCtx, app, env.ID)
+		workloadName := recordEffectiveWorkloadName(record, binding, app.Name)
 		ownedPods := make(map[string]struct{})
 		var orderedPods []k8s.WorkloadPod
 
 		if tree, err := k8s.WorkloadTree(capCtx, kubeconfig, ns); err == nil {
 			for _, dep := range tree {
-				if dep.Name != app.Name {
+				if dep.Name != workloadName {
 					continue
 				}
 				dRep, rRep, aRep := dep.Replicas, dep.Ready, dep.Available
@@ -250,7 +252,7 @@ func (s *DeploymentService) captureTerminalSnapshot(ctx context.Context, record 
 			if rawEvents, err := k8s.ListPodEvents(capCtx, kubeconfig, ns, ""); err == nil {
 				filtered := make([]k8s.PodEvent, 0, len(rawEvents))
 				for _, e := range rawEvents {
-					if _, ok := ownedPods[e.ObjectName]; ok || e.ObjectName == app.Name {
+					if _, ok := ownedPods[e.ObjectName]; ok || e.ObjectName == workloadName {
 						filtered = append(filtered, e)
 					}
 				}

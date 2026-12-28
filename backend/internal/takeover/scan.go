@@ -1,5 +1,6 @@
-// Package takeover 实现存量应用自动接管：扫描 Deployment、反推 values、
-// 模板匹配、渲染一致性验证、写入模板仓、创建 ArgoCD Application。
+// Package takeover 实现存量应用零重启纳管（v2.0 Kustomize）：扫描集群 Deployment、
+// 深度护栏探测、生成 envs/<env>/<app>/ 清单并通过 krusty 零 spec.template 差异校验、
+// 原子提交 GitOps 仓及创建 Kustomize 模式 ArgoCD Application。
 package takeover
 
 import (
@@ -8,13 +9,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/unideploy/unideploy/internal/kustomize"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// ArgoCD 实例标签：有此标签视为已被纳管（ArgoCD 管理的资源标准标签）
-const instanceLabel = "app.kubernetes.io/instance"
+// ArgoCD / Kubernetes 标准实例标签：仅检查 Deployment 顶层 metadata.labels
+const (
+	instanceLabel     = "app.kubernetes.io/instance"
+	argoInstanceLabel = "argocd.argoproj.io/instance"
+)
 
 // ScanTimeout 单次扫描超时（防止大集群慢查询拖垮请求）
 const ScanTimeout = 30 * time.Second
@@ -31,43 +37,53 @@ type ArgocdApps interface {
 
 // ScannedDeployment 扫描结果条目（API 响应格式）
 type ScannedDeployment struct {
-	Name            string  `json:"name"`
-	Namespace       string  `json:"namespace"`
-	Image           string  `json:"image"`
-	Replicas        int32   `json:"replicas"`
-	Status          string  `json:"status"`
-	AlreadyManaged  bool    `json:"already_managed"`
-	OwnerReferenced bool    `json:"owner_referenced"`
-	MatchedTemplate string  `json:"matched_template"`
-	Confidence      float64 `json:"confidence"`
-	// PlatformManaged 已被本平台管理当前扫描环境（同名应用的接管绑定或毕业绑定指向本环境，禁止重复接管）
+	Name            string   `json:"name"`
+	Namespace       string   `json:"namespace"`
+	Image           string   `json:"image"`
+	Images          []string `json:"images,omitempty"`
+	Containers      []string `json:"containers,omitempty"`
+	TargetContainer string   `json:"target_container,omitempty"`
+	Replicas        int32    `json:"replicas"`
+	Status          string   `json:"status"`
+	AlreadyManaged  bool     `json:"already_managed"`
+	OwnerReferenced bool     `json:"owner_referenced"`
+	MatchedTemplate string   `json:"matched_template,omitempty"`
+	Confidence      float64  `json:"confidence,omitempty"`
+	// PlatformManaged 已被本平台管理当前扫描环境（同名应用的绑定指向本环境，禁止重复接管）
 	PlatformManaged bool `json:"platform_managed"`
 	// PlatformManagedEnv 占用应用的绑定所在环境名（未注册/环境缺失时为空）
 	PlatformManagedEnv string `json:"platform_managed_env,omitempty"`
-	// PlatformBindingStatus 占用应用的接管绑定状态（registered=活跃接管 / rolled_back=历史回滚 / 空=毕业或普通应用占用）
+	// PlatformBindingStatus 占用应用的绑定状态
 	PlatformBindingStatus string `json:"platform_binding_status,omitempty"`
-	// PlatformCrossEnvLocked 同名应用正在其他环境接管中（进行中接管全局唯一），毕业/回滚后才可接管本环境
+	// PlatformCrossEnvLocked 跨环境锁定标记（v2.0 已取消毕业门禁，默认 false）
 	PlatformCrossEnvLocked bool `json:"platform_cross_env_locked,omitempty"`
-	// PlatformCrossEnvAvailable 同名应用已在其他环境由本平台管理（已毕业或历史回滚），
-	// 可接管为当前环境的新增部署位置（挂靠同一平台应用）
+	// PlatformCrossEnvAvailable 同名应用已在其他环境由本平台管理，可挂载为该应用的新环境部署位置
 	PlatformCrossEnvAvailable bool `json:"platform_cross_env_available,omitempty"`
-	// HasHPA 存在指向本 Deployment 的 HPA（副本管理冲突，阻断接管）
-	HasHPA bool `json:"has_hpa,omitempty"`
-	// HPAProbeWarning HPA 探测失败时的告警原因（如缺少 list 权限或 API 超时）；
-	// 扫描侧保留告警提示，执行侧 fail-closed 拦截接管，防止在 HPA 状态未知时引发副本震荡
+	// HasHPA 存在指向本 Deployment 的 HPA（v2.0 不再阻断，自动启用 HPAManaged 副本免管模式）
+	HasHPA     bool `json:"has_hpa,omitempty"`
+	HPAManaged bool `json:"hpa_managed"`
+	// HPAProbeWarning HPA 探测失败时的告警原因（如缺少 list 权限或 API 超时）；执行侧保持 fail-closed 拦截
 	HPAProbeWarning string `json:"hpa_probe_warning,omitempty"`
-	// CompanionWorkloads 同应用的 StatefulSet/CronJob 形态（同名或 selector 命中，接管仅覆盖 Deployment）
+	// HasService / Services 伴生 Service 列表（selector 命中本 Deployment Pod 标签）
+	HasService bool     `json:"has_service"`
+	Services   []string `json:"services,omitempty"`
+	// HasIngress / Ingresses 伴生 Ingress 列表（backend 引用伴生 Service）
+	HasIngress bool     `json:"has_ingress"`
+	Ingresses  []string `json:"ingresses,omitempty"`
+	// CompanionWorkloads 同应用的 StatefulSet/CronJob 形态
 	CompanionWorkloads []string `json:"companion_workloads,omitempty"`
 	// PlaintextSensitiveEnv 明文写入值的敏感环境变量（"容器/键名"，阻断接管）
 	PlaintextSensitiveEnv []string `json:"plaintext_sensitive_env,omitempty"`
-	// Sidecars 主容器之外的容器名（随 values 保留，镜像升级仅作用主容器）
+	// Sidecars 主容器之外的容器名（随 deployment.yaml 原样保留，镜像升级仅作用 target_container）
 	Sidecars []string `json:"sidecars,omitempty"`
 }
 
-// DiscoveredDeployment 内部扫描结果：携带完整 Deployment 供后续反推 values
+// DiscoveredDeployment 内部扫描结果：携带完整 Deployment 及伴生 Service/Ingress 供后续生成 Kustomize 清单
 type DiscoveredDeployment struct {
-	Info       ScannedDeployment  `json:"info"`
-	Deployment *appsv1.Deployment `json:"-"`
+	Info       ScannedDeployment       `json:"info"`
+	Deployment *appsv1.Deployment      `json:"-"`
+	Services   []*corev1.Service       `json:"-"`
+	Ingresses  []*networkingv1.Ingress `json:"-"`
 }
 
 type Scanner struct {
@@ -101,33 +117,53 @@ func (s *Scanner) Scan(ctx context.Context) ([]DiscoveredDeployment, error) {
 			argoNames = nil
 		}
 	}
-	sts, jobs, hpas, hpaErr := s.scanCompanions(ctx)
+	sts, jobs, svcs, ings, hpas, hpaErr := s.scanCompanions(ctx)
 
 	result := make([]DiscoveredDeployment, 0, len(list.Items))
 	for i := range list.Items {
 		d := &list.Items[i]
-		// 后端权威过滤:系统 ns 的 Deployment 不进入接管扫描结果(此前仅前端默认隐藏)
+		// 后端权威过滤:系统 ns 的 Deployment 不进入接管扫描结果
 		if isSystemNamespace(d.Namespace) {
 			continue
 		}
+		containers, images, targetContainer := extractContainerMeta(d)
 		info := ScannedDeployment{
-			Name:      d.Name,
-			Namespace: d.Namespace,
-			Image:     firstContainerImage(d),
-			Replicas:  desiredReplicas(d),
-			Status:    deploymentStatus(d),
+			Name:            d.Name,
+			Namespace:       d.Namespace,
+			Image:           firstContainerImage(d),
+			Images:          images,
+			Containers:      containers,
+			TargetContainer: targetContainer,
+			Replicas:        desiredReplicas(d),
+			Status:          deploymentStatus(d),
 		}
 		info.OwnerReferenced = len(d.OwnerReferences) > 0
-		info.MatchedTemplate, info.Confidence = MatchTemplate(info.Image, d.Spec)
 		info.AlreadyManaged = hasInstanceLabel(d) || s.inArgoCD(argoNames, d.Name)
 		result = append(result, DiscoveredDeployment{Info: info, Deployment: d})
 	}
-	s.annotateGuardrails(result, sts, jobs, hpas, hpaErr)
+	s.annotateGuardrails(result, sts, jobs, svcs, ings, hpas, hpaErr)
 	return result, nil
 }
 
+func extractContainerMeta(d *appsv1.Deployment) (containers []string, images []string, target string) {
+	if d == nil {
+		return nil, nil, ""
+	}
+	for _, c := range d.Spec.Template.Spec.Containers {
+		containers = append(containers, c.Name)
+		images = append(images, c.Image)
+		if c.Name == d.Name {
+			target = c.Name
+		}
+	}
+	if target == "" && len(containers) > 0 {
+		target = containers[0]
+	}
+	return containers, images, target
+}
+
 // inArgoCD 判断是否存在对应 ArgoCD Application：
-// 同名（外部创建）或 <name>-<envName>（本平台部署创建的命名规则）
+// 同名（外部创建）或 <name>-<envName> / 63 字符截断摘要命名（本平台创建的命名规则）
 func (s *Scanner) inArgoCD(names map[string]struct{}, appName string) bool {
 	if names == nil {
 		return false
@@ -135,7 +171,10 @@ func (s *Scanner) inArgoCD(names map[string]struct{}, appName string) bool {
 	if _, ok := names[appName]; ok {
 		return true
 	}
-	_, ok := names[appName+"-"+s.envName]
+	if _, ok := names[appName+"-"+s.envName]; ok {
+		return true
+	}
+	_, ok := names[kustomize.ArgoCDApplicationName(appName, s.envName)]
 	return ok
 }
 
@@ -145,13 +184,16 @@ var systemNSRe = regexp.MustCompile(`^(kube-|cattle-|fleet-|kubesphere-|argocd$|
 
 func isSystemNamespace(ns string) bool { return systemNSRe.MatchString(ns) }
 
-// hasInstanceLabel Deployment 元数据或 Pod 模板带 app.kubernetes.io/instance 标签即视为已纳管
+// hasInstanceLabel 仅检查 Deployment 顶层 metadata.labels 的实例追踪标签，
+// 绝不检查 spec.template.labels（Pod 模板标签常由业务脚手架或历史 Helm 残留，不能误判为 ArgoCD 已纳管）。
 func hasInstanceLabel(d *appsv1.Deployment) bool {
-	if _, ok := d.Labels[instanceLabel]; ok {
+	if v, ok := d.Labels[instanceLabel]; ok && strings.TrimSpace(v) != "" {
 		return true
 	}
-	_, ok := d.Spec.Template.Labels[instanceLabel]
-	return ok
+	if v, ok := d.Labels[argoInstanceLabel]; ok && strings.TrimSpace(v) != "" {
+		return true
+	}
+	return false
 }
 
 func firstContainerImage(d *appsv1.Deployment) string {
@@ -163,6 +205,9 @@ func firstContainerImage(d *appsv1.Deployment) string {
 
 func desiredReplicas(d *appsv1.Deployment) int32 {
 	if d.Spec.Replicas == nil {
+		if d.Status.Replicas > 0 {
+			return d.Status.Replicas
+		}
 		return 1
 	}
 	return *d.Spec.Replicas
@@ -181,49 +226,4 @@ func deploymentStatus(d *appsv1.Deployment) string {
 		return "running"
 	}
 	return "pending"
-}
-
-// MatchTemplate 按镜像特征、环境变量特征与 spec 特征匹配通用模板，返回模板名与置信度
-func MatchTemplate(image string, spec appsv1.DeploymentSpec) (string, float64) {
-	img := strings.ToLower(image)
-	// 1. 镜像特征
-	if strings.Contains(img, "jdk") || strings.Contains(img, "java") || strings.Contains(img, "openjdk") {
-		return "java-springboot", 0.9
-	}
-	if strings.Contains(img, "golang") || strings.Contains(img, "go-") {
-		return "go-generic", 0.9
-	}
-	if strings.Contains(img, "node") || strings.Contains(img, "npm") {
-		return "node-generic", 0.9
-	}
-	// 2. 环境变量特征（镜像名无特征时的 Java 运行时信号，如 office-bpm 等自研镜像）
-	if hasJavaEnv(spec.Template.Spec.Containers) {
-		return "java-springboot", 0.7
-	}
-	// 3. spec 特征：有 initContainer 的复杂应用用 generic（支持 extraSpec 逃生舱）
-	if len(spec.Template.Spec.InitContainers) > 0 {
-		return "generic", 0.6
-	}
-	// 4. 默认
-	return "generic", 0.5
-}
-
-// javaEnvKeys Java 运行时特征环境变量（出现任一即视为 Java 应用）
-var javaEnvKeys = map[string]struct{}{
-	"JAVA_OPTS":              {},
-	"JAVA_HOME":              {},
-	"SPRING_PROFILES_ACTIVE": {},
-	"JAVA_TOOL_OPTIONS":      {},
-	"CATALINA_HOME":          {},
-}
-
-func hasJavaEnv(containers []corev1.Container) bool {
-	for _, c := range containers {
-		for _, e := range c.Env {
-			if _, ok := javaEnvKeys[e.Name]; ok {
-				return true
-			}
-		}
-	}
-	return false
 }

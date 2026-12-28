@@ -9,7 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/unideploy/unideploy/internal/takeover"
+	"github.com/unideploy/unideploy/internal/kustomize"
+	"github.com/unideploy/unideploy/internal/model"
 )
 
 func TestUnifiedLineDiff(t *testing.T) {
@@ -95,36 +96,34 @@ func TestUnifiedLineDiffLarge(t *testing.T) {
 	}
 }
 
-func TestMergeBackfillValuesPreservesServiceIngressAndComments(t *testing.T) {
-	current := `# UniDeploy 自动初始化
-app:
-  name: demo-api
-  namespace: dev
-  business: core
-  team: platform
-image:
-  repository: harbor.example.com/dev/demo-api
-  tag: v1.0.0
-  pullPolicy: IfNotPresent
-replicas: 1
-strategy: {}
-containers:
-  - name: demo-api
-volumes: []
-nodeSelector: {}
-# 业务网关入口，回填绝不可丢失
-service:
-  enabled: true
-  type: ClusterIP
-  ports:
-    - name: http
-      port: 80
-      targetPort: 8080
-ingress:
-  enabled: true
-  hosts:
-    - host: demo.example.com
-`
+func TestDriftBackfillKustomizePreservesServiceAndIngress(t *testing.T) {
+	header := kustomize.HeaderMeta{
+		EnvName:      "dev",
+		Namespace:    "dev",
+		AppName:      "demo-api",
+		WorkloadKind: model.WorkloadKindDeployment,
+		WorkloadName: "demo-api",
+	}
+	files, _, err := kustomize.BuildGreenfieldManifests(kustomize.GreenfieldInput{
+		Header:          header,
+		WorkloadName:    "demo-api",
+		TargetContainer: "demo-api",
+		InitialImage:    "harbor.example.com/dev/demo-api:v1.0.0",
+		Replicas:        1,
+		ServicePort:     8080,
+		CreateService:   true,
+		IngressHost:     "demo.example.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingressYAML := files["ingress.yaml"]
+
+	beforeRender, err := kustomize.RenderInMemory(files, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	replicas := int32(3)
 	surge := intstr.FromString("25%")
 	unavail := intstr.FromString("25%")
@@ -152,74 +151,48 @@ ingress:
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "demo-api"}},
 				Spec: corev1.PodSpec{
 					Containers: []corev1.Container{{
-						Name:            "demo-api",
-						Image:           "harbor.example.com/dev/demo-api:v1.0.0",
-						ImagePullPolicy: corev1.PullIfNotPresent,
+						Name:  "demo-api",
+						Image: "harbor.example.com/dev/demo-api:v1.0.0",
 					}},
 				},
 			},
 		},
 	}
 
-	rev, err := takeover.ReverseDeployment(live)
+	nextFiles, afterRender, _, err := kustomize.BackfillDriftManifests(files, live, kustomize.DriftBackfillOptions{
+		Header:          header,
+		TargetContainer: "demo-api",
+	})
 	if err != nil {
-		t.Fatalf("ReverseDeployment 失败: %v", err)
+		t.Fatalf("BackfillDriftManifests 失败: %v", err)
 	}
-	merged, changed, _, err := mergeBackfillValues(current, rev)
-	if err != nil {
-		t.Fatalf("mergeBackfillValues 失败: %v", err)
+	if sameFileSet(files, nextFiles) {
+		t.Fatal("replicas 从 1 变为 3，应识别为有变更")
 	}
-	if !changed {
-		t.Fatalf("replicas 从 1 变为 3，应识别为有变更")
+	if nextFiles["service.yaml"] != files["service.yaml"] {
+		t.Fatalf("回填不得改写伴生 service.yaml:\n%s", nextFiles["service.yaml"])
 	}
-	for _, mustKeep := range []string{
-		"# UniDeploy 自动初始化",
-		"# 业务网关入口，回填绝不可丢失",
-		"business: core",
-		"team: platform",
-		"service:",
-		"enabled: true",
-		"ingress:",
-		"host: demo.example.com",
-		"replicas: 3",
-	} {
-		if !strings.Contains(merged, mustKeep) {
-			t.Errorf("合并后丢失关键内容 %q:\n%s", mustKeep, merged)
-		}
+	if nextFiles["ingress.yaml"] != ingressYAML {
+		t.Fatalf("回填不得丢失伴生 ingress.yaml:\n%s", nextFiles["ingress.yaml"])
 	}
-	// 默认 strategy / revisionHistoryLimit / progressDeadlineSeconds / service / ingress 不应产生变更行
-	diff := unifiedLineDiff(current, merged)
-	for _, line := range strings.Split(diff, "\n") {
-		if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "+ ") {
-			continue
-		}
-		if strings.Contains(line, "strategy") || strings.Contains(line, "service:") || strings.Contains(line, "ingress:") || strings.Contains(line, "containers:") {
-			t.Fatalf("diff 不应改动无关字段或破坏 service/ingress:\n%s", diff)
-		}
+	if !strings.Contains(afterRender.YAML, "replicas: 3") || !strings.Contains(afterRender.YAML, "demo.example.com") {
+		t.Fatalf("回填渲染结果缺失 replicas=3 或 Ingress host:\n%s", afterRender.YAML)
+	}
+	lineDiff := unifiedLineDiff(beforeRender.YAML, afterRender.YAML)
+	if !strings.Contains(lineDiff, "+   replicas: 3") {
+		t.Fatalf("diff 应体现 replicas 变更为 3:\n%s", lineDiff)
 	}
 }
 
-func TestMergeBackfillValuesSemanticNoChange(t *testing.T) {
-	current := `# 注释保留
-app:
-  name: demo-api
-  namespace: dev
-  team: platform
-image:
-  repository: harbor.example.com/dev/demo-api
-  tag: v1.0.0
-  pullPolicy: IfNotPresent
-replicas: 2
-strategy: {}
-containers:
-  - name: demo-api
-volumes: []
-service:
-  enabled: true
-`
+func TestDriftBackfillKustomizeSemanticNoChange(t *testing.T) {
+	header := kustomize.HeaderMeta{
+		EnvName:      "dev",
+		Namespace:    "dev",
+		AppName:      "demo-api",
+		WorkloadKind: model.WorkloadKindDeployment,
+		WorkloadName: "demo-api",
+	}
 	replicas := int32(2)
-	surge := intstr.FromString("25%")
-	unavail := intstr.FromString("25%")
 	live := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "demo-api",
@@ -228,36 +201,41 @@ service:
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
-			Strategy: appsv1.DeploymentStrategy{
-				Type: appsv1.RollingUpdateDeploymentStrategyType,
-				RollingUpdate: &appsv1.RollingUpdateDeployment{
-					MaxSurge:       &surge,
-					MaxUnavailable: &unavail,
-				},
-			},
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "demo-api"}},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "demo-api"}},
 				Spec: corev1.PodSpec{
 					Containers: []corev1.Container{{
-						Name:            "demo-api",
-						Image:           "harbor.example.com/dev/demo-api:v1.0.0",
-						ImagePullPolicy: corev1.PullIfNotPresent,
+						Name:  "demo-api",
+						Image: "harbor.example.com/dev/demo-api:v1.0.0",
 					}},
 				},
 			},
 		},
 	}
-	rev, err := takeover.ReverseDeployment(live)
+	initial, _, err := kustomize.BuildGreenfieldManifests(kustomize.GreenfieldInput{
+		Header:          header,
+		WorkloadName:    "demo-api",
+		TargetContainer: "demo-api",
+		InitialImage:    "harbor.example.com/dev/demo-api:v1.0.0",
+		Replicas:        2,
+	})
 	if err != nil {
-		t.Fatalf("ReverseDeployment 失败: %v", err)
+		t.Fatal(err)
 	}
-	_, changed, _, err := mergeBackfillValues(current, rev)
+	beforeRender, err := kustomize.RenderInMemory(initial, true)
 	if err != nil {
-		t.Fatalf("mergeBackfillValues 失败: %v", err)
+		t.Fatal(err)
 	}
-	if changed {
-		t.Fatalf("集群与仓库语义完全一致，应判定 no_change (changed=false)")
+	nextFiles, afterRender, _, err := kustomize.BackfillDriftManifests(initial, live, kustomize.DriftBackfillOptions{
+		Header:          header,
+		TargetContainer: "demo-api",
+	})
+	if err != nil {
+		t.Fatalf("BackfillDriftManifests 失败: %v", err)
+	}
+	if !sameFileSet(initial, nextFiles) && strings.TrimSpace(unifiedLineDiff(beforeRender.YAML, afterRender.YAML)) != "" {
+		t.Fatalf("集群与仓库语义完全一致，应判定 no_change，实际 diff:\n%s", unifiedLineDiff(beforeRender.YAML, afterRender.YAML))
 	}
 }
 

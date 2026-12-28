@@ -135,9 +135,9 @@ func seedProdGateAppEnv(t *testing.T, db *gorm.DB, isProduction, requireApproval
 	}))
 	t.Cleanup(emptyCluster.Close)
 	env := &model.Environment{
-		Name:          envName,
-		K8sClusterURL: "https://k8s-ut.example.com:6443",
-		K8sKubeconfig: "apiVersion: v1\nkind: Config\nclusters:\n- name: local\n  cluster:\n    server: " + emptyCluster.URL + "\ncontexts:\n- name: local\n  context: {cluster: local, user: fixture}\ncurrent-context: local\nusers:\n- name: fixture\n  user: {}\n",
+		Name:             envName,
+		K8sClusterURL:    "https://k8s-ut.example.com:6443",
+		K8sKubeconfig:    "apiVersion: v1\nkind: Config\nclusters:\n- name: local\n  cluster:\n    server: " + emptyCluster.URL + "\ncontexts:\n- name: local\n  context: {cluster: local, user: fixture}\ncurrent-context: local\nusers:\n- name: fixture\n  user: {}\n",
 		ArgoCDURL:        argo.URL,
 		ArgoCDToken:      "fake-token",
 		RegistryURL:      "registry.example.com/ut",

@@ -3,10 +3,10 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/unideploy/unideploy/internal/k8s"
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -15,7 +15,7 @@ import (
 )
 
 func ArgoCDApplicationName(appName string, envName string) string {
-	return fmt.Sprintf("%s-%s", appName, envName)
+	return kustomize.ArgoCDApplicationName(appName, envName)
 }
 
 // recreatedEnvHistoryExists 同集群同名环境软删重建后，新旧记录 argoName/path 相同，
@@ -29,16 +29,16 @@ func (s *DeploymentService) recreatedEnvHistoryExists(ctx context.Context, env *
 }
 
 // LoadWorkloadTree 加载部署应用的 K8s 工作负载树（Deployment → Pod → Container）。
-// 只返回本应用的工作负载：同 namespace 可能共存多个应用，整 namespace 返回会越权串显
+// 只返回本应用绑定的 EffectiveWorkloadName 工作负载：同 namespace 可能共存多个应用，整 namespace 返回会越权串显
 func (s *DeploymentService) LoadWorkloadTree(ctx context.Context, deploymentID string) (any, error) {
-	return s.withEnvKubeconfig(ctx, deploymentID, func(_ *model.Environment, kubeconfig []byte, namespace string, app *model.Application) (any, error) {
+	return s.withEnvKubeconfig(ctx, deploymentID, func(_ *model.Environment, kubeconfig []byte, namespace, workloadName string, _ *model.Application) (any, error) {
 		tree, err := k8s.WorkloadTree(ctx, kubeconfig, namespace)
 		if err != nil {
 			return nil, err
 		}
 		out := make([]k8s.WorkloadDeployment, 0, 1)
 		for _, node := range tree {
-			if node.Name == app.Name {
+			if node.Name == workloadName {
 				out = append(out, node)
 			}
 		}
@@ -69,11 +69,11 @@ func (s *DeploymentService) guardProdPodAccess(ctx context.Context, env *model.E
 // LoadPodEvents 加载部署应用的 Pod 事件（可按 Pod 过滤），只保留本应用工作负载的事件；
 // 生产环境受 POD_PROD_OPERATIONS_ENABLED 与 pods:logs 双重门禁保护
 func (s *DeploymentService) LoadPodEvents(ctx context.Context, deploymentID string, podName string, user middleware.CurrentUser) (any, error) {
-	return s.withEnvKubeconfig(ctx, deploymentID, func(env *model.Environment, kubeconfig []byte, namespace string, app *model.Application) (any, error) {
+	return s.withEnvKubeconfig(ctx, deploymentID, func(env *model.Environment, kubeconfig []byte, namespace, workloadName string, _ *model.Application) (any, error) {
 		if err := s.guardProdPodAccess(ctx, env, user, "Pod 诊断"); err != nil {
 			return nil, err
 		}
-		owned, err := deploymentPodNames(ctx, kubeconfig, namespace, app.Name)
+		owned, err := deploymentPodNames(ctx, kubeconfig, namespace, workloadName)
 		if err != nil {
 			return nil, err
 		}
@@ -89,7 +89,7 @@ func (s *DeploymentService) LoadPodEvents(ctx context.Context, deploymentID stri
 		out := make([]k8s.PodEvent, 0, len(events))
 		for _, e := range events {
 			// Deployment 自身事件（如扩缩容）与本应用 Pod 事件保留，其余对象不返回
-			if _, ok := owned[e.ObjectName]; ok || e.ObjectName == app.Name {
+			if _, ok := owned[e.ObjectName]; ok || e.ObjectName == workloadName {
 				out = append(out, e)
 			}
 		}
@@ -100,11 +100,11 @@ func (s *DeploymentService) LoadPodEvents(ctx context.Context, deploymentID stri
 // LoadPodLog 读取指定 Pod 容器日志（tailLines 行），Pod 须归属本应用工作负载；
 // previous=true 读崩溃前的上一次容器实例日志；生产环境受 POD_PROD_OPERATIONS_ENABLED 与 pods:logs 双重门禁保护
 func (s *DeploymentService) LoadPodLog(ctx context.Context, deploymentID string, podName string, container string, tailLines int64, previous bool, user middleware.CurrentUser) (string, error) {
-	result, err := s.withEnvKubeconfig(ctx, deploymentID, func(env *model.Environment, kubeconfig []byte, namespace string, app *model.Application) (any, error) {
+	result, err := s.withEnvKubeconfig(ctx, deploymentID, func(env *model.Environment, kubeconfig []byte, namespace, workloadName string, _ *model.Application) (any, error) {
 		if err := s.guardProdPodAccess(ctx, env, user, "Pod 日志"); err != nil {
 			return nil, err
 		}
-		owned, err := deploymentPodNames(ctx, kubeconfig, namespace, app.Name)
+		owned, err := deploymentPodNames(ctx, kubeconfig, namespace, workloadName)
 		if err != nil {
 			return nil, err
 		}
@@ -128,8 +128,8 @@ func (s *DeploymentService) LoadPodLog(ctx context.Context, deploymentID string,
 }
 
 // deploymentPodNames 应用 Deployment 名下的 Pod 名集合（归属校验用）
-func deploymentPodNames(ctx context.Context, kubeconfig []byte, namespace, appName string) (map[string]struct{}, error) {
-	pods, err := k8s.ListDeploymentPods(ctx, kubeconfig, namespace, appName)
+func deploymentPodNames(ctx context.Context, kubeconfig []byte, namespace, workloadName string) (map[string]struct{}, error) {
+	pods, err := k8s.ListDeploymentPods(ctx, kubeconfig, namespace, workloadName)
 	if err != nil {
 		return nil, err
 	}
@@ -140,8 +140,8 @@ func deploymentPodNames(ctx context.Context, kubeconfig []byte, namespace, appNa
 	return owned, nil
 }
 
-// withEnvKubeconfig 加载部署记录与其环境的解密 kubeconfig，namespace 读记录落库值（旧记录回退应用名）
-func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID string, fn func(env *model.Environment, kubeconfig []byte, namespace string, app *model.Application) (any, error)) (any, error) {
+// withEnvKubeconfig 加载部署记录与其环境的解密 kubeconfig，namespace 读记录落库值（旧记录回退应用名），workloadName 取 binding.EffectiveWorkloadName(app.Name)
+func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID string, fn func(env *model.Environment, kubeconfig []byte, namespace, workloadName string, app *model.Application) (any, error)) (any, error) {
 	record, err := s.deploys.FindByID(ctx, deploymentID)
 	if err != nil {
 		if errors.Is(err, model.ErrDeploymentNotFound) {
@@ -163,28 +163,35 @@ func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID 
 		}
 		return nil, err
 	}
-	// 跨环境接管并存：接管环境与已毕业 GitOps 环境共存时，非接管环境只要存在有效 GitOps 绑定即放行
+	binding, berr := s.envBinding(ctx, app, env.ID)
+	if berr != nil {
+		return nil, berr
+	}
 	if app.Takeover != nil && app.Takeover.EnvironmentID != env.ID {
-		binding, berr := s.envBinding(ctx, app, env.ID)
-		if berr != nil {
-			return nil, berr
-		}
 		if binding == nil || (binding.EnvironmentID != "" && binding.EnvironmentID != env.ID) {
 			return nil, errx.Conflict("部署环境与当前应用绑定不一致")
 		}
 	}
-	return fn(env, []byte(env.K8sKubeconfig), deploymentNamespace(record, app), app)
+	workloadName := recordEffectiveWorkloadName(record, binding, app.Name)
+	return fn(env, []byte(env.K8sKubeconfig), deploymentNamespace(record, app), workloadName, app)
 }
 
-// commitPureGitOpsImageTag S5 纯 GitOps 强一致写入：在触碰 ArgoCD 之前将目标
-// image.tag（或按历史 Commit 还原的 values.yaml 快照）提交到 Git values.yaml，
-// 失败直接阻断部署，同时持久化本次 GitOps Commit SHA 供溯源与按 Commit 回滚使用。
-func (s *DeploymentService) commitPureGitOpsImageTag(ctx context.Context, app *model.Application, target model.DeploymentTarget, record *model.DeploymentRecord) (bool, error) {
+// commitPureGitOpsImageTag 纯 GitOps 强一致写入：在触碰 ArgoCD 之前校验镜像存在性并将目标镜像
+// （或按历史 Commit 还原的目录快照）提交到 Git envs/<env>/<app>/kustomization.yaml；
+// 非生产同名 Tag 重发或 Force == true 时自动写入新 restartedAt。
+func (s *DeploymentService) commitPureGitOpsImageTag(ctx context.Context, app *model.Application, env *model.Environment, target model.DeploymentTarget, record *model.DeploymentRecord) (bool, error) {
 	if target.ValuesPath == "" || record.ImageTag == "" {
 		return false, nil
 	}
 	if s.applicationSvc == nil {
-		return false, errx.ServiceUnavailable("GitOps 配置服务未装配，无法写入 values.yaml")
+		return false, errx.ServiceUnavailable("GitOps 配置服务未装配，无法写入 Kustomize 配置")
+	}
+	if record.RollbackFrom == nil && env != nil {
+		if digest, merr := s.applicationSvc.VerifyDeployImageManifest(ctx, app, env.ID, record.ImageTag); merr != nil {
+			return false, merr
+		} else if record.ImageDigest == "" && digest != "" {
+			record.ImageDigest = digest
+		}
 	}
 	var (
 		committed bool
@@ -196,12 +203,13 @@ func (s *DeploymentService) commitPureGitOpsImageTag(ctx context.Context, app *m
 			ctx, app.ID, target, target.RestoreValuesCommitSHA, record.ImageTag, record.Operator, record.ID,
 		)
 	} else {
-		committed, commitSHA, err = s.applicationSvc.CommitImageTagWithSHA(
-			ctx, app.ID, target, record.ImageTag, record.Operator, record.ID, nil,
+		restartOnSameTag := env != nil && !env.IsProduction
+		committed, commitSHA, err = s.applicationSvc.CommitImageTagForDeploy(
+			ctx, app.ID, target, record.ImageTag, record.Operator, record.ID, restartOnSameTag, record.Force,
 		)
 	}
 	if err != nil {
-		logger.WithCtx(ctx).Warn("纯 GitOps 写入 values.yaml 失败，已中止部署",
+		logger.WithCtx(ctx).Warn("纯 GitOps 写入 Kustomize 清单失败，已中止部署",
 			zap.String("deployment", record.ID), zap.String("app", app.Name),
 			zap.String("image_tag", record.ImageTag), zap.Error(err))
 		return false, err
@@ -214,7 +222,7 @@ func (s *DeploymentService) commitPureGitOpsImageTag(ctx context.Context, app *m
 		}
 	}
 	if committed {
-		logger.WithCtx(ctx).Info("纯 GitOps 已提交镜像版本至 Git values.yaml",
+		logger.WithCtx(ctx).Info("纯 GitOps 已提交镜像版本至 Git Kustomize 目录",
 			zap.String("deployment", record.ID), zap.String("app", app.Name),
 			zap.String("image_tag", record.ImageTag), zap.String("commit_sha", commitSHA))
 	}

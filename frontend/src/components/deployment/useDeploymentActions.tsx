@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Checkbox, Form, Input, Modal, Select, Typography, message } from 'antd'
+import { Alert, Form, Input, Modal, Select, Space, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import {
   createDeployment,
@@ -11,6 +11,8 @@ import {
 import { listEnvironments } from '../../api/environments'
 import { invalidateDeployments } from '../../api/queryKeys'
 import { extractErrorMessage } from '../../api/client'
+import PromotePreviewPanel from './PromotePreviewPanel'
+import RollbackPreviewPanel from './RollbackPreviewPanel'
 import WorkloadChangeConfirmModal from './WorkloadChangeConfirmModal'
 import DeploymentDiagnosticsModal from './DeploymentDiagnosticsModal'
 import type { DiagnosticsMode } from './DeploymentDiagnosticsModal'
@@ -18,6 +20,7 @@ import type {
   CreateDeploymentPayload,
   DeploymentRecord,
   PromoteDeploymentPayload,
+  RollbackMode,
   WorkloadChangeDetail,
 } from '../../types/deployment'
 import { deploymentActive } from '../../types/deployment'
@@ -35,15 +38,17 @@ type PendingForceAction =
 export function useDeploymentActions() {
   const queryClient = useQueryClient()
   const [rollbackTarget, setRollbackTarget] = useState<DeploymentRecord | null>(null)
+  const [rollbackMode, setRollbackMode] = useState<RollbackMode>('image_only')
   const [rollbackSubmitting, setRollbackSubmitting] = useState(false)
   const [promoteTarget, setPromoteTarget] = useState<DeploymentRecord | null>(null)
+  const [promoteCrossRegistry, setPromoteCrossRegistry] = useState(false)
   const [promoteSubmitting, setPromoteSubmitting] = useState(false)
   const [retryingId, setRetryingId] = useState<string | null>(null)
   const [highlightId, setHighlightId] = useState<string | null>(null)
   const [workloadDetail, setWorkloadDetail] = useState<WorkloadChangeDetail | null>(null)
   const [diagnosis, setDiagnosis] = useState<{ record: DeploymentRecord; mode: DiagnosticsMode } | null>(null)
   const pendingForceRef = useRef<PendingForceAction | null>(null)
-  const [form] = Form.useForm<{ reason: string; restore_values?: boolean }>()
+  const [form] = Form.useForm<{ reason: string }>()
   const [promoteForm] = Form.useForm<{ target_environment_id: string; description?: string }>()
   const rollbackReason = Form.useWatch('reason', form) ?? ''
   const promoteTargetEnvId = Form.useWatch('target_environment_id', promoteForm)
@@ -55,32 +60,45 @@ export function useDeploymentActions() {
     staleTime: 30_000,
     retry: false,
   })
-  const promoteEnvOptions = (promoteEnvsQuery.data ?? [])
+  const promoteTargetEnvs = (promoteEnvsQuery.data ?? [])
     .filter((env) => (env.env_type ?? 'gitops') !== 'host' && env.id !== promoteTarget?.environment_id)
-    .map((env) => ({
-      value: env.id,
-      label: env.is_production ? `${env.name}（生产）` : env.name,
-    }))
+    .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
+  const promoteEnvOptions = promoteTargetEnvs.map((env) => ({
+    value: env.id,
+    label: env.is_production ? `${env.name}（生产）` : env.name,
+  }))
+
+  useEffect(() => {
+    if (!promoteTarget || promoteTargetEnvId) return
+    const nextEnv = promoteTargetEnvs.find((env) => env.promote_from_env_id === promoteTarget.environment_id)
+    if (nextEnv) {
+      promoteForm.setFieldValue('target_environment_id', nextEnv.id)
+    }
+  }, [promoteTarget, promoteTargetEnvs, promoteTargetEnvId, promoteForm])
 
   const invalidate = () => invalidateDeployments(queryClient)
 
   const closeRollbackModal = () => {
     setRollbackTarget(null)
+    setRollbackMode('image_only')
     form.resetFields()
   }
 
   const openRollback = (record: DeploymentRecord) => {
     setRollbackTarget(record)
+    setRollbackMode('image_only')
     form.resetFields()
   }
 
   const closePromoteModal = () => {
     setPromoteTarget(null)
+    setPromoteCrossRegistry(false)
     promoteForm.resetFields()
   }
 
   const openPromote = (record: DeploymentRecord) => {
     setPromoteTarget(record)
+    setPromoteCrossRegistry(false)
     promoteForm.resetFields()
   }
 
@@ -93,9 +111,9 @@ export function useDeploymentActions() {
     try {
       const values = await form.validateFields()
       setRollbackSubmitting(true)
-      const newRecord = values.restore_values
-        ? await rollbackDeployment(rollbackTarget.id, values.reason.trim(), true)
-        : await rollbackDeployment(rollbackTarget.id, values.reason.trim())
+      const newRecord = await rollbackDeployment(rollbackTarget.id, values.reason.trim(), {
+        mode: rollbackMode,
+      })
       message.success('回滚已发起，正在跟踪新部署状态')
       closeRollbackModal()
       setHighlightId(newRecord.id)
@@ -142,6 +160,7 @@ export function useDeploymentActions() {
       await submitPromote(promoteTarget.id, {
         target_environment_id: values.target_environment_id,
         description: values.description?.trim() || undefined,
+        ...(promoteCrossRegistry ? { auto_sync_image: true } : {}),
       })
     } catch (error) {
       if (error && typeof error === 'object' && 'errorFields' in error) return
@@ -184,6 +203,7 @@ export function useDeploymentActions() {
       <Modal
         title="回滚确认"
         open={!!rollbackTarget}
+        width="min(680px, 94vw)"
         onOk={handleRollback}
         onCancel={closeRollbackModal}
         confirmLoading={rollbackSubmitting}
@@ -193,14 +213,13 @@ export function useDeploymentActions() {
         destroyOnHidden
       >
         {rollbackTarget && (
-          <>
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <div
               style={{
                 padding: '10px 12px',
                 borderRadius: 10,
                 border: '1px solid var(--ud-border)',
                 background: 'var(--ud-bg-faint)',
-                marginBottom: 12,
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 4,
@@ -228,22 +247,21 @@ export function useDeploymentActions() {
                 原发布人：{rollbackTarget.operator} · 发布时间：{dayjs(rollbackTarget.created_at).format('YYYY-MM-DD HH:mm:ss')}
               </Typography.Text>
             </div>
-            <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 12 }}>
+            <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
               若目标环境已开启「回滚审批」，提交后将先进入审批；审批通过后自动执行回滚。
             </Typography.Text>
+            <RollbackPreviewPanel
+              deploymentId={rollbackTarget.id}
+              mode={rollbackMode}
+              onModeChange={setRollbackMode}
+              gitCommitSha={rollbackTarget.git_commit_sha}
+            />
             <Form form={form} layout="vertical">
-              {rollbackTarget.git_commit_sha && (
-                <Form.Item name="restore_values" valuePropName="checked" style={{ marginBottom: 12 }}>
-                  <Checkbox>
-                    同时还原该次提交的 values.yaml 配置快照（Commit{' '}
-                    <Typography.Text code>{rollbackTarget.git_commit_sha.slice(0, 8)}</Typography.Text>）
-                  </Checkbox>
-                </Form.Item>
-              )}
               <Form.Item
                 name="reason"
                 label="回滚原因"
                 rules={[{ required: true, message: '回滚原因不能为空' }]}
+                style={{ marginBottom: 0 }}
               >
                 <Input.TextArea
                   rows={3}
@@ -253,13 +271,14 @@ export function useDeploymentActions() {
                 />
               </Form.Item>
             </Form>
-          </>
+          </Space>
         )}
       </Modal>
 
       <Modal
         title="环境晋升（Promote）"
         open={!!promoteTarget}
+        width="min(620px, 94vw)"
         onOk={handlePromote}
         onCancel={closePromoteModal}
         confirmLoading={promoteSubmitting}
@@ -269,14 +288,13 @@ export function useDeploymentActions() {
         destroyOnHidden
       >
         {promoteTarget && (
-          <>
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <Alert
               type="info"
               showIcon
-              style={{ marginBottom: 12 }}
               message="将直接携带本次已验证的镜像版本与摘要发布到目标环境，完整遵循目标环境审批链与权限门禁。"
             />
-            <p style={{ marginBottom: 12 }}>
+            <p style={{ margin: 0 }}>
               来源：<Typography.Text strong>{promoteTarget.application?.name ?? promoteTarget.application_id}</Typography.Text>{' '}
               @ <Typography.Text code>{promoteTarget.environment?.name ?? promoteTarget.environment_id}</Typography.Text>{' '}
               · 镜像 <Typography.Text code>{promoteTarget.image_tag}</Typography.Text>
@@ -304,7 +322,12 @@ export function useDeploymentActions() {
                   notFoundContent={promoteEnvsQuery.isLoading ? '加载环境中…' : '暂无其他可用的 GitOps 环境'}
                 />
               </Form.Item>
-              <Form.Item name="description" label="发布说明（可选）">
+              <PromotePreviewPanel
+                deploymentId={promoteTarget.id}
+                targetEnvironmentId={promoteTargetEnvId}
+                onCrossRegistryDetected={setPromoteCrossRegistry}
+              />
+              <Form.Item name="description" label="发布说明（可选）" style={{ marginTop: 12, marginBottom: 0 }}>
                 <Input.TextArea
                   rows={2}
                   maxLength={200}
@@ -313,7 +336,7 @@ export function useDeploymentActions() {
                 />
               </Form.Item>
             </Form>
-          </>
+          </Space>
         )}
       </Modal>
 

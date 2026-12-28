@@ -27,13 +27,25 @@ func (s *DeploymentService) observeDeployment(ctx context.Context, record *model
 	if err != nil {
 		return "", nil, err
 	}
-	terminal, err := observedDeploymentStatus(ctx, record, live, source)
+	terminal, err := observedDeploymentStatus(ctx, record, binding, live, source)
 	return terminal, live, err
+}
+
+func isConfigChangeDeployment(record *model.DeploymentRecord) bool {
+	if record == nil {
+		return false
+	}
+	switch record.ChangeType {
+	case model.DeploymentChangeTypeConfig, model.DeploymentChangeTypeRestart, model.DeploymentChangeTypeDriftBackfill, model.DeploymentChangeTypeScale:
+		return true
+	default:
+		return len(record.PendingFiles) > 0
+	}
 }
 
 var errTrackedRollbackPending = errors.New("未读到本次回滚同步的终态")
 
-func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecord, live, source map[string]any) (string, error) {
+func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecord, binding *model.GitOpsBinding, live, source map[string]any) (string, error) {
 	if record.RollbackSyncSentAt != nil {
 		phase, matched := argocd.ApplicationSyncRequestPhase(live, "rollback:"+record.ID)
 		if !matched {
@@ -73,50 +85,56 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 		}
 		return terminal, nil
 	}
-	// ArgoCD may still report the previous workload's health after accepting the new spec.
-	if record.ImageTag == "" {
-		return "", nil
-	}
-	paramTag := helmSourceParameter(source, "image.tag")
-	pureGitOps := record.Target != nil && record.Target.ValuesPath != ""
-	if pureGitOps {
-		// S5 纯 GitOps：标准态无 image.tag 参数（兼容滚动升级前在途记录保留同 tag 参数）；
-		// 若存在指向其他版本的残留覆盖参数则不得误判收敛
-		if paramTag != "" && paramTag != record.ImageTag {
-			return "", nil
-		}
-		// 纯 GitOps 提交了明确 GitCommitSHA 时，若 ArgoCD 尚未同步到该 commit 且上次调谐时间
-		// 早于 AppliedAt+2s（覆盖 Git 提交前已启动但在提交后刚落盘的在途旧 revision 调谐），
-		// 说明看到的仍是旧 commit 的 Healthy+Synced，不得提前误判成功
-		// （单仓并发提交导致 HEAD 推进到更新 commit 时 reconciledAt > AppliedAt+2s 会正常放行）。
+	if isConfigChangeDeployment(record) {
 		if terminal == model.DeploymentStatusSuccess && record.GitCommitSHA != "" &&
 			status.SyncRevision != "" && status.SyncRevision != record.GitCommitSHA &&
 			!status.ReconciledAt.IsZero() && record.AppliedAt != nil &&
 			status.ReconciledAt.Before(record.AppliedAt.Add(2*time.Second)) {
 			return "", nil
 		}
-	} else if paramTag != record.ImageTag {
+		return terminal, nil
+	}
+	// ArgoCD may still report the previous workload's health after accepting the new spec.
+	if record.ImageTag == "" {
+		return "", nil
+	}
+	wantTag, wantDigest, hasDigest := strings.Cut(record.ImageTag, "@")
+	paramTag := helmSourceParameter(source, "image.tag")
+	pureGitOps := record.Target != nil && record.Target.ValuesPath != ""
+	if pureGitOps {
+		if paramTag != "" && paramTag != record.ImageTag && paramTag != wantTag {
+			return "", nil
+		}
+		if terminal == model.DeploymentStatusSuccess && record.GitCommitSHA != "" &&
+			status.SyncRevision != "" && status.SyncRevision != record.GitCommitSHA &&
+			!status.ReconciledAt.IsZero() && record.AppliedAt != nil &&
+			status.ReconciledAt.Before(record.AppliedAt.Add(2*time.Second)) {
+			return "", nil
+		}
+	} else if paramTag != record.ImageTag && paramTag != wantTag {
 		return "", nil
 	}
 	repo := helmSourceParameter(source, "image.repository")
 	for _, image := range status.Images {
-		tagged, _, _ := strings.Cut(image, "@")
-		if strings.HasSuffix(tagged, ":"+record.ImageTag) && (repo == "" || imageRepository(tagged) == repo) {
-			return terminal, nil
+		tagged, gotDigest, imgHasDigest := strings.Cut(image, "@")
+		if strings.HasSuffix(tagged, ":"+wantTag) && (repo == "" || imageRepository(tagged) == repo) {
+			if !hasDigest || !imgHasDigest || gotDigest == wantDigest {
+				return terminal, nil
+			}
 		}
 	}
 	// S9：部分 ArgoCD 实例/版本在 status.summary.images 中不填充镜像列表（空 slice）；
-	// 仅在 summary.images 为空时直查目标集群 Deployment 的实时容器镜像与 rollout 就绪态，
-	// 非空且指向旧镜像的 summary 依然权威，绝不掩盖旧版本。
+	// 仅在 summary.images 为空时直查目标集群 Deployment（按 binding.EffectiveWorkloadName）的实时容器镜像与 rollout 就绪态。
 	if len(status.Images) == 0 && record.Environment != nil && record.Environment.K8sKubeconfig != "" && record.Application != nil {
 		if ns := deploymentNamespace(record, record.Application); ns != "" {
+			workloadName := recordEffectiveWorkloadName(record, binding, record.Application.Name)
 			matched, err := k8s.DeploymentHasImageTag(
 				ctx,
 				[]byte(record.Environment.K8sKubeconfig),
 				ns,
-				record.Application.Name,
+				workloadName,
 				repo,
-				record.ImageTag,
+				wantTag,
 				status.Health == model.ArgoHealthHealthy && status.Sync == model.ArgoSyncSynced,
 			)
 			if err != nil {
@@ -350,67 +368,17 @@ func (s *DeploymentService) onDeploymentTerminalWithLive(record *model.Deploymen
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	s.captureTerminalSnapshot(ctx, record, finishedAt, liveApp)
+	if record.Status == model.DeploymentStatusFailed {
+		s.computeAndPersistFailureDiagnosis(ctx, record)
+	}
 	metrics.ObserveDeploymentDuration(record.StartedAt, finishedAt)
 	s.statusCache.invalidateAppEnv(record.ApplicationID, record.EnvironmentID)
 	s.notifyDriftChanged(record.EnvironmentID)
 	s.settleRollbackHistory(ctx, record)
 	s.publishTerminalEvent(record.ID, record.Status)
-	if s.graduator != nil && record.Application != nil && record.Application.Takeover != nil {
-		s.tryDeploymentGraduation(ctx, record)
+	if record.Status == model.DeploymentStatusSuccess {
+		s.startPostDeployWatch(ctx, record, finishedAt)
 	}
-}
-
-func (s *DeploymentService) tryDeploymentGraduation(ctx context.Context, record *model.DeploymentRecord) bool {
-	attempt, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	graduated, err := s.graduator.GraduateDeployment(attempt, record)
-	if err != nil {
-		logger.WithCtx(ctx).Warn("接管应用自动毕业尚未完成", zap.String("deployment", record.ID),
-			zap.String("application", record.ApplicationID), zap.Error(err))
-		s.publishGraduationBlockedEvent(ctx, record, err)
-	}
-	return graduated
-}
-
-// publishGraduationBlockedEvent 自动毕业失败可见性：按部署记录幂等落一条受阻事件
-// （后台补偿重试不重复发），通知/Webhook/SSE 订阅者可见失败原因
-func (s *DeploymentService) publishGraduationBlockedEvent(ctx context.Context, record *model.DeploymentRecord, cause error) {
-	if s.events == nil {
-		return
-	}
-	payload := model.JSONValue{
-		"deployment_id":  record.ID,
-		"application_id": record.ApplicationID,
-		"environment_id": record.EnvironmentID,
-		"image_tag":      record.ImageTag,
-		"reason":         cause.Error(),
-	}
-	if record.Application != nil {
-		payload["application_name"] = record.Application.Name
-	}
-	if err := s.events.PublishDeploymentOnce(ctx, model.TopicTakeoverGraduationBlocked, record.ID, payload); err != nil {
-		logger.WithCtx(ctx).Warn("毕业受阻事件发布失败", zap.String("deployment", record.ID), zap.Error(err))
-	}
-}
-
-func (s *DeploymentService) ReconcilePendingGraduations(ctx context.Context) (int, error) {
-	if s.graduator == nil {
-		return 0, nil
-	}
-	records, err := s.deploys.ListPendingGraduations(ctx)
-	if err != nil {
-		return 0, err
-	}
-	graduated := 0
-	for i := range records {
-		if ctx.Err() != nil {
-			return graduated, ctx.Err()
-		}
-		if s.tryDeploymentGraduation(ctx, &records[i]) {
-			graduated++
-		}
-	}
-	return graduated, nil
 }
 
 // 接管记录使用当前匹配的绑定命名空间，兼容早期误存应用名的记录；

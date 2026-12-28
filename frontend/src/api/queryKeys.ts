@@ -30,6 +30,21 @@ export const queryKeys = {
     argocdStatus: ['application-argocd-status'] as const,
     detailPods: ['application-detail-pods'] as const,
     workspaceRunning: ['workspace-running-deploys'] as const,
+    diagnosis: ['deployment-diagnosis'] as const,
+  },
+  configFiles: {
+    all: ['application-config-files'] as const,
+    byAppEnv: (applicationId: string, environmentId: string) =>
+      ['application-config-files', applicationId, environmentId] as const,
+  },
+  businessSecrets: {
+    all: ['application-business-secrets'] as const,
+    byAppEnv: (applicationId: string, environmentId: string) =>
+      ['application-business-secrets', applicationId, environmentId] as const,
+  },
+  releaseTrains: {
+    all: ['release-trains'] as const,
+    detail: (id: string) => ['release-train', id] as const,
   },
   baseImages: {
     all: ['base-images'] as const,
@@ -42,6 +57,9 @@ export const queryKeys = {
   credentials: {
     all: ['credentials'] as const,
     options: ['credential-options'] as const,
+  },
+  projectGroups: {
+    all: ['project-groups'] as const,
   },
 } as const
 
@@ -97,5 +115,18 @@ export function invalidateCredentials(queryClient: QueryClient): Promise<void[]>
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.credentials.all }),
     queryClient.invalidateQueries({ queryKey: queryKeys.credentials.options }),
+  ])
+}
+
+export function invalidateProjectGroups(queryClient: QueryClient): Promise<void[]> {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.projectGroups.all }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.applications.all }),
+  ])
+}
+
+export function invalidateReleaseTrains(queryClient: QueryClient): Promise<void[]> {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.releaseTrains.all }),
   ])
 }

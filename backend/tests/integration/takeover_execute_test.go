@@ -7,6 +7,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/unideploy/unideploy/internal/model"
 )
 
 // 接管执行 API 集成测试：完整流水线（扫描 → 反推 → 渲染验证 → GitLab 写入 → ArgoCD 创建），
@@ -41,29 +43,29 @@ func TestTakeoverExecuteSuccess(t *testing.T) {
 		t.Fatalf("审计字段不完整: commit=%q argo=%q", item.GitCommitSHA, item.ArgoCDAppName)
 	}
 
-	t.Run("GitLab 三件套已写入（原子提交）", func(t *testing.T) {
+	t.Run("GitLab Kustomize 清单已写入（原子提交）", func(t *testing.T) {
 		files := fx.gl.Files()
-		base := "apps/" + fx.envName + "/office-bpm/"
+		base := "envs/" + fx.envName + "/office-bpm/"
 		for _, path := range []string{
-			base + "Chart.yaml", base + "values.yaml", base + "meta.yaml",
+			base + "deployment.yaml", base + "kustomization.yaml",
 		} {
 			if files[path] == "" {
 				t.Fatalf("缺少 %s", path)
 			}
 		}
-		if !strings.Contains(files[base+"Chart.yaml"], "name: office-bpm") ||
-			!strings.Contains(files[base+"Chart.yaml"], "java-springboot") {
-			t.Fatalf("Chart.yaml 内容不正确:\n%s", files[base+"Chart.yaml"])
+		if !strings.Contains(files[base+"deployment.yaml"], "name: office-bpm") ||
+			!strings.Contains(files[base+"deployment.yaml"], "kind: Deployment") {
+			t.Fatalf("deployment.yaml 内容不正确:\n%s", files[base+"deployment.yaml"])
 		}
-		if !strings.Contains(files[base+"values.yaml"], "RC_260916_01-23") {
-			t.Fatalf("values.yaml 应包含镜像 tag:\n%s", files[base+"values.yaml"])
+		if !strings.Contains(files[base+"kustomization.yaml"], "RC_260916_01-23") {
+			t.Fatalf("kustomization.yaml 应锚定当前镜像 tag:\n%s", files[base+"kustomization.yaml"])
 		}
 		if fx.gl.CommitCount() != 1 {
-			t.Fatalf("三件套应单次原子提交，实际 %d 次", fx.gl.CommitCount())
+			t.Fatalf("Kustomize 清单应单次原子提交，实际 %d 次", fx.gl.CommitCount())
 		}
 	})
 
-	t.Run("ArgoCD Application 已创建但未同步", func(t *testing.T) {
+	t.Run("ArgoCD Application 已创建为 Kustomize 单源但未同步", func(t *testing.T) {
 		if !fx.argo.Has("office-bpm-tk-exec") {
 			t.Fatal("ArgoCD 应存在 office-bpm-tk-exec")
 		}
@@ -75,25 +77,24 @@ func TestTakeoverExecuteSuccess(t *testing.T) {
 		}
 		spec, _ := m["spec"].(map[string]any)
 		if _, multi := spec["sources"]; multi {
-			t.Fatalf("Application 应为单 source 形态: %v", spec)
+			t.Fatalf("Application 应为单 source Kustomize 形态: %v", spec)
 		}
 		src, _ := spec["source"].(map[string]any)
-		if src["path"] != "templates/java-springboot" {
-			t.Fatalf("source.path 应为 templates/java-springboot: %v", src)
+		if src["path"] != "envs/"+fx.envName+"/office-bpm" {
+			t.Fatalf("source.path 应为 envs/%s/office-bpm: %v", fx.envName, src)
 		}
-		helm, _ := src["helm"].(map[string]any)
-		files, _ := helm["valueFiles"].([]any)
-		if len(files) != 1 || files[0] != "../../apps/"+fx.envName+"/office-bpm/values.yaml" {
-			t.Fatalf("valueFiles 应为相对路径引用 values: %v", files)
-		}
-		if _, has := helm["parameters"]; has {
-			t.Fatalf("接管 Application 不应注入 Helm 参数: %v", helm)
+		if _, hasHelm := src["helm"]; hasHelm {
+			t.Fatalf("v2.0 Kustomize Application 不应包含 helm 块: %v", src)
 		}
 		if fx.argo.AutoSyncEnabled("office-bpm-tk-exec") {
 			t.Fatal("接管时 auto-sync 必须关闭")
 		}
 		if fx.argo.createCount != 1 || fx.argo.syncCount != 0 || fx.argo.putCount != 0 {
 			t.Fatalf("ArgoCD 调用次数不符合预期: create=%d sync=%d put=%d", fx.argo.createCount, fx.argo.syncCount, fx.argo.putCount)
+		}
+		_, binding := findImportedApp(t, fx.envID, "office-bpm")
+		if binding.Origin != model.GitOpsOriginImported || binding.KustomizePath != "envs/"+fx.envName+"/office-bpm" {
+			t.Fatalf("导入即落 application_gitops_bindings (origin=imported): %+v", binding)
 		}
 	})
 
@@ -130,43 +131,41 @@ func TestTakeoverExecuteSuccess(t *testing.T) {
 }
 
 func TestTakeoverExecuteMajorSkipped(t *testing.T) {
-	majorDep := tkJavaApp("major-app", "kr-local", "harbor.example.com:8443/dist/major-app-jdk11:1.0.0")
-	majorDep.Spec.Template.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
-		EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "busybox:1.36"},
-	}}
+	// v2.0 深度护栏：明文敏感环境变量（DB_PASSWORD）在发起阶段同步拦截（40001），不产生任何 GitLab/ArgoCD 写入；
+	// 同批次中若某项已有冲突文件被 skipped，不留半成品且不影响同批其余合法应用正常接管。
+	secretDep := tkJavaApp("secret-app", "kr-local", "harbor.example.com:8443/dist/secret-app-jdk11:1.0.0")
+	secretDep.Spec.Template.Spec.Containers[0].Env = append(secretDep.Spec.Template.Spec.Containers[0].Env,
+		corev1.EnvVar{Name: "DB_PASSWORD", Value: "plaintext-secret-123"})
+	conflictDep := tkJavaApp("conflict-app", "kr-local", "harbor.example.com:8443/dist/conflict-app-jdk11:1.0.0")
 	fx := newTakeoverFixture(t, "tk-exec-major",
-		majorDep,
+		secretDep,
+		conflictDep,
 		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
 	)
 
-	taskID := postExecute(t, fx, []string{"major-app", "office-bpm"}, false)
+	// 1. 含明文敏感环境变量的应用在发起入口即被护栏 40001 拦截，零外部副作用
+	requireEnvelope(t, doRequest(t, fx.server, http.MethodPost, "/api/v1/takeover/execute", adminTok, map[string]any{
+		"env_id": fx.envID, "deployments": []string{"secret-app", "office-bpm"},
+	}), http.StatusBadRequest, 40001)
+	if fx.gl.CommitCount() != 0 || fx.argo.createCount != 0 {
+		t.Fatalf("护栏同步拦截不得产生外部写入: git=%d argo=%d", fx.gl.CommitCount(), fx.argo.createCount)
+	}
+
+	// 2. 预置 conflict-app 冲突文件：批量执行中该项 skipped 且不建 ArgoCD，同批 office-bpm 正常成功
+	fx.gl.seed("envs/"+fx.envName+"/conflict-app/kustomization.yaml", "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n")
+	taskID := postExecute(t, fx, []string{"conflict-app", "office-bpm"}, false)
 	view := waitTaskDone(t, fx.server, taskID)
 
-	idx := itemByName(t, view, "major-app")
-	major := view.Items[idx]
-	if major.Status != "skipped" {
-		t.Fatalf("渲染重大不一致应 skipped: %+v", major)
+	skipped := view.Items[itemByName(t, view, "conflict-app")]
+	if skipped.Status != "skipped" {
+		t.Fatalf("冲突项应 skipped: %+v", skipped)
 	}
-	if !strings.Contains(major.Error, "major") {
-		t.Fatalf("错误原因应说明 major: %q", major.Error)
+	if skipped.GitCommitSHA != "" {
+		t.Fatalf("skipped 项不应提交 Git: %s", skipped.GitCommitSHA)
 	}
-	if major.RenderConsistent == nil || *major.RenderConsistent {
-		t.Fatalf("major-app render_consistent 应为 false: %+v", major)
+	if fx.argo.Has("conflict-app-tk-exec-major") {
+		t.Fatal("skipped 项不应创建 ArgoCD Application")
 	}
-	if major.GitCommitSHA != "" || major.ArgoCDAppName != "" {
-		t.Fatalf("major-app 不应产生任何写入: %+v", major)
-	}
-
-	// 不留半成品：major 项无 GitLab 文件、无 ArgoCD Application
-	for path := range fx.gl.Files() {
-		if strings.HasPrefix(path, "apps/"+fx.envName+"/major-app/") {
-			t.Fatalf("major-app 不应写入模板仓，发现 %s", path)
-		}
-	}
-	if fx.argo.Has("major-app-tk-exec-major") {
-		t.Fatal("major-app 不应创建 ArgoCD Application")
-	}
-	// 另一项正常接管
 	office := view.Items[itemByName(t, view, "office-bpm")]
 	if office.Status != "success" {
 		t.Fatalf("office-bpm 应 success: %+v", office)
@@ -177,11 +176,10 @@ func TestTakeoverExecuteGitLabConflict(t *testing.T) {
 	fx := newTakeoverFixture(t, "tk-exec-conflict",
 		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
 	)
-	// 预置内容不同的三件套 → 探测冲突
-	base := "apps/" + fx.envName + "/office-bpm/"
-	fx.gl.seed(base+"Chart.yaml", "apiVersion: v2\nname: office-bpm\nversion: 9.9.9\n")
-	fx.gl.seed(base+"values.yaml", "app:\n  name: other\n")
-	fx.gl.seed(base+"meta.yaml", "createdBy: someone-else\n")
+	// 预置内容不同的 Kustomize 清单 → 探测冲突
+	base := "envs/" + fx.envName + "/office-bpm/"
+	fx.gl.seed(base+"deployment.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: other\n")
+	fx.gl.seed(base+"kustomization.yaml", "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n")
 	commitsBefore := fx.gl.CommitCount()
 
 	taskID := postExecute(t, fx, []string{"office-bpm"}, false)
@@ -217,13 +215,13 @@ func TestTakeoverExecuteDoesNotWaitForArgoHealth(t *testing.T) {
 	if item.Status != "success" || item.SyncStatus != "pending" || fx.argo.syncCount != 0 {
 		t.Fatalf("ArgoCD 健康状态不应触发首次 Sync: %+v", item)
 	}
-	// Application 保留供人工排查；模板仓三件套已原子写入（可人工检查 diff）
+	// Application 保留供人工排查；GitOps 仓 Kustomize 清单已原子写入（可人工检查 diff）
 	if !fx.argo.Has("office-bpm-tk-exec-degraded") {
 		t.Fatal("失败时 ArgoCD Application 应保留供排查")
 	}
 	files := fx.gl.Files()
-	if files["apps/"+fx.envName+"/office-bpm/values.yaml"] == "" {
-		t.Fatal("失败时模板仓三件套应保留（单次原子提交已完成）")
+	if files["envs/"+fx.envName+"/office-bpm/kustomization.yaml"] == "" {
+		t.Fatal("GitOps 仓 Kustomize 清单应保留（单次原子提交已完成）")
 	}
 }
 

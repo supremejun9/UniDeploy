@@ -5,10 +5,11 @@ import "strings"
 // splitSQLStatements 词法级切分 PostgreSQL 多语句脚本，供非事务路径逐语句执行。
 //
 // 与 strings.Split(s, ";") 的差异：只有处于语句边界的分号才切分——
-//   - 单引号字符串（含 '' 转义）
+//   - 单引号字符串（含 ” 转义）
 //   - 双引号标识符（含 "" 转义）
 //   - -- 单行注释与 /* ... */ 块注释（支持嵌套，PostgreSQL 行为）
 //   - $$...$$ 与 $tag$...$tag$ dollar-quoted 块（函数体等）
+//
 // 内部的分号一律不切。语句内容（含注释）原样保留，仅去掉分号与首尾空白；
 // 全部字节仍可由 strings.Join(stmts, ";") + 边界空白还原，不做任何转写。
 func splitSQLStatements(sql string) []string {

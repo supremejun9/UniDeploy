@@ -40,16 +40,40 @@ func (b TakeoverBinding) Equal(o TakeoverBinding) bool {
 
 // GitOpsBinding pins a normal application's deployment source independently of its code repository.
 type GitOpsBinding struct {
-	EnvironmentID string `json:"environment_id,omitempty"`
-	Namespace     string `json:"namespace,omitempty"`
-	RepoURL       string `json:"repo_url"`
-	Revision      string `json:"revision"`
-	ChartPath     string `json:"chart_path"`
-	ValuesPath    string `json:"values_path"`
-	// ArgoCDApplication 既有 ArgoCD 应用名（可选，接管毕业迁移时保留旧名避免删建迁移）；
-	// 空值走标准命名 应用名-环境名。仅毕业绑定环境生效，新增环境始终标准命名
-	ArgoCDApplication string `json:"argocd_application,omitempty"`
-	Project           string `json:"project,omitempty"`
+	ID                  string   `json:"id,omitempty"`
+	EnvironmentID       string   `json:"environment_id,omitempty"`
+	Namespace           string   `json:"namespace,omitempty"`
+	RepoURL             string   `json:"repo_url"`
+	Revision            string   `json:"revision"`
+	KustomizePath       string   `json:"kustomize_path,omitempty"`
+	ChartPath           string   `json:"chart_path,omitempty"`
+	ValuesPath          string   `json:"values_path,omitempty"`
+	WorkloadKind        string   `json:"workload_kind,omitempty"`
+	WorkloadName        string   `json:"workload_name,omitempty"`
+	TargetContainer     string   `json:"target_container,omitempty"`
+	Origin              string   `json:"origin,omitempty"`
+	AutoSync            bool     `json:"auto_sync"`
+	SelfHeal            bool     `json:"self_heal"`
+	HPAManaged          bool     `json:"hpa_managed"`
+	IgnoreFields        []string `json:"ignore_fields,omitempty"`
+	LastNonzeroReplicas int      `json:"last_nonzero_replicas,omitempty"`
+	ArgoCDApplication   string   `json:"argocd_application,omitempty"`
+	Project             string   `json:"project,omitempty"`
+	LastSyncedCommitSHA string   `json:"last_synced_commit_sha,omitempty"`
+}
+
+// Equal 比较两个 GitOpsBinding 是否等价（忽略 nil 与空切片差异）。
+func (b GitOpsBinding) Equal(o GitOpsBinding) bool {
+	if b.ID != o.ID || b.EnvironmentID != o.EnvironmentID || b.Namespace != o.Namespace ||
+		b.RepoURL != o.RepoURL || b.Revision != o.Revision || b.KustomizePath != o.KustomizePath ||
+		b.ChartPath != o.ChartPath || b.ValuesPath != o.ValuesPath || b.WorkloadKind != o.WorkloadKind ||
+		b.WorkloadName != o.WorkloadName || b.TargetContainer != o.TargetContainer || b.Origin != o.Origin ||
+		b.AutoSync != o.AutoSync || b.SelfHeal != o.SelfHeal || b.HPAManaged != o.HPAManaged ||
+		b.LastNonzeroReplicas != o.LastNonzeroReplicas || b.ArgoCDApplication != o.ArgoCDApplication ||
+		b.Project != o.Project || b.LastSyncedCommitSHA != o.LastSyncedCommitSHA {
+		return false
+	}
+	return slices.Equal(b.IgnoreFields, o.IgnoreFields)
 }
 
 // DeploymentNamespace preserves the legacy app-name default for existing applications.
@@ -103,12 +127,14 @@ type ApplicationRuntimeStatus struct {
 	DesiredReplicas int32                        `json:"desired_replicas"`
 	ReadyReplicas   int32                        `json:"ready_replicas"`
 	Status          string                       `json:"status"`
+	Sleeping        bool                         `json:"sleeping,omitempty"`
 	Locations       []ApplicationRuntimeLocation `json:"locations,omitempty"`
 }
 
 const (
 	RuntimeHealthy   = "healthy"
 	RuntimeUnhealthy = "unhealthy"
+	RuntimeSleeping  = "sleeping"
 	RuntimeUnknown   = "unknown"
 )
 
@@ -128,11 +154,13 @@ type ApplicationDeletionTarget struct {
 }
 
 type Application struct {
-	GitOps                *GitOpsBinding              `gorm:"serializer:json;type:jsonb;column:gitops" json:"gitops,omitempty"`
+	// v2.0 0085 已在数据库层移除 gitops / takeover / graduation_attempted_at 三列（权威源收敛至 application_gitops_bindings）；
+	// gorm:"-" 确保 AutoMigrate 与 0085 迁移零漂移，同时在并行重构过渡期保持旧调用点可编译直至清理完毕。
+	GitOps                *GitOpsBinding              `gorm:"-" json:"gitops,omitempty"`
 	DeletionPlan          []ApplicationDeletionTarget `gorm:"serializer:json;type:jsonb" json:"-"`
 	DeletionClaimUntil    *time.Time                  `json:"-"`
 	ExternalWriteUntil    *time.Time                  `json:"-"`
-	GraduationAttemptedAt *time.Time                  `json:"graduation_attempted_at,omitempty"`
+	GraduationAttemptedAt *time.Time                  `gorm:"-" json:"graduation_attempted_at,omitempty"`
 	// GitOps 配置只从仓库读取，不将数据库默认值作为接管应用的配置来源。
 	DeploymentConfig      *ApplicationDeploymentConfig `gorm:"-" json:"deployment_config,omitempty"`
 	DeploymentConfigError string                       `gorm:"-" json:"deployment_config_error,omitempty"`
@@ -141,7 +169,7 @@ type Application struct {
 	DeploymentConfigSnapshot *ApplicationDeploymentConfig `gorm:"serializer:json;type:jsonb;column:deployment_config_snapshot" json:"-"`
 	// DeploymentConfigSyncedAt 快照最近一次从 GitLab 同步成功的时间
 	DeploymentConfigSyncedAt *time.Time       `gorm:"column:deployment_config_synced_at" json:"deployment_config_synced_at,omitempty"`
-	Takeover                 *TakeoverBinding `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
+	Takeover                 *TakeoverBinding `gorm:"-" json:"takeover,omitempty"`
 	// DeploymentLocations 普通应用优先取历史位置，无历史时回退 GitOps 绑定；接管应用仅取有效登记。
 	DeploymentLocations []DeploymentLocation `gorm:"-" json:"deployment_locations,omitempty"`
 	// GitOpsBindings 详情接口装配的按环境绑定（非持久化，权威来源 application_gitops_bindings）：
@@ -153,12 +181,20 @@ type Application struct {
 	// LatestDeployment 列表接口装配的最近一次成功发布摘要（非持久化）：
 	// 覆盖 ArgoCD 部署记录与主机 SSH 流水线部署，供列表页「当前版本 / 最近发布」列展示
 	LatestDeployment *ApplicationLatestDeployment `gorm:"-" json:"latest_deployment,omitempty"`
-	ID            string                    `gorm:"primaryKey;type:uuid" json:"id"`
+	// ProjectID 所属项目/业务组（可空，ON DELETE SET NULL 绝不级联删除应用）
+	ProjectID *string `gorm:"column:project_id;type:uuid" json:"project_id,omitempty"`
+	// ProjectName 列表/详情装配的项目组名称（非持久化）
+	ProjectName string `gorm:"-" json:"project_name,omitempty"`
+	// EnvVersions 列表接口按需装配的多环境版本矩阵摘要（非持久化）
+	EnvVersions []ApplicationEnvVersion `gorm:"-" json:"env_versions,omitempty"`
+	ID          string                  `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）
 	Name            string `gorm:"uniqueIndex:idx_applications_name,where:deleted_at IS NULL;size:255;not null" json:"name"`
 	GitRepo         string `gorm:"column:git_repo;size:500;not null" json:"git_repo"`
 	DockerfilePath  string `gorm:"column:dockerfile_path;size:255;default:/Dockerfile" json:"dockerfile_path"`
 	DefaultReplicas int    `gorm:"column:default_replicas;default:1" json:"default_replicas"`
+	CPURequest      string `gorm:"column:cpu_request;size:50;not null;default:'100m'" json:"cpu_request"`
+	MemoryRequest   string `gorm:"column:memory_request;size:50;not null;default:'256Mi'" json:"memory_request"`
 	CPULimit        string `gorm:"column:cpu_limit;size:50;default:500m" json:"cpu_limit"`
 	MemoryLimit     string `gorm:"column:memory_limit;size:50;default:1Gi" json:"memory_limit"`
 	RegistryType    string `gorm:"column:registry_type;size:50;default:''" json:"registry_type"`
@@ -192,9 +228,11 @@ type ApplicationDeploymentConfig struct {
 }
 
 type ApplicationContainerLimit struct {
-	Name        string `json:"name"`
-	CPULimit    string `json:"cpu_limit"`
-	MemoryLimit string `json:"memory_limit"`
+	Name          string `json:"name"`
+	CPURequest    string `json:"cpu_request,omitempty"`
+	MemoryRequest string `json:"memory_request,omitempty"`
+	CPULimit      string `json:"cpu_limit"`
+	MemoryLimit   string `json:"memory_limit"`
 }
 
 var validRegistryTypes = map[string]struct{}{
@@ -247,6 +285,12 @@ func (a *Application) BeforeCreate(tx *gorm.DB) error {
 	}
 	if a.DefaultReplicas <= 0 {
 		a.DefaultReplicas = 1
+	}
+	if a.CPURequest == "" {
+		a.CPURequest = "100m"
+	}
+	if a.MemoryRequest == "" {
+		a.MemoryRequest = "256Mi"
 	}
 	if a.CPULimit == "" {
 		a.CPULimit = "500m"

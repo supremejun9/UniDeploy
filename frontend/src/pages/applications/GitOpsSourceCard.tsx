@@ -1,10 +1,13 @@
 import { useState } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { BranchesOutlined, ExportOutlined, SettingOutlined } from '@ant-design/icons'
-import { Button, Typography } from 'antd'
+import { Button, Space, Switch, Tag, Tooltip, Typography, message } from 'antd'
+import { updateGitOpsSyncPolicy } from '../../api/applications'
+import { extractErrorMessage } from '../../api/client'
 import GlassCard from '../../components/ui/GlassCard'
 import { CardTitle, CodeValue, InfoRow, TextValue } from './fields'
 import { IgnoreFieldTags, TakeoverIgnoreFieldsModal } from './TakeoverIgnoreFields'
-import type { Application } from '../../types/application'
+import type { Application, ApplicationGitOpsBinding, ManifestSummary } from '../../types/application'
 import { resolveEnvironmentBinding } from '../../utils/applicationBinding'
 import { pipelineNodeTypes } from '../../theme/tokens'
 
@@ -12,17 +15,29 @@ interface GitOpsSourceCardProps {
   app: Application
   /** ArgoCD 控制台中该应用的 URL（环境 argocd_url + 应用名），为空时不可跳转 */
   argocdUrl?: string
-  /** 环境选项卡场景：只展示属于该环境的绑定（跨环境接管时接管与毕业绑定分属两环境）；缺省回退 takeover ?? gitops */
+  /** 环境选项卡场景：只展示属于该环境的绑定 */
   environmentId?: string
-  /** 免管字段设置入口（接管登记应用 + applications:edit 权限） */
+  /** krusty 渲染后的结构化运行态摘要 */
+  manifestSummary?: ManifestSummary | null
+  /** 环境清单仍在拉取中时避免回退应用级 default_replicas 闪烁 */
+  valuesLoading?: boolean
+  /** 免管字段与自愈开关管理权限（applications:edit） */
   canManage?: boolean
-  /** 免管字段保存成功后的父级刷新 */
+  /** 保存成功后的父级刷新 */
   onRefresh?: () => void
 }
 
-/** 右卡「GitOps 配置」：ArgoCD 应用（可跳转）/ GitOps 仓库 / 分支 / Chart 路径 / Values 路径 / 默认副本数；
- * 标题旁标注 ArgoCD 项目。环境与命名空间在页头已展示，此处不再重复。 */
-export default function GitOpsSourceCard({ app, argocdUrl, environmentId, canManage, onRefresh }: GitOpsSourceCardProps) {
+/** 右卡「GitOps 配置」：展示 ArgoCD 应用 / GitOps 仓库 / 分支 / envs/<env>/<app> 目录 / workload_name / target_container / hpa_managed / auto_sync & self_heal 开关 */
+export default function GitOpsSourceCard({
+  app,
+  argocdUrl,
+  environmentId,
+  manifestSummary,
+  valuesLoading,
+  canManage,
+  onRefresh,
+}: GitOpsSourceCardProps) {
+  const queryClient = useQueryClient()
   const binding = resolveEnvironmentBinding(app, environmentId)
   const [ignoreOpen, setIgnoreOpen] = useState(false)
   const isRegisteredTakeover = binding === app.takeover && app.takeover?.status === 'registered'
@@ -34,10 +49,35 @@ export default function GitOpsSourceCard({ app, argocdUrl, environmentId, canMan
       binding.environment_id ??
       '')
     : ''
-  const argoProject = binding?.project || boundEnv
-  // 毕业迁移保留既有 ArgoCD 应用名；普通应用按 {app}-{环境名} 拼装（与后端部署命名一致）。
-  // 以当前环境的 binding 为准，避免跨环境接管时在毕业环境仍显示接管环境的 ArgoCD 应用
+  const argoProject = binding?.project || 'default'
   const argoApp = binding?.argocd_application ?? (boundEnv ? `${app.name}-${boundEnv}` : '')
+
+  const v2Binding = binding as ApplicationGitOpsBinding | undefined
+  const kustomizeDir =
+    v2Binding?.kustomize_path ||
+    v2Binding?.values_path ||
+    (boundEnv ? `envs/${boundEnv}/${app.name}` : undefined)
+  const workloadKind = manifestSummary?.workload_kind || v2Binding?.workload_kind || 'Deployment'
+  const workloadName = manifestSummary?.workload_name || v2Binding?.workload_name || app.name
+  const targetContainer = manifestSummary?.target_container || v2Binding?.target_container || app.name
+  const hpaManaged = Boolean(manifestSummary?.hpa_managed || v2Binding?.hpa_managed)
+  const autoSync = v2Binding?.auto_sync ?? true
+  const selfHeal = v2Binding?.self_heal ?? false
+
+  const syncPolicyMutation = useMutation({
+    mutationFn: (nextSelfHeal: boolean) =>
+      updateGitOpsSyncPolicy(app.id, {
+        environment_id: ignoreEnvId!,
+        auto_sync: autoSync,
+        self_heal: nextSelfHeal,
+      }),
+    onSuccess: (_, nextSelfHeal) => {
+      message.success(nextSelfHeal ? '已开启 ArgoCD 自动自愈（Self-Heal）' : '已关闭 ArgoCD 自动自愈')
+      void queryClient.invalidateQueries({ queryKey: ['application', app.id] })
+      onRefresh?.()
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
 
   return (
     <GlassCard
@@ -66,12 +106,51 @@ export default function GitOpsSourceCard({ app, argocdUrl, environmentId, canMan
         <InfoRow label="分支">
           <CodeValue value={binding?.revision} />
         </InfoRow>
-        <InfoRow label="Chart 路径">
-          <CodeValue value={binding?.chart_path} />
+        <InfoRow label="配置目录">
+          <CodeValue value={kustomizeDir} />
         </InfoRow>
-        <InfoRow label="Values 路径">
-          <CodeValue value={binding?.values_path} />
+        <InfoRow label="集群工作负载">
+          <Space size={6} wrap>
+            <CodeValue value={`${workloadKind}/${workloadName}`} />
+            {workloadName !== app.name && <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>异名绑定</Tag>}
+          </Space>
         </InfoRow>
+        <InfoRow label="目标主容器">
+          <CodeValue value={targetContainer} />
+        </InfoRow>
+        <InfoRow label="副本托管">
+          {hpaManaged ? (
+            <Tag color="processing" style={{ marginInlineEnd: 0 }}>
+              HPA 动态接管（hpa_managed）
+            </Tag>
+          ) : valuesLoading && manifestSummary?.replicas == null ? (
+            <Typography.Text type="secondary">读取中…</Typography.Text>
+          ) : (
+            <CodeValue value={String(manifestSummary?.replicas ?? app.default_replicas)} />
+          )}
+        </InfoRow>
+        {binding && (
+          <InfoRow label="同步与自愈">
+            <Space size={8} wrap>
+              <Tag color={autoSync ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
+                {autoSync ? 'AutoSync 开启' : '手动同步'}
+              </Tag>
+              <Tooltip title="开启后集群被旁路手改的受管字段将由 ArgoCD 自动纠偏还原">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+                  <Switch
+                    size="small"
+                    aria-label="自动自愈开关"
+                    checked={selfHeal}
+                    loading={syncPolicyMutation.isPending}
+                    disabled={!canManage || !ignoreEnvId}
+                    onChange={(checked) => syncPolicyMutation.mutate(checked)}
+                  />
+                  <span>Self-Heal 自愈</span>
+                </span>
+              </Tooltip>
+            </Space>
+          </InfoRow>
+        )}
         {canConfigureIgnore && (
           <InfoRow label="免管字段">
             {isRegisteredTakeover ? (
@@ -92,24 +171,16 @@ export default function GitOpsSourceCard({ app, argocdUrl, environmentId, canMan
             )}
           </InfoRow>
         )}
-        <InfoRow label="默认副本数">
-          <CodeValue value={String(app.default_replicas)} />
-        </InfoRow>
       </div>
       {isRegisteredTakeover && (app.takeover?.ignore_fields?.length ?? 0) > 0 && (
         <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
           以上字段不再参与漂移检测（ArgoCD ignoreDifferences）
         </Typography.Text>
       )}
-      {binding === app.takeover && !!app.gitops ? (
-        <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 12 }}>
-          当前展示接管中的绑定；既有毕业绑定保留（Values：{app.gitops.values_path}）
-        </Typography.Text>
-      ) : null}
       {!binding ? (
         <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 12 }}>
           {environmentId
-            ? '本环境暂无 GitOps 绑定：绑定按环境独立，接管登记或首次发布毕业后在此出现'
+            ? '本环境暂无 GitOps 绑定：接入环境后将自动登记 envs/<env>/<app>/ 配置目录'
             : '未绑定独立 GitOps 仓库，部署由平台流程统一管理'}
         </Typography.Text>
       ) : null}

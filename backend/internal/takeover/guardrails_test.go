@@ -93,7 +93,7 @@ func TestPlaintextSensitiveEnvs(t *testing.T) {
 	}
 }
 
-func TestSidecarDetectionAndReverseKeepsSidecars(t *testing.T) {
+func TestSidecarDetectionAndBrownfieldKeepsSidecars(t *testing.T) {
 	d := fixtureGuardDeployment("app", "ns",
 		corev1.Container{Name: "main", Image: "repo/app:1.2.3"},
 		corev1.Container{Name: "sidecar", Image: "repo/sidecar:2"},
@@ -102,17 +102,20 @@ func TestSidecarDetectionAndReverseKeepsSidecars(t *testing.T) {
 	if sidecars := SidecarNames(d); len(sidecars) != 2 || sidecars[0] != "sidecar" || sidecars[1] != "mesh-proxy" {
 		t.Fatalf("sidecars=%v", sidecars)
 	}
-	values, err := ReverseDeployment(d)
+	disc := &DiscoveredDeployment{
+		Info:       ScannedDeployment{Name: "app", Namespace: "ns"},
+		Deployment: d,
+	}
+	files, err := GenerateFiles(disc, "dev", "alice", metav1.Now().Time)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 主容器镜像提升为顶层 image.tag，容器级 image 置空（镜像升级参数唯一入口）
-	if values.Image.Tag != "1.2.3" || values.Containers[0].Image != "" {
-		t.Fatalf("main image promotion broken: %+v", values.Image)
+	if files.TargetContainer != "main" || files.TargetImage != "repo/app:1.2.3" {
+		t.Fatalf("unexpected target container/image: %+v", files)
 	}
-	// sidecar 原样保留（含整串镜像），镜像升级不得波及
-	if len(values.Containers) != 3 || values.Containers[1].Image != "repo/sidecar:2" || values.Containers[2].Image != "repo/proxy:9" {
-		t.Fatalf("sidecars not preserved: %+v", values.Containers)
+	val, err := ValidateKustomizeRendering(files.RenderedYAML, "app", d)
+	if err != nil || !val.Consistent {
+		t.Fatalf("brownfield sidecar deployment must render 0-diff: val=%+v err=%v", val, err)
 	}
 }
 
@@ -180,7 +183,7 @@ func TestScannerCompanionGuardrails(t *testing.T) {
 		}}},
 		HPAs: fakeHPALister{items: autoscalingv2.HorizontalPodAutoscalerList{Items: []autoscalingv2.HorizontalPodAutoscaler{
 			fixtureHPA("order-api-hpa", "biz", "order-api"), // 指向目标
-			fixtureHPA("ghost-hpa", "biz", "ghost-svc"),      // 指向不在扫描结果里的工作负载
+			fixtureHPA("ghost-hpa", "biz", "ghost-svc"),     // 指向不在扫描结果里的工作负载
 		}}},
 	})
 	discovered, err := scanner.Scan(context.Background())
@@ -251,6 +254,7 @@ func TestGuardrailFindingsSeverities(t *testing.T) {
 	info := ScannedDeployment{
 		Name:                  "order-api",
 		HasHPA:                true,
+		HPAManaged:            true,
 		PlaintextSensitiveEnv: []string{"main/DB_PASSWORD"},
 		CompanionWorkloads:    []string{"StatefulSet/order-api"},
 		Sidecars:              []string{"sidecar"},
@@ -259,15 +263,25 @@ func TestGuardrailFindingsSeverities(t *testing.T) {
 	for _, f := range GuardrailFindings(info) {
 		byKind[f.Kind] = f
 	}
-	if byKind["plaintext_env"].Severity != GuardrailBlock || byKind["hpa_conflict"].Severity != GuardrailBlock {
-		t.Fatalf("blocking findings must be block: %+v %+v", byKind["plaintext_env"], byKind["hpa_conflict"])
+	if byKind["plaintext_env"].Severity != GuardrailBlock {
+		t.Fatalf("plaintext_env must be block: %+v", byKind["plaintext_env"])
+	}
+	// v2.0 HPA 不再作为硬阻断错误，而是以 hpa_managed=true 副本免管态安全纳管
+	if byKind["hpa_managed"].Severity != GuardrailInfo {
+		t.Fatalf("hpa_managed must be info (non-blocking): %+v", byKind["hpa_managed"])
 	}
 	if byKind["extra_workload"].Severity != GuardrailWarn || byKind["sidecar"].Severity != GuardrailInfo {
 		t.Fatalf("advisory findings severities wrong: %+v %+v", byKind["extra_workload"], byKind["sidecar"])
 	}
 	if !HasBlockingGuardrail(info) {
-		t.Fatal("must report blocking")
+		t.Fatal("plaintext_env must report blocking")
 	}
+
+	hpaOnly := ScannedDeployment{Name: "hpa-app", HasHPA: true, HPAManaged: true}
+	if HasBlockingGuardrail(hpaOnly) {
+		t.Fatal("HPA alone must NOT block brownfield onboarding in v2.0")
+	}
+
 	clean := ScannedDeployment{Name: "clean"}
 	if findings := GuardrailFindings(clean); len(findings) != 0 || HasBlockingGuardrail(clean) {
 		t.Fatalf("clean deployment must have no findings: %v", findings)

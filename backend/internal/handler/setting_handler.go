@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"io"
+	"strconv"
+
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
@@ -24,6 +27,12 @@ type NotificationSettingsRequest struct {
 	FeishuWebhookURL   string `json:"feishu_webhook_url" example:"https://open.feishu.cn/open-apis/bot/v2/hook/xxx"`
 	FeishuSecret       string `json:"feishu_secret" example:"xxx"`
 	WecomWebhookURL    string `json:"wecom_webhook_url" example:"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx"`
+	ExternalURL        string `json:"external_url" example:"https://unideploy.example.com"`
+}
+
+type TestNotificationRequest struct {
+	NotificationSettingsRequest
+	Channel string `json:"channel"` // dingtalk | feishu | wecom | all
 }
 
 // GetNotifications
@@ -72,12 +81,68 @@ func (h *SettingHandler) UpdateNotifications(c *gin.Context) {
 		FeishuWebhookURL:   req.FeishuWebhookURL,
 		FeishuSecret:       req.FeishuSecret,
 		WecomWebhookURL:    req.WecomWebhookURL,
+		ExternalURL:        req.ExternalURL,
 	})
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
 	response.OK(c, saved)
+}
+
+// TestNotifications POST /api/v1/settings/notifications/test
+func (h *SettingHandler) TestNotifications(c *gin.Context) {
+	var req TestNotificationRequest
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&req); err != nil && err != io.EOF {
+			response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+			return
+		}
+	}
+	results, err := h.svc.TestNotificationSettingsDetailed(c.Request.Context(), model.NotificationSettings{
+		Enabled:            req.Enabled,
+		DingTalkWebhookURL: req.DingTalkWebhookURL,
+		DingTalkSecret:     req.DingTalkSecret,
+		FeishuWebhookURL:   req.FeishuWebhookURL,
+		FeishuSecret:       req.FeishuSecret,
+		WecomWebhookURL:    req.WecomWebhookURL,
+		ExternalURL:        req.ExternalURL,
+	}, req.Channel)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	allOK := true
+	for _, r := range results {
+		if !r.OK {
+			allOK = false
+			break
+		}
+	}
+	msg := "测试通知发送成功"
+	if !allOK {
+		msg = "部分通知渠道测试发送失败"
+	}
+	response.OK(c, gin.H{"ok": allOK, "message": msg, "results": results})
+}
+
+// ListExpiringCredentials GET /api/v1/settings/expiring-credentials?days=7
+func (h *SettingHandler) ListExpiringCredentials(c *gin.Context) {
+	days := 7
+	if raw := c.Query("days"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			response.Fail(c, errx.Validation("days 必须为正整数"))
+			return
+		}
+		days = parsed
+	}
+	res, err := h.svc.ListExpiringCredentials(c.Request.Context(), days)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
 }
 
 // ---- Jenkins 全局配置 ----

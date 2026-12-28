@@ -1,10 +1,12 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { CodeOutlined, FileTextOutlined, GlobalOutlined, ReloadOutlined } from '@ant-design/icons'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CodeOutlined, FileTextOutlined, GlobalOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons'
 import {
   Button,
   Form,
   Modal,
+  Popconfirm,
+  Progress,
   Select,
   Skeleton,
   Space,
@@ -12,10 +14,12 @@ import {
   Tag,
   Tooltip,
   Typography,
+  message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import { listApplicationPods } from '../../api/pods'
+import { deleteApplicationPod, listApplicationPods } from '../../api/pods'
+import { extractErrorMessage } from '../../api/client'
 import { listEnvironments } from '../../api/environments'
 import { hasPerm, PERM } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
@@ -24,12 +28,52 @@ import EmptyState from '../EmptyState'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
 import PodLogsModal from './PodLogsModal'
 import NetworkTestModal from './NetworkTestModal'
+import type { ApplicationEnvPermissions } from '../../types/application'
 import type { PodSummary } from '../../types/pod'
+import { resolveEnvActionPermission } from '../../utils/envPermissions'
 import './pods-panel.css'
 
 interface PodsPanelProps {
   applicationId: string
   environmentId?: string
+  envPermissions?: ApplicationEnvPermissions
+}
+
+function formatCpuMilli(milli?: number): string {
+  if (milli == null || Number.isNaN(milli)) return '-'
+  return `${Math.round(milli)}m`
+}
+
+function formatMemoryBytes(bytes?: number): string {
+  if (bytes == null || Number.isNaN(bytes)) return '-'
+  const gi = 1024 ** 3
+  const mi = 1024 ** 2
+  const ki = 1024
+  if (bytes >= gi) {
+    const val = bytes / gi
+    return `${Number.isInteger(val) ? val : val.toFixed(1).replace(/\.0$/, '')}Gi`
+  }
+  if (bytes >= mi) {
+    return `${Math.round(bytes / mi)}Mi`
+  }
+  return `${Math.max(1, Math.round(bytes / ki))}Ki`
+}
+
+function calcUsagePercent(explicitPercent?: number, usage?: number, limit?: number, request?: number): number | null {
+  if (typeof explicitPercent === 'number' && !Number.isNaN(explicitPercent)) {
+    return Math.max(0, Math.round(explicitPercent))
+  }
+  if (usage == null) return null
+  const denom = limit && limit > 0 ? limit : request && request > 0 ? request : 0
+  if (denom <= 0) return null
+  return Math.max(0, Math.round((usage / denom) * 100))
+}
+
+function usageStrokeColor(percent: number | null): string {
+  if (percent == null) return '#1677ff'
+  if (percent >= 95) return '#ff4d4f'
+  if (percent >= 80) return '#fa8c16'
+  return '#1677ff'
 }
 
 type ModalTarget = { kind: 'logs' | 'shell' | 'nettest'; pod: PodSummary }
@@ -45,10 +89,12 @@ function imageTag(image: string): string {
   return idx >= 0 ? lastSegment.slice(idx + 1) : lastSegment
 }
 
-export default function PodsPanel({ applicationId, environmentId }: PodsPanelProps) {
+export default function PodsPanel({ applicationId, environmentId, envPermissions }: PodsPanelProps) {
+  const queryClient = useQueryClient()
   const [environment, setEnvironment] = useState<string>('all')
   const [status, setStatus] = useState<string | undefined>()
   const [target, setTarget] = useState<ModalTarget | null>(null)
+  const [recreatingPodKey, setRecreatingPodKey] = useState<string | null>(null)
 
   const envQuery = useQuery({
     queryKey: ['environments-options'],
@@ -72,6 +118,9 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
   })
 
   const pods = podsQuery.data ?? []
+  const hasLiveMetrics = pods.some(
+    (p) => p.cpu_usage_milli != null || p.memory_usage_bytes != null,
+  )
 
   // 后端语义：应用维度日志/Shell/网络测试均对非生产环境放行应用成员，
   // 生产环境分别校验 pods:logs（日志）与 pods:exec（Shell/网络测试）。
@@ -79,10 +128,29 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
   const permissions = useAuthStore((s) => s.permissions)
   const canLogs = hasPerm(user, permissions, PERM.PodsLogs)
   const canExec = hasPerm(user, permissions, PERM.PodsExec)
+  const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const prodEnvs = useMemo(
     () => new Set((envQuery.data ?? []).filter((e) => e.is_production).map((e) => e.name)),
     [envQuery.data],
   )
+
+  const recreatePodMutation = useMutation({
+    mutationFn: async (pod: PodSummary) => {
+      const key = `${pod.environment}/${pod.namespace}/${pod.name}`
+      setRecreatingPodKey(key)
+      await deleteApplicationPod(applicationId, pod.namespace, pod.name, pod.environment)
+    },
+    onSuccess: async () => {
+      message.success('已安全驱逐该实例，Deployment 正在自动拉起新 Pod')
+      await Promise.all([
+        podsQuery.refetch(),
+        queryClient.invalidateQueries({ queryKey: ['application-detail-pods', applicationId] }),
+        queryClient.invalidateQueries({ queryKey: ['application-runtime-config', applicationId] }),
+      ])
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+    onSettled: () => setRecreatingPodKey(null),
+  })
 
   const statusOptions = useMemo(
     () =>
@@ -179,6 +247,80 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         )
       },
     },
+    ...(hasLiveMetrics
+      ? [
+          {
+            title: '实时资源水位',
+            key: 'live-metrics',
+            width: 214,
+            render: (_: unknown, record: PodSummary) => {
+              const hasCpu = record.cpu_usage_milli != null
+              const hasMem = record.memory_usage_bytes != null
+              if (!hasCpu && !hasMem) {
+                return <Typography.Text type="secondary">-</Typography.Text>
+              }
+              const cpuPct = calcUsagePercent(
+                record.cpu_usage_percent,
+                record.cpu_usage_milli,
+                record.cpu_limit_milli,
+                record.cpu_request_milli,
+              )
+              const memPct = calcUsagePercent(
+                record.memory_usage_percent,
+                record.memory_usage_bytes,
+                record.memory_limit_bytes,
+                record.memory_request_bytes,
+              )
+              const cpuDenom = record.cpu_limit_milli ?? record.cpu_request_milli
+              const memDenom = record.memory_limit_bytes ?? record.memory_request_bytes
+              const cpuText = `${formatCpuMilli(record.cpu_usage_milli)}${cpuDenom ? ` / ${formatCpuMilli(cpuDenom)}` : ''}`
+              const memText = `${formatMemoryBytes(record.memory_usage_bytes)}${memDenom ? ` / ${formatMemoryBytes(memDenom)}` : ''}`
+              return (
+                <div data-testid="pod-live-metrics" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {hasCpu && (
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, lineHeight: '16px' }}>
+                        <Typography.Text type="secondary">CPU</Typography.Text>
+                        <Typography.Text className="ud-mono" style={{ fontSize: 11.5 }}>
+                          {cpuText}
+                        </Typography.Text>
+                      </div>
+                      {cpuPct != null && (
+                        <Progress
+                          percent={Math.min(100, cpuPct)}
+                          size="small"
+                          showInfo={false}
+                          strokeColor={usageStrokeColor(cpuPct)}
+                          style={{ marginBottom: 0, lineHeight: 1 }}
+                        />
+                      )}
+                    </div>
+                  )}
+                  {hasMem && (
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, lineHeight: '16px' }}>
+                        <Typography.Text type="secondary">内存</Typography.Text>
+                        <Typography.Text className="ud-mono" style={{ fontSize: 11.5 }}>
+                          {memText}
+                        </Typography.Text>
+                      </div>
+                      {memPct != null && (
+                        <Progress
+                          percent={Math.min(100, memPct)}
+                          size="small"
+                          showInfo={false}
+                          strokeColor={usageStrokeColor(memPct)}
+                          style={{ marginBottom: 0, lineHeight: 1 }}
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            },
+          },
+        ]
+      : []),
     {
       title: '节点',
       dataIndex: 'node',
@@ -205,19 +347,45 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '操作',
       key: 'actions',
-      width: 224,
+      width: 292,
       align: 'right',
       fixed: 'right' as const,
       render: (_, record) => {
         const isProd = prodEnvs.has(record.environment)
-        const logsBlocked = isProd && !canLogs
-        const shellBlocked = isProd && !canExec
-        const nettestBlocked = isProd && !canExec
+        const logsPerm = resolveEnvActionPermission(
+          envPermissions,
+          'pod_logs',
+          !isProd || canLogs,
+          '生产环境 Pod 日志需要 pods:logs 权限,请联系管理员',
+        )
+        const execPerm = resolveEnvActionPermission(
+          envPermissions,
+          'pod_exec',
+          !isProd || canExec,
+          '生产环境 Pod Shell 需要 pods:exec 权限,请联系管理员',
+        )
+        const nettestPerm = resolveEnvActionPermission(
+          envPermissions,
+          'pod_exec',
+          !isProd || canExec,
+          '生产环境 Pod 网络测试需要 pods:exec 权限,请联系管理员',
+        )
+        const recreatePerm = resolveEnvActionPermission(
+          envPermissions,
+          'recreate_pod',
+          !isProd || canExec || canDeploy,
+          '生产环境重建 Pod 需要 deployments:create 或 pods:exec 权限',
+        )
+        const logsBlocked = !logsPerm.allowed
+        const shellBlocked = !execPerm.allowed
+        const nettestBlocked = !nettestPerm.allowed
+        const recreateBlocked = !recreatePerm.allowed
+        const podKey = `${record.environment}/${record.namespace}/${record.name}`
         const small = { size: 'small' as const }
         return (
           <Space size={4}>
             {logsBlocked ? (
-              <DisabledWithReason reason="生产环境 Pod 日志需要 pods:logs 权限,请联系管理员">
+              <DisabledWithReason reason={logsPerm.reason}>
                 <Button {...small} icon={<FileTextOutlined />} disabled>
                   日志
                 </Button>
@@ -228,7 +396,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
               </Button>
             )}
             {shellBlocked ? (
-              <DisabledWithReason reason="生产环境 Pod Shell 需要 pods:exec 权限,请联系管理员">
+              <DisabledWithReason reason={execPerm.reason}>
                 <Button {...small} icon={<CodeOutlined />} disabled>
                   Shell
                 </Button>
@@ -239,7 +407,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
               </Button>
             )}
             {nettestBlocked ? (
-              <DisabledWithReason reason="生产环境 Pod 网络测试需要 pods:exec 权限,请联系管理员">
+              <DisabledWithReason reason={nettestPerm.reason}>
                 <Button {...small} icon={<GlobalOutlined />} disabled>
                   网络测试
                 </Button>
@@ -248,6 +416,31 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
               <Button {...small} icon={<GlobalOutlined />} onClick={() => setTarget({ kind: 'nettest', pod: record })}>
                 网络测试
               </Button>
+            )}
+            {recreateBlocked ? (
+              <DisabledWithReason reason={recreatePerm.reason}>
+                <Button {...small} danger icon={<SyncOutlined />} disabled>
+                  重建 Pod
+                </Button>
+              </DisabledWithReason>
+            ) : (
+              <Popconfirm
+                title={`确认重建 Pod「${record.name}」？`}
+                description="将安全驱逐该异常实例，由 Deployment 自动拉起新 Pod"
+                okText="确认重建"
+                okButtonProps={{ danger: true }}
+                cancelText="取消"
+                onConfirm={() => recreatePodMutation.mutateAsync(record)}
+              >
+                <Button
+                  {...small}
+                  danger
+                  icon={<SyncOutlined />}
+                  loading={recreatingPodKey === podKey}
+                >
+                  重建 Pod
+                </Button>
+              </Popconfirm>
             )}
           </Space>
         )

@@ -3,30 +3,20 @@ kind: Kustomization
 
 namespace: unideploy
 
-# 备份脚本作为 ConfigMap 挂载（生产就绪第 21 项）：脚本独立成文件便于
-# shellcheck/回归测试，避免把关键失败语义埋在 YAML block scalar 里
-generatorOptions:
-  disableNameSuffixHash: true
-configMapGenerator:
-  - name: unideploy-db-backup-script
-    files:
-      - db-backup-cronjob.sh
-
+# 无状态平台核心 Base（v2.0 可插拔架构）：
+# 有状态内置组件（postgres / redis / minio / monitoring）已拆分为 deploy/components/* 标准 Kustomize Component，
+# 由 deploy/overlays/{dev,prod} 或 deploy/unideployctl.sh 按 unideploy.yaml 的 external: false|true 动态拼装。
+# 注意：native-builder*.yaml（unideploy-builds）与 target-cluster-rbac.yaml（unideploy-system）严禁挂入本树！
 resources:
   - backend-deployment.yaml
   - backend-pdb.yaml
   - rbac.yaml
-  - redis.yaml
-  - minio.yaml
   - frontend-deployment.yaml
-  - postgres-statefulset.yaml
-  - backup-cronjob.yaml
   - secrets.yaml
   - ingress.yaml
   - networkpolicy.yaml
 
-# R26 CI 自举：镜像由 CI 构建并推送 GHCR；tag 由 overlays 的 images 字段替换，
-# base 保留占位符（手工改 tag 的旧流程作废）
+# R26 CI 自举：镜像由 CI 构建并推送 GHCR；tag 由 overlays 的 images 字段替换，base 保留占位符
 images:
   - name: ghcr.io/<org>/unideploy-backend
     newTag: IMAGE_TAG_PLACEHOLDER

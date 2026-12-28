@@ -114,8 +114,13 @@ type TakeoverItem struct {
 	// 审计回溯与批次展示仍依赖这里的留痕
 	RepoURL                string                 `gorm:"column:repo_url;size:500;not null;default:''" json:"repo_url,omitempty"`
 	Revision               string                 `gorm:"column:revision;size:100;not null;default:''" json:"revision,omitempty"`
+	KustomizePath          string                 `gorm:"column:kustomize_path;size:500;not null;default:''" json:"kustomize_path,omitempty"`
 	ChartPath              string                 `gorm:"column:chart_path;size:255;not null;default:''" json:"chart_path,omitempty"`
 	ValuesPath             string                 `gorm:"column:values_path;size:255;not null;default:''" json:"values_path,omitempty"`
+	WorkloadKind           string                 `gorm:"column:workload_kind;size:50;not null;default:'Deployment'" json:"workload_kind,omitempty"`
+	WorkloadName           string                 `gorm:"column:workload_name;size:255;not null;default:''" json:"workload_name,omitempty"`
+	TargetContainer        string                 `gorm:"column:target_container;size:255;not null;default:''" json:"target_container,omitempty"`
+	HPAManaged             bool                   `gorm:"column:hpa_managed;not null;default:false" json:"hpa_managed,omitempty"`
 	EnvironmentID          string                 `gorm:"column:environment_id;type:uuid;serializer:nullableuuid" json:"environment_id,omitempty"`
 	ArgoProject            string                 `gorm:"size:255;not null;default:''" json:"-"`
 	ArgoUID                string                 `gorm:"size:64;not null;default:''" json:"-"`

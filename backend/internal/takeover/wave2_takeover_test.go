@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -48,7 +47,7 @@ func TestHPAProbeFailureSetsWarningAndBlocksGuardrail(t *testing.T) {
 	}
 }
 
-// P1-1: autoscaling/v2 返回 404 NotFound 时自动降级使用 autoscaling/v1
+// P1-1: autoscaling/v2 返回 404 NotFound 时自动降级使用 autoscaling/v1，并标记 hpa_managed=true
 func TestHPAProbeFallsBackToV1OnV2NotFound(t *testing.T) {
 	target := fixtureGuardDeployment("order-api", "biz", corev1.Container{Name: "main", Image: "repo/x:1"})
 	v2NotFound := apierrors.NewNotFound(schema.GroupResource{Group: "autoscaling", Resource: "horizontalpodautoscalers"}, "")
@@ -73,13 +72,13 @@ func TestHPAProbeFallsBackToV1OnV2NotFound(t *testing.T) {
 	if info.HPAProbeWarning != "" {
 		t.Fatalf("降级 v1 成功后不应留 HPAProbeWarning: %s", info.HPAProbeWarning)
 	}
-	if !info.HasHPA {
-		t.Fatal("降级 autoscaling/v1 后应正确识别 HasHPA=true")
+	if !info.HasHPA || !info.HPAManaged {
+		t.Fatalf("降级 autoscaling/v1 后应正确识别 HasHPA=true 且 HPAManaged=true: %+v", info)
 	}
 }
 
-// P1-3: 重试写入 meta.yaml 忽略 createdAt 差异不报假冲突，且 skipped 回填 ExistingCommitSHA
-func TestWriterMetaYAMLRetryNoFalseConflictAndBackfillsCommitSHA(t *testing.T) {
+// P1-3 (v2.0 Kustomize): 重试写入忽略注释头 Generated-At 时间戳差异不报假冲突，且 skipped 回填 ExistingCommitSHA
+func TestWriterRetryIgnoresGeneratedAtHeaderAndBackfillsCommitSHA(t *testing.T) {
 	fakeGL := newFakeGitLab()
 	srv := httptest.NewServer(fakeGL.handler())
 	defer srv.Close()
@@ -87,7 +86,7 @@ func TestWriterMetaYAMLRetryNoFalseConflictAndBackfillsCommitSHA(t *testing.T) {
 
 	dep := fixtureGuardDeployment("office-bpm", "kr-local", corev1.Container{Name: "main", Image: "repo/app:v1"})
 	disc := &DiscoveredDeployment{
-		Info:       ScannedDeployment{Name: "office-bpm", Namespace: "kr-local", MatchedTemplate: "generic"},
+		Info:       ScannedDeployment{Name: "office-bpm", Namespace: "kr-local"},
 		Deployment: dep,
 	}
 	f1, err := GenerateFiles(disc, "uat", "alice", time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
@@ -95,76 +94,35 @@ func TestWriterMetaYAMLRetryNoFalseConflictAndBackfillsCommitSHA(t *testing.T) {
 		t.Fatal(err)
 	}
 	r1, err := writer.Write(context.Background(), AppTemplateFiles{
-		AppName: "office-bpm", Namespace: "kr-local", Files: FilesFromTakeoverFiles(f1),
+		AppName: "office-bpm", EnvName: "uat", Namespace: "kr-local", Operator: "alice",
+		Files: FilesFromTakeoverFiles(f1), LocalFiles: f1.LocalFiles,
 	}, WriteOptions{})
 	if err != nil || r1.Skipped || r1.CommitSHA == "" {
 		t.Fatalf("首次写入应成功提交: %+v err=%v", r1, err)
 	}
 
-	// 10 分钟后重试：meta.yaml 仅 createdAt 变化
+	// 10 分钟后重试：仅注释头 # Generated-At 时间戳变化
 	f2, err := GenerateFiles(disc, "uat", "alice", time.Date(2026, 12, 18, 10, 10, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r2, err := writer.Write(context.Background(), AppTemplateFiles{
-		AppName: "office-bpm", Namespace: "kr-local", Files: FilesFromTakeoverFiles(f2),
+		AppName: "office-bpm", EnvName: "uat", Namespace: "kr-local", Operator: "alice",
+		Files: FilesFromTakeoverFiles(f2), LocalFiles: f2.LocalFiles,
 	}, WriteOptions{})
 	if err != nil {
-		t.Fatalf("仅 meta.yaml createdAt 不同不应报文件冲突: %v", err)
+		t.Fatalf("仅 Generated-At 时间戳不同不应报文件冲突: %v", err)
 	}
 	if !r2.Skipped {
 		t.Fatalf("应识别为幂等跳过: %+v", r2)
 	}
 	if r2.ExistingCommitSHA == "" {
-		t.Fatalf("skipped 时应从已有文件 LastCommitID 回填 ExistingCommitSHA: %+v", r2)
+		t.Fatalf("skipped 时应从已有 kustomization.yaml LastCommitID 回填 ExistingCommitSHA: %+v", r2)
 	}
 }
 
-type fakeChartFetcher struct{}
-
-func (fakeChartFetcher) ListFiles(context.Context, string) ([]string, error) {
-	return []string{"Chart.yaml"}, nil
-}
-
-func (fakeChartFetcher) Download(context.Context, string, string) ([]byte, error) {
-	return []byte("apiVersion: v2\nname: generic\nversion: 1.0.0\n"), nil
-}
-
-// P1-4: RemoteChartSource 引用计数保护——在途租约未释放前 Close 不删除目录，释放归零后清理
-func TestRemoteChartSourceRefCountPreventsPrematureDelete(t *testing.T) {
-	src, err := NewRemoteChartSource(fakeChartFetcher{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	release1, ok := src.Acquire()
-	if !ok {
-		t.Fatal("首次 Acquire 应成功")
-	}
-	dir, err := src.ChartDir(context.Background(), "generic")
-	if err != nil {
-		t.Fatalf("ChartDir 失败: %v", err)
-	}
-	// 模拟 TTL 过期被淘汰调用 Close
-	if err := src.Close(); err != nil {
-		t.Fatalf("Close 失败: %v", err)
-	}
-	// 租约仍活跃：目录必须完好存在
-	if _, err := os.Stat(dir); err != nil {
-		t.Fatalf("存在活跃租约时 Close 不应删除 chart 目录: %v", err)
-	}
-	// 已关闭的源不得再发放新租约
-	if _, ok := src.Acquire(); ok {
-		t.Fatal("已关闭的 RemoteChartSource 不应继续发放租约")
-	}
-	// 释放最后一个租约后目录应被清理
-	release1()
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("所有租约释放后目录应已清理，实际 stat err=%v", err)
-	}
-}
-
-// P2-15: Digest 镜像默认 IfNotPresent + 保留非冲突 app.kubernetes.io/* 标签 + 敏感 env 精修
-func TestWave2ReverseAndGuardrailsRefinements(t *testing.T) {
+// P2-15: 敏感 env 精修（非敏感配置后缀与内嵌 URI/JVM 凭证识别）及 Kustomize Brownfield 零模板差异
+func TestWave2BrownfieldAndGuardrailsRefinements(t *testing.T) {
 	d := fixtureGuardDeployment("digest-app", "biz",
 		corev1.Container{
 			Name:  "main",
@@ -181,34 +139,6 @@ func TestWave2ReverseAndGuardrailsRefinements(t *testing.T) {
 			},
 		},
 	)
-	d.Spec.Template.Labels = map[string]string{
-		"app":                          "digest-app",
-		"app.kubernetes.io/name":       "digest-app",
-		"app.kubernetes.io/component":  "api",
-		"app.kubernetes.io/instance":   "digest-app-prod",
-		"app.kubernetes.io/managed-by": "Helm",
-	}
-
-	values, err := ReverseDeployment(d)
-	if err != nil {
-		t.Fatalf("ReverseDeployment 失败: %v", err)
-	}
-	if values.Image.PullPolicy != string(corev1.PullIfNotPresent) {
-		t.Fatalf("digest 镜像未显式配置 pullPolicy 时应默认 IfNotPresent，实际 %q", values.Image.PullPolicy)
-	}
-	if values.Containers[0].ImagePullPolicy != string(corev1.PullIfNotPresent) {
-		t.Fatalf("主容器 digest 镜像应默认 IfNotPresent，实际 %q", values.Containers[0].ImagePullPolicy)
-	}
-	if values.ExtraLabels["app.kubernetes.io/name"] != "digest-app" || values.ExtraLabels["app.kubernetes.io/component"] != "api" {
-		t.Fatalf("非冲突 app.kubernetes.io/* 标签应保留: %v", values.ExtraLabels)
-	}
-	if _, ok := values.ExtraLabels["app.kubernetes.io/instance"]; ok {
-		t.Fatal("app.kubernetes.io/instance 应被剥离")
-	}
-	if _, ok := values.ExtraLabels["app.kubernetes.io/managed-by"]; ok {
-		t.Fatal("app.kubernetes.io/managed-by 应被剥离")
-	}
-
 	got := PlaintextSensitiveEnvs(d)
 	want := []string{"main/DATABASE_URL", "main/DB_PASSWORD", "main/JAVA_OPTS"}
 	if len(got) != len(want) {

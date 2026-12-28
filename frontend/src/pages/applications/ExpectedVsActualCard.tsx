@@ -1,10 +1,15 @@
 import { useMemo } from 'react'
-import { Table, Tooltip, Typography } from 'antd'
+import { SettingOutlined } from '@ant-design/icons'
+import { Button, Space, Table, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import GlassCard from '../../components/ui/GlassCard'
 import RelativeTime from '../../components/ui/RelativeTime'
-import type { Application } from '../../types/application'
-import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
+import type {
+  Application,
+  ApplicationRuntimeConfig,
+  DeploymentConfig,
+  ManifestSummary,
+} from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { PodSummary } from '../../types/pod'
 import { ui } from '../../theme/tokens'
@@ -16,15 +21,19 @@ interface ExpectedVsActualCardProps {
   pods?: PodSummary[]
   /** 本环境 GitOps 期望配置（template-values 按 environment_id 读取）；缺失时回退应用级快照 */
   expectedConfig?: DeploymentConfig | null
-  /** S9：本环境 Git values.yaml 中的 image.tag（纯 GitOps 单一真相源，优先于部署历史记录） */
+  manifestSummary?: ManifestSummary | null
+  /** 本环境 Git Kustomize 清单中的期望镜像 Tag */
   expectedImageTag?: string
-  /** 本环境 values 读取失败：期望列不得回退应用级快照比对，改标「读取失败」（快照可能属于其他环境，误标不一致） */
+  /** 本环境配置读取失败：期望列不得回退应用级快照比对，改标「读取失败」 */
   expectedValuesError?: boolean
-  /** 缺失原因属业务性（未绑定模板/values 未生成）：顶部提示用中性文案而非警示色 */
+  /** 本环境配置仍在拉取中：暂展示加载态，避免拿应用级 default_replicas 误标「不一致」 */
+  expectedValuesLoading?: boolean
+  /** 缺失原因属业务性（未绑定配置）：顶部提示用中性文案而非警示色 */
   expectedValuesUnbound?: boolean
   loading: boolean
   /** 集群运行态最近刷新时间（runtimeQuery.dataUpdatedAt） */
   updatedAt: number
+  onOpenRuntimeConfig?: () => void
 }
 
 type RowStatus = '一致' | '不一致' | '未就绪' | '拉取失败' | '读取失败' | '未部署' | '未知'
@@ -41,9 +50,8 @@ interface CompareRow {
 
 const IMAGE_PULL_REASONS = ['ImagePullBackOff', 'ErrImagePull']
 
-// requests 字段当前接口未返回（期望/实际均只有 limits），先以「—」占位，后端补字段后自动完整
-function limitPair(limit?: string | null): string {
-  return `— / ${limit || '未限制'}`
+function limitPair(limit?: string | null, request?: string | null): string {
+  return `${request || '—'} / ${limit || '未限制'}`
 }
 
 // 实际镜像（完整 registry/tag）是否与期望 tag 匹配：取路径尾段比较 `:tag`
@@ -67,11 +75,14 @@ export default function ExpectedVsActualCard({
   latestDeployment,
   pods,
   expectedConfig,
+  manifestSummary,
   expectedImageTag,
   expectedValuesError,
+  expectedValuesLoading,
   expectedValuesUnbound,
   loading,
   updatedAt,
+  onOpenRuntimeConfig,
 }: ExpectedVsActualCardProps) {
   const dataSource = useMemo<CompareRow[]>(() => {
     const fallbackDeployTag =
@@ -82,17 +93,28 @@ export default function ExpectedVsActualCard({
         : undefined
     const expectedTag = expectedImageTag || fallbackDeployTag
     const multi = rows.length > 1
-    // 期望副本/资源取本环境 GitOps values（template-values.deployment_config），
-    // 而不是集群 runtime 实读值——否则期望列与实际列同源，永远显示一致
+    const hpaManaged = Boolean(manifestSummary?.hpa_managed || expectedConfig?.hpa_managed)
+    // 期望副本/资源取本环境 GitOps 清单（manifest_summary / deployment_config）
     const expectedReplicas =
-      expectedConfig?.replicas ?? app.deployment_config?.replicas ?? app.default_replicas
+      manifestSummary?.replicas ??
+      expectedConfig?.replicas ??
+      app.deployment_config?.replicas ??
+      app.default_replicas
+    const summaryContainer =
+      manifestSummary?.containers?.find((c) => c.is_target) ?? manifestSummary?.containers?.[0]
     const expectedContainer =
-      expectedConfig?.containers?.[0] ?? app.deployment_config?.containers?.[0]
+      summaryContainer ??
+      expectedConfig?.containers?.[0] ??
+      app.deployment_config?.containers?.[0]
     // values 读取失败时期望列不可用：展示读取失败占位而非比对回退快照，
     // 避免把其他环境的配置当成期望值误标「不一致」；
     // 未绑定模板/values 未生成属业务性缺失，用中性「未初始化」而非警示「读取失败」
-    const expectedLost = expectedValuesError === true
-    const expectedLostText = expectedValuesUnbound ? '未初始化' : '读取失败'
+    const expectedLost = expectedValuesError === true || expectedValuesLoading === true
+    const expectedLostText = expectedValuesLoading
+      ? '读取中…'
+      : expectedValuesUnbound
+        ? '未初始化'
+        : '读取失败'
 
     return rows.flatMap((r) => {
       const rowPrefix = `${r.environment_id}-${r.namespace}`
@@ -124,7 +146,7 @@ export default function ExpectedVsActualCard({
           {
             key: `${rowPrefix}-cpu`,
             item: `CPU（requests / limits）${envSuffix}`,
-            expected: limitPair(expectedContainer?.cpu_limit),
+            expected: limitPair(expectedContainer?.cpu_limit, expectedContainer?.cpu_request),
             actual: '-',
             status: '未部署',
             bad: false,
@@ -132,7 +154,7 @@ export default function ExpectedVsActualCard({
           {
             key: `${rowPrefix}-memory`,
             item: `内存（requests / limits）${envSuffix}`,
-            expected: limitPair(expectedContainer?.memory_limit),
+            expected: limitPair(expectedContainer?.memory_limit, expectedContainer?.memory_request),
             actual: '-',
             status: '未部署',
             bad: false,
@@ -175,23 +197,32 @@ export default function ExpectedVsActualCard({
             status: '未知',
             bad: false,
           }
-        : {
-            key: `${rowPrefix}-replicas`,
-            item: `副本数${envSuffix}`,
-            expected: String(expectedReplicas),
-            actual: `${r.ready_replicas} ready`,
-            status:
-              expectedReplicas == null
-                ? '未知'
-                : r.ready_replicas < r.desired_replicas
-                  ? '未就绪'
-                  : r.desired_replicas !== expectedReplicas
-                    ? '不一致'
-                    : '一致',
-            bad:
-              expectedReplicas != null &&
-              (r.ready_replicas < r.desired_replicas || r.desired_replicas !== expectedReplicas),
-          }
+        : hpaManaged
+          ? {
+              key: `${rowPrefix}-replicas`,
+              item: `副本数${envSuffix}`,
+              expected: 'HPA 动态托管',
+              actual: `${r.ready_replicas} ready`,
+              status: r.ready_replicas < r.desired_replicas ? '未就绪' : '一致',
+              bad: r.ready_replicas < r.desired_replicas,
+            }
+          : {
+              key: `${rowPrefix}-replicas`,
+              item: `副本数${envSuffix}`,
+              expected: String(expectedReplicas),
+              actual: `${r.ready_replicas} ready`,
+              status:
+                expectedReplicas == null
+                  ? '未知'
+                  : r.ready_replicas < r.desired_replicas
+                    ? '未就绪'
+                    : r.desired_replicas !== expectedReplicas
+                      ? '不一致'
+                      : '一致',
+              bad:
+                expectedReplicas != null &&
+                (r.ready_replicas < r.desired_replicas || r.desired_replicas !== expectedReplicas),
+            }
       rowsOut.push(replicasRow)
       rowsOut.push({
         key: `${rowPrefix}-image`,
@@ -204,40 +235,67 @@ export default function ExpectedVsActualCard({
       rowsOut.push({
         key: `${rowPrefix}-cpu`,
         item: `CPU（requests / limits）${envSuffix}`,
-        expected: expectedLost ? expectedLostText : limitPair(expectedContainer?.cpu_limit),
-        actual: limitPair(actualContainer?.cpu_limit),
+        expected: expectedLost
+          ? expectedLostText
+          : limitPair(expectedContainer?.cpu_limit, expectedContainer?.cpu_request),
+        actual: limitPair(actualContainer?.cpu_limit, actualContainer?.cpu_request),
         status:
           expectedLost || !expectedContainer?.cpu_limit || !actualContainer?.cpu_limit
             ? '未知'
-            : expectedContainer.cpu_limit === actualContainer.cpu_limit
+            : expectedContainer.cpu_limit === actualContainer.cpu_limit &&
+                (!expectedContainer.cpu_request ||
+                  !actualContainer.cpu_request ||
+                  expectedContainer.cpu_request === actualContainer.cpu_request)
               ? '一致'
               : '不一致',
         bad:
           !expectedLost &&
           !!expectedContainer?.cpu_limit &&
           !!actualContainer?.cpu_limit &&
-          expectedContainer.cpu_limit !== actualContainer.cpu_limit,
+          (expectedContainer.cpu_limit !== actualContainer.cpu_limit ||
+            (!!expectedContainer.cpu_request &&
+              !!actualContainer.cpu_request &&
+              expectedContainer.cpu_request !== actualContainer.cpu_request)),
       })
       rowsOut.push({
         key: `${rowPrefix}-memory`,
         item: `内存（requests / limits）${envSuffix}`,
-        expected: expectedLost ? expectedLostText : limitPair(expectedContainer?.memory_limit),
-        actual: limitPair(actualContainer?.memory_limit),
+        expected: expectedLost
+          ? expectedLostText
+          : limitPair(expectedContainer?.memory_limit, expectedContainer?.memory_request),
+        actual: limitPair(actualContainer?.memory_limit, actualContainer?.memory_request),
         status:
           expectedLost || !expectedContainer?.memory_limit || !actualContainer?.memory_limit
             ? '未知'
-            : expectedContainer.memory_limit === actualContainer.memory_limit
+            : expectedContainer.memory_limit === actualContainer.memory_limit &&
+                (!expectedContainer.memory_request ||
+                  !actualContainer.memory_request ||
+                  expectedContainer.memory_request === actualContainer.memory_request)
               ? '一致'
               : '不一致',
         bad:
           !expectedLost &&
           !!expectedContainer?.memory_limit &&
           !!actualContainer?.memory_limit &&
-          expectedContainer.memory_limit !== actualContainer.memory_limit,
+          (expectedContainer.memory_limit !== actualContainer.memory_limit ||
+            (!!expectedContainer.memory_request &&
+              !!actualContainer.memory_request &&
+              expectedContainer.memory_request !== actualContainer.memory_request)),
       })
       return rowsOut
     })
-  }, [app, rows, latestDeployment, pods, expectedConfig, expectedImageTag, expectedValuesError, expectedValuesUnbound])
+  }, [
+    app,
+    rows,
+    latestDeployment,
+    pods,
+    expectedConfig,
+    manifestSummary,
+    expectedImageTag,
+    expectedValuesError,
+    expectedValuesLoading,
+    expectedValuesUnbound,
+  ])
 
   const columns: ColumnsType<CompareRow> = [
     { title: '项目', dataIndex: 'item', width: 190 },
@@ -312,11 +370,18 @@ export default function ExpectedVsActualCard({
     <GlassCard
       title={<span style={{ fontWeight: 600 }}>期望配置 vs 集群实际</span>}
       extra={
-        updatedAt ? (
-          <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-            <RelativeTime value={new Date(updatedAt).toISOString()} suffix=" 刷新" />
-          </Typography.Text>
-        ) : undefined
+        <Space size={8}>
+          {updatedAt ? (
+            <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+              <RelativeTime value={new Date(updatedAt).toISOString()} suffix=" 刷新" />
+            </Typography.Text>
+          ) : null}
+          {onOpenRuntimeConfig && (
+            <Button size="small" type="link" icon={<SettingOutlined />} style={{ padding: 0 }} onClick={onOpenRuntimeConfig}>
+              运行配置
+            </Button>
+          )}
+        </Space>
       }
       styles={{ body: { paddingTop: 0, paddingBottom: 0 } }}
     >

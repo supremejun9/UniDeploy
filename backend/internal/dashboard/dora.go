@@ -23,6 +23,7 @@ const doraMethodology = "部署频率 = success 部署数 / 统计天数；" +
 	"（应用与镜像制品关联未建立，暂以「应用 + 时间窗口」近似，制品关联建立后会改为精确口径）；" +
 	"MTTR = 同应用同环境 failed 部署到其下一次 success 部署的时长中位数；" +
 	"变更失败率 = failed / (success + failed)；" +
+	"所有指标自动排除外部 Git 直改溯源（trigger_source=external_git）与停机休眠扩缩容（change_type=scale）记录；" +
 	"lead time / MTTR / 变更失败率不含接管（接管无构建流水线与平台部署记录）。"
 
 const fmtBeforeWindow = "72"
@@ -112,7 +113,7 @@ func (s *Service) dora(ctx context.Context, days int) (*DORAResult, error) {
 		Table("deployment_records").
 		Select(`COUNT(*) FILTER (WHERE status = 'success') AS success,
 			COUNT(*) FILTER (WHERE status = 'failed') AS failed`).
-		Where("created_at >= ? AND created_at < ?", start, now).
+		Where("created_at >= ? AND created_at < ? AND COALESCE(trigger_source, '') <> 'external_git' AND COALESCE(change_type, '') <> 'scale'", start, now).
 		Scan(&totals).Error; err != nil {
 		return nil, err
 	}
@@ -151,7 +152,7 @@ SELECT COUNT(*) AS success FROM (
 		Select(fmt.Sprintf(`TO_CHAR(created_at AT TIME ZONE '%s', 'YYYY-MM-DD') AS day,
 			COUNT(*) FILTER (WHERE status = 'success') AS deployments,
 			COUNT(*) FILTER (WHERE status = 'failed') AS failures`, reportTimeZone)).
-		Where("created_at >= ? AND created_at < ?", start, now).
+		Where("created_at >= ? AND created_at < ? AND COALESCE(trigger_source, '') <> 'external_git' AND COALESCE(change_type, '') <> 'scale'", start, now).
 		Group("day").
 		Scan(&dailyRows).Error; err != nil {
 		return nil, err
@@ -218,6 +219,8 @@ SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY lead_seconds) AS median FROM 
 	JOIN pipeline_runs r ON r.pipeline_id = p.id
 		AND r.status = 'success' AND r.finished_at IS NOT NULL
 	WHERE d.status = 'success' AND d.started_at IS NOT NULL
+		AND COALESCE(d.trigger_source, '') <> 'external_git'
+		AND COALESCE(d.change_type, '') <> 'scale'
 		AND d.created_at >= ?
 		AND r.finished_at <= d.started_at
 		AND r.finished_at > d.started_at - ?::interval
@@ -242,11 +245,15 @@ SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY mttr_seconds) AS median FROM 
 		WHERE s2.application_id = f.application_id
 			AND s2.environment_id = f.environment_id
 			AND s2.status = 'success' AND s2.started_at IS NOT NULL
+			AND COALESCE(s2.trigger_source, '') <> 'external_git'
+			AND COALESCE(s2.change_type, '') <> 'scale'
 			AND s2.started_at > f.finished_at
 		ORDER BY s2.started_at
 		LIMIT 1
 	) n ON true
 	WHERE f.status = 'failed' AND f.finished_at IS NOT NULL
+		AND COALESCE(f.trigger_source, '') <> 'external_git'
+		AND COALESCE(f.change_type, '') <> 'scale'
 		AND f.created_at >= ?
 ) t`, start).Scan(&mttr).Error; err != nil {
 		return nil, err

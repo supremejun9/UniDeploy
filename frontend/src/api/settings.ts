@@ -23,10 +23,14 @@ import type {
   DeployHost,
   DeployHostOption,
   DeployHostTestResult,
+  ExpiringCredentialItem,
+  NotificationTestResult,
   PipelineTemplate,
   PipelineTemplateNode,
   PipelineTemplateScene,
   PipelineTemplateTargetEnvType,
+  PullSecretRepushResult,
+  ResourceReferencesResult,
   SSHAuthType,
 } from '../types/setting'
 import type { Role } from '../types/role'
@@ -43,6 +47,34 @@ export async function updateNotificationSettings(
 ): Promise<NotificationSettings> {
   const res = await apiPut<NotificationSettings>('/v1/settings/notifications', payload)
   return res.data
+}
+
+export async function testNotificationSettings(channel?: string): Promise<NotificationTestResult> {
+  const res = await apiPost<NotificationTestResult>(
+    '/v1/settings/notifications/test',
+    channel ? { channel } : {},
+    { timeout: 30000 },
+  )
+  return res.data
+}
+
+export async function listExpiringCredentials(days = 7): Promise<ExpiringCredentialItem[]> {
+  type RawExpiringItem = ExpiringCredentialItem & {
+    category?: string
+    sub_type?: string
+    days_remaining?: number
+  }
+  const res = await apiGet<RawExpiringItem[] | { items?: RawExpiringItem[] }>(
+    '/v1/settings/expiring-credentials',
+    { params: { days } },
+  )
+  const rawList = Array.isArray(res.data) ? res.data : (res.data?.items ?? [])
+  return rawList.map((item) => ({
+    ...item,
+    kind: item.kind || item.category || '',
+    type: item.type || item.sub_type,
+    days_left: item.days_left ?? item.days_remaining,
+  }))
 }
 
 // ---- LDAP 配置 ----
@@ -135,6 +167,7 @@ export interface CredentialPayload {
   registry_url?: string
   region?: string
   project_id?: string
+  expires_at?: string | null
 }
 
 export async function createCredential(payload: CredentialPayload): Promise<RegistryCredential> {
@@ -156,6 +189,20 @@ export async function deleteCredential(id: string): Promise<void> {
 
 export async function testCredential(id: string): Promise<{ ok: boolean; message: string }> {
   const res = await apiPost<{ ok: boolean; message: string }>(`/v1/credentials/${id}/test`)
+  return res.data
+}
+
+export async function getCredentialReferences(id: string): Promise<ResourceReferencesResult> {
+  const res = await apiGet<ResourceReferencesResult>(`/v1/credentials/${id}/references`)
+  return res.data
+}
+
+export async function repushCredentialPullSecrets(id: string): Promise<PullSecretRepushResult> {
+  const res = await apiPost<PullSecretRepushResult>(
+    `/v1/credentials/${id}/repush-pull-secrets`,
+    undefined,
+    { timeout: 60000 },
+  )
   return res.data
 }
 
@@ -200,6 +247,7 @@ export interface GitLabRepoPayload {
   token?: string
   default_branch?: string
   purpose: string
+  expires_at?: string | null
 }
 
 export async function createGitLabRepo(payload: GitLabRepoPayload): Promise<GitLabRepo> {
@@ -227,6 +275,11 @@ export async function deleteGitLabRepo(id: string): Promise<void> {
 
 export async function testGitLabRepo(id: string): Promise<{ ok: boolean; message: string }> {
   const res = await apiPost<{ ok: boolean; message: string }>(`/v1/settings/gitlab/repos/${id}/test`)
+  return res.data
+}
+
+export async function getGitLabRepoReferences(id: string): Promise<ResourceReferencesResult> {
+  const res = await apiGet<ResourceReferencesResult>(`/v1/settings/gitlab/repos/${id}/references`)
   return res.data
 }
 
@@ -295,6 +348,7 @@ export interface BuildCredentialPayload {
   /** git_token 专用：私仓 host（如 gitlab.company.com） */
   host?: string
   remarks?: string
+  expires_at?: string | null
 }
 
 export async function createBuildCredential(payload: BuildCredentialPayload): Promise<BuildCredential> {
@@ -312,6 +366,11 @@ export async function updateBuildCredential(
 
 export async function deleteBuildCredential(id: string): Promise<void> {
   await apiDelete<void>(`/v1/settings/build-credentials/${id}`)
+}
+
+export async function getBuildCredentialReferences(id: string): Promise<ResourceReferencesResult> {
+  const res = await apiGet<ResourceReferencesResult>(`/v1/settings/build-credentials/${id}/references`)
+  return res.data
 }
 
 export async function listBuildCredentialOptions(): Promise<BuildCredentialOption[]> {

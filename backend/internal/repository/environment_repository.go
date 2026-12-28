@@ -31,7 +31,7 @@ func (r *EnvironmentRepository) List(ctx context.Context, filter EnvironmentList
 		query = query.Where("is_active = ?", *filter.IsActive)
 	}
 	var envs []model.Environment
-	if err := query.Order("created_at ASC").Find(&envs).Error; err != nil {
+	if err := query.Order("sort_order ASC, created_at ASC").Find(&envs).Error; err != nil {
 		return nil, err
 	}
 	return envs, nil
@@ -77,8 +77,17 @@ func (r *EnvironmentRepository) Create(ctx context.Context, env *model.Environme
 
 func (r *EnvironmentRepository) Update(ctx context.Context, env *model.Environment) error {
 	return r.db.WithContext(ctx).Model(env).
-		Select("name", "env_type", "host_tags", "build_env_id", "k8s_cluster_url", "k8s_kubeconfig", "argocd_url", "argocd_token", "registry_url", "is_active",
-			"require_approval", "default_approvers", "approval_steps_config", "rollback_require_approval", "is_production", "updated_at").
+		Select(
+			"name", "env_type", "host_tags", "build_env_id",
+			"k8s_cluster_url", "k8s_kubeconfig",
+			"argocd_url", "argocd_token", "argocd_destination_server", "argocd_project",
+			"gitops_repo_id", "gitops_branch", "registry_url", "is_active",
+			"require_approval", "default_approvers", "approval_steps_config", "rollback_require_approval", "is_production",
+			"default_registry_credential_id", "default_registry_project", "default_namespace", "default_pipeline_template_id",
+			"sort_order", "promote_from_env_id", "allow_create_namespace", "allow_pod_exec",
+			"is_frozen", "freeze_reason", "allowed_deploy_roles", "require_promoted_artifact", "kubeconfig_expires_at",
+			"updated_at",
+		).
 		Updates(env).Error
 }
 
@@ -98,26 +107,9 @@ func checkEnvironmentReferencesTx(tx *gorm.DB, id string, action string) error {
 		return errx.Conflict(fmt.Sprintf("环境存在 %d 条在途部署（待审批/执行中），请先取消或等待完成后再%s", activeDeploys, action))
 	}
 
-	var takeoverApps []model.Application
-	if err := tx.Select("name").
-		Where("takeover IS NOT NULL AND takeover->>'status' = 'registered' AND takeover->>'environment_id' = ?", id).
-		Find(&takeoverApps).Error; err != nil {
-		return err
-	}
-	if len(takeoverApps) > 0 {
-		names := make([]string, 0, len(takeoverApps))
-		for _, a := range takeoverApps {
-			names = append(names, a.Name)
-		}
-		if len(names) > 5 {
-			names = append(names[:5], "…")
-		}
-		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 registered 接管应用（%s），请先整批回滚后再%s", len(takeoverApps), strings.Join(names, "、"), action))
-	}
-
 	var gitopsApps []model.Application
 	if err := tx.Select("name").
-		Where("(gitops IS NOT NULL AND gitops->>'environment_id' = ?) OR id IN (SELECT application_id FROM application_gitops_bindings WHERE environment_id = ? AND deleted_at IS NULL)", id, id).
+		Where("id IN (SELECT application_id FROM application_gitops_bindings WHERE environment_id = ? AND deleted_at IS NULL)", id).
 		Find(&gitopsApps).Error; err != nil {
 		return err
 	}
@@ -129,7 +121,7 @@ func checkEnvironmentReferencesTx(tx *gorm.DB, id string, action string) error {
 		if len(names) > 5 {
 			names = append(names[:5], "…")
 		}
-		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 GitOps 绑定应用（%s），请先删除或迁移这些应用后再%s", len(gitopsApps), strings.Join(names, "、"), action))
+		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 GitOps 绑定应用（%s），请先解绑或迁移这些应用后再%s", len(gitopsApps), strings.Join(names, "、"), action))
 	}
 
 	// 其他未删除的关联应用（如已部署至该环境的活跃应用、或存在按环境构建配置的应用）；
@@ -223,4 +215,34 @@ func (r *EnvironmentRepository) UpdateConnectionStatus(ctx context.Context, id s
 			"last_connection_at":     at,
 			"updated_at":             time.Now(),
 		}).Error
+}
+
+// ListExpiringKubeconfigs 返回 Kubeconfig 已过期或在 cutoff 之前到期的活跃环境。
+func (r *EnvironmentRepository) ListExpiringKubeconfigs(ctx context.Context, cutoff time.Time) ([]model.Environment, error) {
+	var envs []model.Environment
+	err := r.db.WithContext(ctx).
+		Where("kubeconfig_expires_at IS NOT NULL AND kubeconfig_expires_at <= ?", cutoff).
+		Order("kubeconfig_expires_at ASC").
+		Find(&envs).Error
+	return envs, err
+}
+
+// ListByDefaultCredential 返回将指定镜像凭证设为默认凭证的活跃环境。
+func (r *EnvironmentRepository) ListByDefaultCredential(ctx context.Context, credentialID string) ([]model.Environment, error) {
+	var envs []model.Environment
+	err := r.db.WithContext(ctx).
+		Where("default_registry_credential_id = ?", credentialID).
+		Order("sort_order ASC, name ASC").
+		Find(&envs).Error
+	return envs, err
+}
+
+// ListByGitOpsRepoID 返回绑定了指定 GitLab 配置仓的环境列表。
+func (r *EnvironmentRepository) ListByGitOpsRepoID(ctx context.Context, repoID string) ([]model.Environment, error) {
+	var envs []model.Environment
+	err := r.db.WithContext(ctx).
+		Where("gitops_repo_id = ?", repoID).
+		Order("sort_order ASC, name ASC").
+		Find(&envs).Error
+	return envs, err
 }

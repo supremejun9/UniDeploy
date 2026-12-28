@@ -28,6 +28,7 @@ const EnvironmentsPage = lazy(() => import('../pages/Environments'))
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'))
 const PipelineDagEditorPage = lazy(() => import('../pages/PipelineDagEditorPage'))
 const PipelineDagRunPage = lazy(() => import('../pages/PipelineDagRunPage'))
+const ReleaseTrainsPage = lazy(() => import('../pages/ReleaseTrains'))
 
 // eslint-disable-next-line react-refresh/only-export-components -- 保留在受保护路由内，只替换旧入口的历史项。
 function LegacyRecordsRedirect({ tab }: { tab: RecordsTab }) {
@@ -73,6 +74,11 @@ export const router = createBrowserRouter(
             path: 'deployments/:id',
             element: <PermRoute perm={PERM.DeploymentsView} />,
             children: [{ index: true, element: <LazyPage><DeploymentDetailPage /></LazyPage> }],
+          },
+          {
+            path: 'release-trains',
+            element: <PermRoute perm={PERM.DeploymentsView} />,
+            children: [{ index: true, element: <LazyPage><ReleaseTrainsPage /></LazyPage> }],
           },
           {
             path: 'builds/:id',
@@ -166,7 +172,4 @@ export const router = createBrowserRouter(
     ],
   },
   { path: '*', element: <NotFoundPage /> },
-  ],
-  // opt-in React Router v7 future flags：消除升级警告（v7_startTransition 在 RouterProvider 上配置）
-  { future: { v7_relativeSplatPath: true } },
-)
+])

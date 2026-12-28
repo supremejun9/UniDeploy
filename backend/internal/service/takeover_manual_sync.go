@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -41,9 +42,13 @@ func (s *TakeoverService) SyncItem(ctx context.Context, id, role string, extraRo
 	if err != nil {
 		return nil, err
 	}
-	paths, err := takeover.BoundAppFilePaths(env.Name, item.AppName, binding.ValuesPath)
+	boundPath := strings.TrimSpace(binding.ValuesPath)
+	if boundPath == "" {
+		boundPath = strings.TrimSpace(binding.ChartPath)
+	}
+	paths, err := takeover.RequiredBoundAppFilePaths(env.Name, item.AppName, boundPath)
 	if err != nil {
-		return nil, errx.Conflict("接管 values 路径与登记不一致，未同步")
+		return nil, errx.Conflict("接管 GitOps 目录路径与登记不一致，未同步")
 	}
 	for _, path := range paths {
 		if _, err := git.GetFile(ctx, project, path, binding.Revision); err != nil {

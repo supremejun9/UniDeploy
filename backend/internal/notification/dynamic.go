@@ -16,23 +16,32 @@ type ChannelConfig struct {
 	FeishuWebhookURL   string
 	FeishuSecret       string
 	WecomWebhookURL    string
+	ExternalURL        string
 }
 
-// Build 按 enabled 与已配置的渠道构造具体通知器；无可用渠道时返回 no-op
+// Build 按 enabled 与已配置的渠道构造具体通知器（启用时支持企微/飞书/钉钉多渠道并发投递）；无可用渠道时返回 no-op
 func Build(cfg ChannelConfig) Notifier {
 	if !cfg.Enabled {
 		return &NoopNotifier{}
 	}
-	switch {
-	case strings.TrimSpace(cfg.DingTalkWebhookURL) != "":
-		return NewDingTalkNotifier(cfg.DingTalkWebhookURL, cfg.DingTalkSecret)
-	case strings.TrimSpace(cfg.FeishuWebhookURL) != "":
-		return NewFeishuNotifier(cfg.FeishuWebhookURL, cfg.FeishuSecret)
-	case strings.TrimSpace(cfg.WecomWebhookURL) != "":
-		return NewWecomNotifier(cfg.WecomWebhookURL)
-	default:
-		return &NoopNotifier{}
+	extURL := normalizeExternalURL(cfg.ExternalURL)
+	var notifiers []Notifier
+	if url := strings.TrimSpace(cfg.DingTalkWebhookURL); url != "" {
+		n := NewDingTalkNotifier(url, cfg.DingTalkSecret)
+		n.ExternalURL = extURL
+		notifiers = append(notifiers, n)
 	}
+	if url := strings.TrimSpace(cfg.FeishuWebhookURL); url != "" {
+		n := NewFeishuNotifier(url, cfg.FeishuSecret)
+		n.ExternalURL = extURL
+		notifiers = append(notifiers, n)
+	}
+	if url := strings.TrimSpace(cfg.WecomWebhookURL); url != "" {
+		n := NewWecomNotifier(url)
+		n.ExternalURL = extURL
+		notifiers = append(notifiers, n)
+	}
+	return NewMultiNotifier(notifiers...)
 }
 
 // DynamicNotifier 可热更新的通知器：通知配置保存后调用 Reload 即时切换渠道，
@@ -72,4 +81,11 @@ func (d *DynamicNotifier) Send(ctx context.Context, payload NotificationPayload)
 	current := d.current
 	d.mu.RUnlock()
 	return current.Send(ctx, payload)
+}
+
+func (d *DynamicNotifier) SendPostDeployWatchAlert(ctx context.Context, notice PostDeployWatchNotice) error {
+	d.mu.RLock()
+	current := d.current
+	d.mu.RUnlock()
+	return current.SendPostDeployWatchAlert(ctx, notice)
 }

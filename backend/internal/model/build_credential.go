@@ -54,8 +54,9 @@ type BuildCredential struct {
 	// Host 私仓 host（git_token 专用，如 gitlab.example.com；其余类型为空）
 	Host string `gorm:"size:255;not null;default:''" json:"host,omitempty"`
 	// Remarks 用途备注
-	Remarks   string `gorm:"size:500;not null;default:''" json:"remarks,omitempty"`
-	CreatedBy string `gorm:"size:255;not null;default:''" json:"created_by"`
+	Remarks   string     `gorm:"size:500;not null;default:''" json:"remarks,omitempty"`
+	CreatedBy string     `gorm:"size:255;not null;default:''" json:"created_by"`
+	ExpiresAt *time.Time `gorm:"column:expires_at" json:"expires_at,omitempty"`
 
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`

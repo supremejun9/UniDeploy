@@ -9,10 +9,12 @@ import {
   RiseOutlined,
   RollbackOutlined,
 } from '@ant-design/icons'
-import { Button, Tooltip, Typography } from 'antd'
+import { Button, Space, Tag, Tooltip, Typography } from 'antd'
 import dayjs from 'dayjs'
 import DisabledWithReason from '../DisabledWithReason'
 import StatusTag from '../StatusTag'
+import { PostWatchStatusTag } from './DeploymentDiagnosisAlert'
+import DeploymentOriginTags from './DeploymentOriginTags'
 import type { DiagnosticsMode } from './DeploymentDiagnosticsModal'
 import { formatDuration } from '../../utils/format'
 import type { DeploymentRecord } from '../../types/deployment'
@@ -150,6 +152,18 @@ export default function DeploymentRecordCard({
               {showApplication && appName}
               <strong className="ud-mono">{r.image_tag}</strong>
               <StatusTag status={r.status} text={queuePositionText(r)} />
+              <PostWatchStatusTag
+                status={r.post_watch_status}
+                until={r.post_watch_until}
+                message={r.post_watch_message}
+                compact
+              />
+              {r.canary_enabled && (
+                <Tag color="gold" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px', paddingInline: 5 }}>
+                  金丝雀
+                </Tag>
+              )}
+              <DeploymentOriginTags record={r} compact />
             </div>
             <div className="ud-deploy-card-sub">
               <span>
@@ -239,6 +253,7 @@ export default function DeploymentRecordCard({
         <div role="cell" className="ud-deploy-c-app">
           {showApplication && appName}
           <strong className="ud-mono">{r.image_tag}</strong>
+          <DeploymentOriginTags record={r} compact />
           <Typography.Text
             type="secondary"
             className="ud-mono ud-deploy-id"
@@ -249,7 +264,20 @@ export default function DeploymentRecordCard({
           </Typography.Text>
         </div>
         <div role="cell">
-          <StatusTag status={r.status} text={queuePositionText(r)} />
+          <Space size={4} wrap>
+            <StatusTag status={r.status} text={queuePositionText(r)} />
+            <PostWatchStatusTag
+              status={r.post_watch_status}
+              until={r.post_watch_until}
+              message={r.post_watch_message}
+              compact
+            />
+            {r.canary_enabled && (
+              <Tag color="gold" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px', paddingInline: 5 }}>
+                金丝雀
+              </Tag>
+            )}
+          </Space>
         </div>
         <div role="cell" className="ud-deploy-c-env">
           {environment}

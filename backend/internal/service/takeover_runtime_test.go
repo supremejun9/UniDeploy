@@ -21,7 +21,7 @@ import (
 
 func TestTakeoverPodsUseBoundWorkload(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Environment{}, &model.Application{}); err != nil {
+	if err := db.AutoMigrate(&model.Environment{}, &model.Application{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	tx := db.Begin()
@@ -73,10 +73,16 @@ func TestTakeoverPodsUseBoundWorkload(t *testing.T) {
 				t.Error("shared namespace was queried without a selector")
 			}
 			_ = json.NewEncoder(w).Encode(corev1.PodList{Items: pods})
+		case "/apis/metrics.k8s.io/v1beta1/namespaces/kr-local/pods":
+			w.WriteHeader(http.StatusNotFound)
 		case "/api/v1/namespaces/kr-local/pods/own-running/log":
 			logCalls++
 			w.Header().Set("Content-Type", "text/plain")
-			_, _ = w.Write([]byte("application log"))
+			if r.URL.Query().Get("previous") == "true" {
+				_, _ = w.Write([]byte("previous crash log"))
+			} else {
+				_, _ = w.Write([]byte("application log"))
+			}
 		default:
 			t.Errorf("unexpected cluster request: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -86,9 +92,24 @@ func TestTakeoverPodsUseBoundWorkload(t *testing.T) {
 	kubeconfig := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: test\n  cluster:\n    server: %s\ncontexts:\n- name: test\n  context:\n    cluster: test\n    user: test\ncurrent-context: test\nusers:\n- name: test\n  user: {}\n", server.URL)
 	env := model.Environment{Name: name, K8sKubeconfig: kubeconfig, IsActive: true}
 	mustCreate(t, tx, &env)
-	app := model.Application{Name: name, CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "kr-local"}}
+	app := model.Application{Name: name, CreatedBy: "admin"}
 	mustCreate(t, tx, &app)
-	svc := NewPodService(repository.NewApplicationRepository(tx), repository.NewEnvironmentRepository(tx), false)
+	bindingRow := model.ApplicationGitOpsBinding{
+		ApplicationID:   app.ID,
+		EnvironmentID:   env.ID,
+		Namespace:       "kr-local",
+		WorkloadKind:    model.WorkloadKindDeployment,
+		WorkloadName:    name,
+		TargetContainer: "main",
+		Origin:          model.GitOpsOriginImported,
+	}
+	mustCreate(t, tx, &bindingRow)
+	appsRepo := repository.NewApplicationRepository(tx)
+	envsRepo := repository.NewEnvironmentRepository(tx)
+	bindingsRepo := repository.NewApplicationGitOpsBindingRepository(tx)
+	appSvc := &ApplicationService{apps: appsRepo, envs: envsRepo, gitopsBindings: bindingsRepo}
+	svc := NewPodService(appsRepo, envsRepo, false)
+	svc.SetApplicationService(appSvc)
 	ctx := context.Background()
 	items, err := svc.ListForApplication(ctx, app.ID, "all", "")
 	if err != nil || len(items) != 2 || items[0].Namespace != "kr-local" || items[0].Environment != env.Name || items[0].Containers[0].Image != "example:v1" {
@@ -102,11 +123,11 @@ func TestTakeoverPodsUseBoundWorkload(t *testing.T) {
 	if items, err := svc.ListForApplication(ctx, app.ID, "other", ""); err != nil || len(items) != 0 || k8sCalls != before {
 		t.Fatalf("queried another environment: %+v %v", items, err)
 	}
-	log, err := svc.AppPodLog(ctx, app.ID, "kr-local", "own-running", "main", env.Name, 50, 0)
+	log, err := svc.AppPodLog(ctx, app.ID, "kr-local", "own-running", "main", env.Name, 50, 0, false)
 	if err != nil || log.Log != "application log" || logCalls != 1 {
 		t.Fatalf("bound application log failed: %+v %v", log, err)
 	}
-	if target, err := svc.ResolveAppExecTarget(ctx, app.ID, "kr-local", "own-running", "main", ""); err != nil || target.Namespace != "kr-local" || target.EnvName != env.Name {
+	if target, err := svc.ResolveAppExecTarget(ctx, app.ID, "kr-local", "own-running", "main", env.Name); err != nil || target.Namespace != "kr-local" || target.EnvName != env.Name {
 		t.Fatalf("bound exec target failed: %+v %v", target, err)
 	}
 	for _, tc := range []struct{ namespace, pod, environment string }{
@@ -114,7 +135,7 @@ func TestTakeoverPodsUseBoundWorkload(t *testing.T) {
 		{"kr-local", "own-running", unrelated.Name},
 		{"kr-local", "foreign", env.Name}, {"kr-local", "orphan", env.Name}, {"kr-local", "wrong-labels", env.Name},
 	} {
-		if _, err := svc.AppPodLog(ctx, app.ID, tc.namespace, tc.pod, "main", tc.environment, 50, 0); err == nil {
+		if _, err := svc.AppPodLog(ctx, app.ID, tc.namespace, tc.pod, "main", tc.environment, 50, 0, false); err == nil {
 			t.Fatalf("accepted foreign log: %+v", tc)
 		}
 		if _, err := svc.ResolveAppExecTarget(ctx, app.ID, tc.namespace, tc.pod, "main", tc.environment); err == nil {
@@ -132,34 +153,49 @@ func TestTakeoverPodsUseBoundWorkload(t *testing.T) {
 	if err := tx.Model(&model.Environment{}).Where("id = ?", env.ID).Update("is_production", true).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AppPodLog(ctx, app.ID, "kr-local", "own-running", "main", env.Name, 50, 0); errx.Code(err) != 40301 {
-		t.Fatalf("production log guard was bypassed: %v", err)
+	// v2.0：生产环境只读日志已解绑 prodOpsEnabled（支持 previous=true 读取前序容器崩溃日志）
+	prodLog, err := svc.AppPodLog(ctx, app.ID, "kr-local", "own-running", "main", env.Name, 50, 0, true)
+	if err != nil || prodLog.Log != "previous crash log" {
+		t.Fatalf("production read-only --previous log should be unbound from prodOpsEnabled: %+v %v", prodLog, err)
 	}
+	// 生产交互式终端仍受 allow_pod_exec / prodOpsEnabled 保护
 	if _, err := svc.ResolveAppExecTarget(ctx, app.ID, "kr-local", "own-running", "main", env.Name); errx.Code(err) != 40301 {
 		t.Fatalf("production exec guard was bypassed: %v", err)
+	}
+	if err := tx.Model(&model.Environment{}).Where("id = ?", env.ID).Update("allow_pod_exec", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ResolveAppExecTarget(ctx, app.ID, "kr-local", "own-running", "main", env.Name); err != nil {
+		t.Fatalf("allow_pod_exec=true should permit production exec target: %v", err)
 	}
 	if _, err := svc.ListForApplication(ctx, app.ID, "all", ""); err != nil {
 		t.Fatalf("read-only production listing was blocked: %v", err)
 	}
-	app.Takeover.Status = "rolled_back"
-	if err := tx.Model(&app).Select("takeover").Updates(&app).Error; err != nil {
+	// 回滚解除导入绑定后不再从 kr-local 绑定工作负载返回 Pod
+	if err := repository.NewTakeoverRepository(tx).MarkRegistrationRolledBack(ctx, app.ID, env.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ListForApplication(ctx, app.ID, "all", ""); err == nil {
-		t.Fatal("rolled-back binding was accepted")
+	if _, err := svc.AppPodLog(ctx, app.ID, "kr-local", "own-running", "main", env.Name, 50, 0, false); err == nil {
+		t.Fatal("rolled-back binding namespace should no longer be accepted")
 	}
 }
 
 func TestTakeoverPipelineConfigurationAndBuild(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.Pipeline{}, &model.PipelineRun{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Pipeline{}, &model.PipelineRun{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	tx := db.Begin()
 	defer tx.Rollback()
-	app := model.Application{Name: fmt.Sprintf("takeover-ci-%d", time.Now().UnixNano()), CreatedBy: "admin",
-		Takeover: &model.TakeoverBinding{Status: "registered", Namespace: "kr-local", EnvironmentID: model.NewUUID()}}
+	app := model.Application{Name: fmt.Sprintf("takeover-ci-%d", time.Now().UnixNano()), CreatedBy: "admin"}
 	mustCreate(t, tx, &app)
+	bindingRow := model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID,
+		EnvironmentID: model.NewUUID(),
+		Namespace:     "kr-local",
+		Origin:        model.GitOpsOriginImported,
+	}
+	mustCreate(t, tx, &bindingRow)
 	provider := newFakePipelineProvider()
 	svc := NewPipelineService(repository.NewApplicationRepository(tx), repository.NewPipelineRepository(tx), provider)
 	pipeline, created, err := svc.UpsertForApplication(context.Background(), app.ID, UpsertPipelineInput{JenkinsJob: "team/existing-job", JenkinsParams: model.ParamMap{"BRANCH": "main"}})
@@ -178,7 +214,8 @@ func TestTakeoverPipelineConfigurationAndBuild(t *testing.T) {
 		t.Fatal("invalid branch override accepted")
 	}
 	saved, err := repository.NewApplicationRepository(tx).FindByID(context.Background(), app.ID)
-	if err != nil || saved.Takeover.Namespace != "kr-local" || saved.GitRepo != "" {
+	stillBound, berr := repository.NewApplicationGitOpsBindingRepository(tx).Find(context.Background(), app.ID, bindingRow.EnvironmentID)
+	if err != nil || berr != nil || stillBound == nil || stillBound.Namespace != "kr-local" || saved.GitRepo != "" {
 		t.Fatal("pipeline configuration changed the GitOps or source binding")
 	}
 }

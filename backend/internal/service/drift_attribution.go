@@ -294,10 +294,15 @@ func (s *ApplicationService) driftAttribution(ctx context.Context, env *model.En
 		return nil, err
 	}
 	out.Namespace = namespace
+	workloadName := ""
+	if app != nil {
+		binding, _ := s.GitOpsBindingForEnv(ctx, app, env.ID)
+		workloadName = effectiveWorkloadName(binding, app.Name)
+	}
 	live, err := k8s.FindDeploymentByInstance(ctx, []byte(env.K8sKubeconfig), namespace, application)
-	if err != nil && apierrors.IsNotFound(err) && app != nil && app.Name != "" && app.Name != application {
-		// 接管待首同步阶段工作负载尚未打上 app.kubernetes.io/instance 标签，且集群名称常为平台应用名而非 ArgoCD 应用名
-		live, err = k8s.GetDeployment(ctx, []byte(env.K8sKubeconfig), namespace, app.Name)
+	if err != nil && apierrors.IsNotFound(err) && workloadName != "" && workloadName != application {
+		// 待首同步阶段工作负载尚未打上 app.kubernetes.io/instance 标签，按绑定 EffectiveWorkloadName 定位
+		live, err = k8s.GetDeployment(ctx, []byte(env.K8sKubeconfig), namespace, workloadName)
 	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {

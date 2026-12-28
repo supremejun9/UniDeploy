@@ -53,3 +53,52 @@ export function expiryRemaining(expiresAt?: string | null): { text: string; urge
 export function formatApprovalAppName(name: string | undefined | null, appId: string): string {
   return name?.trim() ? name : `已删除应用 ${appId.slice(0, 8)}`
 }
+
+/** 识别部署/变更审批单类型（image / config / restart / drift_backfill / rollback） */
+export function resolveDeploymentChangeTypeMeta(record: DeploymentRecord): {
+  type: string
+  label: string
+  color: string
+  summary: string
+} {
+  const raw = record.change_type || (record.rollback_from ? 'rollback' : 'image')
+  switch (raw) {
+    case 'config':
+    case 'scale':
+      return {
+        type: raw,
+        label: '运行配额与配置',
+        color: 'cyan',
+        summary: `配置变更（基线镜像 ${record.image_tag}）`,
+      }
+    case 'restart':
+      return {
+        type: 'restart',
+        label: '滚动重启',
+        color: 'orange',
+        summary: `滚动重启（${record.image_tag}）`,
+      }
+    case 'drift_backfill':
+      return {
+        type: 'drift_backfill',
+        label: '漂移回填',
+        color: 'gold',
+        summary: `漂移回填（${record.image_tag}）`,
+      }
+    case 'rollback':
+      return {
+        type: 'rollback',
+        label: '版本回滚',
+        color: 'volcano',
+        summary: `回滚 → ${record.image_tag}`,
+      }
+    case 'image':
+    default:
+      return {
+        type: 'image',
+        label: '镜像发布',
+        color: 'blue',
+        summary: `镜像 ${record.image_tag}`,
+      }
+  }
+}

@@ -67,7 +67,13 @@ type Handlers struct {
 	PipelineTemplate *handler.PipelineTemplateHandler
 	// HostDocker 非 K8s 主机环境的 Docker 容器查询/日志/重启（nil 时跳过注册）
 	HostDocker *handler.HostDockerHandler
-	Permission *service.PermissionService
+	// ProjectGroup 项目/业务组与按组批量成员继承授权（nil 时跳过注册）
+	ProjectGroup *handler.ProjectGroupHandler
+	// AppConfigSecret 应用受管配置文件（configMapGenerator）、加密业务 Secret 与 CronJob 手动触发（nil 时跳过注册）
+	AppConfigSecret *handler.ApplicationConfigSecretHandler
+	// ReleaseTrain 多服务组合发版单（nil 时跳过注册）
+	ReleaseTrain *handler.ReleaseTrainHandler
+	Permission   *service.PermissionService
 	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
 	WSTickets middleware.TicketStore
 	// TokenUser 鉴权中间件的用户回查器（存在性 + Token 版本），必填
@@ -223,6 +229,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		{
 			settings.GET("/notifications", perm.Require(model.PermSettingsView), h.Setting.GetNotifications)
 			settings.PUT("/notifications", perm.Require(model.PermSettingsManage), h.Setting.UpdateNotifications)
+			settings.POST("/notifications/test", perm.Require(model.PermSettingsManage), h.Setting.TestNotifications)
+			settings.GET("/expiring-credentials", perm.Require(model.PermSettingsView), h.Setting.ListExpiringCredentials)
 			settings.GET("/ldap", perm.Require(model.PermSettingsView), h.LDAP.GetConfig)
 			settings.PUT("/ldap", perm.Require(model.PermSettingsManage), h.LDAP.UpdateConfig)
 			settings.POST("/ldap/test", perm.Require(model.PermSettingsManage), h.LDAP.Test)
@@ -242,19 +250,20 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.PUT("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.UpdateJenkinsConfig)
 			settings.POST("/jenkins/test", perm.Require(model.PermSettingsManage), h.Setting.TestJenkinsConfig)
 
-			// ---- GitLab 仓库接入配置（模板仓等，settings:*）----
+			// ---- GitLab 仓库接入配置（配置仓等，settings:*）----
 			settings.GET("/gitlab/repos", perm.Require(model.PermSettingsView), h.GitLabRepo.List)
 			settings.POST("/gitlab/repos", perm.Require(model.PermSettingsManage), h.GitLabRepo.Create)
 			settings.PUT("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Update)
 			settings.DELETE("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Delete)
 			settings.POST("/gitlab/repos/:id/test", perm.Require(model.PermSettingsManage), h.GitLabRepo.Test)
-			settings.POST("/gitlab/repos/:id/sync-templates", perm.Require(model.PermSettingsManage), h.GitLabRepo.SyncTemplates)
+			settings.GET("/gitlab/repos/:id/references", perm.Require(model.PermSettingsView), h.GitLabRepo.References)
 
 			// ---- Native 构建凭证（settings:*，仅 admin / settings:manage）----
 			settings.GET("/build-credentials", perm.Require(model.PermSettingsManage), h.BuildCredential.List)
 			settings.POST("/build-credentials", perm.Require(model.PermSettingsManage), h.BuildCredential.Create)
 			settings.PUT("/build-credentials/:id", perm.Require(model.PermSettingsManage), h.BuildCredential.Update)
 			settings.DELETE("/build-credentials/:id", perm.Require(model.PermSettingsManage), h.BuildCredential.Delete)
+			settings.GET("/build-credentials/:id/references", perm.Require(model.PermSettingsManage), h.BuildCredential.References)
 
 			// ---- Native 基础镜像库（settings:*，仅 admin / settings:manage）----
 			settings.GET("/base-images", perm.Require(model.PermSettingsManage), h.BaseImage.List)
@@ -320,6 +329,22 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			credentials.PUT("/:id", h.Credential.Update)
 			credentials.DELETE("/:id", h.Credential.Delete)
 			credentials.POST("/:id/test", h.Credential.Test)
+			credentials.GET("/:id/references", h.Credential.References)
+			credentials.POST("/:id/repush-pull-secrets", h.Credential.RepushPullSecrets)
+		}
+
+		// ---- 项目/业务组（分组筛选与按组批量成员继承授权）----
+		if h.ProjectGroup != nil {
+			pg := authed.Group("/project-groups")
+			{
+				pg.GET("", perm.Require(model.PermApplicationsView), h.ProjectGroup.List)
+				pg.POST("", h.ProjectGroup.Create)
+				pg.PUT("/:id", h.ProjectGroup.Update)
+				pg.DELETE("/:id", h.ProjectGroup.Delete)
+				pg.GET("/:id/members", perm.Require(model.PermApplicationsView), h.ProjectGroup.ListMembers)
+				pg.POST("/:id/members", h.ProjectGroup.AddMember)
+				pg.DELETE("/:id/members/:userId", h.ProjectGroup.RemoveMember)
+			}
 		}
 
 		// ---- 应用表单镜像仓库选项（新建/编辑应用时选择凭证与项目，列举远端项目需 applications:view）----
@@ -345,16 +370,21 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			// 构建配置按环境读写（镜像仓库/Dockerfile 按 应用×环境 隔离，回退应用级初始值）
 			apps.GET("/:id/build-config", perm.Require(model.PermApplicationsView), h.Application.GetBuildConfig)
 			apps.PUT("/:id/build-config", perm.Require(model.PermApplicationsEdit), h.Application.SaveBuildConfig)
-			// 接入新环境：前置探测（接管锁 + 目标集群同名存量负载检测）与显式 GitOps 初始化绑定
+			// 接入新环境：前置探测（接管锁 + 目标集群同名存量负载检测）、显式 GitOps 初始化绑定与单环境解绑
 			apps.GET("/:id/environments/:envId/preflight", perm.Require(model.PermApplicationsView), h.Application.PreflightEnvironmentOnboard)
 			apps.POST("/:id/environments", perm.Require(model.PermApplicationsEdit), h.Application.BindEnvironment)
+			apps.DELETE("/:id/environments/:envId", perm.Require(model.PermApplicationsEdit), h.Application.UnbindEnvironment)
+			apps.GET("/:id/permissions", perm.Require(model.PermApplicationsView), h.Application.GetPermissions)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
-			// 接管应用毕业（归属转移）：owner/admin（handler 归属判定），编辑门槛
-			apps.POST("/:id/graduate", perm.Require(model.PermApplicationsEdit), h.Application.Graduate)
-			// 接管/GitOps 免管字段（合并 checksum 免管后透传 ArgoCD ignoreDifferences，支持接管与已毕业应用）
+			// 一键滚动重启（更新 kubectl.kubernetes.io/restartedAt；生产/审批环境生成滚动重启审批单）
+			apps.POST("/:id/restart", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.Restart)
+			// 非生产一键停机休眠（Scale to 0）与原副本恢复
+			apps.POST("/:id/scale", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.Scale)
+			// 接管/GitOps 免管字段与环境级同步策略（auto_sync / self_heal）
 			apps.PUT("/:id/takeover/ignore-fields", perm.Require(model.PermApplicationsEdit), h.Application.PutTakeoverIgnoreFields)
 			apps.GET("/:id/gitops/ignore-fields", perm.Require(model.PermApplicationsView), h.Application.GetGitOpsIgnoreFields)
 			apps.PUT("/:id/gitops/ignore-fields", perm.Require(model.PermApplicationsEdit), h.Application.PutGitOpsIgnoreFields)
+			apps.PUT("/:id/gitops/sync-policy", perm.Require(model.PermApplicationsEdit), h.Application.UpdateGitOpsSyncPolicy)
 			apps.GET("/:id/managed-argo-apps", perm.Require(model.PermApplicationsView), h.Application.ManagedArgoApps)
 			apps.GET("/:id/live-cleanup-targets", perm.Require(model.PermApplicationsView), h.Application.LiveCleanupTargets)
 			apps.GET("/:id/runtime-config", perm.Require(model.PermApplicationsView), h.Application.RuntimeConfigs)
@@ -368,7 +398,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 				apps.GET("/:id/docker/logs", perm.Require(model.PermApplicationsView), h.HostDocker.ContainerLogs)
 				apps.POST("/:id/docker/restart", perm.Require(model.PermApplicationsEdit), h.HostDocker.RestartContainer)
 			}
-			// 应用维度 Pod 日志：校验运行位置与归属，developer 可查自己应用；prod 额外要求 pods:logs（handler 内校验）
+			// 应用维度单 Pod 安全驱逐重建：严格校验 Pod 归属应用工作负载后删除以由 Deployment 重拉
+			apps.DELETE("/:id/pods/:namespace/:name", perm.Require(model.PermApplicationsEdit), h.Pod.DeleteAppPod)
+			// 应用维度 Pod 日志：校验运行位置与归属，developer 可查自己应用；prod 要求 pods:logs（已解绑 prodOpsEnabled）
 			apps.GET("/:id/pods/:namespace/:name/logs", perm.Require(model.PermApplicationsView), h.Pod.AppLogs)
 			// 应用维度 Pod 事件：日志弹窗诊断框的 Kubelet 错误详情数据源，授权语义与 logs 一致
 			apps.GET("/:id/pods/:namespace/:name/events", perm.Require(model.PermApplicationsView), h.Pod.AppPodEvents)
@@ -378,6 +410,18 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id/members", perm.Require(model.PermApplicationsView), h.Application.ListMembers)
 			apps.POST("/:id/members", perm.Require(model.PermApplicationsView), h.Application.AddMember)
 			apps.DELETE("/:id/members/:userId", perm.Require(model.PermApplicationsView), h.Application.RemoveMember)
+			// Batch 3：受管配置文件（configMapGenerator）、加密业务 Secret（零入仓）与 CronJob 手动触发
+			if h.AppConfigSecret != nil {
+				apps.GET("/:id/config-files", perm.Require(model.PermApplicationsView), h.AppConfigSecret.ListConfigFiles)
+				apps.PUT("/:id/config-files", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.AppConfigSecret.UpsertConfigFile)
+				apps.DELETE("/:id/config-files/:name", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.AppConfigSecret.DeleteConfigFile)
+				apps.GET("/:id/secrets", perm.Require(model.PermApplicationsView), h.AppConfigSecret.ListSecrets)
+				apps.POST("/:id/secrets", perm.Require(model.PermApplicationsEdit), h.AppConfigSecret.CreateSecret)
+				apps.PUT("/:id/secrets/:secretId", perm.Require(model.PermApplicationsEdit), h.AppConfigSecret.UpdateSecret)
+				apps.DELETE("/:id/secrets/:secretId", perm.Require(model.PermApplicationsEdit), h.AppConfigSecret.DeleteSecret)
+				apps.POST("/:id/secrets/:secretId/sync", perm.Require(model.PermApplicationsEdit), h.AppConfigSecret.SyncSecret)
+				apps.POST("/:id/cronjobs/trigger", perm.Require(model.PermDeploymentsCreate), h.AppConfigSecret.TriggerCronJob)
+			}
 		}
 
 		// ---- 环境（environments:*）----
@@ -402,12 +446,31 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			deployments.GET("/:id/events", perm.Require(model.PermDeploymentsView), h.Deployment.Events)
 			deployments.GET("/:id/pod-logs", perm.Require(model.PermDeploymentsView), h.Deployment.PodLogs)
 			deployments.POST("/:id/sync", perm.Require(model.PermDeploymentsCreate), h.Deployment.Sync)
+			deployments.GET("/:id/rollback-preview", perm.Require(model.PermDeploymentsView), h.Deployment.PreviewRollback)
 			deployments.POST("/:id/rollback", perm.Require(model.PermDeploymentsRollback), h.Deployment.Rollback)
+			deployments.GET("/:id/promote-preview", perm.Require(model.PermDeploymentsView), h.Deployment.PreviewPromote)
 			deployments.POST("/:id/promote", perm.Require(model.PermDeploymentsCreate), h.Deployment.Promote)
 			deployments.POST("/:id/cancel", perm.Require(model.PermDeploymentsCreate), h.Deployment.Cancel)
+			deployments.GET("/:id/diagnosis", perm.Require(model.PermDeploymentsView), h.Deployment.GetDiagnosis)
+			deployments.POST("/:id/canary/promote", perm.Require(model.PermDeploymentsCreate), h.Deployment.PromoteCanary)
+			deployments.POST("/:id/canary/abort", perm.Require(model.PermDeploymentsCreate), h.Deployment.AbortCanary)
 			deployments.GET("/:id/approval", perm.Require(model.PermApprovalsView), h.Approval.GetApproval)
 			deployments.POST("/:id/approval/approve", perm.Require(model.PermApprovalsApprove), h.Approval.Approve)
 			deployments.POST("/:id/approval/reject", perm.Require(model.PermApprovalsReject), h.Approval.Reject)
+		}
+
+		// ---- 多服务组合发版单（Batch 3，复用 deployments:* 权限）----
+		if h.ReleaseTrain != nil {
+			trains := authed.Group("/release-trains")
+			{
+				trains.GET("", perm.Require(model.PermDeploymentsView), h.ReleaseTrain.List)
+				trains.POST("", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Create)
+				trains.GET("/:id", perm.Require(model.PermDeploymentsView), h.ReleaseTrain.Get)
+				trains.DELETE("/:id", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Delete)
+				trains.POST("/:id/start", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Start)
+				trains.POST("/:id/advance", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Advance)
+				trains.POST("/:id/rollback", perm.Require(model.PermDeploymentsRollback), h.ReleaseTrain.Rollback)
+			}
 		}
 
 		// ---- 存量接管（scan: environments:view；写操作: deployments:create）----

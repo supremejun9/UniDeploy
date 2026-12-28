@@ -1,0 +1,66 @@
+# UniDeploy Alertmanager 配置模板（F-19/R03 配套）
+# alertmanager 不支持配置文件内环境变量展开，实际部署时由启动脚本渲染本模板：
+#   - Docker Compose：deploy/docker-compose.yml 中 alertmanager 服务的
+#     entrypoint 用 sed 将 __ALERTMANAGER_WEBHOOK_URL__ / __ALERTMANAGER_ONCALL_WEBHOOK_URL__
+#     替换为 deploy/.env 中的 ALERTMANAGER_WEBHOOK_URL / ALERTMANAGER_ONCALL_WEBHOOK_URL 后启动
+#   - 手动运行：sed 渲染后再挂载
+#     sed -e 's|__ALERTMANAGER_WEBHOOK_URL__|<实际地址>|g' \
+#         -e 's|__ALERTMANAGER_ONCALL_WEBHOOK_URL__|<实际地址>|g' \
+#         alertmanager.yml.example > alertmanager.yml
+#   docker run -d --name unideploy-alertmanager -p 9093:9093 \
+#     -v $(pwd)/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro \
+#     prom/alertmanager:latest
+# 语法校验：
+#   docker run --rm -v $(pwd):/check:ro --entrypoint /bin/amtool prom/alertmanager:latest check-config /check/alertmanager.yml.example
+#   渲染后的实际文件同样用上述命令校验
+#
+# 替换说明：
+#   - webhook 占位 receiver 指向企业内部通知网关（钉钉/飞书/企业微信机器人
+#     建议经 alertmanager-webhook 转换或网关侧适配）
+#   - 两个占位地址部署前必须替换，否则告警无法送达
+
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: default-webhook
+  # 按 alertname + severity + namespace 聚合，避免同因告警风暴刷屏
+  group_by: ["alertname", "severity", "namespace"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # critical 告警：缩短通知间隔，直接走值班通道
+    - matchers:
+        - severity = "critical"
+      receiver: oncall-webhook
+      group_wait: 10s
+      repeat_interval: 1h
+      continue: false
+
+receivers:
+  - name: default-webhook
+    webhook_configs:
+      # 通知网关占位：由启动脚本 sed 渲染为实际接收端（企业微信/钉钉/飞书适配层）
+      - url: "http://__ALERTMANAGER_WEBHOOK_URL__/alertmanager"
+        send_resolved: true
+  - name: oncall-webhook
+    webhook_configs:
+      - url: "http://__ALERTMANAGER_ONCALL_WEBHOOK_URL__/alertmanager"
+        send_resolved: true
+
+# 抑制规则：
+# 1) critical 触发时抑制同名的 warning，避免双重通知
+# 2) R03：BackendPodRestarting 触发时抑制 HTTPErrorRateHigh
+#    （Pod 反复重启是 5xx 率升高的常见根因，只发根因告警）
+inhibit_rules:
+  - source_matchers:
+      - severity = "critical"
+    target_matchers:
+      - severity = "warning"
+    equal: ["alertname", "namespace"]
+  - source_matchers:
+      - alertname = "BackendPodRestarting"
+    target_matchers:
+      - alertname = "HTTPErrorRateHigh"
+    equal: ["namespace"]

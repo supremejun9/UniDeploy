@@ -1,0 +1,29 @@
+# 对象存储（内置 MinIO 组件，S3 API 9000）：放行平台后端、备份/恢复作业及构建命名空间（unideploy-builds）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-allow-minio
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-minio
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-backend
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-db-backup
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-db-restore
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: unideploy-builds
+      ports:
+        - protocol: TCP
+          port: 9000

@@ -39,14 +39,109 @@ export interface ApplicationLatestDeployment {
 
 /** 应用在单个环境的 GitOps 绑定（详情接口按环境返回，权威来源绑定表） */
 export interface ApplicationGitOpsBinding {
+  id?: string
   environment_id: string
   namespace?: string
   repo_url: string
   revision: string
-  chart_path: string
-  values_path: string
+  kustomize_path?: string
+  chart_path?: string
+  values_path?: string
+  workload_kind?: string
+  workload_name?: string
+  target_container?: string
+  origin?: string
+  auto_sync?: boolean
+  self_heal?: boolean
+  hpa_managed?: boolean
+  ignore_fields?: string[]
+  last_nonzero_replicas?: number
   argocd_application?: string
   project?: string
+  last_synced_commit_sha?: string
+}
+
+export interface ApplicationEnvVersion {
+  environment_id: string
+  environment_name: string
+  is_production: boolean
+  env_type?: string
+  sort_order: number
+  namespace?: string
+  workload_name?: string
+  image_tag?: string
+  image_digest?: string
+  deployment_id?: string
+  deployment_status?: string
+  deployed_at?: string
+  desired_replicas?: number
+  ready_replicas?: number
+  hpa_managed?: boolean
+  is_sleeping?: boolean
+  health_status?: 'healthy' | 'unhealthy' | 'sleeping' | 'unknown'
+  promote_next_env_id?: string
+}
+
+export interface EnvVarSummary {
+  name: string
+  value?: string
+  /** "" | "secretKeyRef" | "configMapKeyRef" | "fieldRef" | "resourceFieldRef" */
+  ref_type?: string
+  ref_name?: string
+  ref_key?: string
+}
+
+export interface ProbeSpec {
+  enabled: boolean
+  type?: 'http' | 'tcp'
+  path?: string
+  port?: number
+  initial_delay_seconds?: number
+  period_seconds?: number
+}
+
+export interface ServicePortSummary {
+  service_name: string
+  type: string
+  port: number
+  target_port: string
+  protocol: string
+}
+
+export interface IngressHostSummary {
+  ingress_name: string
+  host: string
+  path: string
+  tls: boolean
+}
+
+export interface ContainerSummary {
+  name: string
+  image: string
+  is_target: boolean
+  cpu_request?: string
+  memory_request?: string
+  cpu_limit?: string
+  memory_limit?: string
+  envs?: EnvVarSummary[]
+  secret_refs?: string[]
+}
+
+export interface ManifestSummary {
+  workload_kind: string
+  workload_name: string
+  namespace: string
+  target_container: string
+  image: string
+  replicas: number
+  hpa_managed: boolean
+  restarted_at?: string
+  pull_secrets?: string[]
+  containers: ContainerSummary[]
+  readiness_probe?: ProbeSpec
+  services?: ServicePortSummary[]
+  ingresses?: IngressHostSummary[]
+  rendered_yaml: string
 }
 
 export interface Application {
@@ -59,11 +154,20 @@ export interface Application {
   gitops?: {
     repo_url: string
     revision: string
-    chart_path: string
-    values_path: string
+    kustomize_path?: string
+    chart_path?: string
+    values_path?: string
+    workload_kind?: string
+    workload_name?: string
+    target_container?: string
+    origin?: string
+    auto_sync?: boolean
+    self_heal?: boolean
+    hpa_managed?: boolean
+    ignore_fields?: string[]
+    last_nonzero_replicas?: number
     environment_id?: string
     namespace?: string
-    // 接管毕业迁移时保留的既有 ArgoCD 应用名；普通新建应用为空（前端按 {app}-{环境名} 拼装）
     argocd_application?: string
     project?: string
   }
@@ -75,6 +179,11 @@ export interface Application {
   runtime_status?: ApplicationRuntimeStatus
   // 列表接口装配的最近一次成功发布摘要（覆盖 ArgoCD 部署与主机 SSH 流水线）
   latest_deployment?: ApplicationLatestDeployment
+  /** 所属项目/业务组（可空，删除项目组不级联删除应用） */
+  project_id?: string | null
+  project_name?: string
+  /** 列表接口装配的多环境版本矩阵摘要 */
+  env_versions?: ApplicationEnvVersion[]
   id: string
   name: string
   git_repo: string
@@ -87,6 +196,8 @@ export interface Application {
   build_template_params?: Record<string, string>
   dockerfile_inline?: string
   default_replicas: number
+  cpu_request?: string
+  memory_request?: string
   cpu_limit: string
   memory_limit: string
   registry_type: string
@@ -103,7 +214,8 @@ export interface Application {
 export interface ApplicationRuntimeStatus {
   desired_replicas: number
   ready_replicas: number
-  status: 'healthy' | 'unhealthy' | 'unknown'
+  status: 'healthy' | 'unhealthy' | 'sleeping' | 'unknown'
+  sleeping?: boolean
   locations?: {
     environment_name: string
     namespace: string
@@ -127,13 +239,28 @@ export interface ApplicationListResult extends Paged<Application> {
 
 export interface DeploymentConfig {
   replicas: number
-  containers: { name: string; cpu_limit: string; memory_limit: string }[]
+  hpa_managed?: boolean
+  containers: {
+    name: string
+    cpu_request?: string
+    memory_request?: string
+    cpu_limit: string
+    memory_limit: string
+  }[]
+  envs?: EnvVarSummary[]
+  readiness_probe?: ProbeSpec
 }
 
 export interface ImageTagInfo {
   tag: string
   created_at: string
-  size: number
+  size?: number
+  source?: 'artifact' | 'registry' | 'both'
+  git_commit?: string
+  git_ref?: string
+  build_number?: number
+  digest?: string
+  pushed_at?: string
 }
 
 // 应用成员（R01 归属模型）：role 仅 owner / member
@@ -153,9 +280,11 @@ export interface ApplicationListParams {
   q?: string
   environment_id?: string
   namespace?: string
+  project_id?: string
   page?: number
   page_size?: number
   with_runtime?: boolean
+  with_matrix?: boolean
   status?: 'healthy' | 'unhealthy'
 }
 
@@ -190,6 +319,7 @@ export interface HostDeployInit {
 export interface CreateApplicationPayload {
   environment_id?: string
   namespace?: string
+  project_id?: string | null
   name: string
   git_repo: string
   dockerfile_path?: string
@@ -199,8 +329,12 @@ export interface CreateApplicationPayload {
   build_template_params?: Record<string, string>
   dockerfile_inline?: string
   default_replicas?: number
+  cpu_request?: string
+  memory_request?: string
   cpu_limit?: string
   memory_limit?: string
+  service_port?: number
+  create_service?: boolean
   registry_type?: string
   registry_url?: string
   registry_project?: string
@@ -208,11 +342,14 @@ export interface CreateApplicationPayload {
   host_deploy_config?: HostDeployInit
 }
 
-// 镜像仓库/Dockerfile 已按环境隔离（build-config API），应用级仅保留名称/源码仓
+// 镜像仓库/Dockerfile 已按环境隔离（build-config API），应用级仅保留名称/源码仓/项目组
 export interface UpdateApplicationPayload {
   name?: string
   git_repo?: string
+  project_id?: string | null
   default_replicas?: number
+  cpu_request?: string
+  memory_request?: string
   cpu_limit?: string
   memory_limit?: string
 }
@@ -225,12 +362,20 @@ export interface ApplicationRuntimeConfig {
   desired_replicas: number
   ready_replicas: number
   // 未部署/读取失败记录无容器信息,后端 nil slice 序列化为 null
-  containers: { name: string; cpu_limit: string; memory_limit: string }[] | null
+  containers:
+    | {
+        name: string
+        cpu_request?: string
+        memory_request?: string
+        cpu_limit: string
+        memory_limit: string
+      }[]
+    | null
   not_found: boolean
   error?: string
 }
 
-// 目标集群中已存在的同名 Deployment 摘要（环境接入预检返回）
+// 目标集群中已存在的同名 Deployment 摘要（兼容历史预检返回）
 export interface ExistingWorkloadDeployment {
   name: string
   namespace: string
@@ -238,6 +383,22 @@ export interface ExistingWorkloadDeployment {
   replicas: number
   ready_replicas: number
   already_managed: boolean
+}
+
+/** v2.0 环境接入预检返回的集群存量工作负载明细（覆盖同名与异名负载原地收编） */
+export interface ExistingClusterWorkload {
+  name: string
+  namespace: string
+  kind: string
+  images: string[]
+  containers: string[]
+  replicas: number
+  ready_replicas?: number
+  hpa_managed: boolean
+  has_service: boolean
+  has_ingress: boolean
+  plaintext_sensitive_env?: string[]
+  managed: boolean
 }
 
 export type EnvironmentOnboardPreflightStatus =
@@ -252,7 +413,10 @@ export interface EnvironmentOnboardPreflight {
   status: EnvironmentOnboardPreflightStatus
   reason?: string
   blocking_env_name?: string
+  allow_create_namespace?: boolean
+  existing_workloads?: ExistingClusterWorkload[]
   existing_deployments?: ExistingWorkloadDeployment[]
+  conflict_deployments?: ExistingWorkloadDeployment[]
   namespaces?: string[]
   suggested_namespace?: string
 }
@@ -260,4 +424,60 @@ export interface EnvironmentOnboardPreflight {
 export interface BindEnvironmentPayload {
   environment_id: string
   namespace: string
+  mode?: 'init' | 'adopt'
+  clone_from_env_id?: string
+  service_port?: number
+  create_service?: boolean
+  workload_name?: string
+  workload_kind?: string
+  target_container?: string
+  include_services?: boolean
+  include_ingresses?: boolean
+}
+
+export interface ActionPermission {
+  allowed: boolean
+  reason?: string
+}
+
+export interface ApplicationEnvPermissions {
+  application_id?: string
+  environment_id?: string
+  member_role?: string
+  is_admin?: boolean
+  is_frozen?: boolean
+  freeze_reason?: string
+  deploy?: ActionPermission
+  rollback?: ActionPermission
+  edit_config?: ActionPermission
+  restart?: ActionPermission
+  scale?: ActionPermission
+  unbind?: ActionPermission
+  recreate_pod?: ActionPermission
+  pod_logs?: ActionPermission
+  pod_exec?: ActionPermission
+  actions?: Record<string, ActionPermission>
+}
+
+export interface ScaleApplicationPayload {
+  environment_id: string
+  action: 'sleep' | 'wake'
+  replicas?: number
+  reason?: string
+}
+
+export interface ScaleApplicationResult {
+  commit_id?: string
+  pending_approval?: boolean
+  deployment_id?: string
+  replicas?: number
+  last_nonzero_replicas?: number
+  record?: { id: string; status: string }
+}
+
+export interface UnbindEnvironmentPayload {
+  cleanup_git?: boolean
+  delete_workload?: boolean
+  confirmation?: string
+  reason?: string
 }

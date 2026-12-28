@@ -1,17 +1,20 @@
-# UniDeploy 被管理目标集群最小权限 RBAC 模板
+# UniDeploy 被管理目标集群最小权限 RBAC 模板（v2.0 零读 Secret SSA 严格最小权限对齐）
 #
 # 用途：
 #   本清单用于部署在【被管理的目标 K8s 集群】（而非 UniDeploy 平台自身集群），
 #   为平台环境配置（kubeconfig）提供最小权限 ServiceAccount，覆盖：
-#     1) 应用接管扫描（Deployment / StatefulSet / ReplicaSet / CronJob / HPA 护栏）；
-#     2) 环境工作负载观测、Pod 列表、实时日志与事件查看；
-#     3) 在线 Pod 终端与网络探测（pods/exec；如集群禁止终端/探测，可删除对应规则）。
+#     1) 存量工作负载导入扫描（Deployment / StatefulSet / ReplicaSet / CronJob / Job / Service / Ingress / HPA）；
+#     2) 零读权限 Server-Side Apply 下发镜像拉取凭证与加密业务 Secret（对 secrets 与 configmaps 严格保持 0 读权限！）；
+#     3) 新建 Namespace 幂等创建（消除首次发版早于 ArgoCD CreateNamespace 的 404 时序死锁）；
+#     4) 工作负载观测、Pod 列表、实时 CPU/内存水位（metrics.k8s.io）、日志（含 --previous）、事件查看与单异常 Pod 驱逐重建；
+#     5) 可选在线 Pod 终端与网络探测（pods/exec；生产环境若禁止终端可移除该单条规则）。
 #
 # 注意：
-#   - 本文件刻意不纳入 deploy/k8s/kustomization.yaml（平台自身清单），请按目标集群独立执行。
-#   - 若该目标集群同时需要承接按环境原生构建（Native Builder），还须额外配套部署：
+#   - 本文件严禁纳入 deploy/k8s/kustomization.yaml（平台自身清单），请按目标集群独立执行。
+#   - 若该目标集群同时作为借用/共享的原生构建执行池（Native Builder），还须额外配套部署：
 #       kubectl apply -f deploy/k8s/native-builder-rbac.yaml
 #       kubectl apply -f deploy/k8s/native-builder.yaml
+#       kubectl apply -f deploy/k8s/native-builder-netpol.yaml
 #
 # 部署方式（在目标集群 kubeconfig 上下文下执行）：
 #   kubectl apply -f deploy/k8s/target-cluster-rbac.yaml
@@ -42,29 +45,18 @@ metadata:
     app.kubernetes.io/name: unideploy-target-operator
     app.kubernetes.io/part-of: unideploy
 rules:
-  # 工作负载只读观测与接管扫描（apps/v1）
-  - apiGroups: ["apps"]
-    resources: ["deployments"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["apps"]
-    resources: ["statefulsets", "replicasets"]
-    verbs: ["list"]
-  # 伴生定时任务识别（batch/v1）
-  - apiGroups: ["batch"]
-    resources: ["cronjobs"]
-    verbs: ["list"]
-  # 接管 HPA fail-closed 护栏必需（autoscaling 组同时覆盖 v2 与 v1）：
-  # 缺少本权限会导致接管扫描无法探测 HPA 并触发 fail-closed 阻断，禁止省略
-  - apiGroups: ["autoscaling"]
-    resources: ["horizontalpodautoscalers"]
-    verbs: ["list"]
-  # 命名空间、Pod 观测、日志、事件与终端/网络探测（core ""）
+  # 零读权限 SSA 密钥下发：仅授 create + patch（绝不授予 secrets 或 configmaps 的 get / list / watch 读权限！）
   - apiGroups: [""]
-    resources: ["namespaces", "events"]
-    verbs: ["list"]
+    resources: ["secrets"]
+    verbs: ["create", "patch"]
+  # 命名空间查询与新业务命名空间幂等创建（受平台环境 allow_create_namespace 开关控制）
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "create"]
+  # Pod 观测与单异常 Pod 安全驱逐重建
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list"]
+    verbs: ["get", "list", "delete"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
@@ -72,6 +64,30 @@ rules:
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create"]
+  # 事件诊断与伴生 Service 只读观测
+  - apiGroups: [""]
+    resources: ["events", "services"]
+    verbs: ["get", "list"]
+  # 伴生 Ingress 访问入口探测与存量导入只读扫描
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list"]
+  # 工作负载只读观测与存量导入扫描（apps/v1）
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets"]
+    verbs: ["get", "list"]
+  # 批处理与定时任务只读观测（batch/v1）
+  - apiGroups: ["batch"]
+    resources: ["cronjobs", "jobs"]
+    verbs: ["get", "list"]
+  # HPA 副本托管态探测护栏（autoscaling 组同时覆盖 v2 与 v1）
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list"]
+  # Pod 实时 CPU/内存水位读取（无 metrics-server 时平台自动优雅降级）
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

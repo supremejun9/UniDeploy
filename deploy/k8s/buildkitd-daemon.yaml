@@ -1,0 +1,151 @@
+# ==============================================================================
+# 可选常驻 buildkitd 守护池（Standalone Manifest，独立位于 unideploy-builds 命名空间）
+#
+# 安全收益：
+#   将特权容器（privileged: true）严格收敛至本常驻守护池；开启 buildkit.mode=daemon 后，
+#   每次 CI 构建 Job Pod 仅以完全非特权（privileged: false, runAsNonRoot: true）运行
+#   buildctl 客户端连接 tcp://buildkitd.unideploy-builds.svc.cluster.local:1234，
+#   并复用 50Gi 持久化本地层缓存卷（/var/lib/buildkit），显著加速冷热构建。
+#
+# 注意：
+#   1. 严禁将本文件挂入 deploy/k8s/kustomization.yaml！base 声明了 namespace: unideploy，
+#      kustomize 的 namespace transformer 会误把 unideploy-builds 改写为 unideploy。
+#   2. 如集群同时启用了 deploy/k8s/native-builder.yaml 的 ResourceQuota（默认
+#      persistentvolumeclaims: "0"），请在部署本池前先放宽该命名空间 PVC 配额（>= 1）。
+#
+# 独立部署方式：
+#   ./deploy/unideployctl.sh install-buildkitd
+#   # 或手动执行：
+#   kubectl apply -f deploy/k8s/native-builder-rbac.yaml
+#   kubectl apply -f deploy/k8s/buildkitd-daemon.yaml
+# ==============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: buildkitd
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/name: buildkitd
+    app.kubernetes.io/part-of: unideploy
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: buildkitd
+  ports:
+    - name: buildkitd
+      port: 1234
+      targetPort: 1234
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: buildkitd
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/name: buildkitd
+    app.kubernetes.io/part-of: unideploy
+spec:
+  serviceName: buildkitd
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: buildkitd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: buildkitd
+        app.kubernetes.io/part-of: unideploy
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: buildkitd
+          image: moby/buildkit:v0.16.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--addr"
+            - "tcp://0.0.0.0:1234"
+          ports:
+            - name: buildkitd
+              containerPort: 1234
+              protocol: TCP
+          securityContext:
+            # 仅常驻 buildkitd 守护池保留特权；各构建 Job Pod 均以非特权 buildctl 运行
+            privileged: true
+          readinessProbe:
+            tcpSocket:
+              port: 1234
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: 1234
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          volumeMounts:
+            - name: buildkit-cache
+              mountPath: /var/lib/buildkit
+  volumeClaimTemplates:
+    - metadata:
+        name: buildkit-cache
+        labels:
+          app.kubernetes.io/name: buildkitd
+          app.kubernetes.io/part-of: unideploy
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 50Gi
+---
+# 与 native-builder-netpol.yaml 配套：放行 unideploy-builds 内构建 Pod 访问 buildkitd TCP 1234
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-builds-allow-buildkitd
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/name: buildkitd
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: buildkitd
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 1234
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-builds-egress-to-buildkitd
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/name: buildkitd
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: buildkitd
+      ports:
+        - protocol: TCP
+          port: 1234

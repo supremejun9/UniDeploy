@@ -1,13 +1,15 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   BellOutlined,
   DingdingOutlined,
+  GlobalOutlined,
   ReloadOutlined,
   SendOutlined,
   WechatOutlined,
 } from '@ant-design/icons'
 import {
+  Alert,
   Button,
   Form,
   Input,
@@ -18,15 +20,30 @@ import {
   Typography,
   message,
 } from 'antd'
-import { getNotificationSettings, updateNotificationSettings } from '../../api/settings'
+import {
+  getNotificationSettings,
+  testNotificationSettings,
+  updateNotificationSettings,
+} from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import QueryState from '../../components/ui/QueryState'
 import { ui } from '../../theme/tokens'
-import type { NotificationSettings } from '../../types/setting'
+import type {
+  NotificationSettings,
+  NotificationTestChannelResult,
+  NotificationTestResult,
+} from '../../types/setting'
 import SettingsSection from './SettingsSection'
+
+const channelLabels: Record<string, string> = {
+  dingtalk: '钉钉机器人',
+  feishu: '飞书机器人',
+  wecom: '企业微信群机器人',
+}
 
 interface FormValues {
   enabled: boolean
+  external_url?: string
   dingtalk_webhook_url?: string
   dingtalk_secret?: string
   feishu_webhook_url?: string
@@ -36,6 +53,7 @@ interface FormValues {
 
 export default function NotificationSettingsPage() {
   const [form] = Form.useForm<FormValues>()
+  const [testResult, setTestResult] = useState<NotificationTestResult | null>(null)
   const enabled = Form.useWatch('enabled', form) ?? false
   const dingtalkUrl = Form.useWatch('dingtalk_webhook_url', form)
   const feishuUrl = Form.useWatch('feishu_webhook_url', form)
@@ -61,6 +79,21 @@ export default function NotificationSettingsPage() {
     mutationKey: ['settings-save'],
     mutationFn: (values: NotificationSettings) => updateNotificationSettings(values),
     onSuccess: () => message.success('通知配置已保存并即时生效'),
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const testMutation = useMutation({
+    mutationFn: () => testNotificationSettings(),
+    onSuccess: (res) => {
+      setTestResult(res)
+      const list = res.results ?? res.channels ?? []
+      const hasFail = list.some((c) => !(c.ok ?? c.success))
+      if (hasFail || res.ok === false) {
+        message.warning(res.message || '部分通知渠道发送失败，请查看下方明细')
+      } else {
+        message.success(res.message || '测试通知发送成功')
+      }
+    },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
@@ -107,6 +140,7 @@ export default function NotificationSettingsPage() {
         onFinish={(values) =>
           saveMutation.mutate({
             enabled: values.enabled,
+            external_url: values.external_url?.trim() ?? '',
             dingtalk_webhook_url: values.dingtalk_webhook_url ?? '',
             dingtalk_secret: values.dingtalk_secret ?? '',
             feishu_webhook_url: values.feishu_webhook_url ?? '',
@@ -127,6 +161,31 @@ export default function NotificationSettingsPage() {
               <span className="ud-notify-hint">
                 关闭并保存后所有渠道暂停推送，已填写的 Webhook 与密钥仍保留
               </span>
+            </div>
+
+            <div className="ud-settings-subpanel">
+              <div className="ud-settings-subpanel-head">
+                <Space className="ud-settings-subpanel-title">
+                  <GlobalOutlined style={{ color: ui.primaryText }} />
+                  <span>平台访问地址（深链直达）</span>
+                </Space>
+              </div>
+              <Form.Item
+                name="external_url"
+                label="平台对外访问地址（External URL）"
+                rules={[
+                  {
+                    validator: (_, value) =>
+                      !value || /^https?:\/\//.test(value)
+                        ? Promise.resolve()
+                        : Promise.reject(new Error('必须以 http:// 或 https:// 开头')),
+                  },
+                ]}
+                extra="用于生成审批卡片、部署失败诊断与一键回滚深链（如 https://unideploy.example.com），末尾无需斜杠。"
+                style={{ marginBottom: 0 }}
+              >
+                <Input placeholder="https://unideploy.example.com" />
+              </Form.Item>
             </div>
 
             <div className="ud-settings-subpanel">
@@ -230,7 +289,43 @@ export default function NotificationSettingsPage() {
               </Typography.Text>
             </div>
 
-            <Space>
+            {testResult && (() => {
+              const items: NotificationTestChannelResult[] =
+                testResult.results ?? testResult.channels ?? []
+              const hasFail = items.some((i) => !(i.ok ?? i.success)) || testResult.ok === false
+              return (
+                <Alert
+                  type={hasFail ? 'warning' : 'success'}
+                  showIcon
+                  closable
+                  onClose={() => setTestResult(null)}
+                  style={{ marginBottom: 14 }}
+                  data-testid="notification-test-result"
+                  message={testResult.message || (hasFail ? '部分渠道测试发送失败' : '测试通知已发送')}
+                  description={
+                    items.length > 0 ? (
+                      <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                        {items.map((item) => {
+                          const ok = Boolean(item.ok ?? item.success)
+                          return (
+                            <Space key={item.channel} size={8} wrap>
+                              <Tag color={ok ? 'success' : 'error'} style={{ marginInlineEnd: 0 }}>
+                                {channelLabels[item.channel] ?? item.channel} · {ok ? '成功' : '失败'}
+                              </Tag>
+                              <Typography.Text type={ok ? 'secondary' : 'danger'} style={{ fontSize: 12 }}>
+                                {item.error || item.message || (ok ? '已投递' : '发送失败')}
+                              </Typography.Text>
+                            </Space>
+                          )
+                        })}
+                      </Space>
+                    ) : undefined
+                  }
+                />
+              )
+            })()}
+
+            <Space wrap>
               <Button
                 type="primary"
                 icon={<SendOutlined />}
@@ -239,9 +334,16 @@ export default function NotificationSettingsPage() {
               >
                 保存
               </Button>
+              <Button
+                icon={<BellOutlined />}
+                loading={testMutation.isPending}
+                onClick={() => testMutation.mutate()}
+              >
+                发送测试通知
+              </Button>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 {enabled
-                  ? '启用时请至少填写一个渠道的 Webhook URL'
+                  ? '保存后可点击「发送测试通知」逐渠道校验群机器人连通性'
                   : '当前为停用状态，点击保存即可使停用生效'}
               </Typography.Text>
             </Space>

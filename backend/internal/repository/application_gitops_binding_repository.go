@@ -18,7 +18,7 @@ func NewApplicationGitOpsBindingRepository(db *gorm.DB) *ApplicationGitOpsBindin
 	return &ApplicationGitOpsBindingRepository{db: db}
 }
 
-// Find 按（应用×环境）取绑定；无行返回 (nil, nil)，由服务层回退 applications.gitops 主绑定
+// Find 按（应用×环境）取绑定（v2.0 唯一权威事实源）；无行返回 (nil, nil)。
 func (r *ApplicationGitOpsBindingRepository) Find(ctx context.Context, applicationID, environmentID string) (*model.ApplicationGitOpsBinding, error) {
 	var row model.ApplicationGitOpsBinding
 	err := r.db.WithContext(ctx).
@@ -97,8 +97,77 @@ func (r *ApplicationGitOpsBindingRepository) SaveWithExisting(ctx context.Contex
 	return r.db.WithContext(ctx).Save(row).Error
 }
 
-// UpsertTx 在给定事务内 upsert（毕业事务内登记新绑定行用）。传 tx 而非 r.db，
-// 保证与 takeover 清空、item 标记同事务原子。
+// ListAllActive 返回全量未软删且所属应用/环境均活跃的绑定行（跨环境共享 ArgoCD / 同集群冲突防撞校验用）。
+func (r *ApplicationGitOpsBindingRepository) ListAllActive(ctx context.Context) ([]model.ApplicationGitOpsBinding, error) {
+	var rows []model.ApplicationGitOpsBinding
+	err := r.db.WithContext(ctx).
+		Table("application_gitops_bindings").
+		Select("application_gitops_bindings.*").
+		Joins("JOIN applications a ON a.id = application_gitops_bindings.application_id AND a.deleted_at IS NULL").
+		Joins("JOIN environments e ON e.id = application_gitops_bindings.environment_id AND e.deleted_at IS NULL").
+		Where("application_gitops_bindings.deleted_at IS NULL").
+		Find(&rows).Error
+	return rows, err
+}
+
+// DeleteByAppAndEnv 软删除应用在单个环境的 GitOps 绑定（单环境解绑或导入回滚用）。
+func (r *ApplicationGitOpsBindingRepository) DeleteByAppAndEnv(ctx context.Context, applicationID, environmentID string) error {
+	return r.db.WithContext(ctx).
+		Where("application_id = ? AND environment_id = ?", applicationID, environmentID).
+		Delete(&model.ApplicationGitOpsBinding{}).Error
+}
+
+// DeleteByAppAndEnvTx 在事务内软删除单个环境的 GitOps 绑定。
+func (r *ApplicationGitOpsBindingRepository) DeleteByAppAndEnvTx(ctx context.Context, tx *gorm.DB, applicationID, environmentID string) error {
+	return tx.WithContext(ctx).
+		Where("application_id = ? AND environment_id = ?", applicationID, environmentID).
+		Delete(&model.ApplicationGitOpsBinding{}).Error
+}
+
+// UpdateLastSyncedCommitSHA 更新外部 Git 变更游标（不触发全字段覆盖，避免与并发配置更新冲突）。
+func (r *ApplicationGitOpsBindingRepository) UpdateLastSyncedCommitSHA(ctx context.Context, bindingID, sha string) error {
+	return r.db.WithContext(ctx).Model(&model.ApplicationGitOpsBinding{}).
+		Where("id = ?", bindingID).
+		Update("last_synced_commit_sha", sha).Error
+}
+
+// UpdateLastNonzeroReplicas 更新停机休眠前的非零副本数快照。
+func (r *ApplicationGitOpsBindingRepository) UpdateLastNonzeroReplicas(ctx context.Context, bindingID string, replicas int) error {
+	if replicas <= 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Model(&model.ApplicationGitOpsBinding{}).
+		Where("id = ?", bindingID).
+		Update("last_nonzero_replicas", replicas).Error
+}
+
+// GitOpsBindingAppEnvRef 活跃 GitOps 绑定及其应用/环境名称（凭证/GitLab 仓引用反查用）。
+type GitOpsBindingAppEnvRef struct {
+	BindingID       string `gorm:"column:binding_id"`
+	ApplicationID   string `gorm:"column:application_id"`
+	ApplicationName string `gorm:"column:application_name"`
+	EnvironmentID   string `gorm:"column:environment_id"`
+	EnvironmentName string `gorm:"column:environment_name"`
+	Namespace       string `gorm:"column:namespace"`
+	RepoURL         string `gorm:"column:repo_url"`
+	KustomizePath   string `gorm:"column:kustomize_path"`
+}
+
+// ListActiveWithAppEnv 返回全部活跃绑定的应用/环境/仓库信息。
+func (r *ApplicationGitOpsBindingRepository) ListActiveWithAppEnv(ctx context.Context) ([]GitOpsBindingAppEnvRef, error) {
+	var rows []GitOpsBindingAppEnvRef
+	err := r.db.WithContext(ctx).
+		Table("application_gitops_bindings b").
+		Select("b.id::text AS binding_id, b.application_id::text AS application_id, a.name AS application_name, b.environment_id::text AS environment_id, e.name AS environment_name, b.namespace, b.repo_url, b.kustomize_path").
+		Joins("JOIN applications a ON a.id = b.application_id AND a.deleted_at IS NULL").
+		Joins("JOIN environments e ON e.id = b.environment_id AND e.deleted_at IS NULL").
+		Where("b.deleted_at IS NULL").
+		Order("a.name ASC, e.sort_order ASC, e.name ASC").
+		Scan(&rows).Error
+	return rows, err
+}
+
+// UpsertTx 在给定事务内 upsert（新建/接入环境/存量导入同事务原子登记绑定行）。
 func (r *ApplicationGitOpsBindingRepository) UpsertTx(ctx context.Context, tx *gorm.DB, row *model.ApplicationGitOpsBinding) error {
 	var existing model.ApplicationGitOpsBinding
 	err := tx.WithContext(ctx).

@@ -27,6 +27,12 @@ vi.mock('../api/dashboard', () => ({
   getDashboardEnvironments: vi.fn().mockResolvedValue([]),
 }))
 
+vi.mock('../api/users', () => ({
+  listUserOptions: vi.fn().mockResolvedValue([
+    { id: 'u-ops', username: 'ops-lead', email: 'ops@example.com' },
+  ]),
+}))
+
 const developer = { id: 'u2', username: 'dev', email: 'd@a.b', role: 'developer' as const }
 
 function makeEnv(): Environment {
@@ -361,6 +367,80 @@ describe('环境表单状态隔离、空审批链校验与高亮定位', () => {
     await waitFor(() => expect(updateEnvironment).toHaveBeenCalled())
     expect(vi.mocked(updateEnvironment).mock.calls[0][1]).toMatchObject({
       default_pipeline_template_id: 'tpl-k8s-1',
+    })
+  })
+
+  it('v2.0：K8s 环境表单支持借用构建执行集群、ArgoCD Destination/Project、排序权重与封网配置，且审批人调 listUserOptions', async () => {
+    const { listUserOptions } = await import('../api/users')
+    const user = userEvent.setup()
+    vi.mocked(listEnvironments).mockResolvedValue([
+      {
+        ...makeEnv(),
+        id: 'env-prod',
+        name: 'prod',
+        is_production: true,
+        build_env_id: 'env-test',
+        argocd_destination_server: 'https://hwc-prod-k8s:6443',
+        argocd_project: 'proj-prod',
+        sort_order: 40,
+        is_frozen: true,
+        freeze_reason: '大促封网',
+        require_approval: true,
+        default_approvers: ['ops-lead'],
+      },
+      { ...makeEnv(), id: 'env-test', name: 'test', is_production: false, sort_order: 20 },
+    ])
+    vi.mocked(updateEnvironment).mockResolvedValue(makeEnv())
+
+    renderPage()
+    expect(await screen.findByText('已封网')).toBeInTheDocument()
+    const editBtns = screen.getAllByRole('button', { name: /编辑/ })
+    await user.click(editBtns[0])
+    const dialog = await screen.findByRole('dialog')
+
+    expect(within(dialog).getByText('借用构建执行集群（可选）')).toBeInTheDocument()
+    expect(within(dialog).getByDisplayValue('https://hwc-prod-k8s:6443')).toBeInTheDocument()
+    expect(within(dialog).getByDisplayValue('proj-prod')).toBeInTheDocument()
+    expect(within(dialog).getByDisplayValue('大促封网')).toBeInTheDocument()
+    expect(listUserOptions).toHaveBeenCalled()
+
+    await user.click(within(dialog).getByRole('button', { name: /保\s*存/ }))
+    await waitFor(() => expect(updateEnvironment).toHaveBeenCalled())
+    expect(vi.mocked(updateEnvironment).mock.calls[0][1]).toMatchObject({
+      build_env_id: 'env-test',
+      argocd_destination_server: 'https://hwc-prod-k8s:6443',
+      argocd_project: 'proj-prod',
+      sort_order: 40,
+      is_frozen: true,
+      freeze_reason: '大促封网',
+    })
+  })
+
+  it('Batch 3：GitOps 环境表单支持配置 BuildKit 执行模式（job / daemon）及常驻服务地址', async () => {
+    const user = userEvent.setup()
+    vi.mocked(listEnvironments).mockResolvedValue([
+      {
+        ...makeEnv(),
+        buildkit_mode: 'job',
+        buildkit_daemon_addr: '',
+      },
+    ])
+    vi.mocked(updateEnvironment).mockResolvedValue(makeEnv())
+
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: /编辑/ }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(within(dialog).queryByLabelText('常驻 buildkitd 服务地址')).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole('radio', { name: /常驻 buildkitd 服务池/ }))
+    const addrInput = await within(dialog).findByLabelText('常驻 buildkitd 服务地址')
+    await user.type(addrInput, 'tcp://buildkitd.unideploy-builds.svc:1234')
+
+    await user.click(within(dialog).getByRole('button', { name: /保\s*存/ }))
+    await waitFor(() => expect(updateEnvironment).toHaveBeenCalled())
+    expect(vi.mocked(updateEnvironment).mock.calls[0][1]).toMatchObject({
+      buildkit_mode: 'daemon',
+      buildkit_daemon_addr: 'tcp://buildkitd.unideploy-builds.svc:1234',
     })
   })
 })

@@ -100,7 +100,7 @@ func ValidatePort(port int) error {
 	return nil
 }
 
-// ShellQuote 使用 POSIX 单引号安全包裹参数，内部单引号转义为 '\''。
+// ShellQuote 使用 POSIX 单引号安全包裹参数，内部单引号转义为 '\”。
 func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

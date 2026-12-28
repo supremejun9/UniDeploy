@@ -59,3 +59,27 @@ func (r *ApplicationBuildConfigRepository) CountByCredential(ctx context.Context
 		Count(&n).Error
 	return n, err
 }
+
+// BuildConfigCredentialRef 按环境构建配置对镜像凭证的引用明细。
+type BuildConfigCredentialRef struct {
+	ID              string `gorm:"column:id"`
+	ApplicationID   string `gorm:"column:application_id"`
+	ApplicationName string `gorm:"column:application_name"`
+	EnvironmentID   string `gorm:"column:environment_id"`
+	EnvironmentName string `gorm:"column:environment_name"`
+	RegistryURL     string `gorm:"column:registry_url"`
+}
+
+// ListByCredentialWithDetails 列出引用该镜像凭证的全部活跃应用环境构建配置明细。
+func (r *ApplicationBuildConfigRepository) ListByCredentialWithDetails(ctx context.Context, credentialID string) ([]BuildConfigCredentialRef, error) {
+	var rows []BuildConfigCredentialRef
+	err := r.db.WithContext(ctx).
+		Table("application_build_configs bc").
+		Select("bc.id::text AS id, bc.application_id::text AS application_id, a.name AS application_name, bc.environment_id::text AS environment_id, COALESCE(e.name, '') AS environment_name, bc.registry_url").
+		Joins("JOIN applications a ON a.id = bc.application_id AND a.deleted_at IS NULL").
+		Joins("LEFT JOIN environments e ON e.id = bc.environment_id AND e.deleted_at IS NULL").
+		Where("bc.deleted_at IS NULL AND bc.registry_credential_id = ?", credentialID).
+		Order("a.name ASC, e.name ASC").
+		Scan(&rows).Error
+	return rows, err
+}

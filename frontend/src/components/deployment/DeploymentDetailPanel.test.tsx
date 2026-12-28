@@ -1,20 +1,29 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import DeploymentDetailPanel from './DeploymentDetailPanel'
-import { getDeploymentStatus } from '../../api/deployments'
+import {
+  abortCanary,
+  getDeploymentDiagnosis,
+  getDeploymentStatus,
+  promoteCanary,
+} from '../../api/deployments'
 import { useAuthStore } from '../../stores/authStore'
 import type { DeploymentStatusResult } from '../../types/deployment'
 
 vi.mock('../../api/deployments', () => ({
+  abortCanary: vi.fn(),
   cancelDeployment: vi.fn(),
   confirmDeploymentWrite: vi.fn(),
   getDeploymentApproval: vi.fn(),
+  getDeploymentDiagnosis: vi.fn(),
   getDeploymentEvents: vi.fn().mockResolvedValue([]),
   getDeploymentPodLog: vi.fn().mockResolvedValue({ log: '' }),
   getDeploymentResources: vi.fn().mockResolvedValue([]),
   getDeploymentStatus: vi.fn(),
+  promoteCanary: vi.fn(),
 }))
 
 function renderPanel(id = 'dep-1') {
@@ -144,5 +153,91 @@ describe('DeploymentDetailPanel 发布终态快照与审批审计', () => {
 
     expect(await screen.findByText(/早于发布快照上线/)).toBeInTheDocument()
     expect(screen.queryByTestId('deployment-snapshot-section')).not.toBeInTheDocument()
+  })
+
+  it('Batch 3：展示失败根因诊断、5 分钟观察期告警徽标，并支持重新诊断', async () => {
+    const user = userEvent.setup()
+    vi.mocked(getDeploymentStatus).mockResolvedValue({
+      ...baseResult,
+      snapshot: null,
+      record: {
+        ...baseResult.record,
+        status: 'failed',
+        post_watch_status: 'alerted',
+        post_watch_message: '容器在上线后 2 分钟内触发 OOMKilled',
+        diagnosis: {
+          category: 'oom',
+          summary: '主容器因超出内存上限 512Mi 被 OOMKilled（Exit Code 137）',
+          evidence: 'Last State: Terminated Reason: OOMKilled Exit Code: 137',
+          suggestion: '建议将内存 limit 调整至 1Gi 并检查堆内存参数',
+          diagnosed_at: '2026-12-25T10:00:00Z',
+        },
+      },
+    })
+    vi.mocked(getDeploymentDiagnosis).mockResolvedValue({
+      category: 'crash',
+      summary: '应用启动失败：缺少数据库环境变量',
+      evidence: 'fatal: missing DB_DSN',
+      suggestion: '请检查加密 Secret 配置',
+      diagnosed_at: '2026-12-25T10:02:00Z',
+    })
+
+    renderPanel()
+
+    const alert = await screen.findByTestId('deployment-diagnosis-alert')
+    expect(alert).toHaveTextContent('一句话根因诊断')
+    expect(screen.getByTestId('diagnosis-category-tag')).toHaveTextContent('OOM 内存溢出')
+    expect(alert).toHaveTextContent('主容器因超出内存上限 512Mi 被 OOMKilled')
+
+    // 5 分钟上线观察告警标签与横幅
+    expect(screen.getByTestId('post-watch-badge')).toHaveTextContent('观察期异常告警')
+    expect(screen.getByTestId('post-watch-alert')).toHaveTextContent('容器在上线后 2 分钟内触发 OOMKilled')
+
+    // 点击重新诊断刷新结果
+    await user.click(within(alert).getByRole('button', { name: /重新诊断/ }))
+    await waitFor(() => expect(getDeploymentDiagnosis).toHaveBeenCalledWith('dep-1'))
+    expect(await screen.findByText('进程崩溃')).toBeInTheDocument()
+  })
+
+  it('Batch 3：金丝雀验证中展示「全量放行」与「中止回退」操作横幅', async () => {
+    const user = userEvent.setup()
+    useAuthStore.getState().setPermissions(['deployments:view', 'deployments:create'])
+    vi.mocked(getDeploymentStatus).mockResolvedValue({
+      ...baseResult,
+      snapshot: null,
+      record: {
+        ...baseResult.record,
+        status: 'success',
+        canary_enabled: true,
+        canary_status: 'verifying',
+        canary_workload_name: 'pay-core-canary',
+        post_watch_status: 'watching',
+      },
+    })
+    vi.mocked(promoteCanary).mockResolvedValue({
+      canary_record: { ...baseResult.record, canary_status: 'promoted' },
+      rollout_deployment: { ...baseResult.record, id: 'dep-rollout-2' },
+    })
+    vi.mocked(abortCanary).mockResolvedValue({
+      canary_record: { ...baseResult.record, canary_status: 'aborted' },
+    })
+
+    renderPanel()
+
+    const banner = await screen.findByTestId('canary-verification-banner')
+    expect(banner).toHaveTextContent('pay-core-canary')
+    expect(screen.getByTestId('post-watch-badge')).toHaveTextContent('观察中')
+
+    // 全量放行
+    await user.click(within(banner).getByRole('button', { name: /全量放行/ }))
+    const pop1 = document.querySelector('.ant-popconfirm-buttons') as HTMLElement
+    await user.click(within(pop1).getByRole('button', { name: /确认全量放行/ }))
+    await waitFor(() => expect(promoteCanary).toHaveBeenCalledWith('dep-1'))
+
+    // 中止回退
+    await user.click(within(banner).getByRole('button', { name: /中止回退/ }))
+    const pops = document.querySelectorAll('.ant-popconfirm-buttons')
+    await user.click(within(pops[pops.length - 1] as HTMLElement).getByRole('button', { name: /确认中止/ }))
+    await waitFor(() => expect(abortCanary).toHaveBeenCalledWith('dep-1'))
   })
 })

@@ -27,24 +27,32 @@ var auditRoutes = map[string]struct {
 	Action       string
 	ResourceType string
 }{
-	"POST /api/v1/deployments":                      {"deployment.create", "deployment"},
-	"POST /api/v1/deployments/:id/sync":             {"deployment.sync", "deployment"},
-	"POST /api/v1/deployments/:id/rollback":         {"deployment.rollback", "deployment"},
-	"POST /api/v1/deployments/:id/promote":          {"deployment.promote", "deployment"},
-	"POST /api/v1/deployments/:id/cancel":           {"deployment.cancel", "deployment"},
-	"POST /api/v1/deployments/:id/approval/approve": {"approval.approve", "approval"},
-	"POST /api/v1/deployments/:id/approval/reject":  {"approval.reject", "approval"},
-	"POST /api/v1/environments":                     {"environment.create", "environment"},
-	"PUT /api/v1/environments/:id":                  {"environment.update", "environment"},
-	"DELETE /api/v1/environments/:id":               {"environment.delete", "environment"},
-	"POST /api/v1/environments/:id/test-connection": {"environment.test", "environment"},
-	"POST /api/v1/applications":                     {"application.create", "application"},
-	"PUT /api/v1/applications/:id":                  {"application.update", "application"},
-	"DELETE /api/v1/applications/:id":               {"application.delete", "application"},
-	// 接管应用毕业（归属转移，不可逆，须审计留痕）
-	"POST /api/v1/applications/:id/graduate": {"takeover.graduate", "application"},
-	// 接管设置：免管字段变更直接改变漂移检测口径，须审计留痕
+	"POST /api/v1/deployments":                            {"deployment.create", "deployment"},
+	"POST /api/v1/deployments/:id/sync":                   {"deployment.sync", "deployment"},
+	"POST /api/v1/deployments/:id/rollback":               {"deployment.rollback", "deployment"},
+	"POST /api/v1/deployments/:id/promote":                {"deployment.promote", "deployment"},
+	"POST /api/v1/deployments/:id/cancel":                 {"deployment.cancel", "deployment"},
+	"POST /api/v1/deployments/:id/approval/approve":       {"approval.approve", "approval"},
+	"POST /api/v1/deployments/:id/approval/reject":        {"approval.reject", "approval"},
+	"POST /api/v1/environments":                           {"environment.create", "environment"},
+	"PUT /api/v1/environments/:id":                        {"environment.update", "environment"},
+	"DELETE /api/v1/environments/:id":                     {"environment.delete", "environment"},
+	"POST /api/v1/environments/:id/test-connection":       {"environment.test", "environment"},
+	"POST /api/v1/applications":                           {"application.create", "application"},
+	"PUT /api/v1/applications/:id":                        {"application.update", "application"},
+	"DELETE /api/v1/applications/:id":                     {"application.delete", "application"},
+	"POST /api/v1/applications/:id/restart":               {"application.restart", "application"},
+	"POST /api/v1/applications/:id/scale":                 {"application.scale", "application"},
+	"DELETE /api/v1/applications/:id/environments/:envId": {"application.unbind_environment", "application"},
+	// 项目/业务组及其成员继承授权
+	"POST /api/v1/project-groups":                       {"project_group.create", "project_group"},
+	"PUT /api/v1/project-groups/:id":                    {"project_group.update", "project_group"},
+	"DELETE /api/v1/project-groups/:id":                 {"project_group.delete", "project_group"},
+	"POST /api/v1/project-groups/:id/members":           {"project_group.add_member", "project_group"},
+	"DELETE /api/v1/project-groups/:id/members/:userId": {"project_group.remove_member", "project_group"},
+	// 免管字段与环境级 ArgoCD 同步策略变更直接改变漂移检测与自愈口径，须审计留痕
 	"PUT /api/v1/applications/:id/takeover/ignore-fields": {"takeover.update_ignore_fields", "application"},
+	"PUT /api/v1/applications/:id/gitops/sync-policy":     {"application.update_sync_policy", "application"},
 	// 应用编排配置：模板渲染值与部署配置直写发布链路
 	"PUT /api/v1/applications/:id/template-values":   {"application.update_template_values", "application"},
 	"PUT /api/v1/applications/:id/deployment-config": {"application.update_deployment_config", "application"},
@@ -92,11 +100,12 @@ var auditRoutes = map[string]struct {
 	"PUT /api/v1/pipelines/:id/nodes":                    {"pipeline.configure_nodes", "pipeline"},
 	"POST /api/v1/pipelines/:id/build":                   {"pipeline.build", "pipeline"},
 	// 流水线运行实例的编排操作
-	"POST /api/v1/pipeline-runs/:id/cancel": {"pipeline_run.cancel", "pipeline_run"},
-	"POST /api/v1/pipeline-runs/:id/retry":  {"pipeline_run.retry", "pipeline_run"},
-	"POST /api/v1/credentials":              {"credential.create", "credential"},
-	"PUT /api/v1/credentials/:id":           {"credential.update", "credential"},
-	"DELETE /api/v1/credentials/:id":        {"credential.delete", "credential"},
+	"POST /api/v1/pipeline-runs/:id/cancel":            {"pipeline_run.cancel", "pipeline_run"},
+	"POST /api/v1/pipeline-runs/:id/retry":             {"pipeline_run.retry", "pipeline_run"},
+	"POST /api/v1/credentials":                         {"credential.create", "credential"},
+	"PUT /api/v1/credentials/:id":                      {"credential.update", "credential"},
+	"DELETE /api/v1/credentials/:id":                   {"credential.delete", "credential"},
+	"POST /api/v1/credentials/:id/repush-pull-secrets": {"credential.repush_pull_secrets", "credential"},
 	// Native 构建凭证（Maven/NPM/Git 私仓）生命周期
 	"POST /api/v1/settings/build-credentials":       {"build_credential.create", "setting"},
 	"PUT /api/v1/settings/build-credentials/:id":    {"build_credential.update", "setting"},
@@ -106,6 +115,7 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/auth/refresh":                                        {"session.refresh", "auth"},
 	"POST /api/v1/pods/:namespace/:name/network-test":                  {"pod.network_test", "pod"},
 	"POST /api/v1/applications/:id/pods/:namespace/:name/network-test": {"pod.network_test", "pod"},
+	"DELETE /api/v1/applications/:id/pods/:namespace/:name":            {"pod.delete", "pod"},
 	// 评测 P1-2 盲区修补：改密、应用成员增删、流水线节点审批
 	"PUT /api/v1/profile/password":                                     {"profile.change_password", "profile"},
 	"POST /api/v1/applications/:id/members":                            {"application.add_member", "application"},
@@ -116,15 +126,14 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/tokens":       {"token.create", "api_token"},
 	"DELETE /api/v1/tokens/:id": {"token.delete", "api_token"},
 	// 存量接管：execute/retry/rollback 直写 GitOps 仓库（preview 为只读预览，不审计）
-	"POST /api/v1/takeover/execute":                   {"takeover.execute", "takeover_task"},
-	"POST /api/v1/dashboard/drift/backfill":                 {"drift.backfill", "drift_item"},
-	"POST /api/v1/dashboard/drift/ignore-fields":            {"drift.ignore_fields", "drift_item"},
-	"PUT /api/v1/applications/:id/gitops/ignore-fields":     {"application.update_ignore_fields", "application"},
-	"POST /api/v1/settings/gitlab/repos/:id/sync-templates": {"gitlab_repo.sync_templates", "gitlab_repo"},
-	"POST /api/v1/takeover/tasks/:id/retry":           {"takeover.task_retry", "takeover_task"},
-	"POST /api/v1/takeover/tasks/:id/register-failed": {"takeover.register_failed", "takeover_task"},
-	"POST /api/v1/takeover/items/:itemID/register":    {"takeover.register", "takeover_item"},
-	"POST /api/v1/takeover/items/:itemID/sync":        {"takeover.sync", "takeover_item"},
+	"POST /api/v1/takeover/execute":                     {"takeover.execute", "takeover_task"},
+	"POST /api/v1/dashboard/drift/backfill":             {"drift.backfill", "drift_item"},
+	"POST /api/v1/dashboard/drift/ignore-fields":        {"drift.ignore_fields", "drift_item"},
+	"PUT /api/v1/applications/:id/gitops/ignore-fields": {"application.update_ignore_fields", "application"},
+	"POST /api/v1/takeover/tasks/:id/retry":             {"takeover.task_retry", "takeover_task"},
+	"POST /api/v1/takeover/tasks/:id/register-failed":   {"takeover.register_failed", "takeover_task"},
+	"POST /api/v1/takeover/items/:itemID/register":      {"takeover.register", "takeover_item"},
+	"POST /api/v1/takeover/items/:itemID/sync":          {"takeover.sync", "takeover_item"},
 	// 接管清理确认：删除集群内存量 Deployment，不可逆动作必须留痕
 	"POST /api/v1/takeover/items/:itemID/confirm-cleanup": {"takeover.confirm_cleanup", "takeover_item"},
 	// ssh_deploy 节点连通性探测：编辑器可直接触发集群内探测 Job，记录操作人/目标（凭证字段由 sanitizeForAudit 打码）
@@ -141,6 +150,21 @@ var auditRoutes = map[string]struct {
 	// SSO 身份绑定/解绑（存量账号迁移路径，issuer/subject 由 handler 经 CtxAuditDetail 补入）
 	"POST /api/v1/users/:id/oauth-identity":   {"user.bind_oauth_identity", "user"},
 	"DELETE /api/v1/users/:id/oauth-identity": {"user.unbind_oauth_identity", "user"},
+	// Batch 3：受管配置文件（configMapGenerator）、加密业务 Secret、CronJob 触发、轻量金丝雀与多服务组合发版单
+	"PUT /api/v1/applications/:id/config-files":            {"application.upsert_config_file", "application"},
+	"DELETE /api/v1/applications/:id/config-files/:name":   {"application.delete_config_file", "application"},
+	"POST /api/v1/applications/:id/secrets":                {"application.create_secret", "application_secret"},
+	"PUT /api/v1/applications/:id/secrets/:secretId":       {"application.update_secret", "application_secret"},
+	"DELETE /api/v1/applications/:id/secrets/:secretId":    {"application.delete_secret", "application_secret"},
+	"POST /api/v1/applications/:id/secrets/:secretId/sync": {"application.sync_secret", "application_secret"},
+	"POST /api/v1/applications/:id/cronjobs/trigger":       {"application.trigger_cronjob", "application"},
+	"POST /api/v1/deployments/:id/canary/promote":          {"deployment.canary_promote", "deployment"},
+	"POST /api/v1/deployments/:id/canary/abort":            {"deployment.canary_abort", "deployment"},
+	"POST /api/v1/release-trains":                          {"release_train.create", "release_train"},
+	"DELETE /api/v1/release-trains/:id":                    {"release_train.delete", "release_train"},
+	"POST /api/v1/release-trains/:id/start":                {"release_train.start", "release_train"},
+	"POST /api/v1/release-trains/:id/advance":              {"release_train.advance", "release_train"},
+	"POST /api/v1/release-trains/:id/rollback":             {"release_train.rollback", "release_train"},
 }
 
 // auditIgnoredWriteRoutes 显式豁免审计的写路由（键与 auditRoutes 同格式）：
@@ -153,6 +177,7 @@ var auditIgnoredWriteRoutes = map[string]struct{}{
 	"POST /api/v1/open/pipelines/callback":        {},
 	"POST /api/v1/settings/ldap/test":             {},
 	"POST /api/v1/settings/jenkins/test":          {},
+	"POST /api/v1/settings/notifications/test":    {},
 	"POST /api/v1/settings/gitlab/repos/:id/test": {},
 	"POST /api/v1/pipelines/notify/test":          {},
 	"POST /api/v1/credentials/:id/test":           {},
@@ -333,6 +358,11 @@ func Audit(rec AuditRecorder) gin.HandlerFunc {
 		}
 		if len(body) > 0 {
 			entry.Detail = sanitizeForAudit(body)
+			if rule.ResourceType == "application_secret" && entry.Detail != nil {
+				if _, hasData := entry.Detail["data"]; hasData {
+					entry.Detail["data"] = redactedValue
+				}
+			}
 		}
 		// B11 environment_id 审计留痕：query 中的环境 ID 一并写入 Detail，
 		// 同名应用多环境 values/构建配置变更可按环境区分（应用级 :id 无法区分）。

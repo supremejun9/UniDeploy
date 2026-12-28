@@ -16,6 +16,10 @@ export interface Environment {
   build_env_id?: string | null
   k8s_cluster_url: string
   argocd_url: string
+  argocd_destination_server?: string
+  argocd_project?: string
+  gitops_repo_id?: string
+  gitops_branch?: string
   registry_url: string
   is_active: boolean
   require_approval: boolean
@@ -29,6 +33,18 @@ export interface Environment {
   default_registry_project?: string
   default_namespace?: string
   default_pipeline_template_id?: string
+  // v2.0 多环境生命周期与安全护栏
+  sort_order?: number
+  promote_from_env_id?: string | null
+  allow_create_namespace?: boolean
+  allow_pod_exec?: boolean
+  is_frozen?: boolean
+  freeze_reason?: string
+  allowed_deploy_roles?: string[]
+  require_promoted_artifact?: boolean
+  kubeconfig_expires_at?: string | null
+  buildkit_mode?: 'job' | 'daemon'
+  buildkit_daemon_addr?: string
   last_connection_status: 'healthy' | 'unhealthy' | 'unknown'
   last_connection_at: string | null
   created_at: string
@@ -46,11 +62,15 @@ export interface CreateEnvironmentPayload {
   name: string
   env_type?: EnvironmentType
   host_tags?: string[]
-  build_env_id?: string
+  build_env_id?: string | null
   k8s_cluster_url?: string
   kubeconfig?: string
   argocd_url?: string
   argocd_token?: string
+  argocd_destination_server?: string
+  argocd_project?: string
+  gitops_repo_id?: string
+  gitops_branch?: string
   registry_url?: string
   is_active?: boolean
   require_approval?: boolean
@@ -62,17 +82,32 @@ export interface CreateEnvironmentPayload {
   default_registry_project?: string
   default_namespace?: string
   default_pipeline_template_id?: string
+  sort_order?: number
+  promote_from_env_id?: string | null
+  allow_create_namespace?: boolean
+  allow_pod_exec?: boolean
+  is_frozen?: boolean
+  freeze_reason?: string
+  allowed_deploy_roles?: string[]
+  require_promoted_artifact?: boolean
+  kubeconfig_expires_at?: string | null
+  buildkit_mode?: 'job' | 'daemon'
+  buildkit_daemon_addr?: string
 }
 
 export interface UpdateEnvironmentPayload {
   name?: string
   env_type?: EnvironmentType
   host_tags?: string[]
-  build_env_id?: string
+  build_env_id?: string | null
   k8s_cluster_url?: string
   kubeconfig?: string
   argocd_url?: string
   argocd_token?: string
+  argocd_destination_server?: string
+  argocd_project?: string
+  gitops_repo_id?: string
+  gitops_branch?: string
   registry_url?: string
   is_active?: boolean
   require_approval?: boolean
@@ -84,6 +119,17 @@ export interface UpdateEnvironmentPayload {
   default_registry_project?: string
   default_namespace?: string
   default_pipeline_template_id?: string
+  sort_order?: number
+  promote_from_env_id?: string | null
+  allow_create_namespace?: boolean
+  allow_pod_exec?: boolean
+  is_frozen?: boolean
+  freeze_reason?: string
+  allowed_deploy_roles?: string[]
+  require_promoted_artifact?: boolean
+  kubeconfig_expires_at?: string | null
+  buildkit_mode?: 'job' | 'daemon'
+  buildkit_daemon_addr?: string
 }
 
 export interface ConnectionComponentResult {

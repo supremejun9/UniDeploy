@@ -1,65 +1,93 @@
-import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Form, Modal, Select, Skeleton, Space, Table, Tag, Typography, message } from 'antd'
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Form,
+  InputNumber,
+  Modal,
+  Radio,
+  Segmented,
+  Select,
+  Skeleton,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { bindApplicationEnvironment, preflightEnvironmentOnboard } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
-import { PERM, hasPerm } from '../../auth/permissions'
-import { useAuthStore } from '../../stores/authStore'
-import type { Application, ExistingWorkloadDeployment } from '../../types/application'
+import type {
+  Application,
+  BindEnvironmentPayload,
+  EnvironmentOnboardPreflight,
+  ExistingClusterWorkload,
+} from '../../types/application'
 import type { Environment } from '../../types/environment'
+import { isValidRFC1123Label } from '../../utils/applicationBinding'
 
 interface OnboardEnvironmentModalProps {
   open: boolean
   app: Application
   targetEnv: Environment | null
+  boundEnvs?: Array<{ id: string; name: string }>
+  environments?: Environment[]
   canBind: boolean
   onClose: () => void
   onBound: (envId: string) => void
   onSwitchExistingEnv: (envId: string) => void
 }
 
-const workloadColumns: ColumnsType<ExistingWorkloadDeployment> = [
-  { title: '命名空间', dataIndex: 'namespace', key: 'namespace', width: 140 },
-  {
-    title: '当前镜像',
-    dataIndex: 'image',
-    key: 'image',
-    ellipsis: true,
-    render: (v: string) => <Typography.Text code>{v || '-'}</Typography.Text>,
-  },
-  {
-    title: '副本',
-    key: 'replicas',
-    width: 84,
-    render: (_, r) => `${r.ready_replicas}/${r.replicas}`,
-  },
-  {
-    title: '状态',
-    dataIndex: 'already_managed',
-    key: 'already_managed',
-    width: 110,
-    render: (managed: boolean) =>
-      managed ? <Tag color="blue">含管理标签</Tag> : <Tag color="orange">未纳管存量</Tag>,
-  },
-]
+function normalizeWorkloads(preflight?: EnvironmentOnboardPreflight): ExistingClusterWorkload[] {
+  if (!preflight) return []
+  if (preflight.existing_workloads && preflight.existing_workloads.length > 0) {
+    return preflight.existing_workloads
+  }
+  const legacy = preflight.conflict_deployments ?? preflight.existing_deployments ?? []
+  return legacy.map((d) => ({
+    name: d.name,
+    namespace: d.namespace,
+    kind: 'Deployment',
+    images: d.image ? [d.image] : [],
+    containers: [d.name],
+    replicas: d.replicas,
+    ready_replicas: d.ready_replicas,
+    hpa_managed: false,
+    has_service: false,
+    has_ingress: false,
+    plaintext_sensitive_env: [],
+    managed: d.already_managed,
+  }))
+}
 
 export default function OnboardEnvironmentModal({
   open,
   app,
   targetEnv,
+  boundEnvs = [],
+  environments = [],
   canBind,
   onClose,
   onBound,
   onSwitchExistingEnv,
 }: OnboardEnvironmentModalProps) {
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const user = useAuthStore((s) => s.user)
-  const permissions = useAuthStore((s) => s.permissions)
-  const canTakeover = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  const [mode, setMode] = useState<'init' | 'adopt'>('init')
+  const [recommendedAdopt, setRecommendedAdopt] = useState(false)
   const [namespace, setNamespace] = useState<string>('')
+  const [nsSearch, setNsSearch] = useState('')
+  const [initStrategy, setInitStrategy] = useState<'clone' | 'blank'>('blank')
+  const [cloneFromEnvId, setCloneFromEnvId] = useState<string>('')
+  const [portMode, setPortMode] = useState<'http' | 'worker'>('http')
+  const [servicePort, setServicePort] = useState<number>(8080)
+  const [createService, setCreateService] = useState<boolean>(true)
+  const [selectedWorkloadKey, setSelectedWorkloadKey] = useState<string>('')
+  const [targetContainer, setTargetContainer] = useState<string>('')
+  const [includeServices, setIncludeServices] = useState<boolean>(true)
+  const [includeIngresses, setIncludeIngresses] = useState<boolean>(true)
 
   const preflightQuery = useQuery({
     queryKey: ['application-env-preflight', app.id, targetEnv?.id ?? ''],
@@ -71,30 +99,161 @@ export default function OnboardEnvironmentModal({
   })
 
   const preflight = preflightQuery.data
+  const isHostEnv = targetEnv?.env_type === 'host'
+  const allowCreateNamespace =
+    (preflight?.allow_create_namespace ?? targetEnv?.allow_create_namespace) !== false
+
+  const existingWorkloads = useMemo(() => normalizeWorkloads(preflight), [preflight])
+  const unmanagedWorkloads = useMemo(
+    () => existingWorkloads.filter((w) => !w.managed),
+    [existingWorkloads],
+  )
+
+  // 计算可克隆的已绑定 K8s 环境（默认推荐 targetEnv.promote_from_env_id 或最近一个上游环境如 uat）
+  const cloneCandidates = useMemo(() => {
+    const envMap = new Map(environments.map((e) => [e.id, e]))
+    const list = boundEnvs.filter((b) => {
+      if (b.id === targetEnv?.id) return false
+      const meta = envMap.get(b.id)
+      return (meta?.env_type ?? 'gitops') !== 'host'
+    })
+    return list.sort((a, b) => {
+      const sa = envMap.get(a.id)?.sort_order ?? 0
+      const sb = envMap.get(b.id)?.sort_order ?? 0
+      return sb - sa
+    })
+  }, [boundEnvs, environments, targetEnv?.id])
 
   useEffect(() => {
-    if (!open || preflightQuery.isFetching) {
-      setNamespace('')
+    if (!open || preflightQuery.isFetching || !preflight) {
       return
     }
-    if (preflight?.status === 'ready') {
-      setNamespace(preflight.suggested_namespace || '')
-    }
-  }, [open, preflight, preflightQuery.isFetching])
+    setNsSearch('')
+    const defaultNs =
+      preflight.suggested_namespace || targetEnv?.default_namespace || app.name || ''
+    setNamespace(defaultNs)
 
-  const isHostEnv = targetEnv?.env_type === 'host'
+    // 默认克隆推荐：若有已绑定上游环境，优先选 targetEnv.promote_from_env_id，否则选排序最高的已绑定环境
+    const preferredClone =
+      (targetEnv?.promote_from_env_id &&
+        cloneCandidates.find((c) => c.id === targetEnv.promote_from_env_id)?.id) ||
+      cloneCandidates[0]?.id ||
+      ''
+    setCloneFromEnvId(preferredClone)
+    setInitStrategy(preferredClone ? 'clone' : 'blank')
+    setPortMode('http')
+    setServicePort(8080)
+    setCreateService(true)
+
+    // 智能探测同名未纳管负载 → 自动推荐场景 B（0 重启原地收编）
+    const sameNameWorkload = unmanagedWorkloads.find((w) => w.name === app.name)
+    const firstUnmanaged = sameNameWorkload ?? unmanagedWorkloads[0]
+    if (sameNameWorkload || preflight.status === 'existing_workload') {
+      setMode('adopt')
+      setRecommendedAdopt(true)
+    } else {
+      setMode('init')
+      setRecommendedAdopt(false)
+    }
+    if (firstUnmanaged) {
+      setSelectedWorkloadKey(`${firstUnmanaged.namespace}/${firstUnmanaged.name}`)
+      const defaultContainer =
+        firstUnmanaged.containers.find((c) => c === app.name) ??
+        (firstUnmanaged.containers.length === 1 ? firstUnmanaged.containers[0] : firstUnmanaged.containers[0] ?? '')
+      setTargetContainer(defaultContainer)
+      setIncludeServices(firstUnmanaged.has_service)
+      setIncludeIngresses(firstUnmanaged.has_ingress)
+    } else {
+      setSelectedWorkloadKey('')
+      setTargetContainer('')
+      setIncludeServices(false)
+      setIncludeIngresses(false)
+    }
+  }, [open, preflight, preflightQuery.isFetching, targetEnv, app.name, cloneCandidates, unmanagedWorkloads])
+
+  const selectedWorkload = useMemo(
+    () => existingWorkloads.find((w) => `${w.namespace}/${w.name}` === selectedWorkloadKey),
+    [existingWorkloads, selectedWorkloadKey],
+  )
+
+  const handleSelectWorkload = (w: ExistingClusterWorkload) => {
+    if (w.managed) return
+    setSelectedWorkloadKey(`${w.namespace}/${w.name}`)
+    const defaultContainer =
+      w.containers.find((c) => c === app.name) ?? (w.containers[0] ?? '')
+    setTargetContainer(defaultContainer)
+    setIncludeServices(w.has_service)
+    setIncludeIngresses(w.has_ingress)
+  }
+
+  const namespaceOptions = useMemo(() => {
+    const existing = (preflight?.namespaces ?? []).map((ns) => ({ label: ns, value: ns }))
+    const trimmed = nsSearch.trim()
+    if (
+      allowCreateNamespace &&
+      trimmed &&
+      !(preflight?.namespaces ?? []).includes(trimmed)
+    ) {
+      return [
+        { value: trimmed, label: `${trimmed}（新建 Namespace · 首次部署自动创建）` },
+        ...existing,
+      ]
+    }
+    return existing
+  }, [preflight?.namespaces, nsSearch, allowCreateNamespace])
+
+  const isNewNamespace = Boolean(
+    !isHostEnv &&
+      mode === 'init' &&
+      allowCreateNamespace &&
+      namespace &&
+      isValidRFC1123Label(namespace) &&
+      !(preflight?.namespaces ?? []).includes(namespace),
+  )
+
+  const buildPayload = (): BindEnvironmentPayload => {
+    if (isHostEnv) {
+      return {
+        environment_id: targetEnv!.id,
+        namespace: '',
+      }
+    }
+    if (mode === 'adopt' && selectedWorkload) {
+      return {
+        environment_id: targetEnv!.id,
+        namespace: selectedWorkload.namespace,
+        mode: 'adopt',
+        workload_name: selectedWorkload.name,
+        workload_kind: selectedWorkload.kind || 'Deployment',
+        target_container: targetContainer || selectedWorkload.containers[0] || selectedWorkload.name,
+        include_services: includeServices,
+        include_ingresses: includeIngresses,
+      }
+    }
+    const isClone = initStrategy === 'clone' && !!cloneFromEnvId
+    const resolvedPort = portMode === 'worker' ? 0 : servicePort
+    return {
+      environment_id: targetEnv!.id,
+      namespace: namespace.trim(),
+      mode: 'init',
+      ...(isClone
+        ? { clone_from_env_id: cloneFromEnvId }
+        : {
+            service_port: resolvedPort,
+            create_service: portMode === 'worker' ? false : createService,
+          }),
+    }
+  }
 
   const bindMutation = useMutation({
-    mutationFn: () =>
-      bindApplicationEnvironment(app.id, {
-        environment_id: targetEnv!.id,
-        namespace: isHostEnv ? '' : namespace,
-      }),
+    mutationFn: () => bindApplicationEnvironment(app.id, buildPayload()),
     onSuccess: async () => {
       message.success(
         isHostEnv
           ? `已接入 Docker 主机环境 ${targetEnv?.name ?? ''} 并初始化 DAG 流水线`
-          : `已接入环境 ${targetEnv?.name ?? ''} 并初始化部署配置`,
+          : mode === 'adopt'
+            ? `已 0 重启原地收编环境 ${targetEnv?.name ?? ''} 存量负载并生成 Kustomize 清单`
+            : `已接入环境 ${targetEnv?.name ?? ''} 并初始化 envs/${targetEnv?.name ?? ''}/${app.name}/ 配置`,
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['application', app.id] }),
@@ -120,12 +279,60 @@ export default function OnboardEnvironmentModal({
     onClose()
   }
 
-  const goTakeover = () => {
-    if (!targetEnv) return
-    onClose()
-    const params = new URLSearchParams({ env: targetEnv.id, q: app.name })
-    navigate(`/takeover?${params.toString()}`)
-  }
+  const initValid =
+    isValidRFC1123Label(namespace) &&
+    (allowCreateNamespace || (preflight?.namespaces ?? []).includes(namespace.trim()))
+  const adoptValid =
+    !!selectedWorkload &&
+    !selectedWorkload.managed &&
+    (selectedWorkload.containers.length <= 1 || !!targetContainer)
+
+  const canConfirmBind =
+    canBind && (isHostEnv ? true : mode === 'adopt' ? adoptValid : initValid)
+
+  const workloadColumns: ColumnsType<ExistingClusterWorkload> = [
+    {
+      title: '工作负载 / 命名空间',
+      key: 'name',
+      width: 200,
+      render: (_, r) => (
+        <div>
+          <Space size={4} wrap>
+            <Typography.Text strong>{r.name}</Typography.Text>
+            {r.name === app.name ? <Tag color="cyan">同名</Tag> : <Tag>异名</Tag>}
+          </Space>
+          <div style={{ fontSize: 12, color: 'var(--ud-text-secondary)' }}>ns: {r.namespace}</div>
+        </div>
+      ),
+    },
+    {
+      title: '当前镜像',
+      key: 'images',
+      ellipsis: true,
+      render: (_, r) => <Typography.Text code>{r.images[0] || '-'}</Typography.Text>,
+    },
+    {
+      title: '副本 / 特性',
+      key: 'replicas',
+      width: 150,
+      render: (_, r) => (
+        <Space size={4} wrap>
+          <span>{r.ready_replicas !== undefined ? `${r.ready_replicas}/${r.replicas}` : r.replicas}</span>
+          {r.hpa_managed && <Tag color="processing">HPA 免管</Tag>}
+          {r.has_service && <Tag>Svc</Tag>}
+          {r.has_ingress && <Tag>Ing</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: '状态',
+      dataIndex: 'managed',
+      key: 'managed',
+      width: 100,
+      render: (managed: boolean) =>
+        managed ? <Tag color="blue">已纳管</Tag> : <Tag color="orange">可收编</Tag>,
+    },
+  ]
 
   const renderFooter = () => {
     if (
@@ -139,20 +346,6 @@ export default function OnboardEnvironmentModal({
         <Button key="close" onClick={handleClose}>
           关闭
         </Button>,
-      ]
-    }
-    if (preflight.status === 'existing_workload') {
-      return [
-        <Button key="close" onClick={handleClose}>
-          {canTakeover ? '取消' : '关闭'}
-        </Button>,
-        ...(canTakeover
-          ? [
-              <Button key="takeover" type="primary" onClick={goTakeover}>
-                前往接管工作台
-              </Button>,
-            ]
-          : []),
       ]
     }
     if (preflight.status === 'already_bound') {
@@ -187,10 +380,14 @@ export default function OnboardEnvironmentModal({
         key="bind"
         type="primary"
         loading={bindMutation.isPending}
-        disabled={!canBind || (!isHostEnv && !namespace)}
+        disabled={!canConfirmBind}
         onClick={() => bindMutation.mutate()}
       >
-        {isHostEnv ? '确认接入主机环境' : '确认接入并初始化配置'}
+        {isHostEnv
+          ? '确认接入主机环境'
+          : mode === 'adopt'
+            ? '确认 0 重启原地收编'
+            : '确认接入并初始化配置'}
       </Button>,
     ]
   }
@@ -205,7 +402,7 @@ export default function OnboardEnvironmentModal({
       open={open}
       onCancel={handleClose}
       footer={renderFooter()}
-      width={620}
+      width={680}
       destroyOnHidden
       maskClosable={!bindMutation.isPending}
       closable={!bindMutation.isPending}
@@ -215,7 +412,7 @@ export default function OnboardEnvironmentModal({
           <Typography.Text type="secondary">
             {isHostEnv
               ? '正在校验 Docker 主机环境接入状态...'
-              : '正在检测目标集群是否存在存量同名负载，并读取可用命名空间...'}
+              : '正在探测目标集群存量工作负载与可用命名空间...'}
           </Typography.Text>
           <Skeleton active paragraph={{ rows: 3 }} title={false} />
         </Space>
@@ -245,28 +442,7 @@ export default function OnboardEnvironmentModal({
           message="该环境已完成接入"
           description={preflight.reason}
         />
-      ) : preflight?.status === 'existing_workload' ? (
-        <Space direction="vertical" style={{ width: '100%' }} size={12}>
-          <Alert
-            type="warning"
-            showIcon
-            message="该环境集群已存在存量同名负载，请走接管工作台反推收编"
-            description={preflight.reason}
-          />
-          <Table<ExistingWorkloadDeployment>
-            size="small"
-            pagination={false}
-            rowKey={(r) => `${r.namespace}/${r.name}`}
-            columns={workloadColumns}
-            dataSource={preflight.existing_deployments ?? []}
-          />
-          {!canTakeover && (
-            <Typography.Text type="secondary">
-              当前账号缺少部署/接管权限（deployments:create），请联系应用负责人（owner）或管理员前往接管工作台处理。
-            </Typography.Text>
-          )}
-        </Space>
-      ) : preflight?.status === 'ready' ? (
+      ) : preflight ? (
         <Space direction="vertical" style={{ width: '100%' }} size={14}>
           {isHostEnv ? (
             <Alert
@@ -277,32 +453,265 @@ export default function OnboardEnvironmentModal({
             />
           ) : (
             <>
-              <Alert
-                type="success"
-                showIcon
-                message="目标集群无存量同名负载，可安全接入"
-                description={`确认后将在 GitOps 仓库自动初始化 apps/${targetEnv?.name ?? ''}/${app.name}/values.yaml 并登记环境绑定，随后即可编辑本环境的构建配置与部署配置并发起首次发布。`}
+              <Segmented
+                block
+                value={mode}
+                onChange={(val) => setMode(val as 'init' | 'adopt')}
+                options={[
+                  {
+                    value: 'init',
+                    label: '场景 A：无存量全新初始化',
+                  },
+                  {
+                    value: 'adopt',
+                    label: `场景 B：收编集群存量负载${unmanagedWorkloads.length > 0 ? `（${unmanagedWorkloads.length}）` : ''}`,
+                  },
+                ]}
               />
-              <Form layout="vertical">
-                <Form.Item
-                  label="目标 K8s 命名空间"
-                  required
-                  help={
-                    (preflight.namespaces ?? []).length === 0
-                      ? '目标集群暂无可用命名空间，请先在集群中创建。'
-                      : '首次部署时将在此命名空间创建工作负载，与现有环境相互隔离。'
-                  }
-                >
-                  <Select
-                    showSearch
-                    placeholder="请选择命名空间"
-                    value={namespace || undefined}
-                    onChange={(v) => setNamespace(v)}
-                    disabled={bindMutation.isPending || !canBind}
-                    options={(preflight.namespaces ?? []).map((ns) => ({ label: ns, value: ns }))}
+
+              {recommendedAdopt && mode === 'adopt' && (
+                <Alert
+                  type="info"
+                  showIcon
+                  message="检测到目标集群存在未纳管存量负载，已智能推荐「场景 B：0 重启原地收编」"
+                  description="直接清洗存量 Deployment 为原生 deployment.yaml + kustomization.yaml，不注入 restartedAt、不改 Pod 模板标签，首同步现网 Pod 100% 零重启，无需跳出到全局导入台。"
+                />
+              )}
+
+              {mode === 'init' ? (
+                <>
+                  <Alert
+                    type="success"
+                    showIcon
+                    message="全新初始化原生 Kustomize 环境配置"
+                    description={`确认后将在 GitOps 配置仓生成 envs/${targetEnv?.name ?? ''}/${app.name}/{deployment.yaml, kustomization.yaml} 并登记环境绑定。`}
                   />
-                </Form.Item>
-              </Form>
+                  <Form layout="vertical">
+                    <Form.Item
+                      label="目标 K8s 命名空间"
+                      required
+                      help={
+                        isNewNamespace ? (
+                          <Tag color="cyan" style={{ marginTop: 4 }}>
+                            首次部署将自动创建该 Namespace（{namespace}）
+                          </Tag>
+                        ) : allowCreateNamespace ? (
+                          '支持选择已有命名空间，或直接输入符合 RFC1123 的新 Namespace 名称（首次部署自动创建）'
+                        ) : (preflight.namespaces ?? []).length === 0 ? (
+                          '目标集群暂无可用命名空间，请先在集群中创建。'
+                        ) : (
+                          '首次部署时将在此命名空间创建工作负载，与现有环境相互隔离。'
+                        )
+                      }
+                    >
+                      <Select
+                        showSearch
+                        optionFilterProp="label"
+                        placeholder={
+                          allowCreateNamespace
+                            ? '选择已有命名空间，或输入新 Namespace 名称'
+                            : '请选择命名空间'
+                        }
+                        value={namespace || undefined}
+                        onSearch={setNsSearch}
+                        onChange={(v) => {
+                          setNamespace(v)
+                          setNsSearch('')
+                        }}
+                        onBlur={() => {
+                          const trimmed = nsSearch.trim()
+                          if (allowCreateNamespace && trimmed && isValidRFC1123Label(trimmed)) {
+                            setNamespace(trimmed)
+                            setNsSearch('')
+                          }
+                        }}
+                        disabled={bindMutation.isPending || !canBind}
+                        options={namespaceOptions}
+                      />
+                    </Form.Item>
+
+                    <Form.Item label="初始化基线配置来源" style={{ marginBottom: 8 }}>
+                      <Radio.Group
+                        value={initStrategy}
+                        onChange={(e) => setInitStrategy(e.target.value)}
+                        style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                      >
+                        {cloneCandidates.length > 0 && (
+                          <Radio value="clone">
+                            从当前应用已有环境克隆基线配置（推荐：继承端口、探针、配额与环境变量键骨架）
+                          </Radio>
+                        )}
+                        <Radio value="blank">空白标准配置初始化（自定义端口与 Service 暴露）</Radio>
+                      </Radio.Group>
+                    </Form.Item>
+
+                    {initStrategy === 'clone' && cloneCandidates.length > 0 ? (
+                      <Form.Item label="克隆来源环境" style={{ marginBottom: 0 }}>
+                        <Select
+                          value={cloneFromEnvId || undefined}
+                          onChange={setCloneFromEnvId}
+                          options={cloneCandidates.map((c, idx) => ({
+                            value: c.id,
+                            label: `${c.name}${idx === 0 ? '（推荐上游环境）' : ''}`,
+                          }))}
+                        />
+                      </Form.Item>
+                    ) : (
+                      <div
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 8,
+                          border: '1px solid var(--ud-border)',
+                          background: 'var(--ud-bg-faint)',
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          alignItems: 'center',
+                          gap: 14,
+                        }}
+                      >
+                        <Radio.Group
+                          size="small"
+                          optionType="button"
+                          buttonStyle="solid"
+                          value={portMode}
+                          onChange={(e) => setPortMode(e.target.value)}
+                          options={[
+                            { value: 'http', label: '监听服务端口' },
+                            { value: 'worker', label: '无端口后台 Worker' },
+                          ]}
+                        />
+                        {portMode === 'http' && (
+                          <Space size={12} wrap>
+                            <InputNumber
+                              size="small"
+                              min={1}
+                              max={65535}
+                              precision={0}
+                              addonBefore="Port"
+                              value={servicePort}
+                              onChange={(v) => setServicePort(Number(v) || 8080)}
+                              style={{ width: 140 }}
+                            />
+                            <Checkbox
+                              checked={createService}
+                              onChange={(e) => setCreateService(e.target.checked)}
+                            >
+                              同步生成 service.yaml
+                            </Checkbox>
+                          </Space>
+                        )}
+                      </div>
+                    )}
+                  </Form>
+                </>
+              ) : existingWorkloads.length === 0 ? (
+                <Alert
+                  type="info"
+                  showIcon
+                  message="目标集群未探测到可收编的存量 Deployment"
+                  description="您可切换至「场景 A：无存量全新初始化」创建标准 Kustomize 部署配置。"
+                />
+              ) : (
+                <Space direction="vertical" style={{ width: '100%' }} size={12}>
+                  <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+                    支持选择同名或异名未纳管 Deployment（实际负载名将写入绑定表 <Typography.Text code>workload_name</Typography.Text>）：
+                  </Typography.Text>
+                  <Table<ExistingClusterWorkload>
+                    size="small"
+                    pagination={{ pageSize: 5, hideOnSinglePage: true }}
+                    rowKey={(r) => `${r.namespace}/${r.name}`}
+                    columns={workloadColumns}
+                    dataSource={existingWorkloads}
+                    rowSelection={{
+                      type: 'radio',
+                      selectedRowKeys: selectedWorkloadKey ? [selectedWorkloadKey] : [],
+                      onChange: (keys) => {
+                        const key = String(keys[0] ?? '')
+                        const found = existingWorkloads.find((w) => `${w.namespace}/${w.name}` === key)
+                        if (found) handleSelectWorkload(found)
+                      },
+                      getCheckboxProps: (r) => ({ disabled: r.managed }),
+                    }}
+                    onRow={(r) => ({
+                      onClick: () => handleSelectWorkload(r),
+                      style: { cursor: r.managed ? 'not-allowed' : 'pointer' },
+                    })}
+                  />
+
+                  {selectedWorkload && (
+                    <div
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: 8,
+                        border: '1px solid var(--ud-border)',
+                        background: 'var(--ud-bg-faint)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                        <Typography.Text strong style={{ fontSize: 13 }}>
+                          收编目标：{selectedWorkload.namespace} / {selectedWorkload.name}
+                        </Typography.Text>
+                        <Tag color="green">首同步 0 Pod 重启</Tag>
+                      </div>
+
+                      {selectedWorkload.hpa_managed && (
+                        <Alert
+                          type="info"
+                          showIcon
+                          message="HPA 副本动态托管兼容（hpa_managed）"
+                          description="已检测到关联 HPA：平台将自动省略固定 replicas 补丁并向 ArgoCD 注入 /spec/replicas ignoreDifferences，绝不与 HPA 抢夺副本数。"
+                        />
+                      )}
+
+                      {(selectedWorkload.plaintext_sensitive_env?.length ?? 0) > 0 && (
+                        <Alert
+                          type="warning"
+                          showIcon
+                          message="检测到疑似明文敏感环境变量告警"
+                          description={`涉及变量：${selectedWorkload.plaintext_sensitive_env!.join('、')}。建议收编后尽快改为平台加密 Secret 引用，避免明文凭证长期留存仓库。`}
+                        />
+                      )}
+
+                      <div>
+                        <Typography.Text style={{ fontSize: 12.5, display: 'block', marginBottom: 4 }}>
+                          目标主容器（<Typography.Text code>target_container</Typography.Text>
+                          {selectedWorkload.containers.length > 1 ? ' · 多容器必选' : ''}）
+                        </Typography.Text>
+                        <Select
+                          style={{ width: '100%' }}
+                          placeholder="选择日常发布镜像的目标主容器"
+                          value={targetContainer || undefined}
+                          onChange={setTargetContainer}
+                          options={selectedWorkload.containers.map((c, idx) => ({
+                            value: c,
+                            label: `${c}${selectedWorkload.images[idx] ? `（${selectedWorkload.images[idx]}）` : ''}`,
+                          }))}
+                        />
+                      </div>
+
+                      <Space size={16} wrap>
+                        <Checkbox
+                          checked={includeServices}
+                          disabled={!selectedWorkload.has_service}
+                          onChange={(e) => setIncludeServices(e.target.checked)}
+                        >
+                          同步导入伴生 Service{!selectedWorkload.has_service ? '（未探测到）' : ''}
+                        </Checkbox>
+                        <Checkbox
+                          checked={includeIngresses}
+                          disabled={!selectedWorkload.has_ingress}
+                          onChange={(e) => setIncludeIngresses(e.target.checked)}
+                        >
+                          同步导入伴生 Ingress{!selectedWorkload.has_ingress ? '（未探测到）' : ''}
+                        </Checkbox>
+                      </Space>
+                    </div>
+                  )}
+                </Space>
+              )}
             </>
           )}
           {!canBind && (

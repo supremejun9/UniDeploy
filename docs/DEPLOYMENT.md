@@ -7,7 +7,8 @@
 | 方式一：Docker Compose（推荐） | 单机快速上线、UAT 环境 | 低 |
 | 方式二：原生二进制 + systemd + Nginx | 需要自定义目录/已有 PG 集群/离线环境 | 中 |
 
-> **K8s 部署**：`deploy/k8s/` Kustomize base + dev/prod overlay（backend 双副本、PG TLS、备份/恢复 Job、NetworkPolicy、构建隔离），见「K8s 镜像发布」与各章节 K8s 标注。
+> **v2.0 一键部署（推荐）**：管理员现可仅维护唯一配置文件 `deploy/unideploy.yaml`（支持 `mode: compose | k8s` 与 PG/Redis/S3/监控内外置可插拔），执行 `cp deploy/unideploy.yaml.example deploy/unideploy.yaml && ./deploy/unideployctl.sh install` 一键装机；可选常驻 `buildkitd` 构建服务池通过 `./deploy/unideployctl.sh install-buildkitd` 或 `kubectl apply -f deploy/k8s/buildkitd-daemon.yaml` 独立部署到 `unideploy-builds` 命名空间。详见 [V2_ARCHITECTURE_UPGRADE_PLAN.md](V2_ARCHITECTURE_UPGRADE_PLAN.md) §9。
+> **K8s 部署**：`deploy/k8s/` 为 `unideploy` 无状态核心 Base，`deploy/components/{postgres,redis,minio,monitoring}` 为可插拔组件，由 `deploy/overlays/{dev,prod}` 组合挂载；`deploy/k8s/native-builder.yaml`、`buildkitd-daemon.yaml` 与 `target-cluster-rbac.yaml` 独立下发。
 > **UAT 投产**：部署门槛与冒烟清单见 [UAT_LAUNCH_PLAN.md](UAT_LAUNCH_PLAN.md) §2.2——安装 + 冒烟链路 + 备份/监控通过后即可接入 UAT 应用；生产门槛（企业 CA/异地备份/告警送达等）不因 UAT 放宽。
 > macOS 本地开发/演示环境不需要本手册：运行 `./deploy/start-local.sh` 一键构建并启动（自动拉起 Docker、构建前后端、等待健康检查、打开浏览器），自检用 `./deploy/check-frontend.sh`。
 
@@ -932,39 +933,21 @@ OLD_ENCRYPT_KEY=<旧密钥> NEW_ENCRYPT_KEY=<新密钥> DATABASE_URL="…" go ru
 | 登录后接口 `401 Token 无效或已过期` | `JWT_SECRET` 不一致、token 过期、改密或账号被删 | 核对各副本密钥一致后重新登录 |
 | 通知 / LDAP 配置显示「已设置」但不生效 | 这两类字段解密失败目前被静默忽略（保留密文原值） | 不能靠接口判断，查日志确认密钥 |
 
-## 模板仓 chart 版本与私有镜像拉取（生产必查）
+## 私有镜像拉取与目标集群 SSA 归属保护（v2.0 Kustomize）
 
-**模板仓 chart 落后会让私有镜像拉取静默失效**：平台已下发 pull Secret 与 Helm 参数，但旧 chart
-不消费 `.Values.imagePullSecrets`，渲染出的 Deployment 没有 `imagePullSecrets` → Pod
-`no basic auth credentials` → ImagePullBackOff，而部署记录仍 `success`、ArgoCD 仍 `Synced`
-（演练实证：`docs/archive/E1_E2_DRILL_RECORD.md` 阶段六 E2-4 / 发现 16）。首次安装与每次升级平台后都要核对：
+v2.0 已彻底废除旧版公共 Helm chart 模板仓，所有应用直接以原生 K8s YAML + `kustomization.yaml` 存放在 GitLab 的 `envs/<env>/<app>/` 目录中：
 
-```bash
-# 1) 模板仓 chart 必须含 imagePullSecrets 消费块与 _helpers.tpl（缺任一即为旧版）
-curl -s -H "PRIVATE-TOKEN: $GITLAB_TOKEN" \
-  "$GITLAB_URL/api/v4/projects/<urlencoded-project>/repository/files/templates%2Fgeneric%2Ftemplates%2Fdeployment.yaml/raw?ref=main" \
-  | grep -A2 'with .Values.imagePullSecrets'      # 期望命中；无输出说明是旧 chart
-# 2) 用当前仓库的 templates-seed/ 同步（单次原子提交，自动探测 create/update）
-GITLAB_URL=… GITLAB_PROJECT=… GITLAB_TOKEN=… ./scripts/upload-templates.sh
-```
-
-- `scripts/upload-templates.sh` 会无条件 `source .env.deploy-templates`；该文件有语法错误时脚本
-  在 `set -euo pipefail` 下直接退出（演练踩到）。同步前先 `bash -n .env.deploy-templates` 自查。
-- 同步后对已存在应用执行一次 sync（或等 auto-sync），再确认 Deployment pod spec 出现
-  `imagePullSecrets: [{name: unideploy-regcred-<app>}]`，不能只看 ArgoCD 参数齐全。
-
-私有镜像拉取链路：应用绑定镜像仓库凭据 → 平台在目标命名空间派生 Secret `unideploy-regcred-<app>`
-（`kubernetes.io/dockerconfigjson`）→ 注入 Helm 参数 `imagePullSecrets[0].name` → chart 消费。
-凭据 `registry_url` 的 host 必须与镜像 registry host 一致（dockerhub 归一为 `docker.io`、
-华为 SWR 为 `swr.<region>.myhuaweicloud.com`），否则 auths 键不匹配、kubelet 视为匿名拉取。
-换绑凭据会即时刷新该 Secret。
+- **私有镜像拉取链路**：应用绑定镜像仓库凭证 → 平台通过零读权限 Server-Side Apply（`FieldManager: unideploy-app-<appID>`）在目标命名空间下发专属 `unideploy-regcred-<app>`（`kubernetes.io/dockerconfigjson`），并将 `imagePullSecrets` 显式写入 `kustomization.yaml` Strategic Merge Patch。
+- **平台加密业务 Secret**：业务密钥由平台 PostgreSQL `AES-256-GCM` 加密存储（只写不回显），严禁入 Git；下发时强制 `Force: false` 防止跨应用同名覆盖，Git 内仅存 `envFrom[].secretRef` 引用名。
+- **目标集群最小 RBAC**：在目标业务集群部署最新的 `deploy/k8s/target-cluster-rbac.yaml`（已补齐 `secrets` 写权限、新建 Namespace 兜底权限及 `pods/delete` 单 Pod 重建权限）。
+- 凭证 `registry_url` 的 host 必须与镜像 registry host 一致（dockerhub 归一为 `docker.io`、华为 SWR 为 `swr.<region>.myhuaweicloud.com`），换绑凭证后可在系统设置一键批量重推集群 PullSecret 并查看逐环境回执。
 
 排障对照：
 
 | Pod 事件 | 含义 | 处置 |
 |---|---|---|
-| `no basic auth credentials` | Deployment 没有 imagePullSecrets（多为旧 chart） | 按上文同步模板仓 + sync |
-| `401 Unauthorized` | Secret 已下发但用户名/口令错误 | 核对凭据；平台 `/deployments/:id/resources` 可见 ImagePullBackOff |
+| `no basic auth credentials` | `kustomization.yaml` 未绑定 `imagePullSecrets` 或未同步 | 检查应用镜像凭证绑定并在应用详情触发配置同步 |
+| `401 Unauthorized` | Secret 已下发但用户名/口令或华为云 SWR AK/SK 失效 | 核对凭证并在镜像凭证页点击「重推集群 PullSecret」 |
 | 拉取长时间停滞、无网络请求 | 节点 containerd ingest 状态残留（演练踩到） | 重启节点 containerd（运行中容器由 shim 维持） |
 
 - **应用删除与实时清理**：普通应用删除时支持按环境独立勾选实时清理 ArgoCD Application（`cleanup_argo_env_ids`）与 GitOps 目录（`cleanup_git_env_ids`）；不勾选时仅软删平台记录，保留发布历史与外部资源。已登记未毕业的接管应用不新建外部清理清单，退役工作负载及凭据应走独立审批下线流程。

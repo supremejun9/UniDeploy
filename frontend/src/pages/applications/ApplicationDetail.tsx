@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Alert, Button, Skeleton, Space, message } from 'antd'
-import dayjs from 'dayjs'
 import GlassCard from '../../components/ui/GlassCard'
 import QueryState from '../../components/ui/QueryState'
 import { extractExpectedImageTag } from '../../utils/applicationBinding'
@@ -11,6 +10,7 @@ import EnvTabBar from './EnvTabBar'
 import GitOpsHealthBanner from './GitOpsHealthBanner'
 import HostDeployModal from './HostDeployModal'
 import OnboardEnvironmentModal from './OnboardEnvironmentModal'
+import RuntimeConfigDrawer from './RuntimeConfigDrawer'
 import TakeoverStatusBanner from './TakeoverStatusBanner'
 import UnifiedPublishModal from './UnifiedPublishModal'
 import { useApplicationDetail } from './useApplicationDetail'
@@ -23,6 +23,7 @@ export default function ApplicationDetailPage() {
   const { app, appQuery, runtimeQuery, environmentsQuery, valuesQuery, deploymentsQuery, podsQuery, argocdStatusQuery } = detail
   const [hostDeployOpen, setHostDeployOpen] = useState(false)
   const [k8sPublishOpen, setK8sPublishOpen] = useState(false)
+  const [runtimeConfigOpen, setRuntimeConfigOpen] = useState(false)
 
   const activeEnv = (environmentsQuery.data ?? []).find((e) => e.id === detail.activeEnvId)
   const isHostEnv = activeEnv?.env_type === 'host'
@@ -83,11 +84,6 @@ export default function ApplicationDetailPage() {
     )
   }
 
-  const graduationAttempt =
-    app.takeover?.status === 'registered' && app.graduation_attempted_at
-      ? dayjs(app.graduation_attempted_at)
-      : null
-
   return (
     <div>
       <DetailHeader
@@ -95,10 +91,16 @@ export default function ApplicationDetailPage() {
         environmentId={detail.activeEnvId}
         environmentName={detail.activeEnvName}
         onOpenDeploymentConfig={detail.onOpenDeploymentConfig}
+        onOpenRuntimeConfig={!isHostEnv ? () => setRuntimeConfigOpen(true) : undefined}
         onOpenPipeline={() => setHostDeployOpen(true)}
         onOpenPublish={() => (isHostEnv ? setHostDeployOpen(true) : setK8sPublishOpen(true))}
         isHostEnv={isHostEnv}
         environments={environmentsQuery.data}
+        envRows={detail.envRows}
+        envBinding={detail.envBinding}
+        envPermissions={detail.envPermissionsQuery.data}
+        onEnvironmentUnbound={detail.onEnvironmentUnbound}
+        manifestSummary={valuesQuery.data?.manifest_summary ?? null}
         argocd={argocdStatusQuery.data?.argocd ?? null}
         argocdUrl={detail.envArgocdUrl}
         latestDeployment={detail.envLatestDeployment}
@@ -127,20 +129,6 @@ export default function ApplicationDetailPage() {
         environmentId={detail.activeEnvId}
         environmentName={detail.activeEnvName}
       />
-
-      {graduationAttempt && (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 12 }}
-          message="自动毕业尚未完成"
-          description={
-            graduationAttempt.isValid()
-              ? `最近尝试：${graduationAttempt.format('YYYY-MM-DD HH:mm:ss')}。应用仍由原接管任务管理。`
-              : '应用仍由原接管任务管理。'
-          }
-        />
-      )}
 
       {!isHostEnv && runtimeQuery.isError && (
         <Alert
@@ -184,12 +172,18 @@ export default function ApplicationDetailPage() {
         activeEnvId={detail.activeEnvId}
         activeEnvName={detail.activeEnvName}
         activeEnv={activeEnv}
+        envPermissions={detail.envPermissionsQuery.data}
         podsBadge={detail.podsBadge}
         pods={podsQuery.data}
         envArgocdUrl={detail.envArgocdUrl}
         expectedConfig={valuesQuery.data?.deployment_config ?? null}
-        expectedImageTag={extractExpectedImageTag(valuesQuery.data?.content)}
+        manifestSummary={valuesQuery.data?.manifest_summary ?? null}
+        expectedImageTag={extractExpectedImageTag(
+          valuesQuery.data?.content,
+          valuesQuery.data?.manifest_summary?.image,
+        )}
         expectedValuesError={valuesQuery.isError}
+        expectedValuesLoading={valuesQuery.isLoading || (valuesQuery.isFetching && !valuesQuery.data)}
         expectedValuesUnbound={detail.valuesUnbound}
         runtimeLoading={runtimeQuery.isLoading}
         runtimeUpdatedAt={runtimeQuery.dataUpdatedAt}
@@ -199,6 +193,7 @@ export default function ApplicationDetailPage() {
         deploymentsError={deploymentsQuery.isError}
         onRetryDeployments={() => void deploymentsQuery.refetch()}
         onOpenDeployments={detail.onOpenDeployments}
+        onOpenRuntimeConfig={!isHostEnv ? () => setRuntimeConfigOpen(true) : undefined}
         onDeployDraftDirtyChange={detail.setDeployDraftDirty}
         onBuildDraftDirtyChange={detail.setBuildDraftDirty}
         canManageIgnoreFields={detail.canEdit}
@@ -210,11 +205,26 @@ export default function ApplicationDetailPage() {
         open={!!detail.onboardTargetEnv}
         app={app}
         targetEnv={detail.onboardTargetEnv}
+        boundEnvs={detail.envTabs}
+        environments={environmentsQuery.data ?? []}
         canBind={detail.canEdit}
         onClose={() => detail.setOnboardTargetEnv(null)}
         onBound={detail.onEnvironmentBound}
         onSwitchExistingEnv={detail.onSwitchExistingEnv}
       />
+
+      {!isHostEnv && (
+        <RuntimeConfigDrawer
+          open={runtimeConfigOpen}
+          app={app}
+          environmentId={detail.activeEnvId}
+          environmentName={detail.activeEnvName}
+          env={activeEnv}
+          binding={detail.envBinding}
+          onClose={() => setRuntimeConfigOpen(false)}
+          onOpenYamlTab={detail.onOpenDeploymentConfig}
+        />
+      )}
 
       {isHostEnv ? (
         <HostDeployModal
@@ -230,6 +240,12 @@ export default function ApplicationDetailPage() {
           open={k8sPublishOpen}
           app={app}
           env={activeEnv}
+          workloadKind={
+            valuesQuery.data?.manifest_summary?.workload_kind ||
+            (detail.envBinding && 'workload_kind' in detail.envBinding
+              ? detail.envBinding.workload_kind
+              : undefined)
+          }
           currentImageTag={detail.deploymentsStale ? undefined : detail.envLatestDeployment?.image_tag}
           onClose={() => setK8sPublishOpen(false)}
           onOpenPipeline={detail.onOpenPipeline}

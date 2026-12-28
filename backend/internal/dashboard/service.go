@@ -375,13 +375,14 @@ func (s *Service) visibleAppNameSet(ctx context.Context, userID string) (map[str
 		return map[string]struct{}{}, nil
 	}
 	var apps []struct {
-		Name         string
-		TakeoverArgo string
+		Name    string
+		ArgoApp string
 	}
 	if err := s.db.WithContext(ctx).Raw(`
-SELECT a.name, COALESCE(a.takeover->>'argocd_application', '') AS takeover_argo
+SELECT a.name, COALESCE(b.argocd_application, '') AS argo_app
 FROM applications a
 JOIN application_members m ON m.application_id = a.id
+LEFT JOIN application_gitops_bindings b ON b.application_id = a.id AND b.deleted_at IS NULL
 WHERE m.user_id = ? AND a.deleted_at IS NULL`, userID).Scan(&apps).Error; err != nil {
 		return nil, err
 	}
@@ -390,8 +391,8 @@ WHERE m.user_id = ? AND a.deleted_at IS NULL`, userID).Scan(&apps).Error; err !=
 		if a.Name != "" {
 			allowed[a.Name] = struct{}{}
 		}
-		if a.TakeoverArgo != "" {
-			allowed[a.TakeoverArgo] = struct{}{}
+		if a.ArgoApp != "" {
+			allowed[a.ArgoApp] = struct{}{}
 		}
 	}
 	return allowed, nil
@@ -447,6 +448,7 @@ func (s *Service) EnvironmentsForUser(ctx context.Context, userID string, isAdmi
 	// 并发上限 4 与快照同步/运行时读取侧一致；healths 按 index 回填，输出顺序与串行版一致。
 	// 循环体的外部调用自带 3s 超时；ctx 取消时不再排队新任务并尽快返回空结果
 	groups := buildArgoEnvGroups(envs)
+	bindingOwners := s.loadBindingArgoOwners(ctx)
 	result := make([]EnvironmentHealth, len(envs))
 	var wg sync.WaitGroup
 	limit := make(chan struct{}, 4)
@@ -475,7 +477,7 @@ func (s *Service) EnvironmentsForUser(ctx context.Context, userID string, isAdmi
 				health.DeploymentSuccessRate = successRateCounts(st.Success, st.Failed, st.Rollback, st.Aborted)
 			}
 			health.TotalPods = s.podCount(ctx, &env)
-			degradedCount, degradedNames := s.degradedApps(ctx, &env, groups[env.ID])
+			degradedCount, degradedNames := s.degradedApps(ctx, &env, groups[env.ID], bindingOwners)
 			if allowedApps != nil {
 				filtered := make([]string, 0, len(degradedNames))
 				for _, name := range degradedNames {
@@ -527,12 +529,13 @@ func (s *Service) podCount(ctx context.Context, env *model.Environment) int {
 	return 0
 }
 
-func (s *Service) degradedApps(ctx context.Context, env *model.Environment, group *argoEnvGroup) (int, []string) {
-	// 缓存查询+外部调用+缓存写回经 singleflight 合并：TTL 过期瞬间同环境的
-	// 并发请求只回源一次（失败也写缓存空列表，现状语义保留）。
-	// 缓存只存原始应用列表，归属过滤按本次请求的环境组实时计算
-	v, _, _ := s.argoGroup.Do("argo|"+env.ID, func() (any, error) {
-		cacheKey := env.ID
+func (s *Service) degradedApps(ctx context.Context, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]string) (int, []string) {
+	if env.IsHost() && strings.TrimSpace(env.ArgoCDURL) == "" {
+		return 0, nil
+	}
+	// 按 normalize(argocd_url) 合并缓存与 singleflight：多环境共享 ArgoCD 时仅拉取单次
+	cacheKey := argoInstanceCacheKey(env)
+	v, _, _ := s.argoGroup.Do("argo|"+cacheKey, func() (any, error) {
 		s.externalMu.Lock()
 		if cached, ok := s.argoCache[cacheKey]; ok && time.Now().Before(cached.expires) {
 			snap := cached.value
@@ -561,14 +564,12 @@ func (s *Service) degradedApps(ctx context.Context, env *model.Environment, grou
 	health := argoHealth{}
 	for i := range snap.apps {
 		app := &snap.apps[i]
-		if !argoAppOwnedByEnv(app, env, group) {
+		if !argoAppOwnedByEnvWithBindings(app, env, group, bindingOwners) {
 			continue
 		}
 		health.total++
 		if app.Health == "Degraded" {
 			health.degraded++
-			// ArgoCD 应用名约定为 {appName}-{envName}（deployment_service.ArgoCDApplicationName），
-			// 剥后缀映射回平台应用名；后缀不匹配的（手工/接管应用）保留原名
 			health.names = append(health.names, strings.TrimSuffix(app.Name, "-"+env.Name))
 		}
 	}

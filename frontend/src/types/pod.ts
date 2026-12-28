@@ -5,6 +5,14 @@ export interface PodContainerSummary {
   restarts: number
   state: string
   state_reason?: string
+  cpu_usage_milli?: number
+  memory_usage_bytes?: number
+  cpu_request_milli?: number
+  memory_request_bytes?: number
+  cpu_limit_milli?: number
+  memory_limit_bytes?: number
+  cpu_usage_percent?: number
+  memory_usage_percent?: number
 }
 
 export interface PodSummary {
@@ -18,6 +26,17 @@ export interface PodSummary {
   restarts: number
   created_at: string
   containers: PodContainerSummary[]
+  init_containers?: PodContainerSummary[]
+  cpu_usage?: string
+  memory_usage?: string
+  cpu_usage_milli?: number
+  memory_usage_bytes?: number
+  cpu_request_milli?: number
+  memory_request_bytes?: number
+  cpu_limit_milli?: number
+  memory_limit_bytes?: number
+  cpu_usage_percent?: number
+  memory_usage_percent?: number
 }
 
 export interface PodLogResult {

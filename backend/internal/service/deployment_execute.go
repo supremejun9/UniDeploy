@@ -115,6 +115,9 @@ func (s *DeploymentService) applyAndTrack(ctx context.Context, recordID string, 
 		if err != nil {
 			return err
 		}
+		if model.IsTerminalDeploymentStatus(record.Status) {
+			return nil
+		}
 		// 同 Tag 重部署没有新 rollout：若 ArgoCD 当前已 Healthy+Synced，
 		// 直接以成功收敛，避免轮询按镜像列表匹配失败后误判超时失败（B12）
 		if noChange && s.finishNoChangeDeployment(ctx, record) {
@@ -178,10 +181,88 @@ func (s *DeploymentService) trackAppliedDeployment(ctx context.Context, record *
 	}
 }
 
+func (s *DeploymentService) applyConfigChangeDeployment(ctx context.Context, client *argocd.Client, record *model.DeploymentRecord, app *model.Application, env *model.Environment, target model.DeploymentTarget) (bool, bool, error) {
+	if s.applicationSvc == nil {
+		return false, false, errx.ServiceUnavailable("GitOps 配置服务未装配，无法执行配置变更单")
+	}
+	sha, err := s.applicationSvc.CommitPendingFiles(
+		ctx,
+		app.ID,
+		env.ID,
+		record.PendingFiles,
+		record.BaseCommitSHA,
+		record.ChangeType,
+		record.Description,
+		record.Operator,
+	)
+	if err != nil {
+		return false, false, err
+	}
+	if sha != "" {
+		record.GitCommitSHA = sha
+		if uerr := s.deploys.UpdateGitCommitSHA(ctx, record.ID, sha); uerr != nil {
+			logger.WithCtx(ctx).Warn("记录配置变更 Commit SHA 失败（不影响部署执行）",
+				zap.String("deployment", record.ID), zap.String("commit_sha", sha), zap.Error(uerr))
+		}
+	}
+	appliedAt := time.Now()
+	if strings.TrimSpace(env.ArgoCDURL) == "" || client == nil {
+		ok, merr := s.deploys.MarkApplied(ctx, record.ID, appliedAt)
+		if merr != nil || !ok {
+			return ok, false, merr
+		}
+		if updated, uerr := s.deploys.UpdateObservedStatus(ctx, record.ID, model.DeploymentStatusSuccess, &appliedAt); uerr == nil && updated {
+			record.Status, record.FinishedAt = model.DeploymentStatusSuccess, &appliedAt
+			s.onDeploymentTerminal(record, appliedAt)
+		}
+		return true, true, nil
+	}
+	live, lerr := client.GetApplicationInProject(ctx, target.Name, target.Project)
+	if errors.Is(lerr, argocd.ErrApplicationAbsent) {
+		ok, merr := s.deploys.MarkApplied(ctx, record.ID, appliedAt)
+		if merr != nil || !ok {
+			return ok, false, merr
+		}
+		if updated, uerr := s.deploys.UpdateObservedStatus(ctx, record.ID, model.DeploymentStatusSuccess, &appliedAt); uerr == nil && updated {
+			record.Status, record.FinishedAt = model.DeploymentStatusSuccess, &appliedAt
+			s.onDeploymentTerminal(record, appliedAt)
+		}
+		return true, true, nil
+	}
+	if lerr != nil {
+		return false, false, deploymentArgoWriteError(lerr)
+	}
+	if target.ArgoUID != "" {
+		if err := checkDeploymentArgoUID(live, target.ArgoUID); err != nil {
+			return false, false, err
+		}
+	}
+	if rerr := client.RefreshApplicationInProject(ctx, target.Name, target.Project); rerr != nil {
+		logger.WithCtx(ctx).Warn("配置变更触发 ArgoCD 硬刷新失败（等待定时轮询收敛）",
+			zap.String("deployment", record.ID), zap.String("argocd_app", target.Name), zap.Error(rerr))
+	}
+	if !liveHasAutomatedSync(live) {
+		if serr := client.SyncApplicationInProjectWithRevision(ctx, target.Name, target.Project, sha); serr != nil {
+			return false, false, deploymentArgoWriteError(serr)
+		}
+	}
+	ok, err := s.deploys.MarkApplied(ctx, record.ID, appliedAt)
+	return ok, false, err
+}
+
 // applyDeployment 写入 ArgoCD 应用并标记 applied。noChange 表示本次 spec 未发生改动
 // （同 Tag 重部署），调用方无需等待新 rollout，可直接按当前 ArgoCD 健康状态收敛（B12）。
 func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.DeploymentRecord, app *model.Application, env *model.Environment, target model.DeploymentTarget, approved bool) (applied bool, noChange bool, err error) {
-	client := s.argo(env)
+	var client *argocd.Client
+	if s.argo != nil && strings.TrimSpace(env.ArgoCDURL) != "" {
+		client = s.argo(env)
+	}
+	if len(record.PendingFiles) > 0 {
+		return s.applyConfigChangeDeployment(ctx, client, record, app, env, target)
+	}
+	if client == nil {
+		client = s.argo(env)
+	}
 	spec := deploymentSpec(target, app, record.ImageTag)
 	rollback := record.RollbackFrom != nil
 	envTakeover := isTakeoverEnv(app, env.ID)
@@ -192,8 +273,6 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 		}
 		return false, false, errx.Conflict("发布记录缺少受理时的 ArgoCD 应用身份，请重新发起")
 	}
-	// B14 live 预检条件按目标环境构建配置判定，与应用级初始值解耦：
-	// 环境级配了凭证时也须校验 ArgoCD 应用 UID / 源，避免跳过预检
 	envHasPullCredential := false
 	if s.applicationSvc != nil {
 		cfg, cerr := s.applicationSvc.effectiveBuildConfig(ctx, app, env.ID)
@@ -202,7 +281,6 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 		}
 		envHasPullCredential = cfg.RegistryCredentialID != ""
 	}
-	precheckedTakeoverDiff := false
 	if rollback || envHasPullCredential || spec.PureGitOps {
 		live, err := client.GetApplicationInProject(ctx, spec.Name, spec.Project)
 		if err != nil {
@@ -219,16 +297,8 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 				return false, false, errx.Conflict("ArgoCD 应用正在执行其他操作，暂不能回滚")
 			}
 		} else {
-			if _, err := liveDeploymentSource(live, spec, envTakeover || approved); err != nil {
+			if _, err := liveDeploymentSource(live, spec, envTakeover || approved || spec.Kustomize); err != nil {
 				return false, false, err
-			}
-			// S5 纯 GitOps 接管首部署：在写 Git values.yaml 前先做工作负载差异干跑，
-			// 避免 409 差异拦截前已经污染 Git 历史
-			if spec.PureGitOps && envTakeover && !liveHasAutomatedSync(live) && !record.Force {
-				if err := s.checkTakeoverWorkloadDiff(ctx, app, env, spec.ImageTag); err != nil {
-					return false, false, err
-				}
-				precheckedTakeoverDiff = true
 			}
 		}
 	}
@@ -236,18 +306,13 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 	if err != nil {
 		return false, false, err
 	}
-	spec.ImagePullSecret = pullSecret
-	if pullSecret != "" {
-		index, err := s.pullSecretParamIndex(ctx, app, target)
-		if err != nil {
-			return false, false, err
-		}
-		spec.ImagePullSecretIndex = index
+	if !spec.Kustomize {
+		spec.ImagePullSecret = pullSecret
 	}
-	// S5 纯 GitOps 单一真相源：Git values.yaml 优先强一致提交；失败直接中止部署，不触碰 ArgoCD
+	// 纯 GitOps 单一真相源：Git Kustomize 清单优先强一致提交；失败直接中止部署，不触碰 ArgoCD
 	gitChanged := false
 	if spec.PureGitOps {
-		gitChanged, err = s.commitPureGitOpsImageTag(ctx, app, target, record)
+		gitChanged, err = s.commitPureGitOpsImageTag(ctx, app, env, target, record)
 		if err != nil {
 			return false, false, err
 		}
@@ -270,6 +335,9 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 				if takeoverArgoOperationActive(live) {
 					return false, errx.Conflict("ArgoCD 应用正在执行其他操作，暂不能回滚")
 				}
+				if spec.Kustomize {
+					return false, nil
+				}
 				return argocd.PatchDeploymentImage(source, patchTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
 			}()
 			if err == nil && change {
@@ -286,19 +354,21 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			return verifyDeploymentImageSpec(live, spec)
 		})
 	} else {
-		specChanged, err = s.updateDeploymentApplication(ctx, client, app, env, spec, target.ArgoUID, record.Force || precheckedTakeoverDiff, approved)
+		specChanged, err = s.updateDeploymentApplication(ctx, client, app, env, spec, target.ArgoUID, record.Force, approved)
 	}
 	if err != nil {
 		return false, false, deploymentArgoWriteError(err)
 	}
-	// 在触发 ArgoCD Refresh / Tracked Sync 之前采样应用时间基线，避免网络往返耗时导致
-	// AppliedAt 晚于旧 revision 调谐完成时间而缩小防旧窗口。
 	appliedAt := time.Now()
-	// S5 纯 GitOps：Git 提交后通知 ArgoCD 硬刷新，秒级感知新 commit 而不干等 3 分钟默认轮询
 	if spec.PureGitOps && gitChanged {
 		if rerr := client.RefreshApplicationInProject(ctx, target.Name, target.Project); rerr != nil {
 			logger.WithCtx(ctx).Warn("纯 GitOps 触发 ArgoCD 刷新失败（等待 ArgoCD 定时轮询收敛）",
 				zap.String("deployment", record.ID), zap.String("argocd_app", target.Name), zap.Error(rerr))
+		}
+		if !rollback && !spec.AutomatedEnabled() {
+			if serr := client.SyncApplicationInProjectWithRevision(ctx, target.Name, target.Project, strings.TrimSpace(record.GitCommitSHA)); serr != nil {
+				return false, false, deploymentArgoWriteError(serr)
+			}
 		}
 	}
 	if rollback && !envTakeover {

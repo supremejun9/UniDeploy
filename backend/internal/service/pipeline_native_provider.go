@@ -163,7 +163,23 @@ func (p *NativeProvider) BuildEnvID(ctx context.Context, pipeline *model.Pipelin
 	if err != nil {
 		return "", errx.NotFound("应用不存在")
 	}
-	return appBuildEnvID(app), nil
+	return p.resolveAppBuildEnvID(ctx, app), nil
+}
+
+func (p *NativeProvider) resolveAppBuildEnvID(ctx context.Context, app *model.Application) string {
+	if id := appBuildEnvID(app); id != "" {
+		return id
+	}
+	if p.apps != nil && p.apps.DB() != nil && app != nil {
+		var row model.ApplicationGitOpsBinding
+		if berr := p.apps.DB().WithContext(ctx).
+			Where("application_id = ? AND environment_id IS NOT NULL", app.ID).
+			Order("created_at ASC").
+			First(&row).Error; berr == nil {
+			return strings.TrimSpace(row.EnvironmentID)
+		}
+	}
+	return ""
 }
 
 // appBuildEnvID 从应用绑定读取构建集群环境 ID：普通应用取 GitOps 绑定，
@@ -288,7 +304,7 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	// 构建配置按环境解析：流水线所属环境优先，其次应用主绑定环境，无独立配置行回退应用级初始值
 	envID := pipeline.EnvID()
 	if envID == "" {
-		envID = appBuildEnvID(app)
+		envID = p.resolveAppBuildEnvID(ctx, app)
 	}
 	buildCfg := appLevelBuildConfig(app)
 	if p.buildConfigs != nil && envID != "" {
@@ -411,6 +427,10 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	if depSecretName != "" {
 		depSecret = dependencySecret(depSecretName, pipeline, runID, depData)
 	}
+	var buildkitMode, buildkitDaemonAddr string
+	if p.resolver != nil && envID != "" {
+		buildkitMode, buildkitDaemonAddr = p.resolver.ResolveBuildkitOptions(ctx, envID)
+	}
 	spec := native.BuildInput{
 		JobName:              jobName,
 		RunID:                runID,
@@ -422,6 +442,8 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		RegistrySecretName:   native.SecretName(jobName, "reg"),
 		BuildkitImage:        p.buildkitImage,
 		BuildkitdToml:        p.buildkitdToml,
+		BuildkitMode:         buildkitMode,
+		BuildkitDaemonAddr:   buildkitDaemonAddr,
 		ImageRef:             imageReference(registryHost, project, app, sanitizeImageTag(tag)),
 		DockerfilePath:       dockerfilePath,
 		DockerfileInline:     dockerfileInline,
@@ -549,7 +571,8 @@ func (p *NativeProvider) resolveGitToken(ctx context.Context, gitRepo string) (s
 	return "", errx.Validation("未找到该仓库所在 Git 实例的访问令牌（请在「系统设置 → 构建凭证」新增 Git Token 并填写对应 Host，也兼容存量 GitLab 代码克隆凭证），构建暂不支持该仓库")
 }
 
-// rewriteGitURL 将仓库地址改写为带克隆凭证的 HTTPS URL（凭证只进 Secret 不进日志）
+// rewriteGitURL 将仓库地址改写为带克隆凭证的 HTTP/HTTPS URL（凭证只进 Secret 不进日志）；
+// 显式配置为 http:// 的内网 GitLab 保留 http 协议，其余形态默认升级为 https。
 func rewriteGitURL(raw, token string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -569,7 +592,11 @@ func rewriteGitURL(raw, token string) (string, error) {
 	if parsed.Host == "" {
 		return "", fmt.Errorf("缺少主机名: %s", raw)
 	}
-	parsed.Scheme = "https"
+	if !strings.EqualFold(parsed.Scheme, "http") {
+		parsed.Scheme = "https"
+	} else {
+		parsed.Scheme = "http"
+	}
 	parsed.User = url.UserPassword("oauth2", token)
 	return parsed.String(), nil
 }

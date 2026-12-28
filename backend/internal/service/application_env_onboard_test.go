@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -24,37 +27,58 @@ import (
 func newMockOnboardGitLab(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
-	files := map[string]string{
-		"templates/generic/Chart.yaml":  "apiVersion: v2\nname: generic\nversion: 1.0.0\n",
-		"templates/generic/values.yaml": "service: {enabled: false}\n",
-	}
+	files := map[string]string{}
 	committed := make([]string, 0)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		path := r.URL.Path
-		if strings.Contains(path, "/branches/") {
+		w.Header().Set("Content-Type", "application/json")
+		unescaped, _ := url.PathUnescape(r.URL.EscapedPath())
+		if strings.Contains(unescaped, "/branches/") {
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "master"})
 			return
 		}
-		if strings.HasSuffix(path, "/commits") {
+		if r.Method == http.MethodGet && strings.HasSuffix(unescaped, "/repository/tree") {
+			if pg := r.URL.Query().Get("page"); pg != "" && pg != "1" {
+				_ = json.NewEncoder(w).Encode([]map[string]string{})
+				return
+			}
+			dir := strings.Trim(r.URL.Query().Get("path"), "/")
+			prefix := dir + "/"
+			nodes := make([]map[string]string, 0)
+			for fp := range files {
+				if strings.HasPrefix(fp, prefix) && !strings.Contains(strings.TrimPrefix(fp, prefix), "/") {
+					nodes = append(nodes, map[string]string{"type": "blob", "name": path.Base(fp), "path": fp})
+				}
+			}
+			sort.Slice(nodes, func(i, j int) bool { return nodes[i]["path"] < nodes[j]["path"] })
+			_ = json.NewEncoder(w).Encode(nodes)
+			return
+		}
+		if strings.HasSuffix(unescaped, "/commits") {
 			var body struct {
 				Actions []struct {
-					Action, Content string
-					FilePath        string `json:"file_path"`
+					Action, Content, Encoding string
+					FilePath                  string `json:"file_path"`
 				} `json:"actions"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			for _, a := range body.Actions {
-				raw, _ := base64.StdEncoding.DecodeString(a.Content)
-				files[a.FilePath] = string(raw)
+				text := a.Content
+				if a.Encoding == "base64" {
+					raw, _ := base64.StdEncoding.DecodeString(a.Content)
+					text = string(raw)
+				}
+				files[a.FilePath] = text
 				committed = append(committed, a.FilePath)
 			}
+			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": "commit-1"})
 			return
 		}
-		for filePath, text := range files {
-			if strings.Contains(path, filePath) {
+		if strings.Contains(unescaped, "/repository/files/") {
+			_, fp, _ := strings.Cut(unescaped, "/repository/files/")
+			if text, ok := files[fp]; ok {
 				_ = json.NewEncoder(w).Encode(map[string]string{
 					"content":        base64.StdEncoding.EncodeToString([]byte(text)),
 					"last_commit_id": "v1",
@@ -124,7 +148,7 @@ func TestEnvironmentOnboardPreflightAndBind(t *testing.T) {
 	}
 	createDeploymentFixtureRow(t, db, &repo)
 
-	uatEnv := &model.Environment{Name: "uat-" + model.NewUUID()[:6], K8sClusterURL: "https://uat.k8s", ArgoCDURL: "https://uat.argo", IsActive: true}
+	uatEnv := &model.Environment{Name: "uat-" + model.NewUUID()[:6], K8sClusterURL: "https://uat.k8s", ArgoCDURL: "https://uat.argo", GitOpsRepoID: repo.ID, GitOpsBranch: "master", IsActive: true}
 	createDeploymentFixtureRow(t, db, uatEnv)
 
 	r2 := int32(2)
@@ -140,11 +164,11 @@ func TestEnvironmentOnboardPreflightAndBind(t *testing.T) {
 			Status: appsv1.DeploymentStatus{ReadyReplicas: 2},
 		},
 	})
-	occupiedEnv := &model.Environment{Name: "dev-occ-" + model.NewUUID()[:6], K8sClusterURL: "https://dev.k8s", K8sKubeconfig: occupiedKube, ArgoCDURL: "https://dev.argo", IsActive: true}
+	occupiedEnv := &model.Environment{Name: "dev-occ-" + model.NewUUID()[:6], K8sClusterURL: "https://dev.k8s", K8sKubeconfig: occupiedKube, ArgoCDURL: "https://dev.argo", GitOpsRepoID: repo.ID, GitOpsBranch: "master", IsActive: true}
 	createDeploymentFixtureRow(t, db, occupiedEnv)
 
 	cleanKube := newMockOnboardCluster(t, []string{"default", "kr-local"}, nil)
-	cleanEnv := &model.Environment{Name: "dev-clean-" + model.NewUUID()[:6], K8sClusterURL: "https://clean.k8s", K8sKubeconfig: cleanKube, ArgoCDURL: "https://clean.argo", IsActive: true}
+	cleanEnv := &model.Environment{Name: "dev-clean-" + model.NewUUID()[:6], K8sClusterURL: "https://clean.k8s", K8sKubeconfig: cleanKube, ArgoCDURL: "https://clean.argo", GitOpsRepoID: repo.ID, GitOpsBranch: "master", IsActive: true}
 	createDeploymentFixtureRow(t, db, cleanEnv)
 
 	appsRepo := repository.NewApplicationRepository(db)
@@ -154,28 +178,28 @@ func TestEnvironmentOnboardPreflightAndBind(t *testing.T) {
 	svc.SetGitLabRepositories(repository.NewGitLabRepoRepository(db))
 	svc.SetGitOpsBindingRepo(bindingsRepo)
 
-	t.Run("接管进行中锁定其他环境接入", func(t *testing.T) {
+	t.Run("环境类型隔离：Host 应用禁止混接 K8s 环境", func(t *testing.T) {
+		hostEnv := &model.Environment{Name: "host-" + model.NewUUID()[:6], EnvType: model.EnvTypeHost, IsActive: true}
+		createDeploymentFixtureRow(t, db, hostEnv)
 		app := &model.Application{
-			Name:      "onboard-locked-" + model.NewUUID()[:6],
+			Name:      "onboard-host-" + model.NewUUID()[:6],
 			GitRepo:   "https://git.example/app.git",
 			CreatedBy: "tester",
-			Takeover: &model.TakeoverBinding{
-				Status: model.TakeoverBindingStatusRegistered, EnvironmentID: uatEnv.ID,
-				Namespace: "kr-local", ArgoCDApplication: "locked-uat", Project: "uat",
-				RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/uat/locked/values.yaml",
-			},
 		}
 		createDeploymentFixtureRow(t, db, app)
-
-		pre, err := svc.PreflightEnvironmentOnboard(ctx, app.ID, cleanEnv.ID)
-		if err != nil {
+		hostBinding := &model.ApplicationGitOpsBinding{ApplicationID: app.ID, EnvironmentID: hostEnv.ID}
+		if err := db.Create(hostBinding).Error; err != nil {
 			t.Fatal(err)
 		}
-		if pre.Status != EnvOnboardStatusTakeoverLocked || pre.BlockingEnvName != uatEnv.Name {
-			t.Fatalf("expected takeover_locked by %s, got %+v", uatEnv.Name, pre)
+		t.Cleanup(func() {
+			db.Unscoped().Delete(&model.ApplicationGitOpsBinding{}, "id = ?", hostBinding.ID)
+		})
+
+		if _, err := svc.PreflightEnvironmentOnboard(ctx, app.ID, cleanEnv.ID); errx.Code(err) != 40001 {
+			t.Fatalf("expected 40001 validation error when onboarding host app to gitops env, got %v", err)
 		}
-		if _, err := svc.BindEnvironment(ctx, app.ID, BindEnvironmentInput{EnvironmentID: cleanEnv.ID, Namespace: "kr-local"}, "tester"); errx.Code(err) != 40901 {
-			t.Fatalf("expected 409 conflict while takeover active, got %v", err)
+		if _, err := svc.BindEnvironment(ctx, app.ID, BindEnvironmentInput{EnvironmentID: cleanEnv.ID, Namespace: "kr-local"}, "tester"); errx.Code(err) != 40001 {
+			t.Fatalf("expected 40001 validation error on BindEnvironment cross env type, got %v", err)
 		}
 	})
 
@@ -210,23 +234,30 @@ func TestEnvironmentOnboardPreflightAndBind(t *testing.T) {
 		}
 	})
 
-	t.Run("干净新环境预检通过并初始化 values 与绑定行（不覆盖主绑定）", func(t *testing.T) {
+	t.Run("干净新环境预检通过并初始化 values 与绑定行（不覆盖既有环境绑定）", func(t *testing.T) {
 		appName := "onboard-clean-" + model.NewUUID()[:6]
 		app := &model.Application{
 			Name:            appName,
 			GitRepo:         "https://git.example/" + appName + ".git",
 			DefaultReplicas: 1,
-			// 模拟接管毕业后未设置资源 limits 的应用，验证 bootstrapValues 兼容空 limits
-			CPULimit:    "",
-			MemoryLimit: "",
-			CreatedBy:   "tester",
-			GitOps: &model.GitOpsBinding{
-				EnvironmentID: uatEnv.ID, Namespace: "kr-local",
-				RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic",
-				ValuesPath: "apps/" + uatEnv.Name + "/" + appName + "/values.yaml",
-			},
+			CPULimit:        "",
+			MemoryLimit:     "",
+			CreatedBy:       "tester",
 		}
 		createDeploymentFixtureRow(t, db, app)
+		uatDir := "envs/" + uatEnv.Name + "/" + appName
+		uatRow := &model.ApplicationGitOpsBinding{
+			ApplicationID: app.ID,
+			EnvironmentID: uatEnv.ID,
+			Namespace:     "kr-local",
+			RepoURL:       repo.URL,
+			Revision:      "master",
+			KustomizePath: uatDir,
+			ValuesPath:    uatDir + "/kustomization.yaml",
+		}
+		if err := db.Create(uatRow).Error; err != nil {
+			t.Fatal(err)
+		}
 		t.Cleanup(func() {
 			db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.ApplicationGitOpsBinding{})
 		})
@@ -243,29 +274,98 @@ func TestEnvironmentOnboardPreflightAndBind(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantValuesPath := "apps/" + cleanEnv.Name + "/" + appName + "/values.yaml"
-		if bound.EnvironmentID != cleanEnv.ID || bound.Namespace != "kr-local" || bound.ValuesPath != wantValuesPath {
+		wantDir := "envs/" + cleanEnv.Name + "/" + appName
+		if bound.EnvironmentID != cleanEnv.ID || bound.Namespace != "kr-local" || bound.KustomizePath != wantDir {
 			t.Fatalf("unexpected bound GitOps: %+v", bound)
 		}
-		if commits := committedPaths(); len(commits) != 1 || commits[0] != wantValuesPath {
-			t.Fatalf("expected single values commit %q, got %+v", wantValuesPath, commits)
+		commits := committedPaths()
+		sort.Strings(commits)
+		if len(commits) != 2 || commits[0] != wantDir+"/deployment.yaml" || commits[1] != wantDir+"/kustomization.yaml" {
+			t.Fatalf("expected 2 kustomize files committed under %q, got %+v", wantDir, commits)
 		}
-		// 主绑定保持指向 uatEnv，新增环境独立落入 application_gitops_bindings
-		reloaded, err := appsRepo.FindByID(ctx, app.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if reloaded.GitOps == nil || reloaded.GitOps.EnvironmentID != uatEnv.ID {
-			t.Fatalf("primary GitOps binding must stay on uatEnv, got %+v", reloaded.GitOps)
+		// 既有 uatEnv 绑定保持不变，新增环境独立落入 application_gitops_bindings
+		stillUAT, err := bindingsRepo.Find(ctx, app.ID, uatEnv.ID)
+		if err != nil || stillUAT == nil || stillUAT.KustomizePath != uatDir {
+			t.Fatalf("existing uatEnv binding must stay intact, got %+v %v", stillUAT, err)
 		}
 		row, err := bindingsRepo.Find(ctx, app.ID, cleanEnv.ID)
-		if err != nil || row == nil || row.ValuesPath != wantValuesPath {
+		if err != nil || row == nil || row.KustomizePath != wantDir {
 			t.Fatalf("expected persisted env binding row, got %+v %v", row, err)
 		}
 		// 再次预检应返回 already_bound
 		again, err := svc.PreflightEnvironmentOnboard(ctx, app.ID, cleanEnv.ID)
 		if err != nil || again.Status != EnvOnboardStatusAlreadyBound {
 			t.Fatalf("expected already_bound after bind, got %+v %v", again, err)
+		}
+	})
+
+	t.Run("同集群多命名空间隔离：其他环境已纳管的同名负载不阻断新环境接入，并支持 clone_from_env_id 克隆", func(t *testing.T) {
+		appName := "shared-cluster-app-" + model.NewUUID()[:6]
+		sharedKube := newMockOnboardCluster(t, []string{"uat-ns", "prod-ns"}, []appsv1.Deployment{
+			{
+				ObjectMeta: metav1.ObjectMeta{Name: appName, Namespace: "uat-ns"},
+				Spec: appsv1.DeploymentSpec{
+					Replicas: &r2,
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: appName, Image: "harbor.uat/e2e/" + appName + ":v1.0.0"}}},
+					},
+				},
+				Status: appsv1.DeploymentStatus{ReadyReplicas: 2},
+			},
+		})
+		sharedUat := &model.Environment{Name: "suat-" + model.NewUUID()[:6], K8sClusterURL: "https://shared.k8s", K8sKubeconfig: sharedKube, ArgoCDURL: "https://shared.argo", GitOpsRepoID: repo.ID, GitOpsBranch: "master", IsActive: true}
+		sharedProd := &model.Environment{Name: "sprod-" + model.NewUUID()[:6], K8sClusterURL: "https://shared.k8s", K8sKubeconfig: sharedKube, ArgoCDURL: "https://shared.argo", GitOpsRepoID: repo.ID, GitOpsBranch: "master", IsActive: true}
+		createDeploymentFixtureRow(t, db, sharedUat)
+		createDeploymentFixtureRow(t, db, sharedProd)
+
+		app := &model.Application{
+			Name:            appName,
+			GitRepo:         "https://git.example/" + appName + ".git",
+			DefaultReplicas: 1,
+			CreatedBy:       "tester",
+		}
+		createDeploymentFixtureRow(t, db, app)
+		t.Cleanup(func() {
+			db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.ApplicationGitOpsBinding{})
+		})
+
+		// 1. 先在 uat-ns 绑定 uat（用 cleanKube/或者直接登记 binding 行，模拟 uat 已经纳管 uat-ns/<appName>）
+		uatDir := "envs/" + sharedUat.Name + "/" + appName
+		uatRow := &model.ApplicationGitOpsBinding{
+			ApplicationID:   app.ID,
+			EnvironmentID:   sharedUat.ID,
+			Namespace:       "uat-ns",
+			RepoURL:         repo.URL,
+			Revision:        "master",
+			KustomizePath:   uatDir,
+			ValuesPath:      uatDir + "/kustomization.yaml",
+			WorkloadKind:    model.WorkloadKindDeployment,
+			WorkloadName:    appName,
+			TargetContainer: appName,
+		}
+		if err := db.Create(uatRow).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// 2. 预检同集群的 sharedProd，不应被 uat-ns 已纳管的同名负载误判为 existing_workload
+		pre, err := svc.PreflightEnvironmentOnboard(ctx, app.ID, sharedProd.ID)
+		if err != nil {
+			t.Fatalf("PreflightEnvironmentOnboard sharedProd: %v", err)
+		}
+		if pre.Status != EnvOnboardStatusReady {
+			t.Fatalf("expected ready on shared cluster when existing deployment is managed by uat-ns, got %+v", pre)
+		}
+
+		// 3. 在 prod-ns 直接 init 接入应成功（不触发 409 同名冲突）
+		boundProd, err := svc.BindEnvironment(ctx, app.ID, BindEnvironmentInput{
+			EnvironmentID: sharedProd.ID,
+			Namespace:     "prod-ns",
+		}, "tester")
+		if err != nil {
+			t.Fatalf("BindEnvironment sharedProd: %v", err)
+		}
+		if boundProd.Namespace != "prod-ns" {
+			t.Fatalf("expected prod-ns binding, got %+v", boundProd)
 		}
 	})
 }
@@ -300,7 +400,7 @@ func TestResolveDeploymentTargetRejectsUnboundEnvForScopedGitOps(t *testing.T) {
 func TestCreateDeploymentRejectsUnmanagedDeploymentBeforeCreate(t *testing.T) {
 	ctx := context.Background()
 	db := testServiceDB(t)
-	git, gitState := newGitOpsFixtureRepo(t)
+	git, gitRepo := newKustomizeTestGitRepo(t)
 	argoSrv, argo := newFakeArgoWriter(t, "v2", "Healthy", "Synced")
 	repo := model.GitLabRepo{
 		Name:          "guard-config-" + model.NewUUID()[:8],
@@ -311,26 +411,14 @@ func TestCreateDeploymentRejectsUnmanagedDeploymentBeforeCreate(t *testing.T) {
 	}
 	createDeploymentFixtureRow(t, db, &repo)
 	appName := "guard-unmanaged-" + model.NewUUID()[:6]
-	app := &model.Application{
-		Name:      appName,
-		GitRepo:   "https://source.example/app.git",
-		CreatedBy: "tester",
-		GitOps: &model.GitOpsBinding{
-			Namespace:  "kr-local",
-			RepoURL:    repo.URL,
-			Revision:   "master",
-			ChartPath:  "templates/generic",
-			ValuesPath: "apps/" + appName + "/values.yaml",
-		},
-	}
-	createDeploymentFixtureRow(t, db, app)
-	gitState.setValues(app.GitOps.ValuesPath, strings.ReplaceAll(configFixture, "office-bpm", app.Name))
+	envName := "guard-env-" + model.NewUUID()[:6]
+	kustDir := gitRepo.seedDir(t, envName, appName, "kr-local", "example.com/"+appName+":current", 1)
 
 	kube := newMockOnboardCluster(t, []string{"kr-local"}, []appsv1.Deployment{
 		{ObjectMeta: metav1.ObjectMeta{Name: appName, Namespace: "kr-local"}},
 	})
 	env := &model.Environment{
-		Name:          "guard-env-" + model.NewUUID()[:6],
+		Name:          envName,
 		ArgoCDURL:     argoSrv.URL,
 		ArgoCDToken:   "test",
 		K8sClusterURL: "https://cluster.example",
@@ -339,8 +427,38 @@ func TestCreateDeploymentRejectsUnmanagedDeploymentBeforeCreate(t *testing.T) {
 	}
 	createDeploymentFixtureRow(t, db, env)
 
+	app := &model.Application{
+		Name:      appName,
+		GitRepo:   "https://source.example/app.git",
+		CreatedBy: "tester",
+	}
+	createDeploymentFixtureRow(t, db, app)
+	bindingRow := &model.ApplicationGitOpsBinding{
+		ApplicationID:   app.ID,
+		EnvironmentID:   env.ID,
+		Namespace:       "kr-local",
+		RepoURL:         repo.URL,
+		Revision:        "master",
+		KustomizePath:   kustDir,
+		ValuesPath:      kustDir + "/kustomization.yaml",
+		WorkloadKind:    model.WorkloadKindDeployment,
+		WorkloadName:    appName,
+		TargetContainer: appName,
+	}
+	if err := db.Create(bindingRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Delete(&model.ApplicationGitOpsBinding{}, "id = ?", bindingRow.ID)
+	})
+
 	svc := newPollingTestService(t, db, nil)
-	svc.SetApplicationService(&ApplicationService{apps: repository.NewApplicationRepository(db), gitlabs: repository.NewGitLabRepoRepository(db)})
+	svc.SetApplicationService(&ApplicationService{
+		apps:           repository.NewApplicationRepository(db),
+		envs:           repository.NewEnvironmentRepository(db),
+		gitlabs:        repository.NewGitLabRepoRepository(db),
+		gitopsBindings: repository.NewApplicationGitOpsBindingRepository(db),
+	})
 	svc.SetPollingGate(func() bool { return false })
 	registerDeploymentFixtureCleanup(t, db, svc, app.ID, env.ID)
 

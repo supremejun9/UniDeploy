@@ -178,8 +178,8 @@ func (p *ParamMap) Scan(value any) error {
 }
 
 type Pipeline struct {
-	ID            string  `gorm:"primaryKey;type:uuid" json:"id"`
-	ApplicationID string  `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
+	ID            string `gorm:"primaryKey;type:uuid" json:"id"`
+	ApplicationID string `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
 	// EnvironmentID 流水线归属环境（空为兼容历史未选环境记录；按 application_id × environment_id 独立隔离）
 	EnvironmentID *string  `gorm:"column:environment_id;type:uuid;index" json:"environment_id,omitempty"`
 	JenkinsJob    string   `gorm:"column:jenkins_job_name;size:255;not null" json:"jenkins_job_name"`
@@ -194,9 +194,9 @@ type Pipeline struct {
 	SourceTemplateID      *string        `gorm:"column:source_template_id;type:uuid" json:"source_template_id,omitempty"`
 	SourceTemplateVersion *int           `gorm:"column:source_template_version" json:"source_template_version,omitempty"`
 	AutoTrigger           bool           `gorm:"column:auto_trigger;default:false" json:"auto_trigger"`
-	CreatedAt   time.Time      `json:"created_at"`
-	UpdatedAt   time.Time      `json:"updated_at"`
-	DeletedAt   gorm.DeletedAt `gorm:"index" json:"-"`
+	CreatedAt             time.Time      `json:"created_at"`
+	UpdatedAt             time.Time      `json:"updated_at"`
+	DeletedAt             gorm.DeletedAt `gorm:"index" json:"-"`
 
 	Application *Application `gorm:"foreignKey:ApplicationID" json:"application,omitempty"`
 }

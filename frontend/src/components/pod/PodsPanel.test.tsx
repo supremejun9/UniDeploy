@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import PodsPanel from './PodsPanel'
-import { listApplicationPods } from '../../api/pods'
+import { deleteApplicationPod, listApplicationPods } from '../../api/pods'
 import { listEnvironments } from '../../api/environments'
 import { useAuthStore } from '../../stores/authStore'
 import type { Environment } from '../../types/environment'
@@ -11,6 +11,7 @@ import type { PodSummary } from '../../types/pod'
 
 vi.mock('../../api/pods', () => ({
   listApplicationPods: vi.fn(),
+  deleteApplicationPod: vi.fn(),
   getPodLogs: vi.fn(),
   runNetworkTest: vi.fn(),
   runApplicationNetworkTest: vi.fn(),
@@ -201,5 +202,71 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
       (col) => (col as HTMLElement).style.width !== '',
     )
     expect(colsWithWidth).toHaveLength(0)
+  })
+
+  it('单 Pod 重建：点击「重建 Pod」弹出二次确认并调用 deleteApplicationPod 驱逐重建', async () => {
+    vi.mocked(deleteApplicationPod).mockResolvedValue(undefined)
+    show('bound-env')
+    expect(await screen.findByText('office-bpm-pod')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /重建 Pod/ }))
+    expect(
+      await screen.findByText('将安全驱逐该异常实例，由 Deployment 自动拉起新 Pod'),
+    ).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /确认重建/ }))
+
+    await waitFor(() =>
+      expect(deleteApplicationPod).toHaveBeenCalledWith('app-1', 'kr-local', 'office-bpm-pod', 'zh'),
+    )
+  })
+
+  it('无 metrics-server 指标时自动优雅隐藏「实时资源水位」列', async () => {
+    show('bound-env')
+    expect(await screen.findByText('office-bpm-pod')).toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: '实时资源水位' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('pod-live-metrics')).not.toBeInTheDocument()
+  })
+
+  it('有 metrics-server 指标时展示实时 CPU/内存水位文本与进度条，并按环境权限门控重建按钮', async () => {
+    vi.mocked(listApplicationPods).mockResolvedValue([
+      {
+        name: 'office-bpm-pod',
+        namespace: 'kr-local',
+        environment: 'zh',
+        status: 'Running',
+        node: 'node-1',
+        restarts: 0,
+        created_at: '',
+        containers: [],
+        cpu_usage_milli: 120,
+        cpu_limit_milli: 500,
+        cpu_usage_percent: 24,
+        memory_usage_bytes: 340 * 1024 * 1024,
+        memory_limit_bytes: 1024 * 1024 * 1024,
+        memory_usage_percent: 85,
+      },
+    ])
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <PodsPanel
+          applicationId="app-1"
+          environmentId="bound-env"
+          envPermissions={{
+            recreate_pod: { allowed: false, reason: '当前环境已封网，暂不允许重建 Pod' },
+          }}
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByRole('columnheader', { name: '实时资源水位' })).toBeInTheDocument()
+    const metricsCell = screen.getByTestId('pod-live-metrics')
+    expect(metricsCell).toHaveTextContent('120m / 500m')
+    expect(metricsCell).toHaveTextContent('340Mi / 1Gi')
+
+    const recreateBtn = screen.getByRole('button', { name: /重建 Pod/ })
+    expect(recreateBtn).toBeDisabled()
+    await user.hover(recreateBtn.parentElement as HTMLElement)
+    expect(await screen.findByText('当前环境已封网，暂不允许重建 Pod')).toBeInTheDocument()
   })
 })

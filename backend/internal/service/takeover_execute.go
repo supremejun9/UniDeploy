@@ -146,7 +146,7 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 	// The Application is always created with manual sync. A request from an older
 	// frontend must not silently turn automated sync back on.
 	if req.Options.AutoSync {
-		return nil, fmt.Errorf("接管后请在任务详情中手动确认同步，不支持自动同步")
+		return nil, errx.Validation("接管后请在任务详情中手动确认同步，不支持自动同步")
 	}
 	if req.Options.CreateMR {
 		return nil, fmt.Errorf("接管前需将资源清单写入 ArgoCD 所引用的分支，暂不支持 MR 模式")
@@ -379,9 +379,14 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	if createdAt.IsZero() {
 		createdAt = time.Now()
 	}
-	files, err := takeover.GenerateFiles(target, env.Name, operator, createdAt)
+	files, err := takeover.GenerateFilesWithOptions(target, takeover.BrownfieldFileOptions{
+		AppName:     item.AppName,
+		EnvName:     env.Name,
+		Operator:    operator,
+		GeneratedAt: createdAt,
+	})
 	if err != nil {
-		finish(model.TakeoverStatusFailed, "反推失败: "+err.Error())
+		finish(model.TakeoverStatusFailed, "生成 Kustomize 清单失败: "+err.Error())
 		return
 	}
 
@@ -389,22 +394,16 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		finish(model.TakeoverStatusFailed, "存量任务的自动同步或 MR 模式已停用，请重新发起接管")
 		return
 	}
-	repo, err := s.gitlabRepoRepo.FindFirstByPurpose(ctx, model.GitLabRepoPurposeTemplate)
+	repo, branch, err := resolveGitOpsRepoForEnv(ctx, s.gitlabRepoRepo, env)
 	if err != nil {
-		finish(model.TakeoverStatusFailed, "读取模板仓失败: "+err.Error())
+		finish(model.TakeoverStatusFailed, "读取 GitOps 配置仓失败: "+err.Error())
 		return
 	}
-	if item.RepoURL != "" && (item.RepoURL != repo.URL || item.Revision != repo.DefaultBranch || item.ArgoURL != takeoverArgoURL(env.ArgoCDURL) || item.ArgoProject != env.Name) {
+	if item.RepoURL != "" && (item.RepoURL != repo.URL || item.Revision != branch || item.ArgoURL != takeoverArgoURL(env.ArgoCDURL) || item.ArgoProject != env.EffectiveArgoCDProject()) {
 		finish(model.TakeoverStatusFailed, "原接管来源已变化，请先核对残留资源")
 		return
 	}
-	chartSource, releaseChart, err := s.chartSourceForRepo(repo)
-	if err != nil {
-		finish(model.TakeoverStatusFailed, err.Error())
-		return
-	}
-	defer releaseChart()
-	validation, err := s.validateItem(ctx, chartSource, target)
+	validation, err := validateTakeoverFiles(files, target)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, "渲染验证失败: "+err.Error())
 		return
@@ -418,14 +417,16 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		return
 	}
 
-	writer, err := s.templateWriterFor(repo, repo.DefaultBranch)
+	writer, err := s.templateWriterFor(repo, branch)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, err.Error())
 		return
 	}
-	item.EnvironmentID, item.ArgoProject, item.ArgoURL = env.ID, env.Name, takeoverArgoURL(env.ArgoCDURL)
+	item.EnvironmentID, item.ArgoProject, item.ArgoURL = env.ID, env.EffectiveArgoCDProject(), takeoverArgoURL(env.ArgoCDURL)
 	item.ArgoCDAppName = ArgoCDApplicationName(item.AppName, env.Name)
-	item.RepoURL, item.Revision, item.ChartPath, item.ValuesPath = repo.URL, repo.DefaultBranch, "templates/"+item.Template, files.ValuesPath
+	item.RepoURL, item.Revision, item.ChartPath, item.ValuesPath = repo.URL, branch, "", ""
+	item.KustomizePath, item.WorkloadKind, item.WorkloadName = files.KustomizePath, model.WorkloadKindDeployment, files.WorkloadName
+	item.TargetContainer, item.HPAManaged = files.TargetContainer, files.HPAManaged
 	client := argocd.NewClient(item.ArgoURL, env.ArgoCDToken)
 	mgr := argoAppManager{client: client}
 	attach := func(live map[string]any) error {
@@ -456,7 +457,8 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 			return
 		}
 		result, err := writer.Write(ctx, takeover.AppTemplateFiles{
-			AppName: item.AppName, Namespace: item.Namespace, Files: takeover.FilesFromTakeoverFiles(files),
+			AppName: item.AppName, EnvName: env.Name, WorkloadName: files.WorkloadName, Namespace: item.Namespace, Operator: operator,
+			Files: takeover.FilesFromTakeoverFiles(files), LocalFiles: files.LocalFiles,
 		}, takeover.WriteOptions{Overwrite: options.Overwrite})
 		if err != nil {
 			if errors.Is(err, takeover.ErrFileConflict) {
@@ -476,11 +478,14 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 			finish(model.TakeoverStatusFailed, "保存模板仓写入结果失败: "+err.Error())
 			return
 		}
+		allowNS := env.AllowCreateNamespace
 		createErr := takeover.EnsureTakeoverApplication(ctx, mgr, takeover.ArgoAppConfig{
 			Name: item.ArgoCDAppName, Project: item.ArgoProject, SystemNamespace: "argocd",
-			DestinationNamespace: item.Namespace, RepoURL: item.RepoURL, Branch: item.Revision,
-			TemplateName: item.Template, AppName: item.AppName, ValuesPath: item.ValuesPath, ItemID: item.ID,
-			IgnoreDifferences: takeover.DefaultTakeoverIgnoreDifferences(target.Deployment),
+			DestinationServer: env.EffectiveArgoCDDestinationServer(), DestinationNamespace: item.Namespace,
+			RepoURL: item.RepoURL, Branch: item.Revision, KustomizePath: item.KustomizePath,
+			AppName: item.AppName, WorkloadName: item.WorkloadName, EnvironmentID: env.ID, EnvironmentName: env.Name,
+			ItemID: item.ID, AllowCreateNamespace: &allowNS, HPAManaged: item.HPAManaged,
+			IgnoreDifferences: takeover.DefaultTakeoverIgnoreDifferences(target.Deployment, item.HPAManaged),
 		})
 		live, err := client.GetApplicationInProject(ctx, item.ArgoCDAppName, item.ArgoProject)
 		if err == nil {

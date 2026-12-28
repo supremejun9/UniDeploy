@@ -41,10 +41,10 @@ type EnvSource interface {
 	FindByID(ctx context.Context, id string) (*model.Environment, error)
 }
 
-// Resolver 按环境解析构建集群客户端：构建 Job、凭证 Secret 与日志数据面
-// 都落在流水线所属环境的集群（不同环境不同集群）。
-// 无环境绑定的存量流水线回退默认客户端（BUILDER_KUBECONFIG / in-cluster），
-// 与历史 ExternalRef（纯 Job 名）语义一致
+// Resolver 按环境解析构建集群客户端：
+// 允许所有环境（含 gitops 生产/UAT K8s 环境与 host 主机环境）配置 build_env_id 借用指定构建集群
+// （如统一在测试 K8s 集群运行构建 Job Pod，实现生产集群 0 特权构建 Pod）。
+// 无环境绑定的存量流水线回退默认客户端（BUILDER_KUBECONFIG / in-cluster）。
 type Resolver struct {
 	def     *Client
 	envs    EnvSource
@@ -66,10 +66,14 @@ func NewResolver(def *Client, envs EnvSource) *Resolver {
 // Default 默认集群客户端（无环境绑定的存量行为）
 func (r *Resolver) Default() *Client { return r.def }
 
-// ClientForEnvID 返回指定环境集群的客户端；envID 为空即默认集群。
-// 每次读取环境记录，kubeconfig 指纹未变时复用缓存客户端，轮换后即时重建
-// （各副本各自读库，无需跨副本失效通知）
+// ClientForEnvID 返回指定环境对应的构建集群客户端；envID 为空即默认集群。
+// 若环境（无论 gitops 还是 host）配置了 BuildEnvID，透明路由到该指定构建集群执行；
+// 每次读取环境记录，kubeconfig 指纹未变时复用缓存客户端，轮换后即时重建。
 func (r *Resolver) ClientForEnvID(ctx context.Context, envID string) (*Client, error) {
+	return r.clientForEnvID(ctx, envID, nil)
+}
+
+func (r *Resolver) clientForEnvID(ctx context.Context, envID string, visited map[string]bool) (*Client, error) {
 	envID = strings.TrimSpace(envID)
 	if envID == "" {
 		return r.def, nil
@@ -89,20 +93,36 @@ func (r *Resolver) ClientForEnvID(ctx context.Context, envID string) (*Client, e
 		r.forget(envID)
 		return nil, fmt.Errorf("构建集群环境凭证不存在或已删除（environment_id=%s）", envID)
 	}
-	// Host 型环境本身无 K8s 集群：若配置了借用的构建环境 build_env_id 则递归解析该集群，
-	// 否则回退到平台默认构建集群客户端（BUILDER_KUBECONFIG / in-cluster），保证 git_clone / buildkit 正常执行
-	if env.IsHost() {
-		if env.BuildEnvID != nil && strings.TrimSpace(*env.BuildEnvID) != "" {
-			targetID := strings.TrimSpace(*env.BuildEnvID)
-			if targetID == envID {
+
+	// 全环境支持借用指定构建集群（build_env_id）：
+	// 无论 Host 环境还是生产/UAT GitOps K8s 环境，配置了非自身的 BuildEnvID 均透明转发到目标构建集群
+	if env.BuildEnvID != nil && strings.TrimSpace(*env.BuildEnvID) != "" {
+		targetID := strings.TrimSpace(*env.BuildEnvID)
+		if targetID == envID {
+			if env.IsHost() {
 				return r.def, nil
 			}
-			buildEnv, berr := r.envs.FindByID(ctx, targetID)
-			if berr != nil || buildEnv == nil || buildEnv.IsHost() {
-				return nil, fmt.Errorf("Host 环境 %s 指定的构建集群环境不可用（build_env_id=%s）", env.Name, targetID)
+		} else {
+			if visited == nil {
+				visited = map[string]bool{envID: true}
+			} else if visited[targetID] {
+				return nil, fmt.Errorf("环境 %s 的构建集群引用存在循环依赖（build_env_id=%s）", env.Name, targetID)
+			} else {
+				visited[envID] = true
 			}
-			return r.ClientForEnvID(ctx, targetID)
+			buildEnv, berr := r.envs.FindByID(ctx, targetID)
+			if berr != nil && (errors.Is(berr, context.Canceled) || errors.Is(berr, context.DeadlineExceeded)) {
+				return nil, fmt.Errorf("查询目标构建集群环境凭证已取消或超时（build_env_id=%s）: %w", targetID, berr)
+			}
+			if berr != nil || buildEnv == nil || buildEnv.IsHost() {
+				return nil, fmt.Errorf("环境 %s 指定的构建集群环境不可用（build_env_id=%s）", env.Name, targetID)
+			}
+			return r.clientForEnvID(ctx, targetID, visited)
 		}
+	}
+
+	// 未配置 build_env_id 的 Host 环境本身无 K8s 集群，回退到平台默认构建集群客户端
+	if env.IsHost() {
 		return r.def, nil
 	}
 	if strings.TrimSpace(env.K8sKubeconfig) == "" {
@@ -140,6 +160,31 @@ func (r *Resolver) Client(ctx context.Context, locator string) (*Client, string,
 		return nil, jobName, err
 	}
 	return c, jobName, nil
+}
+
+// ResolveBuildkitOptions 按环境（遵循 build_env_id 转发链）解析构建集群的 BuildKit 执行模式与常驻守护池地址。
+func (r *Resolver) ResolveBuildkitOptions(ctx context.Context, envID string) (mode, daemonAddr string) {
+	if r == nil || r.envs == nil {
+		return "", ""
+	}
+	cur := strings.TrimSpace(envID)
+	visited := make(map[string]bool)
+	for cur != "" && !visited[cur] {
+		visited[cur] = true
+		env, err := r.envs.FindByID(ctx, cur)
+		if err != nil || env == nil {
+			return "", ""
+		}
+		if env.BuildEnvID != nil {
+			next := strings.TrimSpace(*env.BuildEnvID)
+			if next != "" && next != cur {
+				cur = next
+				continue
+			}
+		}
+		return strings.TrimSpace(env.BuildkitMode), strings.TrimSpace(env.BuildkitDaemonAddr)
+	}
+	return "", ""
 }
 
 func clientsetFromKubeconfig(kubeconfig []byte) (kubernetes.Interface, error) {

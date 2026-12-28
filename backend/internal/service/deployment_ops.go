@@ -141,7 +141,9 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 
 type RollbackInput struct {
 	Reason string
-	// RestoreValues 为 true 且历史记录保存了 git_commit_sha 时，同时还原该次提交的整份 values.yaml 快照
+	// Mode 回滚模式：image_only（仅切回镜像，默认）| full_directory（按历史 Commit 双向完整还原目录）
+	Mode string
+	// RestoreValues 兼容旧客户端：为 true 且 Mode 为空时等价于 full_directory
 	RestoreValues bool
 }
 
@@ -149,6 +151,8 @@ type PromoteInput struct {
 	TargetEnvironmentID string
 	Description         string
 	Force               bool
+	// AutoSyncImage 跨镜像仓库晋升时是否自动流式同步镜像（默认 true）
+	AutoSyncImage *bool
 }
 
 // CancelDeployment 取消或手动中止在途部署：
@@ -284,6 +288,19 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		}
 		return nil, err
 	}
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode == "" {
+		if in.RestoreValues {
+			mode = RollbackModeFullDirectory
+		} else {
+			mode = RollbackModeImageOnly
+		}
+	}
+	if mode != RollbackModeImageOnly && mode != RollbackModeFullDirectory {
+		return nil, errx.Validation("回滚模式仅支持 image_only 或 full_directory")
+	}
+	restoreFullDir := mode == RollbackModeFullDirectory
+
 	if err := s.authorizeRollback(ctx, env, user); err != nil {
 		return nil, err
 	}
@@ -301,6 +318,9 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		if errors.Is(err, model.ErrApplicationNotFound) {
 			return nil, errx.NotFound("应用不存在，无法回滚")
 		}
+		return nil, err
+	}
+	if err := EnforceAppEnvPermission(ctx, s.members, s.perms, user, app, env, EnvActionRollback); err != nil {
 		return nil, err
 	}
 	binding, err := s.envBinding(ctx, app, env.ID)
@@ -337,7 +357,10 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		}
 	}
 
-	if in.RestoreValues && target.GitCommitSHA != "" && current.ValuesPath != "" {
+	if restoreFullDir && current.ValuesPath != "" {
+		if strings.TrimSpace(target.GitCommitSHA) == "" {
+			return nil, errx.Validation("该历史部署记录未保存 Git Commit SHA，不支持整目录还原，请改用仅回滚镜像模式")
+		}
 		current.RestoreValuesCommitSHA = target.GitCommitSHA
 	}
 
@@ -357,6 +380,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 			EnvironmentID:         target.EnvironmentID,
 			ImageTag:              target.ImageTag,
 			ImageDigest:           target.ImageDigest,
+			ChangeType:            model.DeploymentChangeTypeRollback,
 			Status:                model.DeploymentStatusPendingApproval,
 			Description:           fmt.Sprintf("[回滚] %s", reason),
 			Operator:              user.Username,
@@ -401,6 +425,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		EnvironmentID:         target.EnvironmentID,
 		ImageTag:              target.ImageTag,
 		ImageDigest:           target.ImageDigest,
+		ChangeType:            model.DeploymentChangeTypeRollback,
 		Status:                model.DeploymentStatusPending,
 		Description:           reason,
 		Operator:              user.Username,
@@ -471,6 +496,10 @@ func (s *DeploymentService) PromoteDeployment(ctx context.Context, sourceID stri
 	if targetEnv.IsHost() {
 		return nil, errx.Validation("环境晋升仅支持 K8s / GitOps 目标环境")
 	}
+	syncedDigest, err := s.syncCrossRegistryImageIfNeeded(ctx, source, targetEnv, in.AutoSyncImage)
+	if err != nil {
+		return nil, err
+	}
 	if s.applicationSvc != nil {
 		check := s.applicationSvc.VerifyImageTagForEnv(ctx, source.ApplicationID, source.EnvironmentID, targetEnvID, source.ImageTag)
 		if check.Checked && !check.Exists {
@@ -498,7 +527,7 @@ func (s *DeploymentService) PromoteDeployment(ctx context.Context, sourceID stri
 		ApplicationID:  source.ApplicationID,
 		EnvironmentID:  targetEnvID,
 		ImageTag:       source.ImageTag,
-		ImageDigest:    source.ImageDigest,
+		ImageDigest:    syncedDigest,
 		PromotedFromID: source.ID,
 		Description:    desc,
 		Force:          in.Force,

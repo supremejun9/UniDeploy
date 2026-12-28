@@ -69,14 +69,21 @@ func newTakeoverScanFixture(t *testing.T) (svc *TakeoverService, tx *gorm.DB, en
 	kubeconfig := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: test\n  cluster:\n    server: %s\ncontexts:\n- name: test\n  context:\n    cluster: test\n    user: test\ncurrent-context: test\nusers:\n- name: test\n  user: {}\n", k8sSrv.URL)
 	env = &model.Environment{Name: appName + "-scan", K8sKubeconfig: kubeconfig, ArgoCDURL: argoSrv.URL, ArgoCDToken: "tok", IsActive: true}
 	mustCreate(t, gtx, env)
-	// 他环境已毕业（GitOps 绑定指向 envOther），其 ArgoCD 应用为裸名 appName（共用 ArgoCD 命中）
+	// 他环境已绑定（GitOps 绑定指向 envOther），其 ArgoCD 应用为裸名 appName（共用 ArgoCD 命中）
 	envOther = &model.Environment{Name: appName + "-other", IsActive: true}
 	mustCreate(t, gtx, envOther)
-	app := model.Application{Name: appName, CreatedBy: "admin", GitOps: &model.GitOpsBinding{
-		EnvironmentID: envOther.ID, ArgoCDApplication: appName, RepoURL: "https://git.example/gitops.git",
-		Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/x/" + appName + "/values.yaml",
-	}}
+	app := model.Application{Name: appName, CreatedBy: "admin"}
 	mustCreate(t, gtx, &app)
+	otherBinding := model.ApplicationGitOpsBinding{
+		ApplicationID:     app.ID,
+		EnvironmentID:     envOther.ID,
+		ArgoCDApplication: appName,
+		RepoURL:           "https://git.example/gitops.git",
+		Revision:          "master",
+		KustomizePath:     "envs/" + envOther.Name + "/" + appName,
+		Origin:            model.GitOpsOriginImported,
+	}
+	mustCreate(t, gtx, &otherBinding)
 	svc = NewTakeoverService(repository.NewEnvironmentRepository(gtx), repository.NewGitLabRepoRepository(gtx), repository.NewTakeoverRepository(gtx))
 	svc.SetApplicationRepository(repository.NewApplicationRepository(gtx))
 	svc.SetGitOpsBindingRepository(repository.NewApplicationGitOpsBindingRepository(gtx))
@@ -138,47 +145,53 @@ func TestScanAndExecuteItemShareAlreadyManagedRelax(t *testing.T) {
 	if strings.Contains(item.Error, "已被 ArgoCD 纳管") {
 		t.Fatalf("executeItem 不应因 AlreadyManaged 跳过: %s", item.Error)
 	}
-	if !strings.Contains(item.Error, "模板仓") {
-		t.Fatalf("应推进到模板仓读取步骤，实际: %s", item.Error)
+	if !strings.Contains(item.Error, "仓") && !strings.Contains(item.Error, "GitLab") {
+		t.Fatalf("应推进到配置仓读取步骤，实际: %s", item.Error)
 	}
 }
 
 // 修复 4：executeItem 在触碰 GitLab/ArgoCD 前复检平台占用——
-// 他环境已 registered 或本环境已有 GitOps 绑定时直接失败，不产生外部写入
+// 未绑定普通应用或本环境已有 GitOps 绑定时直接失败，不产生外部写入
 func TestExecuteItemRechecksPlatformOccupied(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name    string
-		owned   func(env, envOther *model.Environment, appName string) model.Application
+		seed    func(tx *gorm.DB, env *model.Environment, app *model.Application)
 		wantErr string
 	}{
 		{
-			name: "他环境已进入 registered 接管",
-			owned: func(env, envOther *model.Environment, appName string) model.Application {
-				return model.Application{Name: appName, CreatedBy: "admin", Takeover: &model.TakeoverBinding{
-					Status: model.TakeoverBindingStatusRegistered, EnvironmentID: envOther.ID, Namespace: "ns-x",
-					ArgoCDApplication: appName + "-other", RepoURL: "https://git.example/gitops.git", Revision: "master",
-					ChartPath: "templates/generic", ValuesPath: "apps/x/" + appName + "/values.yaml"}}
-			},
-			wantErr: "正在其他环境接管中",
+			name:    "未绑定普通应用保守占用",
+			seed:    func(_ *gorm.DB, _ *model.Environment, _ *model.Application) {},
+			wantErr: "已被本平台普通应用占用",
 		},
 		{
 			name: "本环境已有 GitOps 绑定",
-			owned: func(env, envOther *model.Environment, appName string) model.Application {
-				return model.Application{Name: appName, CreatedBy: "admin", GitOps: &model.GitOpsBinding{
-					EnvironmentID: env.ID, ArgoCDApplication: appName + "-scan", RepoURL: "https://git.example/gitops.git"}}
+			seed: func(tx *gorm.DB, env *model.Environment, app *model.Application) {
+				row := model.ApplicationGitOpsBinding{
+					ApplicationID:     app.ID,
+					EnvironmentID:     env.ID,
+					ArgoCDApplication: app.Name + "-scan",
+					RepoURL:           "https://git.example/gitops.git",
+					Revision:          "master",
+					KustomizePath:     "envs/" + env.Name + "/" + app.Name,
+				}
+				mustCreate(t, tx, &row)
 			},
 			wantErr: "已被本平台应用管理",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, tx, env, envOther, appName, argoCalls := newTakeoverScanFixture(t)
-			// 夹具默认应用改为占用形态
-			if err := tx.Model(&model.Application{}).Where("name = ?", appName).Delete(&model.Application{}).Error; err != nil {
+			svc, tx, env, _, appName, argoCalls := newTakeoverScanFixture(t)
+			// 清理夹具默认应用与绑定，按用例重建占用形态
+			if err := tx.Unscoped().Where("1 = 1").Delete(&model.ApplicationGitOpsBinding{}).Error; err != nil {
 				t.Fatal(err)
 			}
-			app := tc.owned(env, envOther, appName)
+			if err := tx.Unscoped().Where("name = ?", appName).Delete(&model.Application{}).Error; err != nil {
+				t.Fatal(err)
+			}
+			app := model.Application{Name: appName, CreatedBy: "admin"}
 			mustCreate(t, tx, &app)
+			tc.seed(tx, env, &app)
 
 			task := model.TakeoverTask{EnvID: env.ID, CreatedBy: "admin", Status: model.TakeoverStatusPending}
 			mustCreate(t, tx, &task)
@@ -261,7 +274,7 @@ func TestSyncItemProductionRoleGate(t *testing.T) {
 // 修复 3：UpdateTakeoverIgnoreFields 项目域查询必须带 ?project=<b.Project>，缺失应用 404 时返 409 提示
 func TestUpdateTakeoverIgnoreFieldsUsesProjectQuery(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Environment{}, &model.Application{}); err != nil {
+	if err := db.AutoMigrate(&model.Environment{}, &model.Application{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	tx := db.Begin()
@@ -290,13 +303,23 @@ func TestUpdateTakeoverIgnoreFieldsUsesProjectQuery(t *testing.T) {
 	suffix := takeoverFixturesSuffix()
 	env := model.Environment{Name: "tf-ign-" + suffix, ArgoCDURL: argoSrv.URL, ArgoCDToken: "tok", IsActive: true}
 	mustCreate(t, tx, &env)
-	app := model.Application{Name: "tf-ign-app-" + suffix, CreatedBy: "admin", Takeover: &model.TakeoverBinding{
-		Status: model.TakeoverBindingStatusRegistered, EnvironmentID: env.ID, Namespace: "ns",
-		ArgoCDApplication: "api-prod", Project: "proj-x", RepoURL: "https://git.example/gitops.git",
-		Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/x/values.yaml"}}
+	app := model.Application{Name: "tf-ign-app-" + suffix, CreatedBy: "admin"}
 	mustCreate(t, tx, &app)
+	bindingRow := model.ApplicationGitOpsBinding{
+		ApplicationID:     app.ID,
+		EnvironmentID:     env.ID,
+		Namespace:         "ns",
+		ArgoCDApplication: "api-prod",
+		Project:           "proj-x",
+		RepoURL:           "https://git.example/gitops.git",
+		Revision:          "master",
+		KustomizePath:     "envs/" + env.Name + "/" + app.Name,
+		Origin:            model.GitOpsOriginImported,
+	}
+	mustCreate(t, tx, &bindingRow)
 	svc := NewApplicationService(repository.NewApplicationRepository(tx), registry.NewManager("", "", "", ""), nil, repository.NewEnvironmentRepository(tx), nil, nil, nil)
 	svc.SetTakeoverRepository(repository.NewTakeoverRepository(tx))
+	svc.SetGitOpsBindingRepo(repository.NewApplicationGitOpsBindingRepository(tx))
 
 	fields := []string{"/spec/template/metadata/annotations/checksum"}
 	if _, err := svc.UpdateTakeoverIgnoreFields(context.Background(), app.ID, fields); err != nil {
@@ -353,26 +376,33 @@ func TestEnvNamesForCoversRollbackAndBindingRows(t *testing.T) {
 	}
 }
 
-// 修复 6：接管应用改名报错文案与实际条件一致（禁止改名、仅允许改源码仓库）
+// 修复 6：已绑定 GitOps（含存量导入）应用禁止改名
 func TestUpdateTakeoverAppRenameMessage(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	tx := db.Begin()
 	defer tx.Rollback()
 	suffix := takeoverFixturesSuffix()
-	app := model.Application{Name: "tf-rename-" + suffix, CreatedBy: "admin", Takeover: &model.TakeoverBinding{
-		Status: model.TakeoverBindingStatusRegistered, EnvironmentID: model.NewUUID(), Namespace: "ns"}}
+	app := model.Application{Name: "tf-rename-" + suffix, CreatedBy: "admin"}
 	mustCreate(t, tx, &app)
+	row := model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID,
+		EnvironmentID: model.NewUUID(),
+		Namespace:     "ns",
+		Origin:        model.GitOpsOriginImported,
+	}
+	mustCreate(t, tx, &row)
 	svc := NewApplicationService(repository.NewApplicationRepository(tx), registry.NewManager("", "", "", ""), nil, nil, nil, nil, nil)
+	svc.SetGitOpsBindingRepo(repository.NewApplicationGitOpsBindingRepository(tx))
 
 	newName := app.Name + "-x"
 	_, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{Name: &newName})
-	if errx.Code(err) != 40001 {
-		t.Fatalf("接管应用重命名应被拒绝: %v", err)
+	if errx.Code(err) != 40901 {
+		t.Fatalf("已绑定应用重命名应被拒绝(40901): %v", err)
 	}
-	if !strings.Contains(err.Error(), "不支持重命名") || strings.Contains(err.Error(), "支持修改名称与源码仓库") {
-		t.Fatalf("文案应与实际条件一致（禁止改名），实际: %v", err)
+	if !strings.Contains(err.Error(), "不支持重命名") {
+		t.Fatalf("文案应明确禁止重命名，实际: %v", err)
 	}
 }

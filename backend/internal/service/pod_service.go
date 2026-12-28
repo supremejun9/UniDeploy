@@ -15,6 +15,7 @@ import (
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // PodService 应用 Pod 运维（列表/日志/终端/网络测试），kubeconfig 取自环境配置
@@ -49,27 +50,44 @@ func (s *PodService) envGitOpsBinding(ctx context.Context, app *model.Applicatio
 	return b
 }
 
-// guardProdOps 生产环境 Pod 运维操作（日志/终端/网络探测）全局开关拦截：
-// 生产判定以显式 is_production 标记为准（不再依赖环境命名约定）
-func (s *PodService) guardProdOps(env *model.Environment) error {
-	if env.IsProduction && !s.prodOpsEnabled {
-		return errx.Forbidden("生产环境 Pod 操作已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）")
+func (s *PodService) workloadNameForEnv(ctx context.Context, app *model.Application, envID string) string {
+	if app == nil {
+		return ""
+	}
+	return effectiveWorkloadName(s.envGitOpsBinding(ctx, app, envID), app.Name)
+}
+
+// guardProdExec 生产环境交互式 Pod 运维（终端/网络探测）开关拦截：
+// 要求环境开启 allow_pod_exec 或全局开启 POD_PROD_OPERATIONS_ENABLED。
+// 只读日志与事件已与该开关解绑，仅校验成员可见性与 PermPodsLogs。
+func (s *PodService) guardProdExec(env *model.Environment) error {
+	if env.IsProduction && !env.AllowPodExec && !s.prodOpsEnabled {
+		return errx.Forbidden("生产环境 Pod 终端与网络探测未开启（可在环境设置开启 allow_pod_exec 或配置 POD_PROD_OPERATIONS_ENABLED=true）")
 	}
 	return nil
 }
 
 // PodSummary Pod 列表项（附环境名，用于前端按环境筛选）
 type PodSummary struct {
-	Name        string                 `json:"name"`
-	Namespace   string                 `json:"namespace"`
-	Environment string                 `json:"environment"`
-	Status      string                 `json:"status"`
-	Reason      string                 `json:"reason,omitempty"`
-	IP          string                 `json:"ip,omitempty"`
-	Node        string                 `json:"node"`
-	Restarts    int32                  `json:"restarts"`
-	CreatedAt   time.Time              `json:"created_at"`
-	Containers  []k8s.ContainerSummary `json:"containers"`
+	Name               string                 `json:"name"`
+	Namespace          string                 `json:"namespace"`
+	Environment        string                 `json:"environment"`
+	Status             string                 `json:"status"`
+	Reason             string                 `json:"reason,omitempty"`
+	IP                 string                 `json:"ip,omitempty"`
+	Node               string                 `json:"node"`
+	Restarts           int32                  `json:"restarts"`
+	CreatedAt          time.Time              `json:"created_at"`
+	Containers         []k8s.ContainerSummary `json:"containers"`
+	InitContainers     []k8s.ContainerSummary `json:"init_containers,omitempty"`
+	CPUUsageMilli      *int64                 `json:"cpu_usage_milli,omitempty"`
+	MemoryUsageBytes   *int64                 `json:"memory_usage_bytes,omitempty"`
+	CPURequestMilli    *int64                 `json:"cpu_request_milli,omitempty"`
+	MemoryRequestBytes *int64                 `json:"memory_request_bytes,omitempty"`
+	CPULimitMilli      *int64                 `json:"cpu_limit_milli,omitempty"`
+	MemoryLimitBytes   *int64                 `json:"memory_limit_bytes,omitempty"`
+	CPUUsagePercent    *float64               `json:"cpu_usage_percent,omitempty"`
+	MemoryUsagePercent *float64               `json:"memory_usage_percent,omitempty"`
 }
 
 // resolveEnv 按名称解析环境；envName 为空时回退到第一个启用环境
@@ -121,7 +139,7 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 			return s.podsForLocations(ctx, app, environment, status, "")
 		}
 		// 接管环境：读取失败保持响亮报错（集群不可达不能呈现为空成功）
-		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), app.Takeover.Namespace, app.Name)
+		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), app.Takeover.Namespace, s.workloadNameForEnv(ctx, app, env.ID))
 		if err != nil {
 			return nil, errx.ServiceUnavailable("读取接管应用 Pod 失败，请检查绑定环境的 K8s 连接和工作负载读取权限")
 		}
@@ -142,7 +160,7 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 	// GitOps 应用按部署位置聚合：与列表/详情的位置装配同源（历史部署位置优先，
 	// 无历史回退 GitOps 绑定），迁移环境后旧环境的残留 Pod 仍可见，
 	// 不再只查当前绑定环境；旧式全局绑定（无环境且无历史）回退下方全启用环境遍历
-	if app.GitOps != nil {
+	if app.GitOps != nil || (s.applicationSvc != nil && s.applicationSvc.gitopsBindings != nil) {
 		if err := s.apps.AttachDeploymentLocationsByID(ctx, app); err != nil {
 			return nil, err
 		}
@@ -260,7 +278,7 @@ func (s *PodService) podsForLocations(ctx context.Context, app *model.Applicatio
 				failures[i] = ctx.Err()
 				return
 			}
-			pods, err := k8s.ListDeploymentPods(ctx, []byte(tg.env.K8sKubeconfig), tg.namespace, app.Name)
+			pods, err := k8s.ListDeploymentPods(ctx, []byte(tg.env.K8sKubeconfig), tg.namespace, s.workloadNameForEnv(ctx, app, tg.env.ID))
 			if err != nil {
 				failures[i] = fmt.Errorf("%s/%s: %w", tg.env.Name, tg.namespace, err)
 				return
@@ -318,7 +336,7 @@ func (s *PodService) podsForEnv(ctx context.Context, app *model.Application, env
 		}
 	}
 	if bound {
-		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), namespace, app.Name)
+		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), namespace, s.workloadNameForEnv(ctx, app, env.ID))
 		if err != nil {
 			return nil
 		}
@@ -347,9 +365,27 @@ func summarizePods(pods []k8s.PodInfo, environment, status string) []PodSummary 
 		if status != "" && !strings.EqualFold(pod.Status, status) {
 			continue
 		}
-		out = append(out, PodSummary{Name: pod.Name, Namespace: pod.Namespace, Environment: environment,
-			Status: pod.Status, Reason: pod.Reason, IP: pod.IP, Node: pod.Node, Restarts: pod.Restarts,
-			CreatedAt: pod.CreatedAt, Containers: pod.Containers})
+		out = append(out, PodSummary{
+			Name:               pod.Name,
+			Namespace:          pod.Namespace,
+			Environment:        environment,
+			Status:             pod.Status,
+			Reason:             pod.Reason,
+			IP:                 pod.IP,
+			Node:               pod.Node,
+			Restarts:           pod.Restarts,
+			CreatedAt:          pod.CreatedAt,
+			Containers:         pod.Containers,
+			InitContainers:     pod.InitContainers,
+			CPUUsageMilli:      pod.CPUUsageMilli,
+			MemoryUsageBytes:   pod.MemoryUsageBytes,
+			CPURequestMilli:    pod.CPURequestMilli,
+			MemoryRequestBytes: pod.MemoryRequestBytes,
+			CPULimitMilli:      pod.CPULimitMilli,
+			MemoryLimitBytes:   pod.MemoryLimitBytes,
+			CPUUsagePercent:    pod.CPUUsagePercent,
+			MemoryUsagePercent: pod.MemoryUsagePercent,
+		})
 	}
 	return out
 }
@@ -383,9 +419,8 @@ type PodLogResult struct {
 }
 
 // AppPodLog 应用维度读取 Pod 日志：校验应用运行位置和 Pod 归属，
-// namespace 须与应用部署位置一致（普通应用为部署名称空间，接管应用为绑定 namespace），
-// 供 developer 等无 pods:logs 权限的用户查看自己应用的 Pod 日志
-func (s *PodService) AppPodLog(ctx context.Context, appID string, namespace string, pod string, container string, environment string, tailLines int64, sinceSeconds int64) (*PodLogResult, error) {
+// 支持 previous=true 获取上一次崩溃退出容器实例日志；生产环境只读日志已解绑 prodOpsEnabled。
+func (s *PodService) AppPodLog(ctx context.Context, appID string, namespace string, pod string, container string, environment string, tailLines int64, sinceSeconds int64, previous bool) (*PodLogResult, error) {
 	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
 	if err != nil {
 		return nil, err
@@ -393,15 +428,12 @@ func (s *PodService) AppPodLog(ctx context.Context, appID string, namespace stri
 	if err := s.requireApplicationPod(ctx, appID, env, namespace, pod); err != nil {
 		return nil, err
 	}
-	return s.podLogInEnv(ctx, env, namespace, pod, container, tailLines, sinceSeconds)
+	return s.podLogInEnv(ctx, env, namespace, pod, container, tailLines, sinceSeconds, previous)
 }
 
 // podLogInEnv 在已解析的环境上读取日志
-func (s *PodService) podLogInEnv(ctx context.Context, env *model.Environment, namespace string, pod string, container string, tailLines int64, sinceSeconds int64) (*PodLogResult, error) {
-	if err := s.guardProdOps(env); err != nil {
-		return nil, err
-	}
-	log, err := k8s.GetPodLogSince(ctx, []byte(env.K8sKubeconfig), namespace, pod, container, tailLines, sinceSeconds)
+func (s *PodService) podLogInEnv(ctx context.Context, env *model.Environment, namespace string, pod string, container string, tailLines int64, sinceSeconds int64, previous bool) (*PodLogResult, error) {
+	log, err := k8s.GetPodLogWithOptions(ctx, []byte(env.K8sKubeconfig), namespace, pod, container, tailLines, sinceSeconds, previous)
 	if err != nil {
 		if k8s.IsPodLogInvalid(err) {
 			return nil, errx.Validation("Pod 日志读取失败：容器不存在或请求无效，请确认容器名")
@@ -419,19 +451,47 @@ func (s *PodService) podLogInEnv(ctx context.Context, env *model.Environment, na
 }
 
 // AppPodEvents 应用维度读取 Pod 事件：校验应用运行位置与 Pod 归属后查询 K8s Events，
-// 供日志弹窗的拉取失败诊断框展示 Kubelet 错误详情（ImagePullBackOff/Secret 失效等）
+// 供日志弹窗的拉取失败诊断框展示 Kubelet 错误详情（生产只读诊断已解绑 prodOpsEnabled）
 func (s *PodService) AppPodEvents(ctx context.Context, appID string, namespace string, pod string, environment string) ([]k8s.PodEvent, error) {
 	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.guardProdOps(env); err != nil {
 		return nil, err
 	}
 	if err := s.requireApplicationPod(ctx, appID, env, namespace, pod); err != nil {
 		return nil, err
 	}
 	return k8s.ListPodEvents(ctx, []byte(env.K8sKubeconfig), namespace, pod)
+}
+
+// DeletePod 安全驱逐重建单实例 Pod：严格校验目标 Pod 归属该应用在该环境的 EffectiveWorkloadName(app.Name)
+// （通过 Deployment Selector + OwnerReference ReplicaSet 链路双重核验，绝不允许误删同 Namespace 其他应用的 Pod）。
+func (s *PodService) DeletePod(ctx context.Context, appID, envParam, namespace, podName string) error {
+	podName = strings.TrimSpace(podName)
+	if podName == "" {
+		return errx.Validation("Pod 名称不能为空")
+	}
+	app, err := s.apps.FindByID(ctx, appID)
+	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return errx.NotFound("应用不存在")
+		}
+		return err
+	}
+	env, err := s.appScopedEnv(ctx, appID, namespace, envParam)
+	if err != nil {
+		return err
+	}
+	workloadName := s.workloadNameForEnv(ctx, app, env.ID)
+	if err := k8s.DeleteDeploymentPod(ctx, []byte(env.K8sKubeconfig), namespace, workloadName, podName); err != nil {
+		if errors.Is(err, k8s.ErrPodNotOwnedByDeployment) {
+			return errx.Forbidden("目标 Pod 不属于该应用的 Deployment 工作负载，禁止越权删除")
+		}
+		if apierrors.IsNotFound(err) {
+			return errx.NotFound("Pod 不存在: " + podName)
+		}
+		return errx.ServiceUnavailableDetail("删除 Pod 失败: ", err)
+	}
+	return nil
 }
 
 // appScopedEnv 校验 Pod 的 namespace 归属并解析环境：
@@ -486,11 +546,12 @@ func (s *PodService) requireApplicationPod(ctx context.Context, appID string, en
 	if err != nil {
 		return err
 	}
-	if app.Takeover == nil && app.GitOps == nil {
+	b := s.envGitOpsBinding(ctx, app, env.ID)
+	if app.Takeover == nil && app.GitOps == nil && b == nil {
 		_, err := s.resolveForPod(ctx, namespace, pod, env.Name)
 		return err
 	}
-	pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), namespace, app.Name)
+	pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), namespace, effectiveWorkloadName(b, app.Name))
 	if err != nil {
 		return err
 	}
@@ -500,6 +561,11 @@ func (s *PodService) requireApplicationPod(ctx context.Context, appID string, en
 		}
 	}
 	return errx.NotFound("Pod 不属于该应用的 Deployment")
+}
+
+// AppPodEnv 校验应用与 namespace 归属并返回环境对象（供 handler 做生产环境与 allow_pod_exec 条件授权）
+func (s *PodService) AppPodEnv(ctx context.Context, appID string, namespace string, environment string) (*model.Environment, error) {
+	return s.appScopedEnv(ctx, appID, namespace, environment)
 }
 
 // AppPodEnvName 校验应用与 namespace 归属并返回环境名与生产标记
@@ -554,7 +620,7 @@ func (s *PodService) ResolveAppExecTarget(ctx context.Context, appID string, nam
 }
 
 func (s *PodService) execTarget(env *model.Environment, namespace string, pod string, container string) (*ExecTarget, error) {
-	if err := s.guardProdOps(env); err != nil {
+	if err := s.guardProdExec(env); err != nil {
 		return nil, err
 	}
 	return &ExecTarget{
@@ -606,7 +672,7 @@ func (s *PodService) AppNetworkTest(ctx context.Context, appID string, namespace
 	if err != nil {
 		return nil, err
 	}
-	if err := s.guardProdOps(env); err != nil {
+	if err := s.guardProdExec(env); err != nil {
 		return nil, err
 	}
 	if err := s.requireApplicationPod(ctx, appID, env, namespace, pod); err != nil {
@@ -627,7 +693,7 @@ func validateNetworkTestTarget(host string, port int) (string, error) {
 }
 
 func (s *PodService) networkTestInEnv(ctx context.Context, env *model.Environment, namespace string, pod string, container string, host string, port int) (*NetworkTestResult, error) {
-	if err := s.guardProdOps(env); err != nil {
+	if err := s.guardProdExec(env); err != nil {
 		return nil, err
 	}
 	// 优先 nc，其次 bash /dev/tcp；均不可用时报错

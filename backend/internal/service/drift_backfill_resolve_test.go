@@ -80,12 +80,19 @@ func TestResolveDriftBackfillAppGraduated(t *testing.T) {
 		}
 	})
 
-	t.Run("主绑定应用按 gitops 环境命中", func(t *testing.T) {
-		app := seedApp(t, &model.GitOpsBinding{
+	t.Run("自建绑定应用按 gitops 绑定行自定义 ArgoCD 名命中", func(t *testing.T) {
+		app := seedApp(t, nil)
+		row := &model.ApplicationGitOpsBinding{
+			ApplicationID:     app.ID,
 			EnvironmentID:     env.ID,
 			RepoURL:           "https://git.example.com/team/values.git",
 			ArgoCDApplication: "main-argo-name",
-		})
+			Origin:            model.GitOpsOriginCreated,
+		}
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("创建绑定行失败: %v", err)
+		}
+		t.Cleanup(func() { db.Unscoped().Delete(row) })
 		got, err := svc.resolveDriftBackfillApp(ctx, env, "main-argo-name")
 		if err != nil {
 			t.Fatalf("解析失败: %v", err)

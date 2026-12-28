@@ -2,7 +2,8 @@ import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ReloadOutlined } from '@ant-design/icons'
-import { Button, Segmented, message } from 'antd'
+import { Alert, Button, Segmented, Space, message } from 'antd'
+import dayjs from 'dayjs'
 import {
   appendDriftIgnoreFields,
   commitDriftBackfill,
@@ -20,6 +21,7 @@ import {
 } from '../api/dashboard'
 import { listDeployments } from '../api/deployments'
 import { listPipelineApprovals } from '../api/pipelines'
+import { listExpiringCredentials } from '../api/settings'
 import { extractErrorMessage } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm, isOpsOrAdminUser } from '../auth/permissions'
@@ -150,6 +152,29 @@ export default function DashboardPage() {
     enabled: canViewApprovals,
     ...poll,
   })
+  const canViewExpiring =
+    hasPerm(user, permissions, PERM.SettingsView) ||
+    hasPerm(user, permissions, PERM.EnvironmentsView)
+  const expiringQuery = useQuery({
+    queryKey: ['settings-expiring-credentials', 7],
+    queryFn: () => listExpiringCredentials(7),
+    enabled: canViewExpiring,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const expiringItems = expiringQuery.data ?? []
+  const expiredCount = expiringItems.filter(
+    (item) => item.expired || dayjs(item.expires_at).isBefore(dayjs()),
+  ).length
+  const expiringSoonCount = expiringItems.length - expiredCount
+  const firstExpiringRoute = (() => {
+    const first = expiringItems[0]
+    if (!first) return '/settings?tab=credentials'
+    if (first.kind === 'gitlab_repo') return '/settings?tab=gitlab'
+    if (first.kind === 'build_credential') return '/settings?tab=build-credentials'
+    if (first.kind === 'environment_kubeconfig') return '/environments'
+    return '/settings?tab=credentials'
+  })()
 
   const [manualRefreshing, setManualRefreshing] = useState(false)
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all')
@@ -363,6 +388,33 @@ export default function DashboardPage() {
           </div>
         }
       />
+
+      {expiringItems.length > 0 && (
+        <Alert
+          type={expiredCount > 0 ? 'error' : 'warning'}
+          showIcon
+          data-testid="expiring-credentials-banner"
+          style={{ marginBottom: 14 }}
+          message={`基础设施凭证到期预警：${
+            expiredCount > 0 ? `${expiredCount} 项已过期` : ''
+          }${expiredCount > 0 && expiringSoonCount > 0 ? '，' : ''}${
+            expiringSoonCount > 0 ? `${expiringSoonCount} 项将在 7 天内到期` : ''
+          }`}
+          description={
+            <Space size={6} wrap>
+              <span>
+                涉及：{expiringItems.slice(0, 4).map((i) => i.name).join('、')}
+                {expiringItems.length > 4 ? ` 等 ${expiringItems.length} 项` : ''}
+              </span>
+            </Space>
+          }
+          action={
+            <Button size="small" type="primary" ghost onClick={() => navigate(firstExpiringRoute)}>
+              立即前往处理
+            </Button>
+          }
+        />
+      )}
 
       {!isOpsView ? (
         <DeveloperWorkspace

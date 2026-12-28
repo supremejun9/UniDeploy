@@ -3,35 +3,32 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
-	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
-	"github.com/unideploy/unideploy/internal/takeover/seedcharts"
 	"github.com/unideploy/unideploy/pkg/errx"
 )
 
-// GitLabRepoService GitLab 仓库配置管理（模板仓等用途的接入配置）
+// GitLabRepoService GitLab 仓库配置管理（GitOps 配置仓与代码克隆凭证的接入配置）
 type GitLabRepoService struct {
-	repos             *repository.GitLabRepoRepository
-	apps              *repository.ApplicationRepository
-	bindings          *repository.ApplicationGitOpsBindingRepository
-	gitOpsLocker      gitops.Locker
-	onTemplatesSynced func()
+	repos        *repository.GitLabRepoRepository
+	apps         *repository.ApplicationRepository
+	bindings     *repository.ApplicationGitOpsBindingRepository
+	envs         *repository.EnvironmentRepository
+	gitOpsLocker gitops.Locker
 }
 
 func NewGitLabRepoService(repos *repository.GitLabRepoRepository, apps *repository.ApplicationRepository, bindings *repository.ApplicationGitOpsBindingRepository) *GitLabRepoService {
 	return &GitLabRepoService{repos: repos, apps: apps, bindings: bindings}
 }
 
-func (s *GitLabRepoService) SetGitOpsLocker(l gitops.Locker) { s.gitOpsLocker = l }
-
-func (s *GitLabRepoService) SetOnTemplatesSynced(f func()) { s.onTemplatesSynced = f }
+func (s *GitLabRepoService) SetGitOpsLocker(l gitops.Locker)                     { s.gitOpsLocker = l }
+func (s *GitLabRepoService) SetEnvironments(r *repository.EnvironmentRepository) { s.envs = r }
 
 // List 仓库列表（Token 不回显，model json:"-" 天然脱敏）
 func (s *GitLabRepoService) List(ctx context.Context) ([]model.GitLabRepo, error) {
@@ -39,11 +36,13 @@ func (s *GitLabRepoService) List(ctx context.Context) ([]model.GitLabRepo, error
 }
 
 type SaveGitLabRepoInput struct {
-	Name          string
-	URL           string
-	Token         string
-	DefaultBranch string
-	Purpose       string
+	Name           string
+	URL            string
+	Token          string
+	DefaultBranch  string
+	Purpose        string
+	ExpiresAt      *time.Time
+	ClearExpiresAt bool
 }
 
 // validateGitLabRepoInput 创建/更新共用的字段校验
@@ -96,6 +95,7 @@ func (s *GitLabRepoService) Create(ctx context.Context, in SaveGitLabRepoInput) 
 		Token:         in.Token,
 		DefaultBranch: in.DefaultBranch,
 		Purpose:       in.Purpose,
+		ExpiresAt:     in.ExpiresAt,
 	}
 	if err := s.repos.Create(ctx, repo); err != nil {
 		return nil, err
@@ -141,6 +141,11 @@ func (s *GitLabRepoService) Update(ctx context.Context, id string, in SaveGitLab
 	repo.Purpose = in.Purpose
 	if trim(in.Token) != "" {
 		repo.Token = trim(in.Token)
+	}
+	if in.ClearExpiresAt {
+		repo.ExpiresAt = nil
+	} else if in.ExpiresAt != nil {
+		repo.ExpiresAt = in.ExpiresAt
 	}
 	if err := s.repos.Update(ctx, repo); err != nil {
 		return nil, err
@@ -245,123 +250,4 @@ func (s *GitLabRepoService) Test(ctx context.Context, id string) error {
 		return errx.Validation("GitLab 连接失败: " + err.Error())
 	}
 	return nil
-}
-
-// SyncBuiltinTemplatesResult 一键同步内置通用 Helm 模板到 GitLab 模板仓的执行结果
-type SyncBuiltinTemplatesResult struct {
-	Branch       string   `json:"branch"`
-	CommitID     string   `json:"commit_id,omitempty"`
-	Templates    []string `json:"templates"`
-	FilesChecked int      `json:"files_checked"`
-	FilesCreated int      `json:"files_created"`
-	FilesUpdated int      `json:"files_updated"`
-	UpToDate     bool     `json:"up_to_date"`
-}
-
-// SyncBuiltinTemplates 将平台内置的 4 套通用 Helm 模板（java-springboot / go-generic /
-// node-generic / generic）单次原子提交到指定 GitLab 模板仓，并主动失效本地 Chart 缓存。
-func (s *GitLabRepoService) SyncBuiltinTemplates(ctx context.Context, id, operator string) (*SyncBuiltinTemplatesResult, error) {
-	if _, err := uuid.Parse(id); err != nil {
-		return nil, errx.NotFound("仓库不存在")
-	}
-	repo, err := s.repos.FindByID(ctx, id)
-	if err != nil {
-		if errors.Is(err, model.ErrGitLabRepoNotFound) {
-			return nil, errx.NotFound("仓库不存在")
-		}
-		return nil, err
-	}
-	if repo.Purpose != model.GitLabRepoPurposeTemplate {
-		return nil, errx.Validation("仅应用模板仓（purpose=template）支持同步内置 Helm 模板")
-	}
-	projectID, err := gitlab.ParseProjectID(repo.URL)
-	if err != nil || projectID == "" {
-		return nil, errx.Validation("模板仓地址非法，无法解析项目路径")
-	}
-	files, names, err := seedcharts.RenderAll()
-	if err != nil {
-		return nil, errx.InternalDetail("加载内置 Helm 模板失败: ", err)
-	}
-
-	lockCtx, release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, repo.URL)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
-	client := gitlab.NewClient(repo.URL, repo.Token)
-	branch := strings.TrimSpace(repo.DefaultBranch)
-	if branch == "" {
-		branch = "main"
-	}
-	if _, err := client.GetBranch(lockCtx, projectID, branch); err != nil {
-		return nil, valuesGitError(err)
-	}
-
-	paths := make([]string, 0, len(files))
-	for p := range files {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-
-	actions := make([]gitlab.CommitAction, 0, len(paths))
-	created, updated := 0, 0
-	for _, p := range paths {
-		want := files[p]
-		existing, gerr := client.GetFile(lockCtx, projectID, p, branch)
-		switch {
-		case gerr == nil:
-			cur, derr := existing.DecodedContent()
-			if derr == nil && cur == want {
-				continue
-			}
-			actions = append(actions, gitlab.CommitAction{
-				Action:       "update",
-				FilePath:     p,
-				Content:      want,
-				LastCommitID: existing.LastCommitID,
-			})
-			updated++
-		case errors.Is(gerr, gitlab.ErrNotFound):
-			actions = append(actions, gitlab.CommitAction{
-				Action:   "create",
-				FilePath: p,
-				Content:  want,
-			})
-			created++
-		default:
-			return nil, valuesGitError(gerr)
-		}
-	}
-
-	out := &SyncBuiltinTemplatesResult{
-		Branch:       branch,
-		Templates:    names,
-		FilesChecked: len(paths),
-		FilesCreated: created,
-		FilesUpdated: updated,
-	}
-	if len(actions) == 0 {
-		out.UpToDate = true
-		if s.onTemplatesSynced != nil {
-			s.onTemplatesSynced()
-		}
-		return out, nil
-	}
-
-	operator = strings.TrimSpace(operator)
-	if operator == "" {
-		operator = "unknown"
-	}
-	msg := fmt.Sprintf("chore(templates): sync built-in generic helm templates (%s)\n\nSynced via UniDeploy by %s",
-		strings.Join(names, "/"), operator)
-	commitID, err := client.CommitFiles(lockCtx, projectID, branch, msg, actions)
-	if err != nil {
-		return nil, valuesGitError(err)
-	}
-	out.CommitID = commitID
-	if s.onTemplatesSynced != nil {
-		s.onTemplatesSynced()
-	}
-	return out, nil
 }

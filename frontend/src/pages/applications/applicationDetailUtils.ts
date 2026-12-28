@@ -7,7 +7,7 @@ export interface EnvTabItem {
 }
 
 export interface EnvTabHealth {
-  state: 'ok' | 'degraded' | 'error' | 'undeployed' | 'unknown'
+  state: 'ok' | 'degraded' | 'error' | 'undeployed' | 'hibernated' | 'unknown'
   tip: string[]
   replicas?: string
 }
@@ -19,8 +19,33 @@ export interface PodsBadge {
 
 export function getValidDetailTabs(artifactsEnabled: boolean): string[] {
   return artifactsEnabled
-    ? ['overview', 'deployments', 'pipeline', 'settings', 'buildconf', 'deployconf', 'pods', 'docker', 'artifacts', 'members']
-    : ['overview', 'deployments', 'pipeline', 'settings', 'buildconf', 'deployconf', 'pods', 'docker', 'members']
+    ? [
+        'overview',
+        'deployments',
+        'pipeline',
+        'configfiles',
+        'secrets',
+        'settings',
+        'buildconf',
+        'deployconf',
+        'pods',
+        'docker',
+        'artifacts',
+        'members',
+      ]
+    : [
+        'overview',
+        'deployments',
+        'pipeline',
+        'configfiles',
+        'secrets',
+        'settings',
+        'buildconf',
+        'deployconf',
+        'pods',
+        'docker',
+        'members',
+      ]
 }
 
 /**
@@ -57,17 +82,35 @@ export function buildEnvTabs(
   if (requestedEnv && envNamesById.has(requestedEnv)) {
     push(requestedEnv, envNamesById.get(requestedEnv))
   }
-  return order.map((envId) => ({
+  const envById = new Map((environments ?? []).map((e) => [e.id, e]))
+  const items = order.map((envId, idx) => ({
     id: envId,
     name: names.get(envId) || envNamesById.get(envId) || envId,
+    idx,
+    meta: envById.get(envId),
   }))
+  items.sort((a, b) => {
+    const sa = a.meta?.sort_order ?? 0
+    const sb = b.meta?.sort_order ?? 0
+    if (sa !== sb) return sa - sb
+    if (a.meta?.created_at && b.meta?.created_at && a.meta.created_at !== b.meta.created_at) {
+      return a.meta.created_at.localeCompare(b.meta.created_at)
+    }
+    return a.idx - b.idx
+  })
+  return items.map(({ id, name }) => ({ id, name }))
 }
 
-/** 默认环境口径固定为部署位置首项（其次接管/毕业绑定），不随 runtime 先到后到的合并顺序漂移 */
+/** 默认环境口径：若环境字典定义了 sort_order 则优先取排序首项，否则保持部署位置首项固定不漂移 */
 export function resolveDefaultEnvId(
   app: Application | undefined,
   envTabs: EnvTabItem[],
+  environments?: Environment[],
 ): string | undefined {
+  const hasExplicitSort = (environments ?? []).some((e) => (e.sort_order ?? 0) !== 0)
+  if (hasExplicitSort && envTabs.length > 0) {
+    return envTabs[0]?.id
+  }
   return (
     app?.deployment_locations?.[0]?.environment_id ||
     app?.takeover?.environment_id ||
@@ -77,7 +120,7 @@ export function resolveDefaultEnvId(
   )
 }
 
-/** 环境胶囊健康汇总：多条命名空间运行行取最差状态（error > degraded > undeployed > ok） */
+/** 环境胶囊健康汇总：多条命名空间运行行取最差状态（error > degraded > undeployed > hibernated > ok） */
 export function envTabHealth(rows: ApplicationRuntimeConfig[]): EnvTabHealth {
   if (rows.length === 0) return { state: 'unknown', tip: ['暂无运行数据'] }
   let state: EnvTabHealth['state'] = 'ok'
@@ -100,7 +143,14 @@ export function envTabHealth(rows: ApplicationRuntimeConfig[]): EnvTabHealth {
     if (r.ready_replicas < r.desired_replicas && state !== 'error') state = 'degraded'
     ready += r.ready_replicas
     desired += r.desired_replicas
-    tip.push(`${r.namespace}：${r.ready_replicas}/${r.desired_replicas}`)
+    if (r.desired_replicas === 0 && r.ready_replicas === 0) {
+      tip.push(`${r.namespace}：已休眠 (0/0)`)
+    } else {
+      tip.push(`${r.namespace}：${r.ready_replicas}/${r.desired_replicas}`)
+    }
+  }
+  if (hasDeployed && state === 'ok' && desired === 0 && ready === 0) {
+    return { state: 'hibernated', tip, replicas: '已休眠 (0/0)' }
   }
   return { state, tip, replicas: hasDeployed ? `${ready}/${desired}` : undefined }
 }

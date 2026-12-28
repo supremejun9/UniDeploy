@@ -19,7 +19,7 @@ import (
 
 func TestApplicationRuntimeConfigs(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	tx := db.Begin()
@@ -50,16 +50,31 @@ func TestApplicationRuntimeConfigs(t *testing.T) {
 	if err := tx.Create(&env).Error; err != nil {
 		t.Fatal(err)
 	}
-	// 接管应用:binding 即部署位置;缺失应用:404 → NotFound;普通应用无部署记录 → 空数组
-	live := model.Application{Name: deployedName, CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "rt-ns"}}
-	gone := model.Application{Name: missingName, CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "rt-ns"}}
+	// 绑定应用:binding 即部署位置;缺失应用:404 → NotFound;普通应用无部署记录 → 空数组
+	live := model.Application{Name: deployedName, CreatedBy: "admin"}
+	gone := model.Application{Name: missingName, CreatedBy: "admin"}
 	plain := model.Application{Name: fmt.Sprintf("rt-plain-%d", seq), GitRepo: "https://git.example.com/x.git", CreatedBy: "admin"}
 	for _, app := range []*model.Application{&live, &gone, &plain} {
 		if err := tx.Create(app).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), envs: repository.NewEnvironmentRepository(tx)}
+	for _, app := range []*model.Application{&live, &gone} {
+		row := model.ApplicationGitOpsBinding{
+			ApplicationID: app.ID,
+			EnvironmentID: env.ID,
+			Namespace:     "rt-ns",
+			Origin:        model.GitOpsOriginImported,
+		}
+		if err := tx.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := &ApplicationService{
+		apps:           repository.NewApplicationRepository(tx),
+		envs:           repository.NewEnvironmentRepository(tx),
+		gitopsBindings: repository.NewApplicationGitOpsBindingRepository(tx),
+	}
 	ctx := context.Background()
 
 	items, err := svc.RuntimeConfigs(ctx, live.ID)
@@ -94,7 +109,7 @@ func TestApplicationRuntimeConfigs(t *testing.T) {
 // List with_runtime 路径：全量装配运行状态、聚合健康计数、status 过滤与内存分页
 func TestApplicationListWithRuntime(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	seq := time.Now().UnixNano()
@@ -117,18 +132,32 @@ func TestApplicationListWithRuntime(t *testing.T) {
 	if err := db.Create(&env).Error; err != nil {
 		t.Fatal(err)
 	}
-	bad := model.Application{Name: badName, CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "rt-ns"}}
-	ok := model.Application{Name: okName, CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "rt-ns"}}
+	bad := model.Application{Name: badName, CreatedBy: "admin"}
+	ok := model.Application{Name: okName, CreatedBy: "admin"}
 	for _, a := range []*model.Application{&bad, &ok} {
 		if err := db.Create(a).Error; err != nil {
 			t.Fatal(err)
 		}
+		row := model.ApplicationGitOpsBinding{
+			ApplicationID: a.ID,
+			EnvironmentID: env.ID,
+			Namespace:     "rt-ns",
+			Origin:        model.GitOpsOriginImported,
+		}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() {
+		db.Unscoped().Where("application_id IN ?", []string{bad.ID, ok.ID}).Delete(&model.ApplicationGitOpsBinding{})
 		db.Unscoped().Where("id IN ?", []string{bad.ID, ok.ID}).Delete(&model.Application{})
 		db.Unscoped().Where("id = ?", env.ID).Delete(&model.Environment{})
 	})
-	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), envs: repository.NewEnvironmentRepository(db)}
+	svc := &ApplicationService{
+		apps:           repository.NewApplicationRepository(db),
+		envs:           repository.NewEnvironmentRepository(db),
+		gitopsBindings: repository.NewApplicationGitOpsBindingRepository(db),
+	}
 	ctx := context.Background()
 
 	// 测试库为多用例共享：用名称前缀过滤隔离本用例数据（q 命中 name ILIKE）

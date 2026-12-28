@@ -56,6 +56,19 @@ func NewDeploymentRepository(db *gorm.DB) *DeploymentRepository {
 	return &DeploymentRepository{db: db}
 }
 
+// ExistsByAppEnvCommitSHA 检查部署记录中是否已存在指定 (app_id, env_id, git_commit_sha)，
+// 用于外部 GitLab 直改溯源（external_git）去重。
+func (r *DeploymentRepository) ExistsByAppEnvCommitSHA(ctx context.Context, appID, envID, commitSHA string) (bool, error) {
+	if commitSHA == "" {
+		return false, nil
+	}
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("application_id = ? AND environment_id = ? AND git_commit_sha = ?", appID, envID, commitSHA).
+		Count(&n).Error
+	return n > 0, err
+}
+
 func (r *DeploymentRepository) Create(ctx context.Context, record *model.DeploymentRecord) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockCurrentDAGDeploymentAttempt(tx, record.IdempotencyKey); err != nil {
@@ -163,12 +176,20 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 		query = query.Where("deployment_records.created_at <= ?", filter.EndTime)
 	}
 	if filter.MemberUserID != "" && !filter.MemberIsAdmin {
-		// 归属过滤：仅返回用户参与应用的部署记录（成员表软删记录被排除），
+		// 归属过滤：仅返回用户直属或项目组继承参与应用的部署记录，
 		// 或该用户被指派审批的待审批记录
 		memberClause := "EXISTS (SELECT 1 FROM application_members am " +
 			"WHERE am.application_id = deployment_records.application_id " +
 			"AND am.user_id = ? AND am.deleted_at IS NULL)"
 		args := []any{filter.MemberUserID}
+		if r.db.Migrator().HasTable(&model.ProjectGroup{}) && r.db.Migrator().HasTable(&model.ProjectGroupMember{}) {
+			memberClause = "(" + memberClause + " OR EXISTS (" +
+				"SELECT 1 FROM applications a_pg " +
+				"JOIN project_groups pg ON pg.id = a_pg.project_id AND pg.deleted_at IS NULL " +
+				"JOIN project_group_members pgm ON pgm.project_group_id = pg.id AND pgm.user_id = ? AND pgm.deleted_at IS NULL " +
+				"WHERE a_pg.id = deployment_records.application_id AND a_pg.project_id IS NOT NULL))"
+			args = append(args, filter.MemberUserID)
+		}
 		var approverChecks []string
 		var approverArgs []any
 		seenApproverKey := map[string]struct{}{}
@@ -456,21 +477,6 @@ func latestAppliedDeployment(tx *gorm.DB) *gorm.DB {
 	return tx.Model(&model.DeploymentRecord{}).Where("applied_at IS NOT NULL").Order("applied_at DESC, id DESC").Limit(1)
 }
 
-func (r *DeploymentRepository) ListPendingGraduations(ctx context.Context) ([]model.DeploymentRecord, error) {
-	var items []model.DeploymentRecord
-	latest := latestAppliedDeployment(r.db.WithContext(ctx)).Select("id").
-		Where("application_id = a.id AND environment_id::text = a.takeover->>'environment_id'")
-	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
-		Select("deployment_records.*").
-		Joins("JOIN applications a ON a.id = deployment_records.application_id AND a.deleted_at IS NULL").
-		Where("a.takeover->>'status' = ?", model.TakeoverBindingStatusRegistered).
-		Where("deployment_records.id = (?)", latest).
-		Where("deployment_records.status = ? AND started_at IS NOT NULL AND rollback_from IS NULL AND target->>'argo_uid' <> ''", model.DeploymentStatusSuccess).
-		Order("a.graduation_attempted_at ASC NULLS FIRST, deployment_records.id ASC").
-		Limit(50).Preload("Application").Preload("Environment").Find(&items).Error
-	return items, err
-}
-
 // UpdateStatusIfActive 仅当记录仍处于 pending/running 时更新状态（Webhook 与轮询并发写入时的保护），
 // 返回是否有行被更新。finishedAt 非空时视为终态并计算 duration_seconds。
 // 目标状态先经状态机校验：必须可从在途状态（pending/running）合法到达
@@ -580,6 +586,64 @@ func (r *DeploymentRepository) UpdateGitCommitSHA(ctx context.Context, id, commi
 		Model(&model.DeploymentRecord{}).
 		Where("id = ?", id).
 		Update("git_commit_sha", sha).Error
+}
+
+// SaveDiagnosis 落库部署失败根因诊断结果。
+func (r *DeploymentRepository) SaveDiagnosis(ctx context.Context, id string, diag *model.DeploymentDiagnosis) error {
+	if diag == nil {
+		return nil
+	}
+	return r.db.WithContext(ctx).
+		Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"diagnosis":  diag,
+			"updated_at": time.Now(),
+		}).Error
+}
+
+// UpdateCanaryStatus 更新金丝雀发布记录的验证状态（verifying -> promoted | aborted）。
+func (r *DeploymentRepository) UpdateCanaryStatus(ctx context.Context, id, canaryStatus string) error {
+	return r.db.WithContext(ctx).
+		Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"canary_status": canaryStatus,
+			"updated_at":    time.Now(),
+		}).Error
+}
+
+// UpdatePostWatch 更新上线后 5 分钟稳定观察窗状态、截止时间与告警摘要。
+func (r *DeploymentRepository) UpdatePostWatch(ctx context.Context, id, status string, until *time.Time, message string) error {
+	updates := map[string]any{
+		"post_watch_status":  status,
+		"post_watch_message": message,
+		"updated_at":         time.Now(),
+	}
+	if until != nil {
+		updates["post_watch_until"] = *until
+	}
+	return r.db.WithContext(ctx).
+		Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Updates(updates).Error
+}
+
+// FindLatestSuccessByAppAndEnv 查找应用在指定环境最近一次成功上线的部署记录（供组合发版单记录回滚基线）。
+func (r *DeploymentRepository) FindLatestSuccessByAppAndEnv(ctx context.Context, appID, envID string) (*model.DeploymentRecord, error) {
+	var record model.DeploymentRecord
+	err := r.db.WithContext(ctx).
+		Where("application_id = ? AND environment_id = ? AND status = ? AND canary_enabled = ?",
+			appID, envID, model.DeploymentStatusSuccess, false).
+		Order("created_at DESC").
+		First(&record).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &record, nil
 }
 
 func (r *DeploymentRepository) ClaimArgoApplicationCreate(ctx context.Context, id, helmDigest string) (bool, error) {

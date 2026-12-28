@@ -3,47 +3,73 @@ import { useNavigate } from 'react-router-dom'
 import {
   ArrowRightOutlined,
   BranchesOutlined,
+  DisconnectOutlined,
   DownOutlined,
+  GlobalOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
   ReloadOutlined,
   RocketOutlined,
   SendOutlined,
-  SwapOutlined,
+  SettingOutlined,
   SyncOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons'
 import { Alert, Button, Checkbox, Dropdown, Form, Input, Modal, Select, Space, Tag, Tooltip, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import ApplicationEditor from './ApplicationEditor'
-import GraduateApplicationModal from './GraduateApplicationModal'
+import DisabledWithReason from '../../components/DisabledWithReason'
+import PromotePreviewPanel from '../../components/deployment/PromotePreviewPanel'
+import RollbackPreviewPanel from '../../components/deployment/RollbackPreviewPanel'
 import WorkloadChangeConfirmModal from '../../components/deployment/WorkloadChangeConfirmModal'
 import { useAuthStore } from '../../stores/authStore'
-import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
-import { listApplicationMembers } from '../../api/applications'
+import { hasPerm, PERM } from '../../auth/permissions'
+import { restartApplication, scaleApplication, unbindApplicationEnvironment } from '../../api/applications'
+import { triggerCronJob } from '../../api/secrets'
 import { extractWorkloadChangeDetail, promoteDeployment, rollbackDeployment } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import RelativeTime from '../../components/ui/RelativeTime'
 import StatusPill from '../../components/ui/StatusPill'
 import { argoTone, environmentTone } from '../../components/ui/statusMeta'
 import { ui } from '../../theme/tokens'
-import type { Application } from '../../types/application'
-import type { DeploymentRecord, PromoteDeploymentPayload, WorkloadChangeDetail } from '../../types/deployment'
+import type {
+  Application,
+  ApplicationEnvPermissions,
+  ApplicationRuntimeConfig,
+  ManifestSummary,
+} from '../../types/application'
+import type {
+  DeploymentRecord,
+  PromoteDeploymentPayload,
+  RollbackMode,
+  WorkloadChangeDetail,
+} from '../../types/deployment'
 import type { Environment } from '../../types/environment'
-import { resolveEnvironmentBinding } from '../../utils/applicationBinding'
+import {
+  resolveEnvironmentBinding,
+  type ApplicationEnvironmentBinding,
+} from '../../utils/applicationBinding'
+import { resolveEnvActionPermission } from '../../utils/envPermissions'
 
 interface DetailHeaderProps {
   app: Application
-  /** 当前环境选项卡的环境 ID：编辑应用的资源/副本跟随该环境的 values */
+  /** 当前环境选项卡的环境 ID */
   environmentId?: string
-  /** 当前环境名称：用于编辑应用弹窗提示上下文 */
+  /** 当前环境名称 */
   environmentName?: string
   /** 跳转到「部署配置」Tab */
   onOpenDeploymentConfig?: () => void
+  /** 打开当前环境「运行配置」抽屉 */
+  onOpenRuntimeConfig?: () => void
   /** 跳转到「流水线」Tab（主机环境发起部署时直达） */
   onOpenPipeline?: () => void
   /** 点击主「发布」按钮时触发（统一弹窗：K8s/主机） */
   onOpenPublish?: () => void
   /** 当前是否为非 K8s 主机部署环境 */
   isHostEnv?: boolean
+  /** krusty 渲染后的结构化运行态摘要（用于展示访问入口 services / ingresses） */
+  manifestSummary?: ManifestSummary | null
   /** ArgoCD Live 状态（health/sync），来自最近一次部署记录的状态接口 */
   argocd?: { health: string; sync: string } | null
   /** 在 ArgoCD 控制台中打开该应用的完整 URL；环境无 ArgoCD 地址时为空 */
@@ -59,6 +85,14 @@ interface DetailHeaderProps {
   dataStale?: boolean
   /** 环境字典：环境胶囊的生产标记以 is_production 为准，不再按名称猜 */
   environments?: Environment[]
+  /** 当前环境的运行态行（用于判断休眠态 0/0 与当前副本数） */
+  envRows?: ApplicationRuntimeConfig[]
+  /** 当前环境 GitOps 绑定（含 last_nonzero_replicas / hpa_managed） */
+  envBinding?: ApplicationEnvironmentBinding
+  /** 当前应用×环境操作权限矩阵（用于 <DisabledWithReason> 精准解释拦截原因） */
+  envPermissions?: ApplicationEnvPermissions
+  /** 单环境解绑成功回调 */
+  onEnvironmentUnbound?: (envId: string) => void
 }
 
 // 白色圆角卡片承载的页头：
@@ -79,9 +113,11 @@ export default function DetailHeader({
   environmentId,
   environmentName,
   onOpenDeploymentConfig,
+  onOpenRuntimeConfig,
   onOpenPipeline,
   onOpenPublish,
   isHostEnv = false,
+  manifestSummary,
   argocd,
   argocdUrl,
   onSync,
@@ -92,19 +128,63 @@ export default function DetailHeader({
   envDeployments,
   dataStale,
   environments,
+  envRows,
+  envBinding,
+  envPermissions,
+  onEnvironmentUnbound,
 }: DetailHeaderProps) {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const canSync = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  const canSyncBase = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  const canEditBase = hasPerm(user, permissions, PERM.ApplicationsEdit)
   // 回滚与同步是后端两个独立权限（deployments:rollback / deployments:create），
   // 自定义角色可能只有其一，前端按真实权限门控，避免「可见可点但 403」
-  const canRollbackPerm = hasPerm(user, permissions, PERM.DeploymentsRollback)
+  const canRollbackPermBase = hasPerm(user, permissions, PERM.DeploymentsRollback)
+
+  const deployPerm = resolveEnvActionPermission(
+    envPermissions,
+    'deploy',
+    canSyncBase,
+    '当前账号无部署权限（deployments:create），请联系管理员',
+  )
+  const editConfigPerm = resolveEnvActionPermission(
+    envPermissions,
+    'edit_config',
+    canEditBase,
+    '当前账号无编辑运行配置权限（applications:edit），请联系管理员',
+  )
+  const restartPerm = resolveEnvActionPermission(
+    envPermissions,
+    'restart',
+    canSyncBase,
+    '当前账号无滚动重启权限（deployments:create），请联系管理员',
+  )
+  const scalePerm = resolveEnvActionPermission(
+    envPermissions,
+    'scale',
+    canSyncBase,
+    '当前账号无休眠/恢复运行权限，请联系管理员',
+  )
+  const unbindPerm = resolveEnvActionPermission(
+    envPermissions,
+    'unbind',
+    canEditBase,
+    '当前账号无解绑环境权限（applications:edit），请联系管理员',
+  )
+  const rollbackPerm = resolveEnvActionPermission(
+    envPermissions,
+    'rollback',
+    canRollbackPermBase,
+    '当前账号无回滚权限（deployments:rollback）',
+  )
+  const canSync = deployPerm.allowed
+  const canRollbackPerm = rollbackPerm.allowed
 
   const locations = app.deployment_locations ?? []
   // 当前环境的绑定优先：跨环境场景下避免毕业环境展示接管环境的分支/命名空间
-  const binding = resolveEnvironmentBinding(app, environmentId)
+  const binding = envBinding ?? resolveEnvironmentBinding(app, environmentId)
   // 页头仅展示「当前上下文单一环境胶囊」（生产标记以 environments 字典为准，且绝不回退展示原始 UUID），
   // 多环境完整列表与健康圆点由下方紧邻的 EnvTabBar 承载，不再在头部重复平铺全部环境胶囊
   const envDict = useMemo(
@@ -148,28 +228,30 @@ export default function DetailHeader({
   }, [envDeployments, latestDeployment])
 
   const [rollbackOpen, setRollbackOpen] = useState(false)
+  const [rollbackMode, setRollbackMode] = useState<RollbackMode>('image_only')
   const [rollbackTargetId, setRollbackTargetId] = useState<string>()
-  const [rollbackForm] = Form.useForm<{ reason: string; restore_values?: boolean }>()
+  const [rollbackForm] = Form.useForm<{ reason: string }>()
   const selectedRollbackTarget =
     rollbackCandidates.find((d) => d.id === rollbackTargetId) ?? rollbackCandidates[0] ?? latestDeployment ?? null
 
   useEffect(() => {
     if (rollbackOpen) {
+      setRollbackMode('image_only')
       setRollbackTargetId(rollbackCandidates[0]?.id ?? latestDeployment?.id)
     }
   }, [rollbackOpen, rollbackCandidates, latestDeployment?.id])
 
   const canRollback = canRollbackPerm && !!selectedRollbackTarget && !dataStale
   const rollbackDisabledReason = !canRollbackPerm
-    ? '当前账号无回滚权限（deployments:rollback）'
+    ? rollbackPerm.reason
     : dataStale
       ? '正在切换环境，稍后可回滚'
       : !selectedRollbackTarget
         ? '暂无可回滚的历史部署'
         : ''
   const rollbackMutation = useMutation({
-    mutationFn: ({ targetId, reason, restoreValues }: { targetId: string; reason: string; restoreValues?: boolean }) =>
-      restoreValues ? rollbackDeployment(targetId, reason, true) : rollbackDeployment(targetId, reason),
+    mutationFn: ({ targetId, reason, mode }: { targetId: string; reason: string; mode: RollbackMode }) =>
+      rollbackDeployment(targetId, reason, { mode }),
     onSuccess: () => {
       message.success('已触发回滚，可在发布记录中查看进度')
       void queryClient.invalidateQueries({
@@ -183,10 +265,14 @@ export default function DetailHeader({
   // 一键环境晋升（Promote）：将当前环境已验证成功的镜像直接发往其他 GitOps 环境，跳过重新构建
   const promoteTargetEnvs = useMemo(
     () =>
-      (environments ?? []).filter(
-        (env) => env.is_active && (env.env_type ?? 'gitops') !== 'host' && env.id !== environmentId,
-      ),
+      (environments ?? [])
+        .filter((env) => env.is_active && (env.env_type ?? 'gitops') !== 'host' && env.id !== environmentId)
+        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)),
     [environments, environmentId],
+  )
+  const defaultPromoteTargetId = useMemo(
+    () => promoteTargetEnvs.find((env) => env.promote_from_env_id === environmentId)?.id,
+    [promoteTargetEnvs, environmentId],
   )
   const canPromote =
     !isHostEnv &&
@@ -197,6 +283,7 @@ export default function DetailHeader({
     promoteTargetEnvs.length > 0
   const [promoteOpen, setPromoteOpen] = useState(false)
   const [promoteProdConfirmed, setPromoteProdConfirmed] = useState(false)
+  const [promoteCrossRegistry, setPromoteCrossRegistry] = useState(false)
   const [promoteWorkloadDetail, setPromoteWorkloadDetail] = useState<WorkloadChangeDetail | null>(null)
   const [pendingPromoteBody, setPendingPromoteBody] = useState<PromoteDeploymentPayload | null>(null)
   const [promoteForm] = Form.useForm<{ target_environment_id: string; description?: string }>()
@@ -205,6 +292,7 @@ export default function DetailHeader({
 
   useEffect(() => {
     setPromoteProdConfirmed(false)
+    setPromoteCrossRegistry(false)
   }, [selectedPromoteEnvId, promoteOpen])
 
   const promoteMutation = useMutation({
@@ -234,33 +322,147 @@ export default function DetailHeader({
     },
   })
 
-  // 毕业手动入口（接管 registered）：绑定转移 GitOps，发布/回滚/删除归应用生命周期。
-  // 环境选项卡场景下按当前环境判断，避免毕业环境仍显示「已接管」
+  // 一键滚动重启（更新 kubectl.kubernetes.io/restartedAt，生产/审批环境走审批单）
+  const [restartOpen, setRestartOpen] = useState(false)
+  const [restartReason, setRestartReason] = useState('')
+  const requiresRestartApproval = Boolean(
+    activeEnvMeta?.is_production || activeEnvMeta?.require_approval,
+  )
+  const restartMutation = useMutation({
+    mutationFn: () =>
+      restartApplication(app.id, {
+        environment_id: activeEnvId,
+        reason: restartReason.trim() || undefined,
+      }),
+    onSuccess: (res) => {
+      setRestartOpen(false)
+      setRestartReason('')
+      void queryClient.invalidateQueries({
+        queryKey: ['application-detail-deployments', app.id],
+      })
+      void queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] })
+      void queryClient.invalidateQueries({ queryKey: ['application-detail-pods', app.id] })
+      void queryClient.invalidateQueries({ queryKey: ['approvals'] })
+      if (res.pending_approval || res.record?.status === 'pending_approval') {
+        message.success('已生成滚动重启审批单，批准后将触发安全滚动重建')
+        navigate('/deployments/pending-approvals')
+        return
+      }
+      message.success('已触发滚动重启，ArgoCD 正在分批更新 Pod')
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+
+  // 非生产 K8s 环境：一键休眠停机（Scale to 0）与恢复运行（按 last_nonzero_replicas 恢复）
+  const liveRows = (envRows ?? []).filter((r) => !r.not_found && !r.error)
+  const desiredReplicas =
+    liveRows.length > 0
+      ? liveRows.reduce((sum, r) => sum + r.desired_replicas, 0)
+      : manifestSummary?.replicas
+  const bindingHpaManaged = Boolean(binding && 'hpa_managed' in binding && binding.hpa_managed)
+  const bindingLastNonzero =
+    binding && 'last_nonzero_replicas' in binding ? binding.last_nonzero_replicas : undefined
+  const isHpaManaged = Boolean(manifestSummary?.hpa_managed || bindingHpaManaged)
+  const lastNonzeroReplicas =
+    bindingLastNonzero && bindingLastNonzero > 0
+      ? bindingLastNonzero
+      : 1
+  const isNonProdK8s = Boolean(!isHostEnv && activeEnvId && !activeEnvMeta?.is_production)
+  const isSleeping = Boolean(isNonProdK8s && desiredReplicas === 0)
+  const canShowSleepBtn = Boolean(
+    isNonProdK8s && typeof desiredReplicas === 'number' && desiredReplicas > 0,
+  )
+  const [scaleModalAction, setScaleModalAction] = useState<'sleep' | 'wake' | null>(null)
+  const [scaleReason, setScaleReason] = useState('')
+  const scaleMutation = useMutation({
+    mutationFn: (action: 'sleep' | 'wake') =>
+      scaleApplication(app.id, {
+        environment_id: activeEnvId!,
+        action,
+        ...(action === 'wake' ? { replicas: lastNonzeroReplicas } : {}),
+        reason: scaleReason.trim() || undefined,
+      }),
+    onSuccess: (_, action) => {
+      setScaleModalAction(null)
+      setScaleReason('')
+      message.success(
+        action === 'sleep'
+          ? '已触发休眠停机，目标副本将缩容至 0'
+          : `已触发恢复运行，目标副本将恢复为 ${lastNonzeroReplicas}`,
+      )
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['application', app.id] }),
+        queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] }),
+        queryClient.invalidateQueries({ queryKey: ['application-detail-deployments', app.id] }),
+        queryClient.invalidateQueries({ queryKey: ['application-detail-pods', app.id] }),
+      ])
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+
+  // 单环境解绑（默认仅解除平台纳管并清理该环境 envs/<env>/<app>/，100% 保留集群业务 Pod）
+  const [unbindOpen, setUnbindOpen] = useState(false)
+  const [unbindReason, setUnbindReason] = useState('')
+  const unbindMutation = useMutation({
+    mutationFn: () =>
+      unbindApplicationEnvironment(app.id, activeEnvId!, {
+        reason: unbindReason.trim() || undefined,
+      }),
+    onSuccess: () => {
+      const unboundId = activeEnvId!
+      setUnbindOpen(false)
+      setUnbindReason('')
+      message.success(`已解除环境「${activeEnvLabel ?? unboundId}」的平台纳管（集群业务 Pod 已保留）`)
+      onEnvironmentUnbound?.(unboundId)
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+
   const isTakeoverRegistered =
     app.takeover?.status === 'registered' &&
     (!environmentId || app.takeover.environment_id === environmentId)
   const isTakeoverRolledBack =
     app.takeover?.status === 'rolled_back' &&
     (!environmentId || app.takeover.environment_id === environmentId)
-  const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
-  const members = useQuery({
-    queryKey: ['application-members', app.id, user?.id],
-    queryFn: () => listApplicationMembers(app.id),
-    enabled: !!user && !isAdminUser(user) && isTakeoverRegistered && canEdit,
+  const services = manifestSummary?.services ?? []
+  const ingresses = manifestSummary?.ingresses ?? []
+  const primaryNamespace = manifestSummary?.namespace || namespaces[0] || 'default'
+  const bindingWorkloadKind =
+    binding && 'workload_kind' in binding ? binding.workload_kind : undefined
+  const workloadKind = manifestSummary?.workload_kind || bindingWorkloadKind || ''
+  const isNonDeploymentWorkload = Boolean(!isHostEnv && workloadKind && workloadKind !== 'Deployment')
+  const isCronJob = !isHostEnv && workloadKind === 'CronJob'
+
+  const triggerCronJobMutation = useMutation({
+    mutationFn: () => triggerCronJob(app.id, activeEnvId!),
+    onSuccess: (res) => {
+      message.success(`已触发一次性 Job：${res.job_name}（命名空间 ${res.namespace}）`)
+      void queryClient.invalidateQueries({ queryKey: ['application-detail-pods', app.id] })
+      void queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] })
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
   })
-  const canGraduate = canEdit && (isAdminUser(user) ||
-    members.data?.some((member) => member.user_id === user?.id && member.role === 'owner'))
-  // 跨环境毕业：已有毕业绑定时，默认「转正保留」（登记本环境绑定，不丢其他环境）；
-  // 可显式选择「解除离开」（旧行为，仅清 takeover 不登记新绑定）
-  const crossEnvGraduation =
-    isTakeoverRegistered && (!!app.gitops || (app.gitops_bindings?.length ?? 0) > 0)
-  const [graduateOpen, setGraduateOpen] = useState(false)
-  const openGraduate = () => {
-    setGraduateOpen(true)
-  }
+
   const moreItems = [
     ...(!isHostEnv
       ? [
+          {
+            key: 'restart',
+            label: (
+              <span>
+                一键滚动重启
+                {!restartPerm.allowed ? (
+                  <span style={{ color: ui.textTertiary, fontSize: 12 }}>（{restartPerm.reason}）</span>
+                ) : null}
+              </span>
+            ),
+            icon: <SyncOutlined aria-hidden="true" />,
+            disabled: !restartPerm.allowed || !activeEnvId,
+            onClick: () => {
+              setRestartReason('')
+              setRestartOpen(true)
+            },
+          },
           {
             key: 'resync',
             label: (
@@ -297,19 +499,9 @@ export default function DetailHeader({
       ? [
           {
             key: 'takeover-sync',
-            label: '前往接管工作台同步',
+            label: '前往存量导入台同步',
             icon: <SyncOutlined aria-hidden="true" />,
             onClick: () => navigate(`/takeover?q=${encodeURIComponent(app.name)}`),
-          },
-        ]
-      : []),
-    ...(isTakeoverRegistered && canGraduate
-      ? [
-          {
-            key: 'graduate',
-            label: '毕业（归属转移）',
-            icon: <SwapOutlined aria-hidden="true" />,
-            onClick: openGraduate,
           },
         ]
       : []),
@@ -322,6 +514,32 @@ export default function DetailHeader({
           },
         ]
       : []),
+    ...(!isHostEnv && activeEnvId
+      ? [
+          {
+            type: 'divider' as const,
+            key: 'unbind-divider',
+          },
+          {
+            key: 'unbind',
+            danger: true,
+            icon: <DisconnectOutlined aria-hidden="true" />,
+            disabled: !unbindPerm.allowed,
+            label: (
+              <span>
+                解绑此环境
+                {!unbindPerm.allowed ? (
+                  <span style={{ color: ui.textTertiary, fontSize: 12 }}>（{unbindPerm.reason}）</span>
+                ) : null}
+              </span>
+            ),
+            onClick: () => {
+              setUnbindReason('')
+              setUnbindOpen(true)
+            },
+          },
+        ]
+      : []),
   ]
 
   return (
@@ -331,10 +549,8 @@ export default function DetailHeader({
         borderRadius: 16,
         padding: '20px 24px',
         display: 'flex',
-        alignItems: 'flex-start',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: 16,
+        flexDirection: 'column',
+        gap: 14,
         marginBottom: 16,
       }}
     >
@@ -347,6 +563,15 @@ export default function DetailHeader({
             <StatusPill tone={environmentTone(activeEnvLabel, activeEnvMeta?.is_production)} dot={false}>
               {activeEnvLabel}
             </StatusPill>
+          ) : null}
+          {isNonDeploymentWorkload ? (
+            <Tag
+              color={workloadKind === 'CronJob' ? 'gold' : workloadKind === 'StatefulSet' ? 'geekblue' : 'purple'}
+              style={{ marginInlineEnd: 0 }}
+              data-testid="workload-kind-tag"
+            >
+              {workloadKind}
+            </Tag>
           ) : null}
           {isHostEnv ? (
             <StatusPill tone="neutral" dot={false}>
@@ -364,9 +589,14 @@ export default function DetailHeader({
               {branch}
             </StatusPill>
           ) : null}
+          {activeEnvMeta?.is_frozen ? (
+            <Tooltip title={activeEnvMeta.freeze_reason || '当前环境处于变更封网期'}>
+              <StatusPill tone="warning">已封网</StatusPill>
+            </Tooltip>
+          ) : null}
           {isTakeoverRegistered ? (
-            <Tooltip title="该应用已由接管批次接管 GitOps 资源（托管中），首次发布成功后自动毕业，也可手动毕业">
-              <StatusPill tone="warning">已接管（托管中）</StatusPill>
+            <Tooltip title="该应用由存量导入登记，GitOps 资源由 ArgoCD 持续同步">
+              <StatusPill tone="neutral">存量纳管</StatusPill>
             </Tooltip>
           ) : null}
           {isTakeoverRolledBack ? (
@@ -383,14 +613,14 @@ export default function DetailHeader({
         </Space>
         {latestDeployment ? (
           <Space
-            size={10}
+            size={12}
             wrap
-            split={<span style={{ color: 'var(--ud-border)' }}>|</span>}
-            style={{ marginTop: 10, display: 'flex' }}
+            split={<span style={{ color: 'var(--ud-border)', margin: '0 2px' }}>|</span>}
+            style={{ marginTop: 12, display: 'flex', alignItems: 'center', lineHeight: '22px' }}
           >
             <Typography.Text type="secondary" style={{ fontSize: 13 }}>
               镜像{' '}
-              <Typography.Text className="ud-mono" style={{ fontSize: 13 }}>
+              <Typography.Text className="ud-mono" style={{ fontSize: 13, fontWeight: 500 }}>
                 {latestDeployment.image_tag}
               </Typography.Text>
             </Typography.Text>
@@ -411,20 +641,88 @@ export default function DetailHeader({
               <Typography.Text type="secondary" style={{ fontSize: 13 }}>
                 Commit{' '}
                 <a href={commitUrl} target="_blank" rel="noreferrer">
-                  <Typography.Text className="ud-mono" style={{ fontSize: 13 }} code>
-                    {latestDeployment.target_revision?.slice(0, 7)}
+                  <Typography.Text className="ud-mono" style={{ fontSize: 12.5 }} code>
+                    {(latestDeployment.git_commit_sha || latestDeployment.target_revision)?.slice(0, 7)}
                   </Typography.Text>
                 </a>
               </Typography.Text>
             ) : null}
           </Space>
         ) : null}
+        {!isHostEnv && (services.length > 0 || ingresses.length > 0) ? (
+          <Space
+            size={10}
+            wrap
+            data-testid="access-entrypoints"
+            style={{ marginTop: 10, display: 'flex', alignItems: 'center' }}
+          >
+            <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+              <GlobalOutlined style={{ marginRight: 5 }} />
+              访问入口：
+            </Typography.Text>
+            {services.map((svc) => {
+              const internalEndpoint = `${svc.service_name}.${primaryNamespace}.svc:${svc.port}`
+              return (
+                <Tag
+                  key={`${svc.service_name}-${svc.port}`}
+                  style={{
+                    marginInlineEnd: 0,
+                    padding: '3px 10px',
+                    borderRadius: 6,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    lineHeight: '20px',
+                  }}
+                >
+                  <span style={{ color: 'var(--ud-text-secondary)', fontSize: 12 }}>集群内</span>
+                  <Typography.Text
+                    className="ud-mono"
+                    style={{ fontSize: 12.5 }}
+                    copyable={{ text: internalEndpoint }}
+                  >
+                    {internalEndpoint}
+                  </Typography.Text>
+                </Tag>
+              )
+            })}
+            {ingresses.map((ing) => {
+              const scheme = ing.tls ? 'https' : 'http'
+              const path = ing.path && ing.path !== '/' ? ing.path : ''
+              const url = `${scheme}://${ing.host}${path}`
+              return (
+                <Tag
+                  color="cyan"
+                  key={`${ing.ingress_name}-${ing.host}-${ing.path}`}
+                  style={{
+                    marginInlineEnd: 0,
+                    padding: '3px 10px',
+                    borderRadius: 6,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    lineHeight: '20px',
+                  }}
+                >
+                  <span style={{ fontSize: 12 }}>外部域名</span>
+                  <a href={url} target="_blank" rel="noreferrer" className="ud-mono" style={{ fontSize: 12.5 }}>
+                    {url}
+                  </a>
+                </Tag>
+              )
+            })}
+          </Space>
+        ) : null}
       </div>
-      <Space wrap>
-        <Tooltip
-          title={!canSync ? '当前账号无部署权限（deployments:create），请联系管理员' : undefined}
-        >
-          <span style={{ display: 'inline-flex' }}>
+      <div
+        style={{
+          paddingTop: 14,
+          borderTop: '1px solid var(--ud-border-soft)',
+        }}
+      >
+      <Space size={10} wrap>
+        {!deployPerm.allowed ? (
+          <DisabledWithReason reason={deployPerm.reason}>
             <Button
               type="primary"
               icon={
@@ -432,25 +730,36 @@ export default function DetailHeader({
                   <RocketOutlined />
                 </span>
               }
-              disabled={!canSync}
-              onClick={() => {
-                if (onOpenPublish) {
-                  onOpenPublish()
-                  return
-                }
-                if (isHostEnv && onOpenPipeline) {
-                  onOpenPipeline()
-                  return
-                }
-                const sp = new URLSearchParams({ application: app.id })
-                if (environmentId) sp.set('env', environmentId)
-                navigate(`/deployments?${sp.toString()}`)
-              }}
+              disabled
             >
               发布
             </Button>
-          </span>
-        </Tooltip>
+          </DisabledWithReason>
+        ) : (
+          <Button
+            type="primary"
+            icon={
+              <span aria-hidden="true">
+                <RocketOutlined />
+              </span>
+            }
+            onClick={() => {
+              if (onOpenPublish) {
+                onOpenPublish()
+                return
+              }
+              if (isHostEnv && onOpenPipeline) {
+                onOpenPipeline()
+                return
+              }
+              const sp = new URLSearchParams({ application: app.id })
+              if (environmentId) sp.set('env', environmentId)
+              navigate(`/deployments?${sp.toString()}`)
+            }}
+          >
+            发布
+          </Button>
+        )}
         {canPromote && (
           <Tooltip title="将当前环境已验证的镜像直接发布到其他环境（如 dev → uat），跳过重新构建">
             <Button
@@ -458,7 +767,11 @@ export default function DetailHeader({
               data-testid="header-promote-btn"
               onClick={() => {
                 promoteForm.resetFields()
+                if (defaultPromoteTargetId) {
+                  promoteForm.setFieldValue('target_environment_id', defaultPromoteTargetId)
+                }
                 setPromoteProdConfirmed(false)
+                setPromoteCrossRegistry(false)
                 setPromoteOpen(true)
               }}
             >
@@ -466,37 +779,273 @@ export default function DetailHeader({
             </Button>
           </Tooltip>
         )}
+        {!isHostEnv && onOpenRuntimeConfig && (
+          !editConfigPerm.allowed ? (
+            <DisabledWithReason reason={editConfigPerm.reason}>
+              <Button icon={<SettingOutlined />} disabled>
+                运行配置
+              </Button>
+            </DisabledWithReason>
+          ) : (
+            <Button icon={<SettingOutlined />} onClick={onOpenRuntimeConfig}>
+              运行配置
+            </Button>
+          )
+        )}
+        {isSleeping ? (
+          !scalePerm.allowed ? (
+            <DisabledWithReason reason={scalePerm.reason}>
+              <Button icon={<PlayCircleOutlined />} disabled>
+                恢复运行
+              </Button>
+            </DisabledWithReason>
+          ) : (
+            <Button
+              icon={<PlayCircleOutlined />}
+              data-testid="header-wake-btn"
+              onClick={() => {
+                setScaleReason('')
+                setScaleModalAction('wake')
+              }}
+            >
+              恢复运行
+            </Button>
+          )
+        ) : canShowSleepBtn ? (
+          isHpaManaged ? (
+            <DisabledWithReason reason="该环境已启用 HPA 自动扩缩容，不支持休眠停机">
+              <Button icon={<PauseCircleOutlined />} disabled>
+                休眠停机
+              </Button>
+            </DisabledWithReason>
+          ) : !scalePerm.allowed ? (
+            <DisabledWithReason reason={scalePerm.reason}>
+              <Button icon={<PauseCircleOutlined />} disabled>
+                休眠停机
+              </Button>
+            </DisabledWithReason>
+          ) : (
+            <Button
+              icon={<PauseCircleOutlined />}
+              data-testid="header-sleep-btn"
+              onClick={() => {
+                setScaleReason('')
+                setScaleModalAction('sleep')
+              }}
+            >
+              休眠停机
+            </Button>
+          )
+        ) : null}
+        {isCronJob && activeEnvId && (
+          !deployPerm.allowed ? (
+            <DisabledWithReason reason={deployPerm.reason}>
+              <Button icon={<ThunderboltOutlined />} disabled data-testid="trigger-cronjob-btn">
+                立即触发一次 Job
+              </Button>
+            </DisabledWithReason>
+          ) : (
+            <Tooltip title="基于当前 CronJob 模板立即创建并运行一个一次性 Kubernetes Job">
+              <Button
+                icon={<ThunderboltOutlined />}
+                data-testid="trigger-cronjob-btn"
+                loading={triggerCronJobMutation.isPending}
+                onClick={() => triggerCronJobMutation.mutate()}
+              >
+                立即触发一次 Job
+              </Button>
+            </Tooltip>
+          )
+        )}
+        {!isHostEnv && activeEnvId && (
+          !restartPerm.allowed ? (
+            <DisabledWithReason reason={restartPerm.reason}>
+              <Button icon={<SyncOutlined />} disabled>
+                滚动重启
+              </Button>
+            </DisabledWithReason>
+          ) : (
+            <Tooltip
+              title={
+                requiresRestartApproval
+                  ? '生产/审批环境将生成滚动重启审批单'
+                  : '更新 restartedAt 时间戳安全滚动重建当前环境 Pod'
+              }
+            >
+              <Button
+                icon={<SyncOutlined />}
+                onClick={() => {
+                  setRestartReason('')
+                  setRestartOpen(true)
+                }}
+              >
+                滚动重启
+              </Button>
+            </Tooltip>
+          )
+        )}
         <Button onClick={onOpenLogs}>{isHostEnv ? 'Docker 日志' : '控制台日志'}</Button>
         <ApplicationEditor
           app={app}
           environmentId={environmentId}
           environmentName={environmentName}
           onOpenDeploymentConfig={onOpenDeploymentConfig}
+          onOpenRuntimeConfig={onOpenRuntimeConfig}
         />
         <Dropdown menu={{ items: moreItems }} trigger={['click']}>
           <Button icon={<DownOutlined />} aria-label="更多操作" />
         </Dropdown>
       </Space>
+      </div>
 
-      <GraduateApplicationModal
-        app={app}
-        open={graduateOpen}
-        crossEnvGraduation={crossEnvGraduation}
-        onClose={() => setGraduateOpen(false)}
-      />
+      <Modal
+        title={`一键滚动重启 · ${activeEnvLabel || app.name}`}
+        open={restartOpen}
+        width={520}
+        confirmLoading={restartMutation.isPending}
+        okText={requiresRestartApproval ? '提交滚动重启审批' : '确认滚动重启'}
+        cancelText="取消"
+        onCancel={() => {
+          if (!restartMutation.isPending) setRestartOpen(false)
+        }}
+        onOk={() => restartMutation.mutate()}
+        destroyOnHidden
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          {requiresRestartApproval ? (
+            <Alert
+              type="warning"
+              showIcon
+              message={`目标环境「${activeEnvLabel ?? '生产环境'}」已启用变更审批门禁`}
+              description="提交后将生成「滚动重启审批单（change_type = restart）」，审批通过后自动写入 kubectl.kubernetes.io/restartedAt 并由 ArgoCD 触发零停机分批滚动重启。"
+            />
+          ) : (
+            <Alert
+              type="info"
+              showIcon
+              message="安全分批滚动重建"
+              description="将在 GitOps 配置仓更新 kubectl.kubernetes.io/restartedAt 时间戳并触发 ArgoCD 同步，按 Deployment 滚动升级策略逐批拉起新 Pod。"
+            />
+          )}
+          <div>
+            <Typography.Text style={{ fontSize: 12.5, display: 'block', marginBottom: 6 }}>
+              重启原因说明（可选）
+            </Typography.Text>
+            <Input.TextArea
+              aria-label="滚动重启原因"
+              rows={2}
+              maxLength={200}
+              value={restartReason}
+              onChange={(e) => setRestartReason(e.target.value)}
+              placeholder="如：刷新外部配置缓存或清理连接池状态"
+            />
+          </div>
+        </Space>
+      </Modal>
+      <Modal
+        title={
+          scaleModalAction === 'sleep'
+            ? `休眠停机 · ${activeEnvLabel || app.name}`
+            : `恢复运行 · ${activeEnvLabel || app.name}`
+        }
+        open={scaleModalAction !== null}
+        width={520}
+        confirmLoading={scaleMutation.isPending}
+        okText={scaleModalAction === 'sleep' ? '确认休眠停机' : `确认恢复至 ${lastNonzeroReplicas} 副本`}
+        okButtonProps={scaleModalAction === 'sleep' ? { danger: true } : undefined}
+        cancelText="取消"
+        onCancel={() => {
+          if (!scaleMutation.isPending) setScaleModalAction(null)
+        }}
+        onOk={() => {
+          if (scaleModalAction) scaleMutation.mutate(scaleModalAction)
+        }}
+        destroyOnHidden
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          {scaleModalAction === 'sleep' ? (
+            <Alert
+              type="warning"
+              showIcon
+              message={`将把「${activeEnvLabel ?? ''}」环境副本数缩容至 0（当前副本：${desiredReplicas ?? 1}）`}
+              description="系统会自动记住当前非零副本数，后续可随时点击「恢复运行」一键按原副本数拉起，节省非生产集群计算资源。"
+            />
+          ) : (
+            <Alert
+              type="info"
+              showIcon
+              message={`将把「${activeEnvLabel ?? ''}」环境从休眠态恢复为 ${lastNonzeroReplicas} 副本`}
+              description="将恢复 GitOps 期望副本数并由 ArgoCD 自动拉起业务 Pod。"
+            />
+          )}
+          <div>
+            <Typography.Text style={{ fontSize: 12.5, display: 'block', marginBottom: 6 }}>
+              操作原因（可选）
+            </Typography.Text>
+            <Input.TextArea
+              rows={2}
+              maxLength={200}
+              value={scaleReason}
+              onChange={(e) => setScaleReason(e.target.value)}
+              placeholder={
+                scaleModalAction === 'sleep'
+                  ? '如：夜间/周末释放测试集群资源'
+                  : '如：回归测试前恢复环境实例'
+              }
+            />
+          </div>
+        </Space>
+      </Modal>
+
+      <Modal
+        title={`解绑此环境 · ${activeEnvLabel || app.name}`}
+        open={unbindOpen}
+        width={540}
+        confirmLoading={unbindMutation.isPending}
+        okText="确认解绑此环境"
+        okButtonProps={{ danger: true }}
+        cancelText="取消"
+        onCancel={() => {
+          if (!unbindMutation.isPending) setUnbindOpen(false)
+        }}
+        onOk={() => unbindMutation.mutate()}
+        destroyOnHidden
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Alert
+            type="warning"
+            showIcon
+            message="安全非级联解绑策略（100% 保留集群业务 Pod）"
+            description={`确认后将仅解除应用「${app.name}」在环境「${activeEnvLabel ?? ''}」的平台纳管（非级联摘除该环境 ArgoCD Application 并清理配置仓 envs/${activeEnvLabel || '<env>'}/${app.name}/），100% 保留集群中正在运行的业务 Pod，且绝不影响该应用在其他环境的绑定与配置。`}
+          />
+          <div>
+            <Typography.Text style={{ fontSize: 12.5, display: 'block', marginBottom: 6 }}>
+              解绑说明（可选）
+            </Typography.Text>
+            <Input.TextArea
+              rows={2}
+              maxLength={200}
+              value={unbindReason}
+              onChange={(e) => setUnbindReason(e.target.value)}
+              placeholder="如：该废弃测试环境不再需要平台纳管"
+            />
+          </div>
+        </Space>
+      </Modal>
+
       <Modal
         title="安全回滚确认"
         open={rollbackOpen}
-        width={580}
+        width="min(680px, 94vw)"
         confirmLoading={rollbackMutation.isPending}
         onOk={() =>
           rollbackForm
             .validateFields()
-            .then(({ reason, restore_values }) =>
+            .then(({ reason }) =>
               rollbackMutation.mutateAsync({
                 targetId: selectedRollbackTarget!.id,
                 reason: reason || '-',
-                restoreValues: restore_values,
+                mode: rollbackMode,
               }),
             )
             .then(() => setRollbackOpen(false))
@@ -567,15 +1116,14 @@ export default function DetailHeader({
               </div>
             )}
 
+            <RollbackPreviewPanel
+              deploymentId={selectedRollbackTarget.id}
+              mode={rollbackMode}
+              onModeChange={setRollbackMode}
+              gitCommitSha={selectedRollbackTarget.git_commit_sha}
+            />
+
             <Form form={rollbackForm} layout="vertical">
-              {selectedRollbackTarget.git_commit_sha && (
-                <Form.Item name="restore_values" valuePropName="checked" style={{ marginBottom: 10 }}>
-                  <Checkbox>
-                    同时还原该版本的配置快照（Commit{' '}
-                    <Typography.Text code>{selectedRollbackTarget.git_commit_sha.slice(0, 8)}</Typography.Text>）
-                  </Checkbox>
-                </Form.Item>
-              )}
               <Form.Item name="reason" label="回滚原因" rules={[{ required: true, message: '请填写回滚原因' }]}>
                 <Input.TextArea rows={2} maxLength={200} placeholder="将记录到发布历史，例如：新版本接口报错，回退至上一稳定版" />
               </Form.Item>
@@ -592,7 +1140,7 @@ export default function DetailHeader({
           </Space>
         }
         open={promoteOpen}
-        width={540}
+        width="min(620px, 94vw)"
         confirmLoading={promoteMutation.isPending}
         okText="确认晋升"
         cancelText="取消"
@@ -608,6 +1156,7 @@ export default function DetailHeader({
               body: {
                 target_environment_id: vals.target_environment_id,
                 description: vals.description?.trim() || undefined,
+                ...(promoteCrossRegistry ? { auto_sync_image: true } : {}),
               },
             })
           })
@@ -662,7 +1211,12 @@ export default function DetailHeader({
                   }))}
                 />
               </Form.Item>
-              <Form.Item name="description" label="发布说明（可选）">
+              <PromotePreviewPanel
+                deploymentId={latestDeployment.id}
+                targetEnvironmentId={selectedPromoteEnvId}
+                onCrossRegistryDetected={setPromoteCrossRegistry}
+              />
+              <Form.Item name="description" label="发布说明（可选）" style={{ marginTop: 12, marginBottom: 0 }}>
                 <Input.TextArea
                   rows={2}
                   maxLength={200}

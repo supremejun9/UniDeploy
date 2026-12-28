@@ -1,0 +1,26 @@
+# PostgreSQL 网络边界（内置数据库组件）：仅放行平台后端与备份/恢复作业入站
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-allow-postgres
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-postgres
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-backend
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-db-backup
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-db-restore
+      ports:
+        - protocol: TCP
+          port: 5432

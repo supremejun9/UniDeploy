@@ -1,8 +1,17 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { DeleteOutlined, KeyOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import {
+  CloudSyncOutlined,
+  DeleteOutlined,
+  KeyOutlined,
+  LinkOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+} from '@ant-design/icons'
+import {
+  Alert,
   Button,
+  DatePicker,
   Form,
   Input,
   Modal,
@@ -16,11 +25,13 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import dayjs from 'dayjs'
+import dayjs, { type Dayjs } from 'dayjs'
 import {
   createCredential,
   deleteCredential,
+  getCredentialReferences,
   listCredentials,
+  repushCredentialPullSecrets,
   testCredential,
   updateCredential,
 } from '../../api/settings'
@@ -28,7 +39,14 @@ import { extractErrorMessage } from '../../api/client'
 import { invalidateCredentials } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
 import QueryState from '../../components/ui/QueryState'
-import type { CredentialType, RegistryCredential } from '../../types/setting'
+import type {
+  CredentialType,
+  PullSecretRepushItem,
+  PullSecretRepushResult,
+  RegistryCredential,
+} from '../../types/setting'
+import ExpiryStatusTag from './ExpiryStatusTag'
+import ReferenceDrawer from './ReferenceDrawer'
 import SettingsSection from './SettingsSection'
 
 const typeLabels: Record<CredentialType, string> = {
@@ -50,6 +68,7 @@ interface CredentialFormValues {
   registry_url?: string
   region?: string
   project_id?: string
+  expires_at?: Dayjs | null
 }
 
 export default function CredentialSettingsPage() {
@@ -59,10 +78,23 @@ export default function CredentialSettingsPage() {
   const [form] = Form.useForm<CredentialFormValues>()
   const credType = Form.useWatch('type', form)
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({})
+  const [refTarget, setRefTarget] = useState<RegistryCredential | null>(null)
+  const [repushingId, setRepushingId] = useState<string | null>(null)
+  const [repushReceipt, setRepushReceipt] = useState<{
+    credName: string
+    result: PullSecretRepushResult
+  } | null>(null)
 
   const listQuery = useQuery({
     queryKey: ['credentials'],
     queryFn: listCredentials,
+  })
+
+  const refsQuery = useQuery({
+    queryKey: ['credential-references', refTarget?.id],
+    queryFn: () => getCredentialReferences(refTarget!.id),
+    enabled: Boolean(refTarget),
+    retry: false,
   })
 
   useEffect(() => {
@@ -75,6 +107,7 @@ export default function CredentialSettingsPage() {
         registry_url: editing.registry_url,
         region: editing.region,
         project_id: editing.project_id,
+        expires_at: editing.expires_at ? dayjs(editing.expires_at) : null,
       })
     } else {
       form.resetFields()
@@ -94,6 +127,11 @@ export default function CredentialSettingsPage() {
         registry_url: values.registry_url?.trim() || undefined,
         region: values.region?.trim() || undefined,
         project_id: values.project_id?.trim() || undefined,
+        ...(values.expires_at
+          ? { expires_at: values.expires_at.toISOString() }
+          : editing?.expires_at
+            ? { expires_at: null }
+            : {}),
       }
       if (editing) {
         return updateCredential(editing.id, payload)
@@ -139,6 +177,18 @@ export default function CredentialSettingsPage() {
       message.error(errMsg)
     } finally {
       setTestingId(null)
+    }
+  }
+
+  const handleRepushPullSecrets = async (record: RegistryCredential) => {
+    setRepushingId(record.id)
+    try {
+      const result = await repushCredentialPullSecrets(record.id)
+      setRepushReceipt({ credName: record.name, result })
+    } catch (error) {
+      message.error(extractErrorMessage(error))
+    } finally {
+      setRepushingId(null)
     }
   }
 
@@ -191,6 +241,12 @@ export default function CredentialSettingsPage() {
       },
     },
     {
+      title: '到期状态',
+      dataIndex: 'expires_at',
+      width: 112,
+      render: (v?: string | null) => <ExpiryStatusTag expiresAt={v} />,
+    },
+    {
       title: '验证状态',
       key: 'status',
       width: 96,
@@ -215,10 +271,25 @@ export default function CredentialSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 148,
+      width: 318,
       fixed: 'right',
       render: (_, record) => (
         <Space size={6}>
+          <Button
+            size="small"
+            icon={<LinkOutlined />}
+            onClick={() => setRefTarget(record)}
+          >
+            关联引用
+          </Button>
+          <Button
+            size="small"
+            icon={<CloudSyncOutlined />}
+            loading={repushingId === record.id}
+            onClick={() => void handleRepushPullSecrets(record)}
+          >
+            重推 PullSecret
+          </Button>
           <Button
             size="small"
             loading={testingId === record.id}
@@ -374,7 +445,91 @@ export default function CredentialSettingsPage() {
               </Form.Item>
             </>
           )}
+          <Form.Item
+            name="expires_at"
+            label="凭证到期时间（可选）"
+            extra="填写后将在到期前 7 天于仪表盘与凭证列表触发预警"
+          >
+            <DatePicker style={{ width: '100%' }} placeholder="留空表示永不过期" />
+          </Form.Item>
         </Form>
+      </Modal>
+
+      <ReferenceDrawer
+        open={Boolean(refTarget)}
+        title={`镜像凭证关联引用 · ${refTarget?.name ?? ''}`}
+        loading={refsQuery.isLoading}
+        error={refsQuery.isError ? refsQuery.error : undefined}
+        data={refsQuery.data}
+        onClose={() => setRefTarget(null)}
+        onRetry={() => void refsQuery.refetch()}
+      />
+
+      <Modal
+        title={`PullSecret 批量重推回执 · ${repushReceipt?.credName ?? ''}`}
+        open={Boolean(repushReceipt)}
+        onCancel={() => setRepushReceipt(null)}
+        footer={
+          <Button type="primary" onClick={() => setRepushReceipt(null)}>
+            知道了
+          </Button>
+        }
+        width="min(680px, 94vw)"
+      >
+        {repushReceipt && (() => {
+          const items: PullSecretRepushItem[] =
+            repushReceipt.result.results ?? repushReceipt.result.items ?? []
+          const okCount =
+            repushReceipt.result.succeeded ??
+            items.filter((i) => i.ok ?? i.success ?? i.status === 'success').length
+          const failCount =
+            repushReceipt.result.failed ??
+            items.filter((i) => !(i.ok ?? i.success ?? i.status === 'success')).length
+          const total = repushReceipt.result.total ?? items.length
+          return (
+            <Space direction="vertical" size={12} style={{ width: '100%' }}>
+              <Alert
+                type={failCount > 0 ? 'warning' : 'success'}
+                showIcon
+                message={`共推送 ${total} 个集群/命名空间：成功 ${okCount}，失败 ${failCount}`}
+              />
+              <Table<PullSecretRepushItem>
+                rowKey={(r, idx) => `${r.environment_name}:${r.namespace}:${r.secret_name ?? idx}`}
+                size="small"
+                pagination={false}
+                dataSource={items}
+                columns={[
+                  { title: '环境', dataIndex: 'environment_name', width: 120 },
+                  {
+                    title: '命名空间',
+                    dataIndex: 'namespace',
+                    width: 130,
+                    render: (v: string) => <Typography.Text code>{v}</Typography.Text>,
+                  },
+                  {
+                    title: '状态',
+                    key: 'status',
+                    width: 84,
+                    render: (_, r) => {
+                      const ok = r.ok ?? r.success ?? r.status === 'success'
+                      return ok ? <Tag color="success">成功</Tag> : <Tag color="error">失败</Tag>
+                    },
+                  },
+                  {
+                    title: '明细',
+                    key: 'msg',
+                    render: (_, r) => (
+                      <Typography.Text type={r.error ? 'danger' : 'secondary'} style={{ fontSize: 12 }}>
+                        {r.error || r.message || (r.secret_name ? `Secret: ${r.secret_name}` : '已同步')}
+                      </Typography.Text>
+                    ),
+                  },
+                ]}
+                locale={{ emptyText: <EmptyState description="当前凭证暂无关联的 K8s 命名空间需要同步" /> }}
+              />
+            </Space>
+          )
+        })()}
       </Modal>
     </SettingsSection>
   )

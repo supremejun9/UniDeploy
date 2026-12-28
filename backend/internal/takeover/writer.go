@@ -9,6 +9,7 @@ import (
 
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
+	"github.com/unideploy/unideploy/internal/kustomize"
 )
 
 // ErrFileConflict 模板文件已存在且内容不同（需显式 overwrite）
@@ -45,36 +46,45 @@ type WriteResult struct {
 	MRURL string
 }
 
-// AppTemplateFiles 待写入的三件套
+// AppTemplateFiles 待写入 GitOps 仓的 Kustomize 清单文件集
 type AppTemplateFiles struct {
-	AppName   string
-	Namespace string
-	// Files 相对仓库根的路径 → 内容
+	AppName      string
+	EnvName      string
+	WorkloadName string
+	Namespace    string
+	Operator     string
+	// Files 相对仓库根的路径 ("envs/<env>/<app>/...") → 内容
 	Files map[string]string
+	// LocalFiles 目录内相对文件名 ("deployment.yaml", "kustomization.yaml", ...) → 内容（若提供则提交前执行 krusty 门禁校验）
+	LocalFiles map[string]string
 }
 
-// TemplateWriter 应用模板仓写入器：三件套单次 commits API 提交（GitLab 端原子，
-// 无"提交 Chart.yaml 但 values.yaml 失败"的半成品状态）
+// TemplateWriter 应用 GitOps 仓写入器：多文件单次 commits API 原子提交
 type TemplateWriter struct {
 	client    WriterClient
 	projectID string
 	branch    string
-	// locker + lockKey 并发防线（可选装配）：锁内完成探测与提交，同仓库的
-	// 接管写入与其他 GitOps 写入串行化。未装配时行为同旧版（仅乐观锁兜底），
-	// 生产装配见 SetLocker；多副本部署必须装配 Redis 锁（gitops.NewLocker）
-	locker  gitops.Locker
-	lockKey string
+	locker    gitops.Locker
+	lockKey   string
 }
 
 func NewTemplateWriter(client WriterClient, projectID, branch string) *TemplateWriter {
 	return &TemplateWriter{client: client, projectID: projectID, branch: branch}
 }
 
-// SetLocker 装配仓库级并发锁（可选）：repoURL 归一化为锁 key，与
-// gitops.Writer 共享同一把锁（gitops:lock:<canonical repoURL>）。
+func repoBranchLockTarget(repoURL, branch string) string {
+	u := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(repoURL), "/"), ".git")
+	b := strings.TrimSpace(branch)
+	if u != "" && b != "" {
+		return u + "#" + b
+	}
+	return u
+}
+
+// SetLocker 装配仓库+分支粒度并发锁（gitops:lock:<canonical repoURL>#<branch>）。
 func (w *TemplateWriter) SetLocker(locker gitops.Locker, repoURL string) {
 	w.locker = locker
-	w.lockKey = gitops.LockKey(repoURL)
+	w.lockKey = gitops.LockKey(repoBranchLockTarget(repoURL, w.branch))
 }
 
 // lock 锁内执行 fn；若 locker 实现 gitops.LeaseLocker（Redis 锁），走带自动续租的
@@ -126,6 +136,12 @@ func (w *TemplateWriter) Write(ctx context.Context, files AppTemplateFiles, opts
 }
 
 func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles, opts WriteOptions) (*WriteResult, error) {
+	if local := extractKustomizeLocalFiles(files); len(local) > 0 {
+		if _, err := kustomize.RenderInMemory(local, true); err != nil {
+			return nil, fmt.Errorf("kustomize 渲染门禁校验失败: %w", err)
+		}
+	}
+
 	targetBranch := w.branch
 	// MR 模式：分支名带时间戳避免冲突，创建失败（已存在等）如实报错
 	if opts.CreateMR {
@@ -147,8 +163,8 @@ func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles
 		switch {
 		case err == nil:
 			if existing.LastCommitID != "" {
-				// 优先取 values.yaml 的提交 SHA，其余文件兜底
-				if existingCommitSHA == "" || strings.HasSuffix(path, "/values.yaml") || path == "values.yaml" {
+				// 优先取 kustomization.yaml 的提交 SHA，其余文件兜底
+				if existingCommitSHA == "" || strings.HasSuffix(path, "/kustomization.yaml") || path == "kustomization.yaml" {
 					existingCommitSHA = existing.LastCommitID
 				}
 			}
@@ -168,14 +184,12 @@ func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles
 				conflictPath = path
 			}
 		case errors.Is(err, gitlab.ErrNotFound):
-			// create 动作无法带锁（GitLab 限制），同名新建竞态由 GitLab 400 兜底
 			if conflictPath == "" {
 				conflictPath = path
 				conflictPathCreated = true
 			}
 			actions = append(actions, gitlab.CommitAction{Action: "create", FilePath: path, Content: content})
 		default:
-			// 探测失败（认证/网络等）如实上抛，避免误判为新建
 			return nil, fmt.Errorf("探测文件 %s 失败: %w", path, err)
 		}
 	}
@@ -183,21 +197,39 @@ func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles
 		return &WriteResult{Skipped: true, ExistingCommitSHA: existingCommitSHA, Branch: targetBranch}, nil
 	}
 
-	message := fmt.Sprintf("chore(takeover): add app template for %s in %s", files.AppName, files.Namespace)
+	envName := strings.TrimSpace(files.EnvName)
+	if envName == "" {
+		envName = inferEnvFromFiles(files.Files)
+	}
+	workloadName := strings.TrimSpace(files.WorkloadName)
+	if workloadName == "" {
+		workloadName = files.AppName
+	}
+	var message string
+	if envName != "" {
+		message = kustomize.FormatCommitMessage(
+			"import",
+			envName,
+			files.AppName,
+			fmt.Sprintf("import workload %s in namespace %s", workloadName, files.Namespace),
+			files.Operator,
+		)
+	} else {
+		message = fmt.Sprintf("import(%s): import workload %s in namespace %s", files.AppName, workloadName, files.Namespace)
+	}
 	sha, err := w.client.CommitFiles(ctx, w.projectID, targetBranch, message, actions)
 	if err != nil {
-		// GitLab 400：LastCommitID 不匹配（update 并发修改）或同名新建竞态，转为可重试冲突
 		if isOptimisticLockConflict(err) {
 			if conflictPathCreated {
 				return nil, fmt.Errorf("%w: %s 同名文件已被并发创建,请重试 (%w)", ErrFileConflict, conflictPath, err)
 			}
 			return nil, fmt.Errorf("%w: %s 并发修改冲突,请重试 (%w)", ErrFileConflict, conflictPath, err)
 		}
-		return nil, fmt.Errorf("提交模板文件失败: %w", err)
+		return nil, fmt.Errorf("提交 Kustomize 清单失败: %w", err)
 	}
 	result := &WriteResult{CommitSHA: sha, Branch: targetBranch}
 	if opts.CreateMR {
-		title := fmt.Sprintf("takeover: %s (%s)", files.AppName, files.Namespace)
+		title := fmt.Sprintf("import(%s): %s (%s)", envName, files.AppName, files.Namespace)
 		mr, err := w.client.CreateMergeRequest(ctx, w.projectID, targetBranch, w.branch, title, message)
 		if err != nil {
 			return nil, fmt.Errorf("创建 MR 失败: %w", err)
@@ -207,32 +239,89 @@ func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles
 	return result, nil
 }
 
-func filesEquivalentForTakeover(filePath, existingContent, newContent string) bool {
+func extractKustomizeLocalFiles(files AppTemplateFiles) map[string]string {
+	if len(files.LocalFiles) > 0 {
+		return files.LocalFiles
+	}
+	prefix := ""
+	for p := range files.Files {
+		if strings.HasSuffix(p, "/kustomization.yaml") {
+			dir := strings.TrimSuffix(p, "/kustomization.yaml")
+			if _, _, ok := kustomize.ParseEnvAppDir(dir); ok {
+				prefix = dir + "/"
+				break
+			}
+		}
+	}
+	if prefix == "" {
+		return nil
+	}
+	local := make(map[string]string, len(files.Files))
+	for p, content := range files.Files {
+		if rel, ok := strings.CutPrefix(p, prefix); ok && rel != "" {
+			local[rel] = content
+		}
+	}
+	return local
+}
+
+func inferEnvFromFiles(m map[string]string) string {
+	for p := range m {
+		if idx := strings.LastIndex(p, "/"); idx > 0 {
+			if env, _, ok := kustomize.ParseEnvAppDir(p[:idx]); ok {
+				return env
+			}
+		}
+	}
+	return ""
+}
+
+func filesEquivalentForTakeover(_, existingContent, newContent string) bool {
 	if existingContent == newContent {
 		return true
 	}
-	if filePath == "meta.yaml" || strings.HasSuffix(filePath, "/meta.yaml") {
-		return MetaYAMLSemanticEqual(existingContent, newContent)
-	}
-	return false
+	return StripGeneratedAtHeader(existingContent) == StripGeneratedAtHeader(newContent)
 }
 
-func BoundAppFilePaths(envName, appName, valuesPath string) ([]string, error) {
+func BoundAppFilePaths(envName, appName, boundPath string) ([]string, error) {
 	validSegment := func(v string) bool {
 		return v != "" && v != "." && v != ".." && !strings.ContainsAny(v, "/\\")
 	}
 	if !validSegment(envName) || !validSegment(appName) {
 		return nil, fmt.Errorf("接管目录不合法: %w", ErrFileConflict)
 	}
-	paths := AppFilePaths(envName, appName)
-	if valuesPath == paths[1] {
-		return paths, nil
+	kustDir := kustomize.EnvAppDir(envName, appName)
+	kustFile := kustomize.EnvAppFilePath(envName, appName, "kustomization.yaml")
+	cleaned := strings.Trim(strings.TrimSpace(boundPath), "/")
+	if cleaned == kustDir || cleaned == kustFile {
+		return AppFilePaths(envName, appName), nil
 	}
-	paths = LegacyAppFilePaths(appName)
-	if valuesPath == paths[1] {
-		return paths, nil
+	legacy := LegacyEnvAppFilePaths(envName, appName)
+	if cleaned == legacy[1] {
+		return legacy, nil
 	}
-	return nil, fmt.Errorf("未绑定明确的接管目录: %w", ErrFileConflict)
+	rootLegacy := LegacyAppFilePaths(appName)
+	if cleaned == rootLegacy[1] {
+		return rootLegacy, nil
+	}
+	return nil, fmt.Errorf("未绑定明确的 GitOps 目录: %w", ErrFileConflict)
+}
+
+// RequiredBoundAppFilePaths 返回手动同步前必须在 GitOps 仓中存在的必选清单文件列表：
+//   - v2.0 Kustomize 目录（envs/<env>/<app>）：仅 deployment.yaml 与 kustomization.yaml 为必选（service.yaml/ingress.yaml 为可选伴生资源）；
+//   - 存量 v1 Helm 目录（apps/.../values.yaml）：三件套（Chart.yaml/values.yaml/meta.yaml）均为必选。
+func RequiredBoundAppFilePaths(envName, appName, boundPath string) ([]string, error) {
+	paths, err := BoundAppFilePaths(envName, appName, boundPath)
+	if err != nil {
+		return nil, err
+	}
+	kustDir := kustomize.EnvAppDir(envName, appName)
+	kustFile := kustomize.EnvAppFilePath(envName, appName, "kustomization.yaml")
+	cleaned := strings.Trim(strings.TrimSpace(boundPath), "/")
+	if (cleaned == kustDir || cleaned == kustFile) && len(paths) >= 2 {
+		return paths[:2], nil
+	}
+	return paths, nil
 }
 
 func (w *TemplateWriter) AppFileVersions(ctx context.Context, envName, appName, valuesPath string) (map[string]string, error) {
@@ -277,17 +366,27 @@ func sortedStringKeys(m map[string]string) []string {
 	return keys
 }
 
-// FilesFromTakeoverFiles 把 GenerateFiles 产物转为路径映射
+// FilesFromTakeoverFiles 把 GenerateFiles 产物转为仓库路径映射
 func FilesFromTakeoverFiles(f *TakeoverFiles) map[string]string {
-	return map[string]string{
-		f.ChartPath:  f.ChartYAML,
-		f.ValuesPath: f.ValuesYAML,
-		f.MetaPath:   f.MetaYAML,
+	out := make(map[string]string, len(f.Files))
+	for k, v := range f.Files {
+		out[k] = v
+	}
+	return out
+}
+
+// AppFilePaths 返回 v2.0 Kustomize 标准目录候选文件路径（回滚删除用）：envs/<env>/<appName>/
+func AppFilePaths(envName, appName string) []string {
+	return []string{
+		kustomize.EnvAppFilePath(envName, appName, "deployment.yaml"),
+		kustomize.EnvAppFilePath(envName, appName, "kustomization.yaml"),
+		kustomize.EnvAppFilePath(envName, appName, "service.yaml"),
+		kustomize.EnvAppFilePath(envName, appName, "ingress.yaml"),
 	}
 }
 
-// AppFilePaths 返回应用三件套的仓库路径（回滚删除用）：apps/<env>/<appName>/
-func AppFilePaths(envName, appName string) []string {
+// LegacyEnvAppFilePaths 返回 v1 环境目录三件套路径（仅历史清理兼容）：apps/<env>/<appName>/
+func LegacyEnvAppFilePaths(envName, appName string) []string {
 	return []string{
 		fmt.Sprintf("apps/%s/%s/Chart.yaml", envName, appName),
 		fmt.Sprintf("apps/%s/%s/values.yaml", envName, appName),

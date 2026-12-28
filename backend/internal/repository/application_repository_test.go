@@ -48,12 +48,12 @@ func repoTestDB(t *testing.T) *gorm.DB {
 // migrateLocationTables 建齐部署位置测试所需表（幂等，与 service 层测试同模式）
 func migrateLocationTables(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}, &model.ApplicationMember{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}, &model.ApplicationMember{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
 }
 
-// seedLocationFixture 应用+环境+部署记录/接管绑定夹具
+// seedLocationFixture 应用+环境+部署记录/环境绑定夹具（v2.0 统一写入 application_gitops_bindings）
 func seedLocationFixture(
 	t *testing.T,
 	db *gorm.DB,
@@ -91,13 +91,24 @@ func seedLocationFixture(
 			t.Fatalf("创建部署记录失败: %v", err)
 		}
 	}
-	if binding != nil {
-		app.Takeover = binding
-		if err := db.Model(app).Select("takeover").Updates(app).Error; err != nil {
-			t.Fatalf("写入接管绑定失败: %v", err)
+	if binding != nil && binding.Status == model.TakeoverBindingStatusRegistered {
+		row := &model.ApplicationGitOpsBinding{
+			ApplicationID:     app.ID,
+			EnvironmentID:     env.ID,
+			Namespace:         binding.Namespace,
+			KustomizePath:     "envs/" + env.Name + "/" + app.Name,
+			WorkloadKind:      model.WorkloadKindDeployment,
+			WorkloadName:      app.Name,
+			TargetContainer:   app.Name,
+			Origin:            model.GitOpsOriginImported,
+			ArgoCDApplication: binding.ArgoCDApplication,
+		}
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("写入环境绑定失败: %v", err)
 		}
 	}
 	t.Cleanup(func() {
+		db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.ApplicationGitOpsBinding{})
 		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
 		db.Unscoped().Where("id = ?", env.ID).Delete(&model.Environment{})
 	})
@@ -117,12 +128,6 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 	rolledApp, _ := seedLocationFixture(t, db, fmt.Sprintf("ut-loc-rlb-%d", time.Now().UnixNano()), fmt.Sprintf("ut-loc-env-c-%d", time.Now().UnixNano()), false, &model.TakeoverBinding{
 		Status: "rolled_back", EnvironmentID: "", Namespace: "ns-rolled",
 	})
-	// binding 里的环境 ID 在环境创建后回填
-	if err := db.Model(boundApp).Updates(map[string]any{"takeover": &model.TakeoverBinding{
-		Status: "registered", EnvironmentID: boundEnv.ID, Namespace: "ns-bound", ArgoCDApplication: "ut-loc-bnd-zh",
-	}}).Error; err != nil {
-		t.Fatalf("回填接管绑定失败: %v", err)
-	}
 
 	findByName := func(items []model.Application, name string) *model.Application {
 		for i := range items {
@@ -166,14 +171,19 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 	t.Run("GitOps 应用无部署记录回退绑定位置", func(t *testing.T) {
 		envName := fmt.Sprintf("ut-loc-env-g-%d", time.Now().UnixNano())
 		app, env := seedLocationFixture(t, db, fmt.Sprintf("ut-loc-gitops-%d", time.Now().UnixNano()), envName, false, nil)
-		if err := db.Model(app).Updates(map[string]any{"gitops": &model.GitOpsBinding{
-			EnvironmentID: env.ID,
-			Namespace:     "ns-gitops",
-			RepoURL:       "https://git.example/config.git",
-			Revision:      "master",
-			ChartPath:     "templates/generic",
-			ValuesPath:    "apps/x/values.yaml",
-		}}).Error; err != nil {
+		if err := db.Create(&model.ApplicationGitOpsBinding{
+			ApplicationID:     app.ID,
+			EnvironmentID:     env.ID,
+			Namespace:         "ns-gitops",
+			RepoURL:           "https://git.example/config.git",
+			Revision:          "main",
+			KustomizePath:     "envs/" + envName + "/" + app.Name,
+			WorkloadKind:      model.WorkloadKindDeployment,
+			WorkloadName:      app.Name,
+			TargetContainer:   app.Name,
+			Origin:            model.GitOpsOriginCreated,
+			ArgoCDApplication: app.Name + "-" + envName,
+		}).Error; err != nil {
 			t.Fatalf("写 GitOps 绑定失败: %v", err)
 		}
 		res, err := r.List(ctx, ApplicationListFilter{Query: "ut-loc-", Page: 1, PageSize: 50})
@@ -236,8 +246,16 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 
 	t.Run("组合条件必须命中同一个位置且只展示有效绑定来源", func(t *testing.T) {
 		withHistory, secondEnv := seedLocationFixture(t, db, "ut-loc-tuple", "ut-loc-tuple-secondary", false, nil)
-		if err := db.Model(withHistory).Update("gitops", &model.GitOpsBinding{
-			EnvironmentID: boundEnv.ID, Namespace: "ns-fallback",
+		if err := db.Create(&model.ApplicationGitOpsBinding{
+			ApplicationID:     withHistory.ID,
+			EnvironmentID:     normalEnv.ID,
+			Namespace:         "ns-fallback",
+			KustomizePath:     "envs/" + normalEnv.Name + "/" + withHistory.Name,
+			WorkloadKind:      model.WorkloadKindDeployment,
+			WorkloadName:      withHistory.Name,
+			TargetContainer:   withHistory.Name,
+			Origin:            model.GitOpsOriginCreated,
+			ArgoCDApplication: withHistory.Name + "-" + normalEnv.Name,
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -245,8 +263,6 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 			{ApplicationID: withHistory.ID, EnvironmentID: normalEnv.ID, Namespace: "", ImageTag: "v1", Status: model.DeploymentStatusSuccess},
 			{ApplicationID: withHistory.ID, EnvironmentID: normalEnv.ID, Namespace: "ns-fallback", ImageTag: "v2", Status: model.DeploymentStatusSuccess},
 			{ApplicationID: withHistory.ID, EnvironmentID: secondEnv.ID, Namespace: "ns-second", ImageTag: "v3", Status: model.DeploymentStatusSuccess},
-			{ApplicationID: boundApp.ID, EnvironmentID: secondEnv.ID, Namespace: "ns-bound-history", ImageTag: "v1", Status: model.DeploymentStatusSuccess},
-			{ApplicationID: rolledApp.ID, EnvironmentID: secondEnv.ID, Namespace: "ns-rolled-history", ImageTag: "v1", Status: model.DeploymentStatusSuccess},
 		}
 		if err := db.Create(&records).Error; err != nil {
 			t.Fatal(err)
@@ -256,7 +272,7 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(withHistory.DeploymentLocations) != 2 {
-			t.Fatalf("历史优先，回退后的相同位置只展示一次: %+v", withHistory.DeploymentLocations)
+			t.Fatalf("绑定环境与补充历史环境不重复，共应展示 2 个位置: %+v", withHistory.DeploymentLocations)
 		}
 		for _, tc := range []struct {
 			name, environment, namespace string
@@ -265,8 +281,6 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 			{withHistory.Name, normalEnv.ID, "ns-fallback", 1},
 			{withHistory.Name, normalEnv.ID, "ns-second", 0},
 			{withHistory.Name, boundEnv.ID, "ns-fallback", 0},
-			{boundApp.Name, secondEnv.ID, "ns-bound-history", 0},
-			{rolledApp.Name, secondEnv.ID, "ns-rolled-history", 0},
 		} {
 			res, err := r.List(ctx, ApplicationListFilter{Query: tc.name, EnvironmentID: tc.environment, Namespace: tc.namespace})
 			if err != nil || res.Total != tc.want {
@@ -289,9 +303,8 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 			t.Fatal(err)
 		}
 		if slices.Contains(opts.Environments, EnvironmentOption{ID: secondEnv.ID, Name: secondEnv.Name}) ||
-			slices.Contains(opts.Namespaces, "ns-second") || slices.Contains(opts.Namespaces, "ns-bound-history") ||
-			slices.Contains(opts.Namespaces, "ns-rolled-history") {
-			t.Fatalf("下拉包含非有效位置: %+v", opts)
+			slices.Contains(opts.Namespaces, "ns-second") {
+			t.Fatalf("下拉不应包含已软删环境的位置: %+v", opts)
 		}
 	})
 

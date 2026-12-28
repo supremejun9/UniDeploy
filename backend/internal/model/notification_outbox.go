@@ -25,6 +25,10 @@ const (
 	// OutboxTopicDriftBypass 漂移旁路写入归因通知:无部署记录,
 	// deployment_id 承载聚合键 "drift:<环境名>:<ArgoCD应用名>",payload 携带签名与写入者明细
 	OutboxTopicDriftBypass = "drift_bypass"
+	// OutboxTopicPostDeployWatch 发版变绿后 5 分钟稳定观察窗异常重启/OOM 告警（聚合键 "post_watch:<deployment_id>"）
+	OutboxTopicPostDeployWatch = "post_deploy_watch"
+	// OutboxTopicCredentialExpiry 基础设施凭证到期预警
+	OutboxTopicCredentialExpiry = "credential_expiry"
 )
 
 // NotificationOutbox 通知发件箱：先落库后派发，保证审批类通知在进程重启/下游抖动下不丢。
@@ -32,7 +36,7 @@ const (
 type NotificationOutbox struct {
 	ID            string         `gorm:"primaryKey;type:uuid" json:"id"`
 	Topic         string         `gorm:"size:50;not null;index" json:"topic"`
-	DeploymentID  string         `gorm:"column:deployment_id;type:uuid;not null" json:"deployment_id"`
+	DeploymentID  string         `gorm:"column:deployment_id;size:255;not null" json:"deployment_id"`
 	Payload       JSONValue      `gorm:"column:payload;type:jsonb" json:"payload"`
 	Status        string         `gorm:"size:20;not null;default:pending;index" json:"status"`
 	Attempts      int            `gorm:"not null;default:0" json:"attempts"`

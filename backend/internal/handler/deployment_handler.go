@@ -32,6 +32,8 @@ type CreateDeploymentRequest struct {
 	Description    string `json:"description" example:"修复登录超时问题"`
 	// Force 用户确认接管应用迁移首部署的工作负载差异（40901 确认后重提交）
 	Force bool `json:"force" example:"false"`
+	// Canary 为 true 时先发 1 台轻量金丝雀验证 Pod
+	Canary bool `json:"canary" example:"false"`
 }
 
 // requireAppVisible deployments:create 的归属判定（R01）：目标应用不存在或无归属统一 404
@@ -76,6 +78,7 @@ func (h *DeploymentHandler) Create(c *gin.Context) {
 		Path:           req.Path,
 		Description:    req.Description,
 		Force:          req.Force,
+		Canary:         req.Canary,
 	}, middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)
@@ -191,6 +194,7 @@ func (h *DeploymentHandler) List(c *gin.Context) {
 
 type RollbackDeploymentRequest struct {
 	Reason        string `json:"reason" binding:"required" example:"新版本存在内存泄漏，回退到上一稳定版本"`
+	Mode          string `json:"mode" example:"image_only"`
 	RestoreValues bool   `json:"restore_values" example:"false"`
 }
 
@@ -198,6 +202,7 @@ type PromoteDeploymentRequest struct {
 	TargetEnvironmentID string `json:"target_environment_id" binding:"required" example:"<uuid>"`
 	Description         string `json:"description" example:"UAT 验证通过，晋升到生产环境"`
 	Force               bool   `json:"force" example:"false"`
+	AutoSyncImage       *bool  `json:"auto_sync_image"`
 }
 
 // Rollback
@@ -231,6 +236,7 @@ func (h *DeploymentHandler) Rollback(c *gin.Context) {
 	}
 	record, err := h.svc.RollbackDeployment(c.Request.Context(), c.Param("id"), service.RollbackInput{
 		Reason:        req.Reason,
+		Mode:          req.Mode,
 		RestoreValues: req.RestoreValues,
 	}, middleware.GetUser(c))
 	if err != nil {
@@ -238,6 +244,32 @@ func (h *DeploymentHandler) Rollback(c *gin.Context) {
 		return
 	}
 	response.Created(c, record)
+}
+
+// PreviewRollback GET /api/v1/deployments/:id/rollback-preview?mode=image_only|full_directory
+func (h *DeploymentHandler) PreviewRollback(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
+	result, err := h.svc.PreviewRollback(c.Request.Context(), c.Param("id"), c.Query("mode"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
+// PreviewPromote GET /api/v1/deployments/:id/promote-preview?target_environment_id=<envId>
+func (h *DeploymentHandler) PreviewPromote(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
+	result, err := h.svc.PreviewPromote(c.Request.Context(), c.Param("id"), c.Query("target_environment_id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
 }
 
 // Promote
@@ -269,6 +301,7 @@ func (h *DeploymentHandler) Promote(c *gin.Context) {
 		TargetEnvironmentID: req.TargetEnvironmentID,
 		Description:         req.Description,
 		Force:               req.Force,
+		AutoSyncImage:       req.AutoSyncImage,
 	}, middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)
@@ -457,4 +490,43 @@ type PodLogResponse struct {
 	Container string    `json:"container"`
 	FetchedAt time.Time `json:"fetched_at"`
 	Log       string    `json:"log"`
+}
+
+// GetDiagnosis GET /api/v1/deployments/:id/diagnosis
+func (h *DeploymentHandler) GetDiagnosis(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
+	diag, err := h.svc.GetDeploymentDiagnosis(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, diag)
+}
+
+// PromoteCanary POST /api/v1/deployments/:id/canary/promote
+func (h *DeploymentHandler) PromoteCanary(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
+	res, err := h.svc.PromoteCanary(c.Request.Context(), c.Param("id"), middleware.GetUser(c))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+// AbortCanary POST /api/v1/deployments/:id/canary/abort
+func (h *DeploymentHandler) AbortCanary(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
+	res, err := h.svc.AbortCanary(c.Request.Context(), c.Param("id"), middleware.GetUser(c))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
 }

@@ -10,12 +10,14 @@ const (
 	RoleAdmin     = "admin"
 	RoleDeveloper = "developer"
 	RoleOps       = "ops"
+	RoleQA        = "qa"
 )
 
 var validRoles = map[string]struct{}{
 	RoleAdmin:     {},
 	RoleDeveloper: {},
 	RoleOps:       {},
+	RoleQA:        {},
 }
 
 func IsValidRole(role string) bool {

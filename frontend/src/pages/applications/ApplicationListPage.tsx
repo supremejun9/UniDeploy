@@ -1,29 +1,77 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
-import { DeleteOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, RightOutlined, TagOutlined } from '@ant-design/icons'
-import { Alert, Button, Dropdown, Input, Popover, Select, Skeleton, Space, Table, Tooltip } from 'antd'
+import {
+  AppstoreOutlined,
+  DeleteOutlined,
+  FolderOutlined,
+  MoreOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  RightOutlined,
+  RocketOutlined,
+  SendOutlined,
+  TagOutlined,
+  UnorderedListOutlined,
+} from '@ant-design/icons'
+import { Alert, Button, Dropdown, Input, Popover, Segmented, Select, Skeleton, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import {
   listApplications,
   listDeploymentLocationOptions,
 } from '../../api/applications'
+import { listEnvironments } from '../../api/environments'
+import { listProjectGroups } from '../../api/projectGroups'
 import { extractErrorMessage } from '../../api/client'
 import { invalidateApplications } from '../../api/queryKeys'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import EmptyState from '../../components/EmptyState'
+import { useDeploymentActions } from '../../components/deployment/useDeploymentActions'
 import PrimaryButton from '../../components/ui/PrimaryButton'
 import GlassCard from '../../components/ui/GlassCard'
 import PageHeader from '../../components/ui/PageHeader'
 import RelativeTime from '../../components/ui/RelativeTime'
 import { ui } from '../../theme/tokens'
 import { pageParam } from '../../utils/params'
-import type { Application } from '../../types/application'
+import type { Application, ApplicationEnvVersion } from '../../types/application'
+import type { DeploymentRecord } from '../../types/deployment'
 import CreateApplicationModal from './CreateApplicationModal'
 import DeleteApplicationModal from './DeleteApplicationModal'
+import ProjectGroupDrawer from './ProjectGroupDrawer'
 
 const MAX_VISIBLE_ENV_PILLS = 3
+const PROJECT_FILTER_STORAGE_KEY = 'unideploy-app-project-filter'
+const LIST_VIEW_STORAGE_KEY = 'unideploy-app-list-view'
+type AppListViewMode = 'list' | 'matrix'
+
+function readSavedProjectFilter(): string | undefined {
+  try {
+    const val = window.localStorage.getItem(PROJECT_FILTER_STORAGE_KEY)
+    return val || undefined
+  } catch {
+    return undefined
+  }
+}
+
+function saveProjectFilter(val: string | undefined) {
+  try {
+    if (val) window.localStorage.setItem(PROJECT_FILTER_STORAGE_KEY, val)
+    else window.localStorage.removeItem(PROJECT_FILTER_STORAGE_KEY)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readSavedViewMode(): AppListViewMode {
+  try {
+    const val = window.localStorage.getItem(LIST_VIEW_STORAGE_KEY)
+    if (val === 'matrix' || val === 'list') return val
+  } catch {
+    // ignore storage errors
+  }
+  return 'list'
+}
 
 interface EnvPillItem {
   environment_id: string
@@ -149,24 +197,39 @@ export default function ApplicationListPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canDelete = hasPerm(user, permissions, PERM.ApplicationsDelete)
   const canCreate = hasPerm(user, permissions, PERM.ApplicationsCreate)
+  const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  const { openPromote, modals: deployActionModals } = useDeploymentActions()
 
-  // 筛选状态 URL 化：q/environment_id/namespace/status/page/page_size 写入地址栏，刷新/分享可还原
+  // 筛选状态 URL 化：q/environment_id/namespace/project_id/status/page/page_size 写入地址栏，刷新/分享可还原
   const [searchParams, setSearchParams] = useSearchParams()
+  const [savedProjectId, setSavedProjectId] = useState<string | undefined>(() =>
+    searchParams.get('project_id') ?? readSavedProjectFilter(),
+  )
+  const [viewMode, setViewMode] = useState<AppListViewMode>(readSavedViewMode)
+  const [projectDrawerOpen, setProjectDrawerOpen] = useState(false)
+
+  const urlProjectId = searchParams.get('project_id') ?? undefined
+  const activeProjectId = urlProjectId ?? savedProjectId
+
   const params = {
     q: searchParams.get('q') ?? '',
     environment_id: searchParams.get('environment_id') ?? undefined,
     namespace: searchParams.get('namespace') ?? undefined,
+    project_id: activeProjectId,
     status: (searchParams.get('status') ?? '') as '' | 'healthy' | 'unhealthy',
     page: pageParam(searchParams, 'page', 1),
     page_size: pageParam(searchParams, 'page_size', 20),
   }
   const setParams = (updater: (p: typeof params) => typeof params) => {
     const next = updater(params)
+    setSavedProjectId(next.project_id)
+    saveProjectFilter(next.project_id)
     const sp = new URLSearchParams(searchParams)
     const entries: Record<string, string | undefined> = {
       q: next.q || undefined,
       environment_id: next.environment_id,
       namespace: next.namespace,
+      project_id: next.project_id,
       status: next.status || undefined,
       page: next.page === 1 ? undefined : String(next.page),
       page_size: next.page_size === 20 ? undefined : String(next.page_size),
@@ -204,21 +267,38 @@ export default function ApplicationListPage() {
       params.q,
       params.environment_id,
       params.namespace,
+      params.project_id,
       params.status,
       params.page,
       params.page_size,
+      viewMode,
     ],
     queryFn: () =>
       listApplications({
         q: params.q || undefined,
         environment_id: params.environment_id,
         namespace: params.namespace,
+        ...(params.project_id ? { project_id: params.project_id } : {}),
         status: params.status || undefined,
         page: params.page,
         page_size: params.page_size,
         with_runtime: true,
+        ...(viewMode === 'matrix' ? { with_matrix: true } : {}),
       }),
     placeholderData: keepPreviousData,
+  })
+  const projectGroupsQuery = useQuery({
+    queryKey: ['project-groups'],
+    queryFn: listProjectGroups,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const matrixEnvsQuery = useQuery({
+    queryKey: ['environments-active'],
+    queryFn: () => listEnvironments({ is_active: true }),
+    enabled: viewMode === 'matrix',
+    staleTime: 60_000,
+    retry: false,
   })
   // 部署位置选项：同一应用可部署在多个环境/命名空间，选项按位置维度去重；
   // 选定环境后命名空间选项只取该环境的部署位置（环境→命名空间级联）
@@ -229,7 +309,7 @@ export default function ApplicationListPage() {
   })
 
   const counts = data?.status_counts
-  const filtered = !!(params.status || params.q || params.environment_id || params.namespace)
+  const filtered = !!(params.status || params.q || params.environment_id || params.namespace || params.project_id)
   const resetAllFilters = () => {
     setSearchText('')
     setParams((p) => ({
@@ -237,10 +317,60 @@ export default function ApplicationListPage() {
       q: '',
       environment_id: undefined,
       namespace: undefined,
+      project_id: undefined,
       status: '',
       page: 1,
     }))
   }
+
+  const matrixEnvs = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; is_production: boolean; sort_order: number }>()
+    for (const env of matrixEnvsQuery.data ?? []) {
+      map.set(env.id, {
+        id: env.id,
+        name: env.name,
+        is_production: env.is_production,
+        sort_order: env.sort_order ?? 0,
+      })
+    }
+    for (const app of data?.items ?? []) {
+      for (const ev of app.env_versions ?? []) {
+        if (!map.has(ev.environment_id)) {
+          map.set(ev.environment_id, {
+            id: ev.environment_id,
+            name: ev.environment_name,
+            is_production: ev.is_production,
+            sort_order: ev.sort_order ?? 0,
+          })
+        }
+      }
+    }
+    return [...map.values()].sort((a, b) => {
+      if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order
+      return a.name.localeCompare(b.name)
+    })
+  }, [matrixEnvsQuery.data, data?.items])
+
+  const buildQuickPromoteRecord = (app: Application, ev: ApplicationEnvVersion): DeploymentRecord => ({
+    id: ev.deployment_id ?? '',
+    application_id: app.id,
+    environment_id: ev.environment_id,
+    image_tag: ev.image_tag ?? '',
+    image_digest: ev.image_digest,
+    status: 'success',
+    description: '',
+    operator: '',
+    started_at: ev.deployed_at ?? null,
+    finished_at: ev.deployed_at ?? null,
+    duration_seconds: null,
+    argocd_application_name: '',
+    namespace: ev.namespace ?? '',
+    rollback_from: null,
+    created_at: ev.deployed_at ?? app.updated_at,
+    updated_at: ev.deployed_at ?? app.updated_at,
+    application: { id: app.id, name: app.name },
+    environment: { id: ev.environment_id, name: ev.environment_name },
+  })
 
   const columns: ColumnsType<Application> = [
     {
@@ -278,6 +408,11 @@ export default function ApplicationListPage() {
                 {record.name}
               </Link>
             </Tooltip>
+            {record.project_name && (
+              <Tag style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px', paddingInline: 5 }}>
+                {record.project_name}
+              </Tag>
+            )}
             {(record.deployment_locations?.length ?? 0) > 0 && (
               <span className={`ud-applist-kind${hostOnly ? ' is-host' : ''}`}>
                 {hostOnly ? '主机' : 'K8s'}
@@ -502,6 +637,154 @@ export default function ApplicationListPage() {
     },
   ]
 
+  const matrixColumns: ColumnsType<Application> = [
+    {
+      title: '应用',
+      dataIndex: 'name',
+      width: 240,
+      fixed: 'left',
+      render: (_, record) => (
+        <div className="ud-applist-cell">
+          <Link to={`/applications/${record.id}`} className="ud-applist-name">
+            {record.name}
+          </Link>
+          {record.project_name && (
+            <Tag style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px', paddingInline: 5 }}>
+              {record.project_name}
+            </Tag>
+          )}
+        </div>
+      ),
+    },
+    ...matrixEnvs.map((env) => ({
+      title: (
+        <Space size={4}>
+          <span>{env.name}</span>
+          {env.is_production && (
+            <Tag color="red" style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 4 }}>
+              生产
+            </Tag>
+          )}
+        </Space>
+      ),
+      key: `matrix-env-${env.id}`,
+      width: 196,
+      render: (_: unknown, record: Application) => {
+        const ev = (record.env_versions ?? []).find((v) => v.environment_id === env.id)
+        if (!ev) {
+          return <span className="ud-applist-muted">—</span>
+        }
+        const sleeping = Boolean(ev.is_sleeping || ev.health_status === 'sleeping')
+        const dotColor = sleeping
+          ? '#8c8c8c'
+          : ev.health_status === 'healthy'
+            ? '#52c41a'
+            : ev.health_status === 'unhealthy'
+              ? '#ff4d4f'
+              : '#bfbfbf'
+        const statusText = sleeping
+          ? '已休眠 0/0'
+          : ev.health_status === 'healthy'
+            ? ev.desired_replicas != null && ev.ready_replicas != null
+              ? `健康 ${ev.ready_replicas}/${ev.desired_replicas}`
+              : '健康'
+            : ev.health_status === 'unhealthy'
+              ? ev.desired_replicas != null && ev.ready_replicas != null
+                ? `异常 ${ev.ready_replicas}/${ev.desired_replicas}`
+                : '异常'
+              : '未知'
+        const canQuickPromote = Boolean(
+          canDeploy && ev.deployment_id && ev.deployment_status === 'success' && ev.env_type !== 'host',
+        )
+        return (
+          <Popover
+            trigger="hover"
+            placement="topLeft"
+            content={
+              <Space direction="vertical" size={8} style={{ minWidth: 180 }}>
+                <div>
+                  <Typography.Text strong>{record.name}</Typography.Text>
+                  <Typography.Text type="secondary"> @ {env.name}</Typography.Text>
+                  <div style={{ fontSize: 12, color: ui.textSecondary, marginTop: 2 }}>
+                    {ev.namespace ? `ns: ${ev.namespace} · ` : ''}
+                    {statusText}
+                  </div>
+                </div>
+                <Space size={6} wrap>
+                  <Link to={`/applications/${record.id}?env=${encodeURIComponent(env.id)}`}>
+                    <Button size="small">环境详情</Button>
+                  </Link>
+                  {canDeploy && (
+                    <Link to={`/applications/${record.id}?env=${encodeURIComponent(env.id)}&deploy=1`}>
+                      <Button size="small" type="primary" ghost icon={<RocketOutlined />}>
+                        发布
+                      </Button>
+                    </Link>
+                  )}
+                  {canQuickPromote && (
+                    <Button
+                      size="small"
+                      icon={<SendOutlined />}
+                      onClick={() => openPromote(buildQuickPromoteRecord(record, ev))}
+                    >
+                      晋升
+                    </Button>
+                  )}
+                </Space>
+              </Space>
+            }
+          >
+            <Link
+              to={`/applications/${record.id}?env=${encodeURIComponent(env.id)}`}
+              data-testid={`matrix-cell-${record.id}-${env.id}`}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 3,
+                padding: '4px 6px',
+                borderRadius: 6,
+                textDecoration: 'none',
+                color: 'inherit',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <span
+                  aria-label={`状态：${statusText}`}
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    background: dotColor,
+                    flexShrink: 0,
+                  }}
+                />
+                <span
+                  className="ud-mono"
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: 500,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {ev.image_tag || '未发布'}
+                </span>
+              </span>
+              {sleeping ? (
+                <Tag style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px', width: 'fit-content' }}>
+                  已休眠 0/0
+                </Tag>
+              ) : (
+                <span style={{ fontSize: 11.5, color: ui.textTertiary }}>{statusText}</span>
+              )}
+            </Link>
+          </Popover>
+        )
+      },
+    })),
+  ]
+
   const pagination: TablePaginationConfig = {
     current: params.page,
     pageSize: params.page_size,
@@ -517,11 +800,16 @@ export default function ApplicationListPage() {
         title="应用管理"
         subtitle="应用清单、部署环境与实时运行状态"
         extra={
-          canCreate ? (
-            <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-              新建应用
-            </PrimaryButton>
-          ) : undefined
+          <Space>
+            <Button icon={<FolderOutlined />} onClick={() => setProjectDrawerOpen(true)}>
+              管理项目组
+            </Button>
+            {canCreate ? (
+              <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+                新建应用
+              </PrimaryButton>
+            ) : null}
+          </Space>
         }
       />
       {listError && (
@@ -562,6 +850,24 @@ export default function ApplicationListPage() {
             })}
           </div>
           <div className="ud-applist-filters">
+            <Select
+              aria-label="按项目组筛选"
+              placeholder="全部项目组"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              style={{ width: 160 }}
+              value={params.project_id || undefined}
+              onChange={(v) => setParams((p) => ({ ...p, project_id: v || undefined, page: 1 }))}
+              options={[
+                { label: '全部应用', value: '' },
+                { label: '未分组', value: 'unassigned' },
+                ...(projectGroupsQuery.data ?? []).map((g) => ({
+                  label: g.name,
+                  value: g.id,
+                })),
+              ]}
+            />
             <Input.Search
               aria-label="搜索应用"
               placeholder="搜索应用名称 / 仓库..."
@@ -604,17 +910,34 @@ export default function ApplicationListPage() {
                 重置筛选
               </Button>
             )}
+            <Segmented
+              aria-label="应用列表视图切换"
+              value={viewMode}
+              onChange={(v) => {
+                const next = v as AppListViewMode
+                setViewMode(next)
+                try {
+                  window.localStorage.setItem(LIST_VIEW_STORAGE_KEY, next)
+                } catch {
+                  // ignore storage errors
+                }
+              }}
+              options={[
+                { label: '标准列表', value: 'list', icon: <UnorderedListOutlined /> },
+                { label: '多环境矩阵', value: 'matrix', icon: <AppstoreOutlined /> },
+              ]}
+            />
             <Button icon={<ReloadOutlined />} aria-label="刷新应用列表" onClick={() => refetch()} />
           </div>
         </div>
         <Table<Application>
           rowKey="id"
           tableLayout="fixed"
-          columns={columns}
+          columns={viewMode === 'matrix' ? matrixColumns : columns}
           dataSource={data?.items ?? []}
           loading={isFetching && !!data}
           pagination={pagination}
-          scroll={{ x: 1020 }}
+          scroll={{ x: viewMode === 'matrix' ? Math.max(820, 240 + matrixEnvs.length * 196) : 1020 }}
           rowClassName={(record) =>
             record.runtime_status?.status === 'unhealthy' ? 'ud-row-bad' : ''
           }
@@ -671,6 +994,15 @@ export default function ApplicationListPage() {
         canDelete={canDelete}
         onClose={() => setDeleting(null)}
       />
+      <ProjectGroupDrawer
+        open={projectDrawerOpen}
+        onClose={() => setProjectDrawerOpen(false)}
+        onChanged={() => {
+          void projectGroupsQuery.refetch()
+          void refetch()
+        }}
+      />
+      {deployActionModals}
     </div>
   )
 }

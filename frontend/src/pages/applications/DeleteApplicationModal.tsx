@@ -169,10 +169,29 @@ export default function DeleteApplicationModal({
         })
       }}
     >
+      <div
+        data-testid="safe-non-cascade-delete-banner"
+        style={{
+          marginBottom: 12,
+          padding: '10px 14px',
+          borderRadius: 8,
+          border: '1px solid color-mix(in srgb, var(--ud-success, #52c41a) 40%, transparent)',
+          background: 'color-mix(in srgb, var(--ud-success, #52c41a) 8%, transparent)',
+          fontSize: 13,
+          lineHeight: 1.6,
+        }}
+      >
+        <div style={{ fontWeight: 600, color: 'var(--ud-success, #389e0d)' }}>
+          仅解除平台纳管（移除 ArgoCD Application 与 GitLab envs/&lt;env&gt;/{deleting?.name ?? '<app>'}/ 配置目录，100% 保留集群内正在运行的业务 Pod）
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--ud-text-secondary)', marginTop: 2 }}>
+          平台创建的 ArgoCD Application 默认不挂载级联删除 Finalizer：无论仅删除平台记录还是勾选下方外部纳管清理，均绝不会销毁或重启目标 K8s 集群中正在运行的真实业务 Pod。
+        </div>
+      </div>
       <p>
         {anyCleanupChecked
-          ? '历史部署数据将保留用于审计。当前已勾选实时清理项，确认后将同步清理所选环境的 ArgoCD 应用（级联删除集群工作负载）或 GitOps 目录，清理操作不可恢复。'
-          : '历史部署数据将保留用于审计。未勾选实时清理项时，仅删除平台应用记录，不会删除 ArgoCD 应用、Git 文件或集群工作负载。'}
+          ? '历史部署数据将保留用于审计。当前已勾选实时清理项，确认后将同步清理所选环境的 ArgoCD 应用（非级联摘除纳管，100% 保留集群内正在运行的业务 Pod）或 GitLab envs/<env>/<app>/ 配置目录。'
+          : '历史部署数据将保留用于审计。未勾选实时清理项时，仅删除平台应用记录，不会删除 ArgoCD 应用、Git 文件或集群工作负载（100% 保留集群内正在运行的业务 Pod）。'}
       </p>
       {needsVerification && (
         <Alert
@@ -242,10 +261,10 @@ export default function DeleteApplicationModal({
       {!needsVerification && canLiveCleanup && !!liveTargets.length && (
         <div style={{ marginBottom: 12 }}>
           <Alert
-            type="warning"
+            type="info"
             showIcon
             style={{ marginBottom: 8 }}
-            message="可选实时清理：按环境分别勾选删除 ArgoCD 应用（级联删除集群工作负载）与 GitOps values 目录，勾选项不可恢复；保留 GitOps 文件可在重建同名应用时直接复用。"
+            message="可选实时解除纳管清理：按「先摘除 ArgoCD Application → 再清理 GitLab envs/<env>/<app>/ 配置目录」安全顺序执行，100% 保留集群内正在运行的业务 Pod。"
           />
           <Table
             rowKey="environment_id"

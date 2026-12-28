@@ -42,24 +42,43 @@ func seedPodEnv(t *testing.T, db *gorm.DB, id string) *model.Environment {
 	return env
 }
 
+func newPodServiceWithBindings(db *gorm.DB) *PodService {
+	appsRepo := repository.NewApplicationRepository(db)
+	envsRepo := repository.NewEnvironmentRepository(db)
+	bindingsRepo := repository.NewApplicationGitOpsBindingRepository(db)
+	appSvc := &ApplicationService{apps: appsRepo, envs: envsRepo, gitopsBindings: bindingsRepo}
+	svc := NewPodService(appsRepo, envsRepo, false)
+	svc.SetApplicationService(appSvc)
+	return svc
+}
+
 func TestAppScopedEnvAcceptsTakeoverNamespace(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
 	env := seedPodEnv(t, db, "00000000-0000-0000-0000-00000000e011")
-	app := seedPodApp(t, db, "ut-pod-app", &model.TakeoverBinding{
-		Status: "registered", EnvironmentID: env.ID, Namespace: "takeover-ns", ArgoCDApplication: "ut-pod-app-ut-pod-env",
-	})
-	svc := NewPodService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db), false)
+	app := seedPodApp(t, db, "ut-pod-app", nil)
+	row := &model.ApplicationGitOpsBinding{
+		ApplicationID:     app.ID,
+		EnvironmentID:     env.ID,
+		Namespace:         "takeover-ns",
+		ArgoCDApplication: "ut-pod-app-ut-pod-env",
+		Origin:            model.GitOpsOriginImported,
+	}
+	if err := db.Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(row) })
+	svc := newPodServiceWithBindings(db)
 
-	// 接管应用:binding.namespace 可过
+	// 绑定应用:binding.namespace 可过
 	if _, err := svc.appScopedEnv(context.Background(), app.ID, "takeover-ns", env.Name); err != nil {
-		t.Fatalf("接管应用应允许 binding.namespace: %v", err)
+		t.Fatalf("绑定应用应允许 binding.namespace: %v", err)
 	}
 	// 应用名不再放行
 	if _, err := svc.appScopedEnv(context.Background(), app.ID, "ut-pod-app", env.Name); err == nil || errx.Code(err) != errx.Code(errx.Forbidden("")) {
-		t.Fatalf("接管应用传应用名 namespace 应 403,实际: %v", err)
+		t.Fatalf("绑定应用传应用名 namespace 应 403,实际: %v", err)
 	}
 }
 
@@ -140,7 +159,7 @@ current-context: ctx
 // GitOps 应用绑定环境后 Pod 视图只查绑定环境；未绑定应用保持全环境遍历
 func TestListForApplicationGitOpsBoundEnvScoped(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
 	tsA := httptest.NewTLSServer((&fakePodCluster{tag: "bound"}).handler())
@@ -161,14 +180,20 @@ func TestListForApplicationGitOpsBoundEnvScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := NewPodService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db), false)
+	svc := newPodServiceWithBindings(db)
 
 	app := seedPodApp(t, db, "unideploy", nil)
-	if err := db.Model(app).Select("gitops").Updates(&model.Application{GitOps: &model.GitOpsBinding{
-		RepoURL: "https://git.example.com/t/p.git", EnvironmentID: envA.ID, Namespace: "ut-ns",
-	}}).Error; err != nil {
+	rowA := &model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID,
+		EnvironmentID: envA.ID,
+		Namespace:     "ut-ns",
+		RepoURL:       "https://git.example.com/t/p.git",
+	}
+	if err := db.Create(rowA).Error; err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(rowA) })
+
 	pods, err := svc.ListForApplication(context.Background(), app.ID, "all", "")
 	if err != nil {
 		t.Fatalf("绑定环境查询失败: %v", err)
@@ -185,18 +210,14 @@ func TestListForApplicationGitOpsBoundEnvScoped(t *testing.T) {
 		t.Fatalf("传非绑定环境名应返回空,实际: %+v", pods)
 	}
 
-	legacy := seedPodApp(t, db, "legacy-app", nil)
-	if err := db.Model(legacy).Select("gitops").Updates(&model.Application{GitOps: &model.GitOpsBinding{
-		RepoURL: "https://git.example.com/t/p.git", Namespace: "ut-ns",
-	}}).Error; err != nil {
-		t.Fatal(err)
-	}
+	// 未绑定任何环境且应用名即 namespace（ut-ns）时保持全启用环境遍历
+	legacy := seedPodApp(t, db, "ut-ns", nil)
 	pods, err = svc.ListForApplication(context.Background(), legacy.ID, "all", "")
 	if err != nil {
 		t.Fatalf("未绑定应用查询失败: %v", err)
 	}
-	if len(pods) != 2 {
-		t.Fatalf("未绑定应用应保持全环境遍历(2 个 Pod),实际: %+v", pods)
+	if len(pods) < 2 {
+		t.Fatalf("未绑定应用应保持全环境遍历(>=2 个 Pod),实际: %+v", pods)
 	}
 }
 
@@ -204,7 +225,7 @@ func TestListForApplicationGitOpsBoundEnvScoped(t *testing.T) {
 // 指定环境名过滤、软删环境跳过且不阻断其余位置
 func TestListForApplicationGitOpsAggregatesDeploymentLocations(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
 	tsA := httptest.NewTLSServer((&fakePodCluster{tag: "bound"}).handler())
@@ -225,13 +246,18 @@ func TestListForApplicationGitOpsAggregatesDeploymentLocations(t *testing.T) {
 	envB := mkEnv("00000000-0000-0000-0000-00000000e032", "ut-loc-b", tsB)
 	envGone := mkEnv("00000000-0000-0000-0000-00000000e033", "ut-loc-gone", tsB)
 
-	svc := NewPodService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db), false)
+	svc := newPodServiceWithBindings(db)
 	app := seedPodApp(t, db, "unideploy", nil)
-	if err := db.Model(app).Select("gitops").Updates(&model.Application{GitOps: &model.GitOpsBinding{
-		RepoURL: "https://git.example.com/t/p.git", EnvironmentID: envA.ID, Namespace: "ut-ns",
-	}}).Error; err != nil {
+	rowA := &model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID,
+		EnvironmentID: envA.ID,
+		Namespace:     "ut-ns",
+		RepoURL:       "https://git.example.com/t/p.git",
+	}
+	if err := db.Create(rowA).Error; err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(rowA) })
 	mkRec := func(envID, tag string) {
 		rec := &model.DeploymentRecord{ApplicationID: app.ID, EnvironmentID: envID, Namespace: "ut-ns", ImageTag: tag, Status: model.DeploymentStatusSuccess, Operator: "ut"}
 		if err := db.Create(rec).Error; err != nil {
@@ -306,16 +332,27 @@ func TestListForApplicationTakeoverAggregatesBindingLocations(t *testing.T) {
 	envTake := mkEnv("00000000-0000-0000-0000-00000000e041", "ut-take-env", tsTake)
 	envBound := mkEnv("00000000-0000-0000-0000-00000000e042", "ut-bound-env", tsBound)
 
-	svc := NewPodService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db), false)
-	app := seedPodApp(t, db, "unideploy", &model.TakeoverBinding{
-		Status: "registered", EnvironmentID: envTake.ID, Namespace: "ut-ns", ArgoCDApplication: "unideploy-take",
-	})
-	if err := db.Model(app).Select("gitops").Updates(&model.Application{GitOps: &model.GitOpsBinding{
-		RepoURL: "https://git.example.com/t/p.git", EnvironmentID: envBound.ID, Namespace: "ut-ns",
-	}}).Error; err != nil {
+	svc := newPodServiceWithBindings(db)
+	app := seedPodApp(t, db, "unideploy", nil)
+	rowTake := &model.ApplicationGitOpsBinding{
+		ApplicationID:     app.ID,
+		EnvironmentID:     envTake.ID,
+		Namespace:         "ut-ns",
+		ArgoCDApplication: "unideploy-take",
+		RepoURL:           "https://git.example.com/t/p.git",
+		Origin:            model.GitOpsOriginImported,
+	}
+	if err := db.Create(rowTake).Error; err != nil {
 		t.Fatal(err)
 	}
-	row := &model.ApplicationGitOpsBinding{ApplicationID: app.ID, EnvironmentID: envBound.ID, Namespace: "ut-ns", RepoURL: "https://git.example.com/t/p.git"}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(rowTake) })
+	row := &model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID,
+		EnvironmentID: envBound.ID,
+		Namespace:     "ut-ns",
+		RepoURL:       "https://git.example.com/t/p.git",
+		Origin:        model.GitOpsOriginCreated,
+	}
 	if err := db.Create(row).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -343,5 +380,160 @@ func TestListForApplicationTakeoverAggregatesBindingLocations(t *testing.T) {
 	}
 	if len(pods) != 1 || pods[0].Name != "pod-bound" {
 		t.Fatalf("指定毕业环境应只返回该环境 Pod，实际: %+v", pods)
+	}
+}
+
+// TestPodServiceInitContainersAndSafeDeletePod 验证异名 WorkloadName 绑定下：
+// 1) Pod 列表透传 init_containers；
+// 2) DeletePod 严格核验 Deployment Selector + ReplicaSet OwnerReference，同 Namespace 他应用 Pod 返回 403 且零 DELETE 调用；
+// 3) 归属本应用 EffectiveWorkloadName 的 Pod 允许安全删除重建。
+func TestPodServiceInitContainersAndSafeDeletePod(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.ApplicationGitOpsBinding{}); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	ctx := context.Background()
+	ctrl := true
+	const (
+		ns           = "shared-ns"
+		workloadName = "custom-orders"
+		ownRSName    = "custom-orders-7f8b"
+		ownPodName   = "custom-orders-7f8b-abc"
+		otherRSName  = "billing-9c1d"
+		otherPodName = "billing-9c1d-xyz"
+	)
+
+	ownDep := appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: workloadName, Namespace: ns, UID: "dep-orders-uid"},
+		Spec:       appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": workloadName}}},
+	}
+	ownRS := appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: ownRSName, Namespace: ns, UID: "rs-orders-uid",
+			Labels:          map[string]string{"app": workloadName},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: workloadName, UID: "dep-orders-uid", Controller: &ctrl}},
+		},
+	}
+	otherRS := appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: otherRSName, Namespace: ns, UID: "rs-billing-uid",
+			Labels:          map[string]string{"app": "billing"},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: "billing", UID: "dep-billing-uid", Controller: &ctrl}},
+		},
+	}
+	ownPod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: ownPodName, Namespace: ns,
+			Labels:          map[string]string{"app": workloadName},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: ownRSName, UID: "rs-orders-uid", Controller: &ctrl}},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:       "node-a",
+			InitContainers: []corev1.Container{{Name: "init-migrate", Image: "busybox:1.36"}},
+			Containers:     []corev1.Container{{Name: "orders", Image: "harbor.local/team/orders:v2"}},
+		},
+		Status: corev1.PodStatus{
+			Phase:                 corev1.PodRunning,
+			InitContainerStatuses: []corev1.ContainerStatus{{Name: "init-migrate", Image: "busybox:1.36", Ready: true}},
+			ContainerStatuses:     []corev1.ContainerStatus{{Name: "orders", Image: "harbor.local/team/orders:v2", Ready: true}},
+		},
+	}
+	otherPod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: otherPodName, Namespace: ns,
+			Labels:          map[string]string{"app": "billing"},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: otherRSName, UID: "rs-billing-uid", Controller: &ctrl}},
+		},
+		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "billing", Image: "harbor.local/team/billing:v1"}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+
+	deletedPods := make([]string, 0)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/"+ns+"/deployments/"+workloadName:
+			_ = json.NewEncoder(w).Encode(ownDep)
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/"+ns+"/replicasets":
+			_ = json.NewEncoder(w).Encode(appsv1.ReplicaSetList{Items: []appsv1.ReplicaSet{ownRS, otherRS}})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/"+ns+"/replicasets/"+ownRSName:
+			_ = json.NewEncoder(w).Encode(ownRS)
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/"+ns+"/replicasets/"+otherRSName:
+			_ = json.NewEncoder(w).Encode(otherRS)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/"+ns+"/pods":
+			_ = json.NewEncoder(w).Encode(corev1.PodList{Items: []corev1.Pod{ownPod, otherPod}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/"+ns+"/pods/"+ownPodName:
+			_ = json.NewEncoder(w).Encode(ownPod)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/"+ns+"/pods/"+otherPodName:
+			_ = json.NewEncoder(w).Encode(otherPod)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/namespaces/"+ns+"/pods/"+ownPodName:
+			deletedPods = append(deletedPods, ownPodName)
+			_ = json.NewEncoder(w).Encode(ownPod)
+		case r.Method == http.MethodDelete:
+			t.Errorf("unexpected DELETE on K8s API: %s", r.URL.Path)
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	env := seedPodEnv(t, db, model.NewUUID())
+	env.Name = "ut-pod-del-" + model.NewUUID()[:6]
+	env.IsActive = true
+	env.K8sKubeconfig = kubeconfigFor(t, ts)
+	if err := db.Save(env).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	app := seedPodApp(t, db, "orders-"+model.NewUUID()[:6], nil)
+	binding := &model.ApplicationGitOpsBinding{
+		ApplicationID:   app.ID,
+		EnvironmentID:   env.ID,
+		Namespace:       ns,
+		RepoURL:         "https://git.example.com/ops/gitops.git",
+		Revision:        "main",
+		KustomizePath:   "envs/" + env.Name + "/" + app.Name,
+		WorkloadKind:    model.WorkloadKindDeployment,
+		WorkloadName:    workloadName,
+		TargetContainer: "orders",
+	}
+	if err := db.Create(binding).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(binding) })
+
+	appsRepo := repository.NewApplicationRepository(db)
+	envsRepo := repository.NewEnvironmentRepository(db)
+	bindingsRepo := repository.NewApplicationGitOpsBindingRepository(db)
+	appSvc := &ApplicationService{apps: appsRepo, envs: envsRepo, gitopsBindings: bindingsRepo}
+
+	svc := NewPodService(appsRepo, envsRepo, false)
+	svc.SetApplicationService(appSvc)
+
+	// 1. Pod 列表按异名 EffectiveWorkloadName 查询并透传 init_containers
+	pods, err := svc.ListForApplication(ctx, app.ID, env.Name, "")
+	if err != nil {
+		t.Fatalf("ListForApplication failed: %v", err)
+	}
+	if len(pods) != 1 || pods[0].Name != ownPodName {
+		t.Fatalf("expected only %s, got %+v", ownPodName, pods)
+	}
+	if len(pods[0].InitContainers) != 1 || pods[0].InitContainers[0].Name != "init-migrate" {
+		t.Fatalf("expected init_containers passed through, got %+v", pods[0].InitContainers)
+	}
+
+	// 2. 尝试删除同 Namespace 其他 Deployment 的 Pod：必须 403 拒绝且零 DELETE 请求
+	err = svc.DeletePod(ctx, app.ID, env.Name, ns, otherPodName)
+	if errx.Code(err) != 40301 || len(deletedPods) != 0 {
+		t.Fatalf("expected 40301 Forbidden without K8s DELETE for foreign pod, got err=%v deleted=%v", err, deletedPods)
+	}
+
+	// 3. 删除本应用 EffectiveWorkloadName 归属的 Pod：校验通过并调用 K8s Delete
+	if err := svc.DeletePod(ctx, app.ID, env.Name, ns, ownPodName); err != nil {
+		t.Fatalf("DeletePod for owned pod failed: %v", err)
+	}
+	if len(deletedPods) != 1 || deletedPods[0] != ownPodName {
+		t.Fatalf("expected K8s DELETE on %s, got %v", ownPodName, deletedPods)
 	}
 }

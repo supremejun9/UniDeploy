@@ -6,20 +6,20 @@ UniDeploy 在 Jenkins + ArgoCD 之上封装一层自服务交付平台：开发�
 
 | 能力 | 说明 |
 | --- | --- |
-| 应用部署 | 选择应用与镜像 Tag 一键部署，采用 **S5 纯 GitOps 单一真相源**（先写 Git 仓库 `values.yaml` 并自动清除 ArgoCD `image.tag` 参数覆盖，由 ArgoCD 同步收敛）；部署状态 5s 轮询 + SSE 秒级回传，支持资源树 / Pod 日志 / 事件 / Web 终端 / **应用级 Pod 网络测试**原位排查（生产环境统一受 `POD_PROD_OPERATIONS_ENABLED` 开关保护） |
+| 应用部署 | 选择应用与镜像 Tag 一键部署，采用 **v2.0 原生 Kustomize GitOps 单一真相源**（目录 `envs/<env>/<app>/`，通过 `kustomization.yaml` Strategic Merge Patch 锚定目标容器镜像、配额、探针、`env` 与 `configMapGenerator` 配置文件，并强制经 `krusty` 内存试渲染校验与 `HEAD Manifest` 存在性预检）；支持轻量 1 台金丝雀、多服务组合发版单（Release Train）、失败一句话自动根因诊断与发版后 5 分钟稳定观察窗告警；支持双源镜像选择、跨仓 `crane` 同步晋升（Harbor→SWR）、双模式回滚 Diff 预览、资源树 / Pod 实时水位 / `--previous` 崩溃日志 / `initContainers` / 单 Pod 重建 / Web 终端 |
 | 流水线构建 | Jenkins 与 **DAG 可视化编排**（画布拖拽、顶部工具栏撤销/重做、并行分支、变量优先级、运行定义冻结、租约接管、构建模板版本快照 0074）；**多环境流水线隔离**（0077，按「应用 × 环境」独立配置）+ **Git Push 分支过滤**（HMAC 校验）、构建状态与日志聚合、失败详情归档 |
 | 发布记录 | 部署历史与构建记录聚合为「发布记录」页：多维筛选、分页、回滚（先落库后外调，生成 `rollback_from` 新记录），历史已删应用/流水线仍可只读回看 |
 | 多环境管理 | dev/test/staging/prod 多集群登记（kubeconfig / ArgoCD Token AES-256-GCM 加密落库），连通性测试，两段式「接入环境」预检与显式绑定，生产环境角色限制 |
 | 审批流 | **S4 统一审批中心**（部署审批与 DAG 审批节点统一接入待审批页、侧栏角标与 SSE 推送）；单级 / 多级审批链（any/all 模式）、**多角色并集匹配**、48h 超时自动过期、回滚可独立要求审批；钉钉 / 飞书 / 企业微信通知 |
 | 仪表盘与 DORA | 总览统计、7 天趋势、环境健康、**最近活动**时间线；DORA 四指标（部署频率 / 前置时长 / MTTR / 变更失败率）；**三层 GitOps 漂移治理**（managedFields 漂移归因与旁路写入告警 / 一键回填集群配置到 Git / 免管字段透传 ArgoCD `ignoreDifferences`） |
-| 存量应用接管 | 独立一级入口「接管工作台」：扫描集群存量 Deployment → 反推 values → Helm 渲染一致性验证 → GitLab 原子写入 → ArgoCD 纳管，全程零侵入集群；内置 **深度护栏**（HPA 冲突及探测失败 fail-closed 阻断、明文敏感 env 含 URI/JVM 参数阻断、伴生工作负载告警、sidecar 识别提示）；支持批量执行与失败重试（**批量外部回滚已暂停**，已派发清理改为在原任务明细中只读核验收尾） |
+| 存量应用接管 | 独立一级入口「接管工作台」与详情页「`+ 接入环境`」：扫描集群存量 `Deployment` / `StatefulSet` / `CronJob` → 清洗为原生 YAML + `kustomization.yaml` → `krusty` 首同步零差异校验（保证现网 Pod 0 重启）→ GitLab `envs/<env>/<app>/` 原子写入 → ArgoCD 纳管；内置 **深度护栏**（HPA 副本免管兼容、明文敏感 env 含 URI/JVM 参数拦截、sidecar 隔离、关联 `Service/Ingress` 导入与 5 重共享 ArgoCD 防撞校验） |
 | 制品管理 | 制品仓库上传 / 下载 / 检索，SHA256 校验，权限点隔离（默认关闭，需设 `ARTIFACTS_ENABLED=true` 启用） |
 | 安全与合规 | RBAC（24 权限点）+ 应用成员归属双层隔离、登录限流、**审计日志 Web UI 与防 CSV 公式注入导出**（30+ 写路由可靠 outbox 留痕）、轻量用户搜索目录（`GET /api/v1/users/options`）、个人 API Token、密钥轮换工具 |
 | 平台事件 | 事件总线驱动：SSE 实时推送、出站 Webhook（HMAC-SHA256 签名 + `OUTBOUND_WEBHOOK_ALLOWLIST` 内网白名单放行）、通知 outbox（失败退避重试） |
 
 ## 页面导览
 
-登录后侧边栏：**仪表盘**（默认首页）· **应用管理** · **部署控制台** · **发布记录** · **待审批** · **接管工作台**（`/takeover`）· **制品管理**（默认关闭，受 `ARTIFACTS_ENABLED=false` 控制）· **环境管理** · **系统设置**（通知 / LDAP / Jenkins / 镜像凭证 / **GitOps 模板仓库** / 构建凭证 / 基础镜像 / 构建模板 / 角色管理 / 用户管理 / 审计日志，按权限显隐）。
+登录后侧边栏：**仪表盘**（默认首页）· **应用管理**（含项目组筛选与多环境版本矩阵视图）· **部署控制台** · **组合发版单**（`/release-trains`）· **发布记录** · **待审批**（含配置变更渲染 Diff）· **接管工作台**（`/takeover`）· **制品管理**（默认关闭，受 `ARTIFACTS_ENABLED=false` 控制）· **环境管理** · **系统设置**（通知 / LDAP / Jenkins / 镜像凭证 / **GitOps 配置仓库** / 构建凭证 / 基础镜像 / 构建模板 / 角色管理 / 用户管理 / 审计日志，按权限显隐）。
 
 ## 架构总览
 
@@ -68,15 +68,18 @@ flowchart LR
 ./deploy/check-frontend.sh   # 页面资源与代理连通性自检
 ```
 
-### Docker Compose 部署（推荐）
+### 一键部署（Docker Compose / K8s 双形态，推荐）
+
+仅维护唯一配置文件 `deploy/unideploy.yaml`（通过 `mode: compose | k8s` 选择部署形态；PostgreSQL / Redis / S3 / 监控默认自动创建，改为 `external: true` 即直连外部已有中间件）：
 
 ```bash
-git clone <仓库> && cd UniDeploy/deploy
-cp .env.example .env   # 填入 JWT_SECRET / SECRET_ENCRYPT_KEY / DB_PASSWORD 等
-docker compose up -d --build
+git clone <仓库> && cd UniDeploy
+cp deploy/unideploy.yaml.example deploy/unideploy.yaml
+./deploy/unideployctl.sh preflight   # 环境、端口与外置中间件预检
+./deploy/unideployctl.sh install     # 一键装机（首次自动生成 .unideploy.secrets）
 ```
 
-完整生产部署（Ubuntu 24.04 Compose / 原生 systemd+ Nginx / K8s Kustomize / HTTPS / 备份 / 告警验证）见 **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**。
+完整部署（单机 Compose / 原生 systemd + Nginx / K8s Kustomize + `deploy/components/*` / 常驻 `buildkitd` 服务池 / HTTPS / 备份恢复）见 **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** 与 **[docs/V2_ARCHITECTURE_UPGRADE_PLAN.md](docs/V2_ARCHITECTURE_UPGRADE_PLAN.md)**。
 
 ### 本地开发
 
@@ -114,20 +117,20 @@ UniDeploy/
 │   │                             #   eventbus/poller/leader/dashboard/handler/service/
 │   │                             #   repository/model/router/middleware/metrics 等）
 │   ├── pkg/                      # 通用库（crypto/database/errx/jwtx/logger/response/rt/safego）
-│   ├── migrations/0001~0079     # 78 个全量建表与变更脚本（幂等；0050 历史缺号见 backend/migrations/README.md；0033+ 含 CONCURRENTLY 索引，漂移门禁锁定）
+│   ├── migrations/0001~0087     # 全量幂等建表与变更脚本（含 v2.0 0085~0087 Kustomize/项目组/加密 Secret/组合发版单；漂移门禁锁定）
 │   └── tests/                    # integration（真实 PG + 模拟 K8s/ArgoCD/Jenkins）/ e2e 冒烟
 ├── frontend/                     # React 前端（Vite 构建，src/{api,components,pages,router,stores,types}）
 ├── deploy/                       # 部署全套
-│   ├── docker-compose.yml        # 生产 Compose（PG + Redis + MinIO + backend + frontend + Prometheus + Alertmanager + alertgw + Grafana）
-│   ├── compose.local.yml         # 本地模式覆盖（配合 start-local.sh）
-│   ├── start-local.sh            # macOS 一键启动
-│   ├── k8s/                      # Kustomize base（backend 2 副本/PDB/Redis/PG StatefulSet/备份 CronJob/restore Job/NetworkPolicy/native-builder 与目标集群 RBAC）
-│   ├── overlays/{dev,prod}       # 环境差异化配置（prod 含 HPA 与 Redis PVC + Recreate 策略；CI 注入 GHCR 镜像 tag）
+│   ├── unideploy.yaml.example    # v2.0 唯一主配置模板（mode: compose|k8s + 四大中间件内外置可插拔）
+│   ├── unideployctl.sh           # 一键安装/升级/预检/备份恢复/install-buildkitd 运维脚本
+│   ├── docker-compose.yml        # Compose Profiles（按需启停 builtin-postgres/redis/s3/monitoring）
+│   ├── components/               # K8s 可插拔有状态组件（postgres/redis/minio/monitoring）
+│   ├── k8s/                      # Kustomize 无状态核心 Base + 独立 native-builder / buildkitd-daemon / target-cluster-rbac
+│   ├── overlays/{dev,prod}       # 环境差异化配置（prod 含 HPA 与监控）
 │   ├── prometheus/ alertmanager/ # 抓取配置 + 告警规则（promtool 校验进 CI）
 │   └── macos/                    # launchd 集群路由刷新
-├── scripts/                      # upload-templates.sh / gen-templates.sh / db-backup（备份演练）
-├── templates-seed/               # 4 套 Helm 模板种子（java-springboot/go-generic/node-generic/generic）
-├── docs/                         # 产品与运维文档（见下方索引）
+├── scripts/                      # check-go-coverage.sh / db-backup 回归脚本等
+├── docs/                         # 产品、架构（V2_ARCHITECTURE_UPGRADE_PLAN.md）与运维文档（见下方索引）
 │   └── archive/                  # 已完成记录归档（演练记录/评审结论/SDD 计划，只留痕不维护）
 ```
 
@@ -135,6 +138,7 @@ UniDeploy/
 
 | 文档 | 内容 |
 | --- | --- |
+| [docs/V2_ARCHITECTURE_UPGRADE_PLAN.md](docs/V2_ARCHITECTURE_UPGRADE_PLAN.md) | **v2.0 架构重构与产品演进完整方案**（Kustomize GitOps、多环境隔离、加密 Secret、组合发版单、一键部署与 UAT 零中断重装手册） |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构文档 + 全套 mermaid 架构图（上下文/组件/时序/状态机/ER/部署拓扑/备份链） |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 部署文档：Compose / 原生 systemd / K8s、HTTPS、备份恢复、告警验证、安全清单 |
 | [docs/UAT_LAUNCH_PLAN.md](docs/UAT_LAUNCH_PLAN.md) | UAT 投产线与 UAT/生产双线口径 |

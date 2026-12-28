@@ -13,7 +13,6 @@ import (
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
-	"gopkg.in/yaml.v3"
 )
 
 // registryPullSecretPrefix 平台下发的镜像拉取凭证 Secret 名前缀
@@ -91,7 +90,9 @@ func (s *DeploymentService) ensureRegistryPullSecret(ctx context.Context, app *m
 		return "", errx.ServiceUnavailableDetail("镜像拉取凭证构造失败: ", err)
 	}
 	name := registryPullSecretName(app.Name)
-	if err := k8s.EnsureDockerConfigSecret(ctx, []byte(env.K8sKubeconfig), namespace, name, data, app.ID); err != nil {
+	if err := k8s.EnsurePullSecretWithOptions(ctx, []byte(env.K8sKubeconfig), namespace, name, data, app.ID, k8s.SecretApplyOptions{
+		AllowCreateNamespace: env.AllowCreateNamespace,
+	}); err != nil {
 		if errors.Is(err, k8s.ErrPullSecretOwnedByOther) {
 			return "", errx.Conflict("目标命名空间的同名镜像拉取凭证已归属其他应用，不能下发凭证")
 		}
@@ -100,58 +101,45 @@ func (s *DeploymentService) ensureRegistryPullSecret(ctx context.Context, app *m
 	return name, nil
 }
 
-// pullSecretParamIndex 读取部署目标 values 的 imagePullSecrets 列表长度，
-// 作为平台拉取凭证的注入索引（Helm strvals [N] 在 N=len 时为追加语义，
-// 不顶替应用原有第一项凭证）。values 不可读时阻断部署：索引猜错会顶替
-// 原有凭证或渲染出错误列表
-func (s *DeploymentService) pullSecretParamIndex(ctx context.Context, app *model.Application, target model.DeploymentTarget) (int, error) {
-	if s.applicationSvc == nil || target.ValuesPath == "" {
-		return 0, nil
-	}
-	bound := *app
-	bound.Takeover = &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, RepoURL: target.RepoURL,
-		Revision: target.Revision, ChartPath: target.Path, ValuesPath: target.ValuesPath, Namespace: target.Namespace}
-	c, project, err := s.applicationSvc.valuesClient(ctx, &bound)
-	if err != nil {
-		return 0, err
-	}
-	f, err := c.GetFile(ctx, project, target.ValuesPath, target.Revision)
-	if err != nil {
-		return 0, valuesGitError(err)
-	}
-	content, err := f.DecodedContent()
-	if err != nil {
-		return 0, errx.Validation("values 文件无法解码")
-	}
-	var values map[string]any
-	if err := yaml.Unmarshal([]byte(content), &values); err != nil {
-		return 0, errx.Validation("values YAML 无效，无法确定拉取凭证注入位置")
-	}
-	list, _ := values["imagePullSecrets"].([]any)
-	wantName := registryPullSecretName(app.Name)
-	for i, item := range list {
-		if m, ok := item.(map[string]any); ok && m["name"] == wantName {
-			return i, nil
-		}
-	}
-	return len(list), nil
+// PushPullSecretForAppEnv 对外暴露单（应用×环境）PullSecret 下发能力，供镜像凭证批量重推回执调用。
+func (s *DeploymentService) PushPullSecretForAppEnv(ctx context.Context, app *model.Application, env *model.Environment, namespace string) (string, error) {
+	return s.ensureRegistryPullSecret(ctx, app, env, namespace)
 }
 
-// RefreshRegistryPullSecrets 换绑镜像凭证后刷新该应用各环境的拉取 Secret：
-// 遍历有部署记录的活跃环境，按该环境最近一次部署的命名空间重新下发。
-// 尽力而为：环境不可读或下发失败仅告警，不阻断换绑保存（未刷新的环境
-// 随下次部署经 ensureRegistryPullSecret 收敛）
+// RefreshRegistryPullSecrets 换绑镜像凭证后刷新该应用各已绑定环境的拉取 Secret：
+// 优先遍历 application_gitops_bindings（并合并历史部署记录命名空间兜底），
+// 按环境 AllowCreateNamespace 选项通过 EnsurePullSecretWithOptions 下发。
 func (s *DeploymentService) RefreshRegistryPullSecrets(ctx context.Context, app *model.Application) {
 	if s.applicationSvc == nil || app == nil {
 		return
 	}
-	namespaces, err := s.deploys.LatestNamespaceByApplication(ctx, app.ID)
-	if err != nil {
-		logger.L.Warn("查询应用部署环境失败，跳过拉取凭证刷新", zap.String("application", app.ID), zap.Error(err))
-		return
+	namespaces := map[string]string{}
+	if s.applicationSvc.gitopsBindings != nil {
+		rows, err := s.applicationSvc.gitopsBindings.ListByApp(ctx, app.ID)
+		if err != nil {
+			logger.L.Warn("查询应用 GitOps 环境绑定失败，回退历史部署环境刷新拉取凭证", zap.String("application", app.ID), zap.Error(err))
+		} else {
+			for i := range rows {
+				ns := strings.TrimSpace(rows[i].Namespace)
+				if ns == "" {
+					ns = app.Name
+				}
+				if rows[i].EnvironmentID != "" {
+					namespaces[rows[i].EnvironmentID] = ns
+				}
+			}
+		}
+	}
+	if s.deploys != nil {
+		if hist, err := s.deploys.LatestNamespaceByApplication(ctx, app.ID); err == nil {
+			for envID, ns := range hist {
+				if _, exists := namespaces[envID]; !exists {
+					namespaces[envID] = ns
+				}
+			}
+		}
 	}
 	for envID, namespace := range namespaces {
-		// 各环境凭证按其构建配置独立解析：环境未单独配置时回退应用级初始值
 		cfg, err := s.applicationSvc.effectiveBuildConfig(ctx, app, envID)
 		if err != nil {
 			logger.L.Warn("解析环境构建配置失败，跳过拉取凭证刷新", zap.String("env", envID), zap.Error(err))
@@ -161,13 +149,11 @@ func (s *DeploymentService) RefreshRegistryPullSecrets(ctx context.Context, app 
 			continue
 		}
 		env, err := s.envs.FindByID(ctx, envID)
-		if err != nil {
-			logger.L.Warn("加载环境失败，跳过拉取凭证刷新", zap.String("env", envID), zap.Error(err))
+		if err != nil || env == nil || env.IsHost() {
+			logger.L.Warn("加载环境失败或非 K8s 环境，跳过拉取凭证刷新", zap.String("env", envID), zap.Error(err))
 			continue
 		}
 		if strings.TrimSpace(namespace) == "" {
-			// 空命名空间的旧记录按目标环境绑定解析：跨环境多绑定时主绑定指向他环境，
-			// 不能用作该环境兜底；仍无绑定回退应用名
 			namespace = app.Name
 			if b, berr := s.applicationSvc.GitOpsBindingForEnv(ctx, app, envID); berr == nil && b != nil && b.Namespace != "" {
 				namespace = b.Namespace

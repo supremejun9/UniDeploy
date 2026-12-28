@@ -3,7 +3,12 @@ import { useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
 import { Modal, message } from 'antd'
-import { getApplication, getApplicationRuntimeConfig, getApplicationValues } from '../../api/applications'
+import {
+  getApplication,
+  getApplicationEnvPermissions,
+  getApplicationRuntimeConfig,
+  getApplicationValues,
+} from '../../api/applications'
 import { getDeploymentStatus, listDeployments, syncDeployment } from '../../api/deployments'
 import { listApplicationPods } from '../../api/pods'
 import { listEnvironments } from '../../api/environments'
@@ -76,7 +81,10 @@ export function useApplicationDetail(id?: string) {
     [app, runtimeQuery.data, environmentsQuery.data, extraEnvIds, requestedEnv],
   )
 
-  const defaultEnvId = useMemo(() => resolveDefaultEnvId(app, envTabs), [app, envTabs])
+  const defaultEnvId = useMemo(
+    () => resolveDefaultEnvId(app, envTabs, environmentsQuery.data),
+    [app, envTabs, environmentsQuery.data],
+  )
   const activeEnvId = envTabs.some((e) => e.id === requestedEnv) ? requestedEnv : defaultEnvId
   const activeEnvName = envTabs.find((e) => e.id === activeEnvId)?.name
   const activeEnv = (environmentsQuery.data ?? []).find((e) => e.id === activeEnvId)
@@ -112,6 +120,14 @@ export function useApplicationDetail(id?: string) {
     [runtimeQuery.data, activeEnvId],
   )
   const envBinding = resolveEnvironmentBinding(app, activeEnvId)
+
+  const envPermissionsQuery = useQuery({
+    queryKey: ['application-env-permissions', user?.id, id, activeEnvId ?? ''],
+    queryFn: () => getApplicationEnvPermissions(id!, activeEnvId!),
+    enabled: !!id && !!activeEnvId,
+    staleTime: 30_000,
+    retry: false,
+  })
 
   const valuesQuery = useQuery({
     queryKey: ['application-values', user?.id, id, activeEnvId ?? ''],
@@ -295,6 +311,21 @@ export function useApplicationDetail(id?: string) {
     )
   }
 
+  const onEnvironmentUnbound = (envId: string) => {
+    setExtraEnvIds((prev) => prev.filter((item) => item !== envId))
+    updateParams(
+      (p) => {
+        if (p.get('env') === envId) p.delete('env')
+      },
+      { replace: true },
+    )
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['application', id] }),
+      queryClient.invalidateQueries({ queryKey: ['application-runtime-config', id] }),
+      queryClient.invalidateQueries({ queryKey: ['applications'] }),
+    ])
+  }
+
   const onSwitchExistingEnv = (envId: string) => {
     setExtraEnvIds((prev) => (prev.includes(envId) ? prev : [...prev, envId]))
     updateParams(
@@ -324,6 +355,7 @@ export function useApplicationDetail(id?: string) {
     activeEnvName,
     envRows,
     envBinding,
+    envPermissionsQuery,
     envDeployments,
     envLatestDeployment,
     deploymentsStale,
@@ -346,6 +378,7 @@ export function useApplicationDetail(id?: string) {
     onSwitchTab,
     onSync,
     onEnvironmentBound,
+    onEnvironmentUnbound,
     onSwitchExistingEnv,
     onRefreshIgnoreFields: () => queryClient.invalidateQueries({ queryKey: ['application', id] }),
   }

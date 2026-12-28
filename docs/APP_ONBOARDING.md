@@ -22,16 +22,16 @@
 | 4 | **构建凭证** | 平台级「构建凭证」对象由管理员创建；应用负责人在对应环境的**流水线配置**或 DAG `buildkit` 节点中绑定（改绑需 `pipelines:configure` 权限）。注意：凭证仍为平台级共享对象（环境级凭证隔离未达成，见 UAT_LAUNCH_PLAN §2.3），**不要绑定生产密钥**；镜像仓库 / Dockerfile 构建配置与流水线本身已按环境隔离（0066 / 0077） |
 | 5 | **目标环境** | 应用要部署到哪些环境；生产环境必须已被管理员显式标记 `is_production`（与名称无关） |
 | 6 | **审批需求** | 环境是否开审批；多级链的每步审批人（用户或角色，支持多角色并集匹配）与模式（any/all）找管理员配；DAG 审批节点同样接入「待审批」统一中心（S4） |
-| 7 | **部署模板** | 确认 `templates-seed/` 四套种子（java-springboot / go-generic / node-generic / generic）哪套适配；特殊需求找运维定制模板 |
+| 7 | **初始规格与访问入口** | v2.0 已废除公共 Helm 模板：新建应用或接入无存量环境时直接填写监听端口（可选同步创建 `Service`）与资源规格预设（轻量/标准/大内存），自动生成原生 `deployment.yaml` + `kustomization.yaml` 落入 `envs/<env>/<app>/` |
 
 ## 3. 接入步骤（建议顺序）
 
 1. **管理员**：登记目标环境（kubeconfig / ArgoCD Token，AES-256-GCM 加密落库）→ 测试连通 → 配置「系统设置 → GitOps 模板仓库」与「构建凭证 → Git Token」→ 按需配置审批链与 `is_production`。
 2. **应用负责人**：应用管理 → 新建应用（名称、镜像仓类型）→ 在 **成员管理** Tab 中通过关键字**自助搜索用户**添加成员与负责人（不再手输 UUID；仅唯一负责人禁止删除）。
-3. **应用负责人（两段式接入环境）**：在应用详情点击 **接入环境** → 选择目标环境与 Active 命名空间 → 触发预检（核对命名空间状态、GitOps 路径兼容性与目标集群是否存在存量工作负载）→ 确认绑定后初始化该环境的 GitOps 配置；随后可在 **部署配置** Tab 编辑 values 并同步至 GitOps 模板仓库（详见 [application-template-values.md](application-template-values.md)）。
+3. **应用负责人（双场景接入环境）**：在应用详情点击 **接入环境** → 选择目标环境与命名空间（支持新建合法 Namespace）→ 触发预检，支持「无存量全新初始化（可从已有环境如 `uat` 一键克隆基线）」与「有存量同名/异名工作负载 0 重启原地收编」；绑定后可在 **部署配置 / 配置文件 / 加密 Secret** Tab 维护运行配额、`configMapGenerator` 配置文件、加密业务 Secret 与多文件原生 YAML。
 4. **应用负责人（按环境配置流水线）**：切换应用详情顶部目标环境选项卡 → **构建配置**（维护该环境的镜像仓 / Dockerfile 或钉住版本的构建模板）→ **流水线** Tab（按「应用 × 环境」独立配置，选择 Jenkins 或 DAG 引擎、按需设置 Git Push **分支过滤规则**并绑定构建凭证）→ DAG 引擎进画布编排（节点 config 字段见 [DAG_NODE_REFERENCE.md](DAG_NODE_REFERENCE.md)）。
 5. **构建验证**：点击 **触发运行** → 构建记录看日志与产物 `IMAGE_REF`；DAG 运行点「查看 DAG」逐节点核对。
-6. **首次部署（S5 纯 GitOps）**：部署控制台选环境 + 镜像 Tag → 部署；平台先将 `image.tag` 提交至 GitOps 模板仓库对应环境的 `values.yaml` 并清除 ArgoCD `image.tag` 覆盖参数，再由 ArgoCD 同步收敛到 success（状态刷新：SSE 秒级 + 轮询兜底）。
+6. **首次部署（v2.0 原生 Kustomize GitOps）**：选择环境 + 镜像 Tag（支持平台制品与 Harbor/SWR 远端实时 Tag，可选开启「先发 1 台金丝雀验证」）→ 平台先做目标仓库 `HEAD Manifest` 预检并将目标容器镜像写入 `envs/<env>/<app>/kustomization.yaml`（经 `krusty` 试渲染校验），再由 ArgoCD 同步收敛到 success（同步完成后自动进入 5 分钟异步稳定观察窗）。
 7. **审批验证**（开了审批的环境或含 DAG 审批节点）：确认通知送达、顶部「待审批」中心与侧栏角标经 SSE 实时更新、多角色并集匹配生效、批准后自动执行、拒绝/过期行为符合预期。
 8. **回滚验证**：发布记录里对 success 记录执行「回滚到此版本」（需填原因），确认回滚收敛。
 

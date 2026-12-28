@@ -16,11 +16,22 @@ import (
 	"github.com/unideploy/unideploy/pkg/errx"
 )
 
+// NotificationTester 通知测试发送函数签名（与 Track B1 notification.SendTestNotification 解耦；
+// 未注入时内置轻量 Webhook 文本测试兜底）。
+type NotificationTester func(ctx context.Context, cfg model.NotificationSettings, channel string) error
+
 // SettingService 系统设置：通知配置、Jenkins 配置等（存库，支持在线热更新）
 type SettingService struct {
 	settings *repository.SystemSettingRepository
 	notifier *notification.DynamicNotifier
 	jenkins  *jenkins.Client
+	// notificationTester 可选通知测试发送钩子（主控合并 Track B1 后注入）
+	notificationTester NotificationTester
+	// 凭证到期预警汇总所需仓储（可选装配）
+	regCreds    *repository.RegistryCredentialRepository
+	gitlabRepos *repository.GitLabRepoRepository
+	buildCreds  *repository.BuildCredentialRepository
+	envs        *repository.EnvironmentRepository
 	// platformDefaults 平台运行参数的环境变量引导值（main 装配）：
 	// 库中无 platform 记录时作为当前生效值返回
 	platformDefaults model.PlatformSettings
@@ -31,6 +42,11 @@ type SettingService struct {
 
 func NewSettingService(settings *repository.SystemSettingRepository, notifier *notification.DynamicNotifier, jenkinsClient *jenkins.Client) *SettingService {
 	return &SettingService{settings: settings, notifier: notifier, jenkins: jenkinsClient}
+}
+
+// SetNotificationTester 注入通知测试发送器（与 Track B1 解耦）。
+func (s *SettingService) SetNotificationTester(fn NotificationTester) {
+	s.notificationTester = fn
 }
 
 // loadNotificationSettings 内部读取：密钥/URL 解密为明文（发送通知与热更新使用）
@@ -135,6 +151,10 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 	in.DingTalkWebhookURL = strings.TrimSpace(in.DingTalkWebhookURL)
 	in.FeishuWebhookURL = strings.TrimSpace(in.FeishuWebhookURL)
 	in.WecomWebhookURL = strings.TrimSpace(in.WecomWebhookURL)
+	in.ExternalURL = strings.TrimRight(strings.TrimSpace(in.ExternalURL), "/")
+	if err := validateWebhookURL("平台访问地址（external_url）", in.ExternalURL); err != nil {
+		return nil, err
+	}
 
 	// 先加载已保存配置：掩码回显值需还原为原配置后再做校验与沿用判断
 	existing, err := s.loadNotificationSettings(ctx)
@@ -180,6 +200,7 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 		FeishuWebhookURL:   in.FeishuWebhookURL,
 		FeishuSecret:       in.FeishuSecret,
 		WecomWebhookURL:    in.WecomWebhookURL,
+		ExternalURL:        in.ExternalURL,
 	}
 
 	// 敏感字段加密落库
@@ -216,6 +237,81 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 	return s.GetNotificationSettings(ctx)
 }
 
+// TestNotificationSettingsDetailed 发送测试通知并返回逐渠道明细回执（供前端逐项回显）。
+func (s *SettingService) TestNotificationSettingsDetailed(ctx context.Context, in model.NotificationSettings, channel string) ([]notification.ChannelTestResult, error) {
+	existing, err := s.loadNotificationSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in.DingTalkWebhookURL = strings.TrimSpace(in.DingTalkWebhookURL)
+	in.FeishuWebhookURL = strings.TrimSpace(in.FeishuWebhookURL)
+	in.WecomWebhookURL = strings.TrimSpace(in.WecomWebhookURL)
+	in.ExternalURL = strings.TrimRight(strings.TrimSpace(in.ExternalURL), "/")
+
+	if in.DingTalkWebhookURL == "" || isMaskedWebhookURL(in.DingTalkWebhookURL) {
+		in.DingTalkWebhookURL = existing.DingTalkWebhookURL
+	}
+	if in.FeishuWebhookURL == "" || isMaskedWebhookURL(in.FeishuWebhookURL) {
+		in.FeishuWebhookURL = existing.FeishuWebhookURL
+	}
+	if in.WecomWebhookURL == "" || isMaskedWebhookURL(in.WecomWebhookURL) {
+		in.WecomWebhookURL = existing.WecomWebhookURL
+	}
+	if in.ExternalURL == "" {
+		in.ExternalURL = existing.ExternalURL
+	}
+	if in.DingTalkSecret == "" && in.DingTalkWebhookURL == existing.DingTalkWebhookURL {
+		in.DingTalkSecret = existing.DingTalkSecret
+	}
+	if in.FeishuSecret == "" && in.FeishuWebhookURL == existing.FeishuWebhookURL {
+		in.FeishuSecret = existing.FeishuSecret
+	}
+	if err := validateNotifyWebhookURL("钉钉 Webhook", in.DingTalkWebhookURL); err != nil {
+		return nil, err
+	}
+	if err := validateNotifyWebhookURL("飞书 Webhook", in.FeishuWebhookURL); err != nil {
+		return nil, err
+	}
+	if err := validateNotifyWebhookURL("企业微信 Webhook", in.WecomWebhookURL); err != nil {
+		return nil, err
+	}
+
+	ch := strings.ToLower(strings.TrimSpace(channel))
+	if ch != "" && ch != "dingtalk" && ch != "feishu" && ch != "wecom" && ch != "all" {
+		return nil, errx.Validation("channel 仅支持 dingtalk / feishu / wecom / all")
+	}
+	if s.notificationTester != nil {
+		if err := s.notificationTester(ctx, in, ch); err != nil {
+			return nil, err
+		}
+		targetCh := ch
+		if targetCh == "" {
+			targetCh = "all"
+		}
+		return []notification.ChannelTestResult{{Channel: targetCh, OK: true}}, nil
+	}
+
+	results := notification.SendTestNotification(ctx, in, ch)
+	if len(results) == 0 {
+		return nil, errx.Validation("未配置可用的通知渠道 Webhook URL")
+	}
+	return results, nil
+}
+
+// TestNotificationSettings 发送测试通知（校验 SSRF + 脱敏回填已保存凭据）。
+func (s *SettingService) TestNotificationSettings(ctx context.Context, in model.NotificationSettings, channel string) error {
+	results, err := s.TestNotificationSettingsDetailed(ctx, in, channel)
+	if err != nil {
+		return err
+	}
+	for _, r := range results {
+		if !r.OK {
+			return errx.Validation(fmt.Sprintf("%s 测试发送失败: %s", r.Channel, r.Error))
+		}
+	}
+	return nil
+}
+
 // RefreshNotificationSettings 多副本收敛：非保存副本周期读库热更新通知渠道
 // （保存副本保存即 Reload，其余副本经此感知；库中无配置行时保持当前值不回退 env）
 func (s *SettingService) RefreshNotificationSettings(ctx context.Context) {
@@ -234,6 +330,7 @@ func (s *SettingService) RefreshNotificationSettings(ctx context.Context) {
 		FeishuWebhookURL:   saved.FeishuWebhookURL,
 		FeishuSecret:       saved.FeishuSecret,
 		WecomWebhookURL:    saved.WecomWebhookURL,
+		ExternalURL:        saved.ExternalURL,
 	}))
 }
 
@@ -269,6 +366,7 @@ func (s *SettingService) LoadNotificationSettingsOnStartup(ctx context.Context) 
 		FeishuWebhookURL:   saved.FeishuWebhookURL,
 		FeishuSecret:       saved.FeishuSecret,
 		WecomWebhookURL:    saved.WecomWebhookURL,
+		ExternalURL:        saved.ExternalURL,
 	}))
 	return nil
 }

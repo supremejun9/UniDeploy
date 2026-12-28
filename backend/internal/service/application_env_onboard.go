@@ -9,13 +9,21 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/k8s"
+	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/kubernetes"
 )
 
 const (
@@ -36,8 +44,12 @@ type EnvironmentOnboardPreflight struct {
 	Reason              string                   `json:"reason,omitempty"`
 	BlockingEnvName     string                   `json:"blocking_env_name,omitempty"`
 	ExistingDeployments []k8s.ExistingDeployment `json:"existing_deployments,omitempty"`
-	Namespaces          []string                 `json:"namespaces,omitempty"`
+	Namespaces          []string                 `json:"namespaces"`
 	SuggestedNamespace  string                   `json:"suggested_namespace,omitempty"`
+	// AllowCreateNamespace 目标环境是否允许使用尚不存在的新命名空间（ArgoCD CreateNamespace=true）
+	AllowCreateNamespace bool `json:"allow_create_namespace"`
+	// ExistingWorkloads 目标集群各业务命名空间可原地收编（mode=adopt）的存量工作负载
+	ExistingWorkloads []k8s.ExistingWorkloadCandidate `json:"existing_workloads"`
 }
 
 // BindEnvironmentInput 显式接入新环境：
@@ -46,7 +58,31 @@ type EnvironmentOnboardPreflight struct {
 type BindEnvironmentInput struct {
 	EnvironmentID string `json:"environment_id"`
 	Namespace     string `json:"namespace"`
+	// Mode init（默认：全新/克隆初始化）| adopt（原地收编存量工作负载）
+	Mode string `json:"mode"`
+	// CloneFromEnvID mode=init 时可选：从已接入环境克隆清单骨架
+	CloneFromEnvID string `json:"clone_from_env_id"`
+	// WorkloadKind 支持 Deployment（默认）| StatefulSet | CronJob
+	WorkloadKind string `json:"workload_kind"`
+	// WorkloadName / TargetContainer mode=adopt 时指定存量工作负载（支持与应用异名）与主容器
+	WorkloadName     string `json:"workload_name"`
+	TargetContainer  string `json:"target_container"`
+	IncludeServices  bool   `json:"include_services"`
+	IncludeIngresses bool   `json:"include_ingresses"`
+	// mode=init 可选资源与服务端口
+	CPURequest    string `json:"cpu_request"`
+	MemoryRequest string `json:"memory_request"`
+	CPULimit      string `json:"cpu_limit"`
+	MemoryLimit   string `json:"memory_limit"`
+	ServicePort   int    `json:"service_port"`
+	CreateService bool   `json:"create_service"`
+	Replicas      int    `json:"replicas"`
 }
+
+const (
+	BindModeInit  = "init"
+	BindModeAdopt = "adopt"
+)
 
 // SetPipelines 注入流水线仓储（接入 Host 型环境时自动初始化 DAG 流水线）
 func (s *ApplicationService) SetPipelines(r *repository.PipelineRepository) {
@@ -71,6 +107,14 @@ func (s *ApplicationService) LookupRegistryAuth(ctx context.Context, appID, envI
 	if err != nil || cred == nil {
 		return "", "", "", err
 	}
+	if cred.Type == model.CredentialTypeHuaweiCloudSWR {
+		region := strings.TrimSpace(cred.Region)
+		if region == "" {
+			return "", "", "", errx.Validation("华为云 SWR 凭证缺少 Region，无法派生登录地址")
+		}
+		user, pass := registry.SWRDockerLoginCredential(region, cred.Username, cred.Secret)
+		return "swr." + strings.ToLower(region) + ".myhuaweicloud.com", user, pass, nil
+	}
 	regURL := strings.TrimSpace(cred.RegistryURL)
 	if regURL == "" {
 		regURL = strings.TrimSpace(cfg.RegistryURL)
@@ -80,9 +124,6 @@ func (s *ApplicationService) LookupRegistryAuth(ctx context.Context, appID, envI
 
 // hasExplicitEnvBinding 判断应用是否已显式绑定目标环境（不含 environment_id 为空的存量单文件全局绑定）
 func (s *ApplicationService) hasExplicitEnvBinding(ctx context.Context, app *model.Application, envID string) (bool, error) {
-	if app.GitOps != nil && app.GitOps.EnvironmentID == envID {
-		return true, nil
-	}
 	if s.gitopsBindings != nil {
 		row, err := s.gitopsBindings.Find(ctx, app.ID, envID)
 		if err != nil {
@@ -126,12 +167,21 @@ func (s *ApplicationService) envDisplayName(ctx context.Context, envID string) s
 	return envID
 }
 
-func suggestOnboardNamespace(app *model.Application, namespaces []string) string {
+func (s *ApplicationService) suggestOnboardNamespace(ctx context.Context, app *model.Application, namespaces []string) string {
+	if slices.Contains(namespaces, app.Name) {
+		return app.Name
+	}
 	if app.GitOps != nil && app.GitOps.Namespace != "" && slices.Contains(namespaces, app.GitOps.Namespace) {
 		return app.GitOps.Namespace
 	}
-	if slices.Contains(namespaces, app.Name) {
-		return app.Name
+	if s.gitopsBindings != nil {
+		if rows, err := s.gitopsBindings.ListByApp(ctx, app.ID); err == nil {
+			for _, r := range rows {
+				if r.Namespace != "" && slices.Contains(namespaces, r.Namespace) {
+					return r.Namespace
+				}
+			}
+		}
 	}
 	return ""
 }
@@ -154,21 +204,12 @@ func (s *ApplicationService) PreflightEnvironmentOnboard(ctx context.Context, ap
 		return nil, err
 	}
 	res := &EnvironmentOnboardPreflight{
-		EnvironmentID:   env.ID,
-		EnvironmentName: env.Name,
-		EnvType:         env.EnvType,
-	}
-	if app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered {
-		if app.Takeover.EnvironmentID == env.ID {
-			res.Status = EnvOnboardStatusAlreadyBound
-			res.Reason = "该环境当前已处于接管登记状态"
-			return res, nil
-		}
-		blocking := s.envDisplayName(ctx, app.Takeover.EnvironmentID)
-		res.Status = EnvOnboardStatusTakeoverLocked
-		res.BlockingEnvName = blocking
-		res.Reason = fmt.Sprintf("应用正在环境 %s 接管中，待其毕业或回滚后才能接入新环境", blocking)
-		return res, nil
+		EnvironmentID:        env.ID,
+		EnvironmentName:      env.Name,
+		EnvType:              env.EnvType,
+		AllowCreateNamespace: env.AllowCreateNamespace,
+		Namespaces:           []string{},
+		ExistingWorkloads:    []k8s.ExistingWorkloadCandidate{},
 	}
 	bound, err := s.hasExplicitEnvBinding(ctx, app, env.ID)
 	if err != nil {
@@ -192,21 +233,32 @@ func (s *ApplicationService) PreflightEnvironmentOnboard(ctx context.Context, ap
 		return res, nil
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	existing, namespaces, err := s.probeClusterForOnboard(probeCtx, env, app.Name)
 	if err != nil {
 		return nil, err
 	}
+	existing = s.filterOtherEnvManagedDeployments(probeCtx, app, env.ID, "", existing)
+	if len(namespaces) == 0 {
+		if nss, nerr := k8s.ListNamespaces(probeCtx, []byte(env.K8sKubeconfig)); nerr == nil {
+			namespaces = nss
+		}
+	}
+	if candidates, cerr := k8s.ListClusterWorkloadCandidates(probeCtx, []byte(env.K8sKubeconfig)); cerr == nil {
+		res.ExistingWorkloads = candidates
+	}
+	if namespaces != nil {
+		res.Namespaces = namespaces
+	}
+	res.SuggestedNamespace = s.suggestOnboardNamespace(ctx, app, res.Namespaces)
 	if len(existing) > 0 {
 		res.Status = EnvOnboardStatusExistingWorkload
 		res.ExistingDeployments = existing
-		res.Reason = fmt.Sprintf("目标环境 %s 集群中已存在同名存量 Deployment，建议前往接管工作台反推配置并安全收编，避免直接部署覆盖现有工作负载", env.Name)
+		res.Reason = fmt.Sprintf("目标环境 %s 集群中已存在同名存量 Deployment，可选择「原地收编」（mode=adopt）首同步零重启纳管", env.Name)
 		return res, nil
 	}
 	res.Status = EnvOnboardStatusReady
-	res.Namespaces = namespaces
-	res.SuggestedNamespace = suggestOnboardNamespace(app, namespaces)
 	return res, nil
 }
 
@@ -241,6 +293,49 @@ func (s *ApplicationService) probeClusterForOnboard(ctx context.Context, env *mo
 		return nil, nil, errx.ServiceUnavailable("读取目标环境 K8s 名称空间失败，请检查环境连接与 namespaces 的 list 权限")
 	}
 	return nil, namespaces, nil
+}
+
+// filterOtherEnvManagedDeployments 排除本应用已在其他环境正式纳管且位于不同命名空间的 Deployment，
+// 防止同集群按 Namespace 隔离多环境（如 dev/uat 共用集群）时误将其他环境的受管负载判为存量冲突。
+func (s *ApplicationService) filterOtherEnvManagedDeployments(
+	ctx context.Context,
+	app *model.Application,
+	targetEnvID, targetNamespace string,
+	existing []k8s.ExistingDeployment,
+) []k8s.ExistingDeployment {
+	if len(existing) == 0 || s.gitopsBindings == nil || app == nil {
+		return existing
+	}
+	bindings, err := s.gitopsBindings.ListByApp(ctx, app.ID)
+	if err != nil || len(bindings) == 0 {
+		return existing
+	}
+	otherManaged := make(map[string]struct{}, len(bindings))
+	for _, b := range bindings {
+		if b.EnvironmentID == "" || b.EnvironmentID == targetEnvID {
+			continue
+		}
+		ns := strings.TrimSpace(b.Namespace)
+		wn := strings.TrimSpace(b.EffectiveWorkloadName(app.Name))
+		if ns != "" && wn != "" {
+			otherManaged[ns+"/"+wn] = struct{}{}
+		}
+	}
+	if len(otherManaged) == 0 {
+		return existing
+	}
+	filtered := make([]k8s.ExistingDeployment, 0, len(existing))
+	for _, d := range existing {
+		if targetNamespace != "" && d.Namespace == targetNamespace {
+			filtered = append(filtered, d)
+			continue
+		}
+		if _, managedByOtherEnv := otherManaged[d.Namespace+"/"+d.Name]; managedByOtherEnv {
+			continue
+		}
+		filtered = append(filtered, d)
+	}
+	return filtered
 }
 
 // BindEnvironment 显式接入新环境：复核无接管锁、无重复绑定、目标集群无存量同名负载、
@@ -280,13 +375,6 @@ func (s *ApplicationService) BindEnvironment(ctx context.Context, appID string, 
 	}
 	if err != nil {
 		return nil, err
-	}
-	if app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered {
-		if app.Takeover.EnvironmentID == env.ID {
-			return nil, errx.Conflict("该环境当前已处于接管登记状态，无需重复接入")
-		}
-		blocking := s.envDisplayName(ctx, app.Takeover.EnvironmentID)
-		return nil, errx.Conflict(fmt.Sprintf("应用正在环境 %s 接管中，待其毕业或回滚后才能接入新环境", blocking))
 	}
 	bound, err := s.hasExplicitEnvBinding(ctx, app, env.ID)
 	if err != nil {
@@ -342,37 +430,353 @@ func (s *ApplicationService) BindEnvironment(ctx context.Context, appID string, 
 		return row.ToBinding(), nil
 	}
 
-	probeCtx, probeCancel := context.WithTimeout(ctx, 10*time.Second)
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode == "" {
+		mode = BindModeInit
+	}
+	if mode != BindModeInit && mode != BindModeAdopt {
+		return nil, errx.Validation("mode 仅支持 init / adopt")
+	}
+	if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
+		return nil, errx.Validation("名称空间不合法（须符合 RFC1123）: " + strings.Join(errs, "; "))
+	}
+	probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer probeCancel()
-	existing, namespaces, err := s.probeClusterForOnboard(probeCtx, env, app.Name)
-	if err != nil {
-		return nil, err
-	}
-	if len(existing) > 0 {
-		return nil, errx.Conflict(fmt.Sprintf("目标环境 %s 集群中已存在同名存量 Deployment（%s/%s），请前往接管工作台反推收编", env.Name, existing[0].Namespace, existing[0].Name))
-	}
-	if !slices.Contains(namespaces, namespace) {
-		return nil, errx.Validation("所选名称空间不存在或正在删除，请刷新后重新选择")
-	}
-
-	created, err := s.initializeEnvGitOps(ctx, app, env, env.ID, namespace, operator)
-	if err != nil {
-		return nil, err
-	}
-	row := &model.ApplicationGitOpsBinding{
-		ApplicationID: app.ID,
-		EnvironmentID: env.ID,
-		Namespace:     created.Namespace,
-		RepoURL:       created.RepoURL,
-		Revision:      created.Revision,
-		ChartPath:     created.ChartPath,
-		ValuesPath:    created.ValuesPath,
+	var row *model.ApplicationGitOpsBinding
+	if mode == BindModeAdopt {
+		row, err = s.adoptEnvWorkload(probeCtx, app, env, in, operator)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		existing, namespaces, err := s.probeClusterForOnboard(probeCtx, env, app.Name)
+		if err != nil {
+			return nil, err
+		}
+		existing = s.filterOtherEnvManagedDeployments(probeCtx, app, env.ID, namespace, existing)
+		if len(existing) > 0 {
+			return nil, errx.Conflict(fmt.Sprintf("目标环境 %s 集群中已存在同名存量 Deployment（%s/%s），请使用「原地收编」（mode=adopt）", env.Name, existing[0].Namespace, existing[0].Name))
+		}
+		if namespaces == nil {
+			if nss, nerr := k8s.ListNamespaces(probeCtx, []byte(env.K8sKubeconfig)); nerr == nil {
+				namespaces = nss
+			}
+		}
+		if !slices.Contains(namespaces, namespace) && !env.AllowCreateNamespace {
+			return nil, errx.Validation("所选名称空间不存在或正在删除，请刷新后重新选择（该环境未开启自动创建命名空间）")
+		}
+		row, err = s.initializeEnvGitOps(ctx, app, env, GreenfieldOptions{
+			Namespace: namespace, Replicas: int32(in.Replicas),
+			CPURequest: in.CPURequest, MemoryRequest: in.MemoryRequest, CPULimit: in.CPULimit, MemoryLimit: in.MemoryLimit,
+			ServicePort: int32(in.ServicePort), CreateService: in.CreateService, CloneFromEnvID: in.CloneFromEnvID,
+		}, operator)
+		if err != nil {
+			return nil, err
+		}
+		row.ApplicationID = app.ID
+		if err := s.ensureBindingUnique(ctx, env, row); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.gitopsBindings.Save(ctx, row); err != nil {
 		return nil, err
 	}
+	s.initEnvBuildConfigFromDefaults(ctx, app, env)
 	s.notifyEnvCountsChanged()
-	return created, nil
+	return row.ToBinding(), nil
+}
+
+// initEnvBuildConfigFromDefaults 接入新环境后按环境默认镜像凭证/项目初始化该环境构建配置（已存在则不覆盖，失败仅告警）。
+func (s *ApplicationService) initEnvBuildConfigFromDefaults(ctx context.Context, app *model.Application, env *model.Environment) {
+	if s.buildConfigs == nil || env == nil || strings.TrimSpace(env.DefaultRegistryCredentialID) == "" {
+		return
+	}
+	if existing, err := s.buildConfigs.Find(ctx, app.ID, env.ID); err != nil || existing != nil {
+		return
+	}
+	row := &model.ApplicationBuildConfig{
+		ApplicationID: app.ID, EnvironmentID: env.ID,
+		RegistryType: app.RegistryType, RegistryURL: app.RegistryURL,
+		RegistryProject: strings.TrimSpace(env.DefaultRegistryProject), RegistryCredentialID: strings.TrimSpace(env.DefaultRegistryCredentialID),
+		DockerfileSource: app.DockerfileSource, DockerfilePath: app.DockerfilePath,
+		BuildTemplateID: app.BuildTemplateID, BuildTemplateVersion: app.BuildTemplateVersion,
+		BuildTemplateParams: app.BuildTemplateParams, DockerfileInline: app.DockerfileInline,
+	}
+	if s.creds != nil {
+		if cred, err := s.creds.FindByID(ctx, row.RegistryCredentialID); err == nil && cred != nil {
+			row.RegistryType = cred.Type
+			if derived := buildRegistryURLFromCredential(cred, row.RegistryProject); derived != "" {
+				row.RegistryURL = derived
+			}
+		}
+	}
+	if row.DockerfileSource == "" {
+		row.DockerfileSource = "repo"
+	}
+	if err := s.buildConfigs.Save(ctx, row); err != nil {
+		logger.L.Warn("接入环境后初始化环境构建配置失败", zap.String("app_id", app.ID), zap.String("env_id", env.ID), zap.Error(err))
+	}
+}
+
+// IsValidWorkloadKind 校验受管工作负载类型：支持 Deployment | StatefulSet | CronJob。
+func IsValidWorkloadKind(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case "", model.WorkloadKindDeployment, model.WorkloadKindStatefulSet, model.WorkloadKindCronJob:
+		return true
+	default:
+		return false
+	}
+}
+
+// adoptEnvWorkload mode=adopt 原地收编：支持 Deployment / StatefulSet / CronJob（支持异名）及伴生 Service/Ingress，
+// 生成零 spec.template 差异清单写入 envs/<env>/<app>/，创建 Kustomize ArgoCD Application。
+func (s *ApplicationService) adoptEnvWorkload(ctx context.Context, app *model.Application, env *model.Environment, in BindEnvironmentInput, operator string) (*model.ApplicationGitOpsBinding, error) {
+	if !IsValidWorkloadKind(in.WorkloadKind) {
+		return nil, errx.Validation("workload_kind 仅支持 Deployment、StatefulSet 或 CronJob")
+	}
+	kind := strings.TrimSpace(in.WorkloadKind)
+	if kind == "" {
+		kind = model.WorkloadKindDeployment
+	}
+	if kind == model.WorkloadKindStatefulSet || kind == model.WorkloadKindCronJob {
+		return s.adoptExtendedEnvWorkload(ctx, app, env, kind, in, operator)
+	}
+	namespace := strings.TrimSpace(in.Namespace)
+	workload := strings.TrimSpace(in.WorkloadName)
+	if workload == "" {
+		workload = app.Name
+	}
+	insp, err := k8s.InspectDeploymentForAdopt(ctx, []byte(env.K8sKubeconfig), namespace, workload)
+	if err != nil {
+		return nil, errx.Validation(fmt.Sprintf("读取存量 Deployment %s/%s 失败: %v", namespace, workload, err))
+	}
+	if insp.HPAProbeError != nil {
+		return nil, errx.ServiceUnavailableDetail("探测 HPA 失败（权限不足时拒绝收编，避免副本冲突）: ", insp.HPAProbeError)
+	}
+	if insp.ManagedByLabel {
+		return nil, errx.Conflict(fmt.Sprintf("Deployment %s/%s 已被 ArgoCD 或其他平台纳管，不能原地收编", namespace, workload))
+	}
+	discovered := &takeover.DiscoveredDeployment{
+		Deployment: insp.Deployment, Services: insp.Services, Ingresses: insp.Ingresses,
+		Info: takeover.ScannedDeployment{Name: workload, Namespace: namespace, HPAManaged: insp.HPAManaged, HasHPA: insp.HPAManaged},
+	}
+	files, err := takeover.GenerateFilesWithOptions(discovered, takeover.BrownfieldFileOptions{
+		AppID: app.ID, AppName: app.Name, EnvName: env.Name, Operator: operator, GeneratedAt: time.Now(),
+		TargetContainer: strings.TrimSpace(in.TargetContainer), IncludeServices: in.IncludeServices, IncludeIngresses: in.IncludeIngresses,
+	})
+	if err != nil {
+		return nil, errx.Validation("生成收编清单失败: " + err.Error())
+	}
+	if v, verr := validateTakeoverFiles(files, discovered); verr != nil {
+		return nil, errx.Validation("收编清单校验失败: " + verr.Error())
+	} else if v.Severity == takeover.SeverityMajor {
+		return nil, errx.Conflict("收编清单与现网存在实质差异（会导致 Pod 重启），已拒绝: " + v.Diff)
+	}
+	repo, branch, err := resolveGitOpsRepoForEnv(ctx, s.gitlabs, env)
+	if err != nil {
+		return nil, errx.Conflict(err.Error())
+	}
+	row := &model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID, EnvironmentID: env.ID, Namespace: namespace,
+		RepoURL: repo.URL, Revision: branch, KustomizePath: files.KustomizePath,
+		WorkloadKind: model.WorkloadKindDeployment, WorkloadName: files.WorkloadName, TargetContainer: files.TargetContainer,
+		Origin: model.GitOpsOriginImported, AutoSync: true, SelfHeal: true, HPAManaged: files.HPAManaged,
+		IgnoreFields:      model.StringList(takeover.DefaultTakeoverUserIgnoreFields(insp.Deployment)),
+		ArgoCDApplication: kustomize.ArgoCDApplicationName(app.Name, env.Name), Project: env.EffectiveArgoCDProject(),
+	}
+	if row.IgnoreFields == nil {
+		row.IgnoreFields = model.StringList{}
+	}
+	if err := s.ensureBindingUnique(ctx, env, row); err != nil {
+		return nil, err
+	}
+	writer, err := s.envTemplateWriter(repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := writer.Write(ctx, takeover.AppTemplateFiles{
+		AppName: app.Name, EnvName: env.Name, WorkloadName: files.WorkloadName, Namespace: namespace, Operator: operator,
+		Files: takeover.FilesFromTakeoverFiles(files), LocalFiles: files.LocalFiles,
+	}, takeover.WriteOptions{}); err != nil {
+		if errors.Is(err, takeover.ErrFileConflict) {
+			return nil, errx.Conflict("GitOps 仓库已存在 " + files.KustomizePath + " 且内容不同，未覆盖: " + err.Error())
+		}
+		return nil, errx.ServiceUnavailableDetail("写入 GitOps 配置仓失败: ", err)
+	}
+	if strings.TrimSpace(env.ArgoCDURL) != "" {
+		client, err := s.driftArgoClient(env)
+		if err != nil {
+			return nil, err
+		}
+		autoSync, selfHeal, allowNS := row.AutoSync, row.SelfHeal, env.AllowCreateNamespace
+		manifest, err := argocd.RenderApplicationMap(argocd.ApplicationSpec{
+			Kustomize: true, Name: row.ArgoCDApplication, Project: row.Project, SystemNamespace: "argocd",
+			RepoURL: row.RepoURL, TargetRevision: row.Revision, Path: row.KustomizePath,
+			DestinationServer: env.EffectiveArgoCDDestinationServer(), DestinationNamespace: namespace,
+			AutoSync: &autoSync, SelfHeal: &selfHeal, AllowCreateNamespace: &allowNS, HPAManaged: row.HPAManaged,
+			ApplicationID: app.ID, EnvironmentID: env.ID, EnvironmentName: env.Name,
+			IgnoreDifferences: takeover.DefaultTakeoverIgnoreDifferences(insp.Deployment, row.HPAManaged),
+		})
+		if err != nil {
+			return nil, err
+		}
+		exists, herr := client.HasApplication(ctx, row.ArgoCDApplication, row.Project)
+		if herr != nil {
+			return nil, errx.ServiceUnavailableDetail("查询 ArgoCD Application 失败: ", herr)
+		}
+		if exists {
+			return nil, errx.Conflict("ArgoCD Application " + row.ArgoCDApplication + " 已存在，未覆盖")
+		}
+		if err := client.PostApplicationOnce(ctx, manifest); err != nil {
+			return nil, errx.ServiceUnavailableDetail("创建 ArgoCD Application 失败: ", err)
+		}
+	}
+	return row, nil
+}
+
+// adoptExtendedEnvWorkload 原地收编存量 StatefulSet / CronJob（首同步零差异写入 GitOps 仓并创建 ArgoCD Application）。
+func (s *ApplicationService) adoptExtendedEnvWorkload(ctx context.Context, app *model.Application, env *model.Environment, kind string, in BindEnvironmentInput, operator string) (*model.ApplicationGitOpsBinding, error) {
+	namespace := strings.TrimSpace(in.Namespace)
+	workload := strings.TrimSpace(in.WorkloadName)
+	if workload == "" {
+		workload = app.Name
+	}
+	var client kubernetes.Interface
+	var err error
+	if s.clientsets != nil {
+		client, err = s.clientsets.Get(env.ID, []byte(env.K8sKubeconfig))
+	} else {
+		restCfg, rerr := k8s.RESTConfigFromCleanKubeconfig([]byte(env.K8sKubeconfig))
+		if rerr != nil {
+			err = rerr
+		} else {
+			restCfg.Timeout = 15 * time.Second
+			client, err = kubernetes.NewForConfig(restCfg)
+		}
+	}
+	if err != nil {
+		return nil, errx.ServiceUnavailableDetail("连接目标 K8s 集群失败: ", err)
+	}
+
+	header := kustomize.HeaderMeta{
+		EnvName:      env.Name,
+		Namespace:    namespace,
+		AppName:      app.Name,
+		WorkloadKind: kind,
+		WorkloadName: workload,
+	}
+	var out *kustomize.BrownfieldOutput
+	switch kind {
+	case model.WorkloadKindStatefulSet:
+		liveSts, gerr := client.AppsV1().StatefulSets(namespace).Get(ctx, workload, metav1.GetOptions{})
+		if gerr != nil {
+			return nil, errx.Validation(fmt.Sprintf("读取存量 StatefulSet %s/%s 失败: %v", namespace, workload, gerr))
+		}
+		out, err = kustomize.BuildBrownfieldStatefulSet(kustomize.BrownfieldStatefulSetInput{
+			Header:          header,
+			LiveStatefulSet: liveSts,
+			TargetContainer: strings.TrimSpace(in.TargetContainer),
+		})
+	case model.WorkloadKindCronJob:
+		liveCJ, gerr := client.BatchV1().CronJobs(namespace).Get(ctx, workload, metav1.GetOptions{})
+		if gerr != nil {
+			return nil, errx.Validation(fmt.Sprintf("读取存量 CronJob %s/%s 失败: %v", namespace, workload, gerr))
+		}
+		out, err = kustomize.BuildBrownfieldCronJob(kustomize.BrownfieldCronJobInput{
+			Header:          header,
+			LiveCronJob:     liveCJ,
+			TargetContainer: strings.TrimSpace(in.TargetContainer),
+		})
+	default:
+		return nil, errx.Validation("不支持的工作负载类型: " + kind)
+	}
+	if err != nil {
+		return nil, errx.Validation(fmt.Sprintf("生成 %s 收编清单失败: %v", kind, err))
+	}
+
+	repo, branch, err := resolveGitOpsRepoForEnv(ctx, s.gitlabs, env)
+	if err != nil {
+		return nil, errx.Conflict(err.Error())
+	}
+	kustomizeDir := kustomize.EnvAppDir(env.Name, app.Name)
+	row := &model.ApplicationGitOpsBinding{
+		ApplicationID:     app.ID,
+		EnvironmentID:     env.ID,
+		Namespace:         namespace,
+		RepoURL:           repo.URL,
+		Revision:          branch,
+		KustomizePath:     kustomizeDir,
+		WorkloadKind:      kind,
+		WorkloadName:      out.WorkloadName,
+		TargetContainer:   out.TargetContainer,
+		Origin:            model.GitOpsOriginImported,
+		AutoSync:          true,
+		SelfHeal:          true,
+		IgnoreFields:      model.StringList{},
+		ArgoCDApplication: kustomize.ArgoCDApplicationName(app.Name, env.Name),
+		Project:           env.EffectiveArgoCDProject(),
+	}
+	if err := s.ensureBindingUnique(ctx, env, row); err != nil {
+		return nil, err
+	}
+	writer, err := s.envTemplateWriter(repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	repoFiles := make(map[string]string, len(out.Files))
+	for rel, content := range out.Files {
+		repoFiles[kustomizeDir+"/"+rel] = content
+	}
+	if _, err := writer.Write(ctx, takeover.AppTemplateFiles{
+		AppName: app.Name, EnvName: env.Name, WorkloadName: out.WorkloadName, Namespace: namespace, Operator: operator,
+		Files: repoFiles, LocalFiles: out.Files,
+	}, takeover.WriteOptions{}); err != nil {
+		if errors.Is(err, takeover.ErrFileConflict) {
+			return nil, errx.Conflict("GitOps 仓库已存在 " + kustomizeDir + " 且内容不同，未覆盖: " + err.Error())
+		}
+		return nil, errx.ServiceUnavailableDetail("写入 GitOps 配置仓失败: ", err)
+	}
+	if strings.TrimSpace(env.ArgoCDURL) != "" {
+		argoClient, err := s.driftArgoClient(env)
+		if err != nil {
+			return nil, err
+		}
+		autoSync, selfHeal, allowNS := row.AutoSync, row.SelfHeal, env.AllowCreateNamespace
+		manifest, err := argocd.RenderApplicationMap(argocd.ApplicationSpec{
+			Kustomize: true, Name: row.ArgoCDApplication, Project: row.Project, SystemNamespace: "argocd",
+			RepoURL: row.RepoURL, TargetRevision: row.Revision, Path: row.KustomizePath,
+			DestinationServer: env.EffectiveArgoCDDestinationServer(), DestinationNamespace: namespace,
+			AutoSync: &autoSync, SelfHeal: &selfHeal, AllowCreateNamespace: &allowNS,
+			ApplicationID: app.ID, EnvironmentID: env.ID, EnvironmentName: env.Name,
+		})
+		if err != nil {
+			return nil, err
+		}
+		exists, herr := argoClient.HasApplication(ctx, row.ArgoCDApplication, row.Project)
+		if herr != nil {
+			return nil, errx.ServiceUnavailableDetail("查询 ArgoCD Application 失败: ", herr)
+		}
+		if exists {
+			return nil, errx.Conflict("ArgoCD Application " + row.ArgoCDApplication + " 已存在，未覆盖")
+		}
+		if err := argoClient.PostApplicationOnce(ctx, manifest); err != nil {
+			return nil, errx.ServiceUnavailableDetail("创建 ArgoCD Application 失败: ", err)
+		}
+	}
+	return row, nil
+}
+
+// envTemplateWriter 构造 GitOps 仓多文件原子写入器（与接管/部署共享仓库锁 repoURL#branch）。
+func (s *ApplicationService) envTemplateWriter(repo *model.GitLabRepo, branch string) (*takeover.TemplateWriter, error) {
+	projectID, err := gitlab.ParseProjectID(repo.URL)
+	if err != nil {
+		return nil, errx.Validation("GitOps 配置仓地址无效")
+	}
+	writer := takeover.NewTemplateWriter(gitlab.NewClient(repo.URL, repo.Token, gitlab.WithRetries(1)), projectID, branch)
+	if s.gitOpsLocker != nil {
+		writer.SetLocker(s.gitOpsLocker, repo.URL)
+	}
+	return writer, nil
 }
 
 // validateSameEnvTypeForOnboard 同应用多环境类型隔离：
@@ -393,12 +797,6 @@ func (s *ApplicationService) validateSameEnvTypeForOnboard(ctx context.Context, 
 		}
 		seenIDs[id] = struct{}{}
 		existingIDs = append(existingIDs, id)
-	}
-	if app.GitOps != nil {
-		addID(app.GitOps.EnvironmentID)
-	}
-	if app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered {
-		addID(app.Takeover.EnvironmentID)
 	}
 	if s.gitopsBindings != nil {
 		if rows, err := s.gitopsBindings.ListByApp(ctx, app.ID); err == nil {

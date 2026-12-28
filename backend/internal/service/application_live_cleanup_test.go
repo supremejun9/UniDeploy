@@ -15,14 +15,15 @@ import (
 	"github.com/unideploy/unideploy/internal/repository"
 )
 
-// 实时可选清理：自建 GitOps 应用删除时勾选环境 → 校验 ArgoCD spec 一致 → 删应用（级联）
-// → 删 GitOps values 目录 → 平台账删；spec 不一致时整体保留
+// 实时可选清理：自建 GitOps 应用删除时勾选环境 → 校验 ArgoCD Kustomize spec 一致
+// → ① 先非级联删除 ArgoCD Application（cascade=false）并确认 404 不存在
+// → ② 再清理 GitLab envs/<env>/<app>/ 目录下全部文件 → 平台账删；spec 不一致时整体保留
 func TestDeleteWithLiveCleanup(t *testing.T) {
 	db := testServiceDB(t)
 	ctx := context.Background()
 	name := "ut-live-del"
 	envName := "enva"
-	valuesPath := "apps/" + envName + "/" + name + "/values.yaml"
+	kustDir := "envs/" + envName + "/" + name
 
 	var argoDeletes atomic.Int32
 	argoDeleted := atomic.Bool{}
@@ -30,6 +31,11 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 	boundRepoURL := func() string { return repo.URL }
 	argoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
+			if r.URL.Query().Get("cascade") != "false" {
+				t.Errorf("ArgoCD delete must be non-cascading (cascade=false), got query=%s", r.URL.RawQuery)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			argoDeletes.Add(1)
 			argoDeleted.Store(true)
 			w.WriteHeader(http.StatusOK)
@@ -47,14 +53,12 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			// 真实 ArgoCD API 响应顶层无 project 字段（仅 spec.project），metadata 携带 uid
 			"metadata": map[string]any{"name": name + "-" + envName, "uid": "ut-live-uid"},
 			"spec": map[string]any{
 				"project":     envName,
 				"destination": map[string]any{"namespace": name, "server": "https://k8s.example.test"},
 				"source": map[string]any{
-					"repoURL": boundRepoURL(), "targetRevision": "main", "path": "templates/generic",
-					"helm": map[string]any{"valueFiles": []string{valuesPath}},
+					"repoURL": boundRepoURL(), "targetRevision": "main", "path": kustDir,
 				},
 			},
 		})
@@ -63,21 +67,25 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 
 	var gitCommits atomic.Int32
 	gitSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !argoDeleted.Load() && r.Method == http.MethodPost {
+			t.Errorf("Git cleanup must only execute AFTER ArgoCD Application non-cascading delete is confirmed")
+		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/repository/tree"):
-			if r.URL.Query().Get("page") != "1" {
+			if r.URL.Query().Get("page") != "" && r.URL.Query().Get("page") != "1" {
 				_ = json.NewEncoder(w).Encode([]map[string]any{})
 				return
 			}
 			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"name": "values.yaml", "type": "blob", "path": valuesPath},
+				{"name": "kustomization.yaml", "type": "blob", "path": kustDir + "/kustomization.yaml"},
+				{"name": "deployment.yaml", "type": "blob", "path": kustDir + "/deployment.yaml"},
 			})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repository/commits"):
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			actions, _ := body["actions"].([]any)
-			if len(actions) == 0 {
-				t.Error("commit without actions")
+			if len(actions) != 2 {
+				t.Errorf("expected 2 delete actions in %s, got %d", kustDir, len(actions))
 			}
 			gitCommits.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "c1"})
@@ -93,16 +101,23 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Unscoped().Delete(&repo) })
-	env := &model.Environment{Name: envName, K8sClusterURL: "https://k8s.example.test", K8sKubeconfig: "test", ArgoCDURL: argoSrv.URL}
+	env := &model.Environment{Name: envName, K8sClusterURL: "https://k8s.example.test", K8sKubeconfig: "test", ArgoCDURL: argoSrv.URL, IsActive: true}
 	if err := db.Create(env).Error; err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Unscoped().Delete(env) })
 	app := model.Application{Name: name, CreatedBy: "ut", GitOps: &model.GitOpsBinding{
 		EnvironmentID: env.ID, Namespace: name, RepoURL: repo.URL, Revision: "main",
-		ChartPath: "templates/generic", ValuesPath: valuesPath, Project: envName,
+		KustomizePath: kustDir, ValuesPath: kustDir + "/kustomization.yaml", Project: envName,
 	}}
 	if err := db.Create(&app).Error; err != nil {
+		t.Fatal(err)
+	}
+	bindingRow := model.ApplicationGitOpsBinding{
+		ApplicationID: app.ID, EnvironmentID: env.ID, Namespace: name, RepoURL: repo.URL, Revision: "main",
+		KustomizePath: kustDir, ValuesPath: kustDir + "/kustomization.yaml", Project: envName, ArgoCDApplication: name + "-" + envName,
+	}
+	if err := db.Create(&bindingRow).Error; err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -117,19 +132,17 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 
 	// 预览：一条目标，无 blocked
 	preview, err := svc.LiveCleanupTargets(ctx, app.ID)
-	if err != nil || len(preview.Targets) != 1 || preview.Targets[0].ArgoApp != name+"-"+envName || preview.Targets[0].ValuesDir != "apps/"+envName+"/"+name || preview.Blocked != "" {
+	if err != nil || len(preview.Targets) != 1 || preview.Targets[0].ArgoApp != name+"-"+envName || preview.Targets[0].ValuesDir != kustDir || preview.Blocked != "" {
 		t.Fatalf("preview mismatch: %+v err=%v", preview, err)
 	}
 
 	// spec 不一致：repoURL 被改 → 整体保留
-	repoMismatch := &model.Application{ID: app.ID}
-	_ = repoMismatch
 	argoSrvMismatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"metadata": map[string]any{"name": name + "-" + envName},
+			"metadata": map[string]any{"name": name + "-" + envName, "uid": "ut-live-uid"},
 			"spec": map[string]any{"project": envName,
 				"destination": map[string]any{"namespace": name},
-				"source":      map[string]any{"repoURL": "https://other.example.test/x.git", "path": "templates/generic"}},
+				"source":      map[string]any{"repoURL": "https://other.example.test/x.git", "path": kustDir}},
 		})
 	}))
 	defer argoSrvMismatch.Close()

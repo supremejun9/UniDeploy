@@ -1080,6 +1080,7 @@ html[data-density='comfortable'] body {
 }
 
 .ud-env-seg-dot.is-undeployed,
+.ud-env-seg-dot.is-hibernated,
 .ud-env-seg-dot.is-unknown {
   background: var(--ud-text-tertiary);
 }
@@ -1092,6 +1093,7 @@ html[data-density='comfortable'] body {
   background: #4ade80;
 }
 .ud-env-seg-item.is-active .ud-env-seg-dot.is-undeployed,
+.ud-env-seg-item.is-active .ud-env-seg-dot.is-hibernated,
 .ud-env-seg-item.is-active .ud-env-seg-dot.is-unknown {
   background: rgba(255, 255, 255, 0.85);
 }

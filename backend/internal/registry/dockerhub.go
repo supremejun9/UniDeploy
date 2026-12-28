@@ -177,6 +177,17 @@ func (c *DockerHubClient) fetchTagDetail(ctx context.Context, repo string, tag s
 	return info, true
 }
 
+// CheckManifest 通过 Docker Registry V2 HEAD Manifest 校验 Docker Hub 镜像存在性并返回 sha256 Digest
+func (c *DockerHubClient) CheckManifest(ctx context.Context, repo, reference string) (bool, string, error) {
+	return checkRegistryV2Manifest(ctx, c.http, c.registryURL, repo, reference, c.username, c.token)
+}
+
+// TagExists 实现 TagExistenceChecker 接口
+func (c *DockerHubClient) TagExists(ctx context.Context, repo, tag string) (bool, error) {
+	exists, _, err := c.CheckManifest(ctx, repo, tag)
+	return exists, err
+}
+
 // Ping 验证 Docker Hub 凭证：匿名拉取也放行，携带无效凭证时认证服务返回 401
 func (c *DockerHubClient) Ping(ctx context.Context) error {
 	if _, err := c.fetchToken(ctx, "library/rate-limit"); err != nil {

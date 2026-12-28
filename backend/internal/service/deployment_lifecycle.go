@@ -157,6 +157,9 @@ func (s *DeploymentService) failApprovalExecution(ctx context.Context, recordID,
 	}
 	if updated {
 		logger.L.Warn("审批通过的部署执行失败", zap.String("deployment", recordID), zap.String("message", message))
+		if rec, rerr := s.deploys.FindByID(ctx, recordID); rerr == nil && rec != nil {
+			s.computeAndPersistFailureDiagnosis(ctx, rec)
+		}
 		s.publishTerminalEvent(recordID, model.DeploymentStatusFailed)
 	}
 	return updated
@@ -187,7 +190,7 @@ func terminalTopicOf(status string) string {
 }
 
 func (s *DeploymentService) startPolling(record *model.DeploymentRecord) {
-	if !deploymentCanTrack(record) || (s.pollingGate != nil && !s.pollingGate()) {
+	if !deploymentCanTrack(record) || !s.pollingAllowed() {
 		return
 	}
 	observationStart := record.StartedAt

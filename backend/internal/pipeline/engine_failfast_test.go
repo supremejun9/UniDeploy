@@ -30,7 +30,7 @@ func TestEngineFailFastLatency(t *testing.T) {
 		},
 		"b": func(ctx context.Context, tc *TaskContext) error {
 			close(bStarted)
-			return sleepRun(60 * time.Second)(ctx, tc)
+			return sleepRun(60*time.Second)(ctx, tc)
 		},
 	})
 

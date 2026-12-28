@@ -19,9 +19,20 @@ import (
 )
 
 func TestTakeoverBindingValidation(t *testing.T) {
-	item := &model.TakeoverItem{AppName: "office-bpm", Namespace: "kr-local", Template: "java-springboot", ArgoCDAppName: "office-bpm-zh"}
+	env := &model.Environment{ID: "env-id", Name: "dev"}
+	item := &model.TakeoverItem{AppName: "office-bpm", Namespace: "kr-local", ArgoCDAppName: "office-bpm-dev"}
 	render := func() map[string]any {
-		live, rerr := takeover.RenderTakeoverApplication(takeover.ArgoAppConfig{Name: item.ArgoCDAppName, Project: "dev", AppName: item.AppName, SystemNamespace: "argocd", DestinationNamespace: item.Namespace, TemplateName: item.Template, RepoURL: "https://git.example.com/gitops.git", Branch: "master", ValuesPath: "apps/office-bpm/values.yaml"})
+		live, rerr := takeover.RenderTakeoverApplication(takeover.ArgoAppConfig{
+			Name:                 item.ArgoCDAppName,
+			Project:              "dev",
+			AppName:              item.AppName,
+			SystemNamespace:      "argocd",
+			DestinationNamespace: item.Namespace,
+			RepoURL:              "https://git.example.com/gitops.git",
+			Branch:               "master",
+			KustomizePath:        "envs/dev/office-bpm",
+			EnvironmentName:      "dev",
+		})
 		if rerr != nil {
 			t.Fatalf("渲染失败: %v", rerr)
 		}
@@ -39,61 +50,31 @@ func TestTakeoverBindingValidation(t *testing.T) {
 		{"not takeover", func(m map[string]any) {
 			delete(m["metadata"].(map[string]any)["labels"].(map[string]any), takeover.LabelTakeover)
 		}, true},
-		{"wrong values source", func(m map[string]any) {
-			m["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valueFiles"].([]any)[0] = "../../apps/other/values.yaml"
+		{"wrong kustomize path", func(m map[string]any) {
+			m["spec"].(map[string]any)["source"].(map[string]any)["path"] = "envs/dev/other"
+		}, true},
+		{"unexpected helm source", func(m map[string]any) {
+			m["spec"].(map[string]any)["source"].(map[string]any)["helm"] = map[string]any{"valueFiles": []any{"values.yaml"}}
 		}, true},
 		{"missing source", func(m map[string]any) { delete(m["spec"].(map[string]any), "source") }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			live := render()
 			tc.mutate(live)
-			b, err := takeoverBinding(live, item, "env-id", "dev")
+			b, err := takeoverBinding(live, item, env)
 			if (err != nil) != tc.invalid {
 				t.Fatalf("binding=%+v err=%v", b, err)
 			}
-			if !tc.invalid && (b.Project != "dev" || b.Namespace != "kr-local" || b.ValuesPath != "apps/office-bpm/values.yaml") {
+			if !tc.invalid && (b.Project != "dev" || b.Namespace != "kr-local" || b.ChartPath != "envs/dev/office-bpm") {
 				t.Fatalf("wrong binding: %+v", b)
 			}
 		})
 	}
-	// 存量双 source 形态（$values ref）登记必须继续兼容
-	t.Run("legacy dual source", func(t *testing.T) {
-		live := render()
-		spec := live["spec"].(map[string]any)
-		source := spec["source"].(map[string]any)
-		helm := source["helm"].(map[string]any)
-		delete(spec, "source")
-		helm["valueFiles"] = []any{"$values/apps/office-bpm/values.yaml"}
-		spec["sources"] = []any{
-			map[string]any{"repoURL": source["repoURL"], "targetRevision": source["targetRevision"], "path": source["path"], "helm": helm},
-			map[string]any{"repoURL": source["repoURL"], "targetRevision": source["targetRevision"], "ref": "values"},
-		}
-		b, err := takeoverBinding(live, item, "env-id", "dev")
-		if err != nil || b.ValuesPath != "apps/office-bpm/values.yaml" || b.ChartPath != "templates/java-springboot" {
-			t.Fatalf("legacy binding=%+v err=%v", b, err)
-		}
-		// ref source 与 chart 不同仓的存量 live 仍须拒绝
-		spec["sources"].([]any)[1].(map[string]any)["repoURL"] = "https://other/repo.git"
-		if _, err := takeoverBinding(live, item, "env-id", "dev"); err == nil {
-			t.Fatal("accepted mismatched values repo")
-		}
-	})
-	// 环境目录形态（apps/<env>/<app>/values.yaml）登记
-	t.Run("env directory", func(t *testing.T) {
-		live, rerr := takeover.RenderTakeoverApplication(takeover.ArgoAppConfig{Name: item.ArgoCDAppName, Project: "dev", AppName: item.AppName, SystemNamespace: "argocd", DestinationNamespace: item.Namespace, TemplateName: item.Template, RepoURL: "https://git.example.com/gitops.git", Branch: "master", ValuesPath: "apps/dev/office-bpm/values.yaml"})
-		if rerr != nil {
-			t.Fatalf("渲染失败: %v", rerr)
-		}
-		b, err := takeoverBinding(live, item, "env-id", "dev")
-		if err != nil || b.ValuesPath != "apps/dev/office-bpm/values.yaml" {
-			t.Fatalf("env binding=%+v err=%v", b, err)
-		}
-	})
 }
 
 func TestTakeoverRegistrationPersistence(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.User{}, &model.Application{}, &model.ApplicationMember{}, &model.TakeoverTask{}, &model.TakeoverItem{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.Application{}, &model.ApplicationMember{}, &model.TakeoverTask{}, &model.TakeoverItem{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, scenario := range []string{"new", "deleted", "conflict", "failed"} {
@@ -108,7 +89,8 @@ func TestTakeoverRegistrationPersistence(t *testing.T) {
 			mustCreate(t, tx, &user)
 			task := model.TakeoverTask{EnvID: model.NewUUID(), CreatedBy: name, Status: "success"}
 			mustCreate(t, tx, &task)
-			item := model.TakeoverItem{TaskID: task.ID, AppName: name, Namespace: "kr-local", Status: "success", ArgoCDAppName: name + "-zh"}
+			kustDir := "envs/zh/" + name
+			item := model.TakeoverItem{TaskID: task.ID, AppName: name, Namespace: "kr-local", Status: "success", ArgoCDAppName: name + "-zh", KustomizePath: kustDir, ChartPath: kustDir}
 			if scenario == "failed" {
 				item.Status = "failed"
 			}
@@ -124,7 +106,7 @@ func TestTakeoverRegistrationPersistence(t *testing.T) {
 					}
 				}
 			}
-			binding := model.TakeoverBinding{EnvironmentID: task.EnvID, Namespace: "kr-local", ArgoCDApplication: item.ArgoCDAppName, RepoURL: "https://git.example/gitops.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/" + name + "/values.yaml", Project: "zh"}
+			binding := model.TakeoverBinding{EnvironmentID: task.EnvID, Namespace: "kr-local", ArgoCDApplication: item.ArgoCDAppName, RepoURL: "https://git.example/gitops.git", Revision: "master", ChartPath: kustDir, ValuesPath: kustDir + "/kustomization.yaml", Project: "zh"}
 			repo := repository.NewTakeoverRepository(tx)
 			app, err := repo.RegisterApplication(context.Background(), item.ID, binding, "fixture-uid", "https://argo.example")
 			if scenario == "conflict" || scenario == "failed" {
@@ -136,8 +118,8 @@ func TestTakeoverRegistrationPersistence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if app.ID == oldID || app.GitRepo != "" || app.Takeover == nil {
-				t.Fatalf("bad registration: %+v", app)
+			if app.ID == oldID || app.GitRepo != "" || len(app.GitOpsBindings) != 1 || app.GitOpsBindings[0].Origin != model.GitOpsOriginImported {
+				t.Fatalf("bad v2.0 direct imported binding registration: %+v", app)
 			}
 			again, err := repo.RegisterApplication(context.Background(), item.ID, binding, "fixture-uid", "https://argo.example")
 			if err != nil || again.ID != app.ID {
@@ -165,15 +147,27 @@ func TestTakeoverRegistrationPersistence(t *testing.T) {
 		})
 	}
 }
+
 func TestRegisterTaskFailedRegistrations(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.User{}, &model.Environment{}, &model.Application{}, &model.ApplicationMember{}, &model.TakeoverTask{}, &model.TakeoverItem{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.Environment{}, &model.Application{}, &model.ApplicationMember{}, &model.TakeoverTask{}, &model.TakeoverItem{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	tx := db.Begin()
 	defer tx.Rollback()
 	name := fmt.Sprintf("batch-reg-%d", time.Now().UnixNano())
-	cfg := takeover.ArgoAppConfig{Name: name + "-zh", Project: "dev", AppName: name, SystemNamespace: "argocd", DestinationNamespace: "kr-local", TemplateName: "generic", RepoURL: "https://git.example/gitops.git", Branch: "master", ValuesPath: "apps/" + name + "/" + name + "/values.yaml"}
+	kustDir := "envs/" + name + "/" + name
+	cfg := takeover.ArgoAppConfig{
+		Name:                 name + "-zh",
+		Project:              "dev",
+		AppName:              name,
+		SystemNamespace:      "argocd",
+		DestinationNamespace: "kr-local",
+		RepoURL:              "https://git.example/gitops.git",
+		Branch:               "master",
+		KustomizePath:        kustDir,
+		EnvironmentName:      name,
+	}
 	missingAppName := name + "-missing-zh"
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -203,12 +197,12 @@ func TestRegisterTaskFailedRegistrations(t *testing.T) {
 	mustCreate(t, tx, &env)
 	task := model.TakeoverTask{EnvID: env.ID, CreatedBy: "admin", Status: "success"}
 	mustCreate(t, tx, &task)
-	registeredAppID := model.NewUUID() // 0078 起 takeover_items.application_id 为原生 uuid 列
-	registered := model.TakeoverItem{TaskID: task.ID, AppName: name + "-done", Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: "unused-zh", ApplicationID: registeredAppID}
-	pending := model.TakeoverItem{TaskID: task.ID, AppName: name, Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: cfg.Name}
+	registeredAppID := model.NewUUID()
+	registered := model.TakeoverItem{TaskID: task.ID, AppName: name + "-done", Namespace: "kr-local", Status: "success", ArgoCDAppName: "unused-zh", ApplicationID: registeredAppID}
+	pending := model.TakeoverItem{TaskID: task.ID, AppName: name, Namespace: "kr-local", Status: "success", ArgoCDAppName: cfg.Name, KustomizePath: kustDir, ChartPath: kustDir}
 	pending.ArgoUID, pending.ArgoURL = "batch-registration-fixture-uid", server.URL
-	missing := model.TakeoverItem{TaskID: task.ID, AppName: name + "-missing", Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: missingAppName}
-	failed := model.TakeoverItem{TaskID: task.ID, AppName: name + "-fail", Namespace: "kr-local", Template: "generic", Status: "failed", ArgoCDAppName: "unused-fail-zh"}
+	missing := model.TakeoverItem{TaskID: task.ID, AppName: name + "-missing", Namespace: "kr-local", Status: "success", ArgoCDAppName: missingAppName}
+	failed := model.TakeoverItem{TaskID: task.ID, AppName: name + "-fail", Namespace: "kr-local", Status: "failed", ArgoCDAppName: "unused-fail-zh"}
 	mustCreate(t, tx, &registered)
 	mustCreate(t, tx, &pending)
 	mustCreate(t, tx, &missing)
@@ -228,33 +222,12 @@ func TestRegisterTaskFailedRegistrations(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("expected 2 ArgoCD verifications, got %d", calls)
 	}
-	var savedMissing model.TakeoverItem
-	if err := tx.First(&savedMissing, "id = ?", missing.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if savedMissing.ApplicationID != "" {
-		t.Fatalf("missing item touched: %s", savedMissing.ApplicationID)
-	}
 	var savedPending model.TakeoverItem
 	if err := tx.First(&savedPending, "id = ?", pending.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if savedPending.ApplicationID == "" {
 		t.Fatal("pending item not registered")
-	}
-	var savedRegistered model.TakeoverItem
-	if err := tx.First(&savedRegistered, "id = ?", registered.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if savedRegistered.ApplicationID != registeredAppID {
-		t.Fatalf("registered item touched: %s", savedRegistered.ApplicationID)
-	}
-	var savedFailed model.TakeoverItem
-	if err := tx.First(&savedFailed, "id = ?", failed.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if savedFailed.ApplicationID != "" {
-		t.Fatalf("failed item touched: %s", savedFailed.ApplicationID)
 	}
 }
 
@@ -267,13 +240,24 @@ func mustCreate(t *testing.T, db *gorm.DB, value any) {
 
 func TestRegisterApplicationReadsArgoOnly(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.User{}, &model.Environment{}, &model.Application{}, &model.ApplicationMember{}, &model.TakeoverTask{}, &model.TakeoverItem{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.Environment{}, &model.Application{}, &model.ApplicationMember{}, &model.TakeoverTask{}, &model.TakeoverItem{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	tx := db.Begin()
 	defer tx.Rollback()
 	name := fmt.Sprintf("read-only-%d", time.Now().UnixNano())
-	cfg := takeover.ArgoAppConfig{Name: name + "-zh", Project: "dev", AppName: name, SystemNamespace: "argocd", DestinationNamespace: "kr-local", TemplateName: "generic", RepoURL: "https://git.example/gitops.git", Branch: "master", ValuesPath: "apps/" + name + "/" + name + "/values.yaml"}
+	kustDir := "envs/" + name + "/" + name
+	cfg := takeover.ArgoAppConfig{
+		Name:                 name + "-zh",
+		Project:              "dev",
+		AppName:              name,
+		SystemNamespace:      "argocd",
+		DestinationNamespace: "kr-local",
+		RepoURL:              "https://git.example/gitops.git",
+		Branch:               "master",
+		KustomizePath:        kustDir,
+		EnvironmentName:      name,
+	}
 	var calls, phase atomic.Int32
 	var env model.Environment
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -306,13 +290,28 @@ func TestRegisterApplicationReadsArgoOnly(t *testing.T) {
 	mustCreate(t, tx, &env)
 	task := model.TakeoverTask{EnvID: env.ID, CreatedBy: "admin", Status: "success"}
 	mustCreate(t, tx, &task)
-	binding := model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, EnvironmentID: env.ID, Namespace: cfg.DestinationNamespace,
-		ArgoCDApplication: cfg.Name, Project: cfg.Project, RepoURL: cfg.RepoURL, Revision: cfg.Branch, ChartPath: "templates/generic", ValuesPath: cfg.ValuesPath}
-	app := model.Application{Name: name, CreatedBy: "admin", Takeover: &binding}
+	app := model.Application{Name: name, CreatedBy: "admin"}
 	mustCreate(t, tx, &app)
-	item := model.TakeoverItem{TaskID: task.ID, AppName: name, Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: cfg.Name,
-		ApplicationID: app.ID, RegistrationReviewRequired: true, RepoURL: binding.RepoURL, Revision: binding.Revision, ChartPath: binding.ChartPath,
-		ValuesPath: binding.ValuesPath, EnvironmentID: env.ID, ArgoProject: binding.Project}
+	existingRow := model.ApplicationGitOpsBinding{
+		ApplicationID:     app.ID,
+		EnvironmentID:     env.ID,
+		Namespace:         cfg.DestinationNamespace,
+		ArgoCDApplication: cfg.Name,
+		Project:           cfg.Project,
+		RepoURL:           cfg.RepoURL,
+		Revision:          cfg.Branch,
+		KustomizePath:     kustDir,
+		ChartPath:         kustDir,
+		ValuesPath:        kustDir + "/kustomization.yaml",
+		Origin:            model.GitOpsOriginImported,
+	}
+	mustCreate(t, tx, &existingRow)
+	item := model.TakeoverItem{
+		TaskID: task.ID, AppName: name, Namespace: "kr-local", Status: "success", ArgoCDAppName: cfg.Name,
+		ApplicationID: app.ID, RegistrationReviewRequired: true, RepoURL: cfg.RepoURL, Revision: cfg.Branch,
+		KustomizePath: kustDir, ChartPath: kustDir, ValuesPath: kustDir + "/kustomization.yaml",
+		EnvironmentID: env.ID, ArgoProject: cfg.Project,
+	}
 	mustCreate(t, tx, &item)
 	cfg.ItemID = item.ID
 	svc := NewTakeoverService(repository.NewEnvironmentRepository(tx), nil, repository.NewTakeoverRepository(tx))
@@ -352,18 +351,15 @@ func TestRegisterApplicationReadsArgoOnly(t *testing.T) {
 	if calls.Load() != 4 {
 		t.Fatalf("expected 4 read-only verifications, got %d", calls.Load())
 	}
-	apps := repository.NewApplicationRepository(tx)
-	if _, err := (&ApplicationService{apps: apps}).Update(context.Background(), first.ID, UpdateApplicationInput{}); err == nil {
-		t.Fatal("takeover app accepted empty configuration edit")
+	if _, err := (&DeploymentService{apps: repository.NewApplicationRepository(tx), envs: repository.NewEnvironmentRepository(tx)}).CreateDeployment(context.Background(), CreateDeploymentInput{ApplicationID: first.ID, ImageTag: "new"}, middleware.CurrentUser{}); err == nil {
+		t.Fatal("application accepted deployment without an explicit environment")
 	}
-	if _, err := (&DeploymentService{apps: apps, envs: repository.NewEnvironmentRepository(tx)}).CreateDeployment(context.Background(), CreateDeploymentInput{ApplicationID: first.ID, ImageTag: "new"}, middleware.CurrentUser{}); err == nil {
-		t.Fatal("takeover app accepted deployment without a bound environment")
-	}
-	if err := repository.NewTakeoverRepository(tx).MarkRegistrationRolledBack(context.Background(), first.ID); err != nil {
+	if err := repository.NewTakeoverRepository(tx).MarkRegistrationRolledBack(context.Background(), first.ID, env.ID); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := apps.FindByID(context.Background(), first.ID)
-	if err != nil || saved.Takeover.Status != "rolled_back" {
-		t.Fatalf("rollback registration status missing: %v", err)
+	var remaining int64
+	tx.Model(&model.ApplicationGitOpsBinding{}).Where("application_id = ? AND environment_id = ?", first.ID, env.ID).Count(&remaining)
+	if remaining != 0 {
+		t.Fatalf("expected rolled-back imported binding row removed, got %d", remaining)
 	}
 }

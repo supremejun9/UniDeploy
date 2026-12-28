@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	appsv1 "k8s.io/api/apps/v1"
 
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
@@ -20,6 +23,7 @@ import (
 	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
@@ -69,6 +73,9 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	auditRepo := repository.NewAuditRepository(db)
 	auditOutboxRepo := repository.NewAuditOutboxRepository(db)
 	memberRepo := repository.NewApplicationMemberRepository(db)
+	projectGroupRepo := repository.NewProjectGroupRepository(db)
+	appSecretRepo := repository.NewApplicationSecretRepository(db)
+	releaseTrainRepo := repository.NewReleaseTrainRepository(db)
 
 	jenkinsClient := jenkins.NewClient(cfg.Jenkins.URL, cfg.Jenkins.Username, cfg.Jenkins.APIToken)
 	jwtMgr := jwtx.NewManager(cfg.JWT.Secret, cfg.JWT.Issuer, cfg.JWT.TTL)
@@ -96,16 +103,36 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	tokenSvc.SetAudit(auditOutboxRepo)
 	tokenSvc.SetRoleRepository(roleRepo)
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
+	memberSvc.SetProjectGroupRepository(projectGroupRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
 	appSvc.SetBuildConfigRepo(buildConfigRepo)
 	appSvc.SetGitOpsBindingRepo(gitopsBindingRepo)
+	appSvc.SetProjectGroupRepository(projectGroupRepo)
 	appSvc.SetAudits(auditRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo, userRepo)
 	appSvc.SetOnEnvCountsChanged(envSvc.InvalidateCountsCache)
 	userSvc := service.NewUserService(userRepo, roleRepo)
 	permSvc := service.NewPermissionService(roleRepo)
+	appSvc.SetPermissionService(permSvc)
+	projectGroupSvc := service.NewProjectGroupService(projectGroupRepo, userRepo, permSvc)
 	roleSvc := service.NewRoleService(roleRepo)
 	settingSvc := service.NewSettingService(settingRepo, dynamicNotifier, jenkinsClient)
+	settingSvc.SetNotificationTester(func(ctx context.Context, cfg model.NotificationSettings, channel string) error {
+		results := notification.SendTestNotification(ctx, cfg, channel)
+		if len(results) == 0 {
+			return fmt.Errorf("未配置可用的通知渠道 Webhook URL")
+		}
+		var failed []string
+		for _, r := range results {
+			if !r.OK {
+				failed = append(failed, fmt.Sprintf("%s: %s", r.Channel, r.Error))
+			}
+		}
+		if len(failed) > 0 {
+			return fmt.Errorf("通知测试发送失败: %s", strings.Join(failed, "; "))
+		}
+		return nil
+	})
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
 
 	if dbJenkins, err := settingSvc.GetRuntimeJenkinsSettings(context.Background()); err == nil && dbJenkins.URL != "" {
@@ -123,8 +150,88 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	takeoverRepo := repository.NewTakeoverRepository(db)
 	takeoverRepo.SetGitOpsBindingRepository(gitopsBindingRepo)
 	deploySvc.SetPermissionService(permSvc)
+	deploySvc.SetMemberService(memberSvc)
+	deploySvc.SetCrossRegistrySyncer(func(ctx context.Context, req service.CrossRegistrySyncRequest) (*service.CrossRegistrySyncResult, error) {
+		var srcCred, dstCred registry.CredentialParams
+		if req.SourceCred != nil {
+			srcCred = registry.CredentialParams{
+				Type:        req.SourceCred.Type,
+				Username:    req.SourceCred.Username,
+				Secret:      req.SourceCred.Secret,
+				RegistryURL: req.SourceCred.RegistryURL,
+				Region:      req.SourceCred.Region,
+				ProjectID:   req.SourceCred.ProjectID,
+			}
+		}
+		if req.TargetCred != nil {
+			dstCred = registry.CredentialParams{
+				Type:        req.TargetCred.Type,
+				Username:    req.TargetCred.Username,
+				Secret:      req.TargetCred.Secret,
+				RegistryURL: req.TargetCred.RegistryURL,
+				Region:      req.TargetCred.Region,
+				ProjectID:   req.TargetCred.ProjectID,
+			}
+		}
+		res, err := registry.SyncImageAcrossRegistries(ctx, registry.SyncImageRequest{
+			SourceRef:          req.SourceRef,
+			TargetRef:          req.TargetRef,
+			SourceCred:         srcCred,
+			TargetCred:         dstCred,
+			InsecureSkipVerify: req.InsecureSkipVerify,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &service.CrossRegistrySyncResult{
+			SourceDigest: res.SourceDigest,
+			TargetDigest: res.TargetDigest,
+			Copied:       res.Copied,
+			Skipped:      res.Skipped,
+		}, nil
+	})
 	deploySvc.SetProdOpsEnabled(cfg.Pod.ProdOperationsEnabled)
 	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
+	deploySvc.SetOutboxRepository(outboxRepo)
+	deploySvc.SetApplyCanaryFn(func(ctx context.Context, kubeconfig []byte, canary *appsv1.Deployment) error {
+		_, err := k8s.ApplyCanaryDeployment(ctx, kubeconfig, canary)
+		return err
+	})
+	deploySvc.SetDeleteCanaryFn(k8s.DeleteCanaryDeployment)
+	deploySvc.SetCollectPodHealthFn(func(ctx context.Context, kubeconfig []byte, namespace, workloadKind, workloadName string) ([]service.PodHealthCheckItem, error) {
+		snaps, err := k8s.CollectWorkloadPodHealth(ctx, kubeconfig, namespace, workloadKind, workloadName)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]service.PodHealthCheckItem, 0, len(snaps))
+		for _, s := range snaps {
+			lastTerm := ""
+			if s.OOMKilled {
+				lastTerm = "OOMKilled"
+			}
+			waiting := s.WaitingReason
+			if s.CrashLoop && waiting == "" {
+				waiting = "CrashLoopBackOff"
+			}
+			items = append(items, service.PodHealthCheckItem{
+				PodName:        s.PodName,
+				Restarts:       s.Restarts,
+				WaitingReason:  waiting,
+				LastTermReason: lastTerm,
+			})
+		}
+		return items, nil
+	})
+	deploySvc.SetDiagnoseFailureFn(k8s.DiagnoseDeploymentFailure)
+	appConfigSecretSvc := service.NewApplicationConfigSecretService(appSvc, appSecretRepo, appRepo, envRepo, gitopsBindingRepo)
+	appConfigSecretSvc.SetTriggerCronJobFn(func(ctx context.Context, kubeconfig []byte, namespace, cronJobName, triggeredBy string) (string, error) {
+		job, err := k8s.TriggerCronJobOnce(ctx, kubeconfig, namespace, cronJobName, triggeredBy)
+		if err != nil {
+			return "", err
+		}
+		return job.Name, nil
+	})
+	releaseTrainSvc := service.NewReleaseTrainService(releaseTrainRepo, envRepo, appRepo, deployRepo, deploySvc)
 
 	jenkinsProvider := service.NewJenkinsProvider(jenkinsClient)
 	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, jenkinsProvider)
@@ -134,6 +241,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	podSvc.SetApplicationService(appSvc)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	credentialSvc.SetBuildConfigRepo(buildConfigRepo)
+	credentialSvc.SetGovernanceDeps(envRepo, gitopsBindingRepo, deploySvc.PushPullSecretForAppEnv)
 	dashboardSvc := dashboard.NewService(db, envRepo)
 	appSvc.SetOnDriftChanged(dashboardSvc.InvalidateDriftCache)
 	deploySvc.SetOnDriftChanged(dashboardSvc.InvalidateDriftCache)
@@ -149,6 +257,33 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	retentionSvc := service.NewRetentionService(auditRepo, outboxRepo, artifactRepo, eventRepo, pipelineRepo, deployRepo, artifactStorage)
 	retentionSvc.SetAuditOutbox(auditOutboxRepo)
 	outboxDispatcher := service.NewOutboxDispatcher(outboxRepo, deployRepo, dynamicNotifier)
+	outboxDispatcher.SetSendPostWatchAlertFn(func(ctx context.Context, payload map[string]any) error {
+		strVal := func(k string) string {
+			if v, ok := payload[k]; ok && v != nil {
+				return strings.TrimSpace(fmt.Sprint(v))
+			}
+			return ""
+		}
+		msg := strVal("message")
+		msgLower := strings.ToLower(msg)
+		occurred := time.Now().UTC()
+		if raw := strVal("detected_at"); raw != "" {
+			if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+				occurred = parsed
+			}
+		}
+		return dynamicNotifier.SendPostDeployWatchAlert(ctx, notification.PostDeployWatchNotice{
+			DeploymentID: strVal("deployment_id"),
+			AppName:      strVal("application_name"),
+			EnvName:      strVal("environment_name"),
+			Namespace:    strVal("namespace"),
+			ImageTag:     strVal("image_tag"),
+			Reason:       msg,
+			OOMKilled:    strings.Contains(msgLower, "oomkilled"),
+			CrashLoop:    strings.Contains(msgLower, "crashloop"),
+			OccurredAt:   occurred,
+		})
+	})
 	auditDispatcher := service.NewAuditOutboxDispatcher(auditOutboxRepo)
 	driftAttributionWatcher := service.NewDriftAttributionWatcher(dashboardSvc.GetDriftSummary, appSvc, outboxRepo)
 
@@ -254,6 +389,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	}
 
 	deploySvc.SetApplicationService(appSvc)
+	appSvc.SetConfigChangeSubmitter(deploySvc)
 	appSvc.SetPullSecretRefresher(deploySvc.RefreshRegistryPullSecrets)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, takeoverRepo)
 	takeoverSvc.SetApplicationRepository(appRepo)
@@ -297,8 +433,9 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo, appRepo, gitopsBindingRepo)
 	gitlabRepoSvc.SetGitOpsLocker(gitOpsLocker)
-	gitlabRepoSvc.SetOnTemplatesSynced(takeoverSvc.InvalidateChartCache)
+	gitlabRepoSvc.SetEnvironments(envRepo)
 	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
+	settingSvc.SetExpiringCredentialRepos(credentialRepo, gitlabRepoRepo, buildCredentialRepo, envRepo)
 	baseImageRepo := repository.NewBaseImageRepository(db)
 	baseImageSvc := service.NewBaseImageService(baseImageRepo)
 	buildTemplateSvc := service.NewBuildTemplateService(buildTemplateRepo)
@@ -320,7 +457,6 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	appSvc.SetBuildTemplateRepository(buildTemplateRepo)
 	appSvc.SetTakeoverRepository(takeoverRepo)
 	appSvc.SetPlatformEvents(eventRepo)
-	deploySvc.SetTakeoverGraduator(appSvc)
 
 	sqlDB, sqlDBErr := db.DB()
 	if sqlDBErr != nil {
@@ -365,6 +501,9 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 		DeployHost:       handler.NewDeployHostHandler(deployHostSvc),
 		PipelineTemplate: handler.NewPipelineTemplateHandler(pipelineTemplateSvc, memberSvc),
 		HostDocker:       handler.NewHostDockerHandler(hostDockerSvc, memberSvc, permGuard),
+		ProjectGroup:     handler.NewProjectGroupHandler(projectGroupSvc, permSvc),
+		AppConfigSecret:  handler.NewApplicationConfigSecretHandler(appConfigSecretSvc, appSvc, memberSvc),
+		ReleaseTrain:     handler.NewReleaseTrainHandler(releaseTrainSvc),
 		AuditRecorder:    auditOutboxRepo,
 		Permission:       permSvc,
 		WSTickets:        wsTickets,
@@ -431,15 +570,20 @@ func initArtifactStorage(cfg *config.Config) (artifact.Storage, artifact.UsageRe
 func initRedisClient(cfg *config.Config, rootCtx context.Context) *redis.Client {
 	var redisClient *redis.Client
 	if cfg.Redis.Addr != "" {
-		candidate := redis.NewClient(&redis.Options{
+		redisOpts := &redis.Options{
 			Addr:         cfg.Redis.Addr,
+			Username:     cfg.Redis.Username,
 			Password:     cfg.Redis.Password,
 			DB:           cfg.Redis.DB,
 			DialTimeout:  2 * time.Second,
 			ReadTimeout:  2 * time.Second,
 			WriteTimeout: 2 * time.Second,
 			MaxRetries:   2,
-		})
+		}
+		if cfg.Redis.TLSEnabled {
+			redisOpts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		candidate := redis.NewClient(redisOpts)
 		pingCtx, pingCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		pingErr := candidate.Ping(pingCtx).Err()
 		pingCancel()
@@ -492,14 +636,20 @@ func initWorkspaceStore(cfg *config.Config) *storage.Client {
 		SecretKey:       cfg.S3.SecretKey,
 		Bucket:          cfg.S3.BucketWorkspace,
 		Secure:          cfg.S3.Secure,
+		Region:          cfg.S3.Region,
+		BucketLookup:    cfg.S3.BucketLookup,
+		SkipMakeBucket:  cfg.S3.SkipMakeBucket,
 	})
 	if err != nil {
 		logger.L.Warn("对象存储初始化失败，git_clone 节点不可用", zap.Error(err))
 		storeClient = &storage.Client{}
 	}
 	if storeClient.Enabled() {
-		if err := storeClient.EnsureBucket(context.Background()); err != nil {
+		ctx := context.Background()
+		if err := storeClient.EnsureBucket(ctx); err != nil {
 			logger.L.Warn("工作区桶不可用（git_clone 执行时将失败）", zap.String("bucket", storeClient.Bucket()), zap.Error(err))
+		} else if err := storeClient.EnsureWorkspaceLifecycle(ctx, 3); err != nil {
+			logger.L.Warn("配置工作区桶生命周期失败（由后台补偿 GC 兜底）", zap.String("bucket", storeClient.Bucket()), zap.Error(err))
 		}
 	}
 	return storeClient

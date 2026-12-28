@@ -20,7 +20,9 @@ type ApplicationListFilter struct {
 	CredentialID  string
 	EnvironmentID string
 	Namespace     string
-	// MemberUserID 非 admin 用户的归属过滤：仅返回该用户参与（application_members 有记录）的应用；
+	// ProjectID 按项目/业务组筛选：空=不限；"unassigned"=未分组(project_id IS NULL)；UUID=指定项目组
+	ProjectID string
+	// MemberUserID 非 admin 用户的归属过滤：仅返回该用户直属或项目组继承参与的应用；
 	// 为空表示不过滤（admin 全量）
 	MemberUserID string
 }
@@ -62,46 +64,24 @@ func (r *ApplicationRepository) hasTable(db *gorm.DB, modelPtr any, name string)
 	return exists
 }
 
-func (r *ApplicationRepository) MarkGraduationAttempt(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Model(&model.Application{}).
-		Where("id = ? AND takeover->>'status' = ?", id, model.TakeoverBindingStatusRegistered).
-		UpdateColumn("graduation_attempted_at", gorm.Expr("clock_timestamp()")).Error
-}
-
-// 筛选、展示和下拉共享同一位置集合，避免环境与命名空间分别命中不同记录。
-// 跨环境接管中（takeover 与 gitops 并存）时，非接管环境的毕业位置与历史部署位置
-// 仍然展示：各段以「环境未被进行中接管绑定覆盖」为排除条件，而非 takeover IS NULL
+// v2.0 唯一事实源：application_gitops_bindings 为权威部署环境绑定；
+// 尚未登记绑定但留有历史部署记录的环境作为只读历史位置补充展示（排除已有活跃绑定的环境避免重复）。
 const applicationLocationsSQL = `
-	SELECT applications.takeover->>'environment_id' AS environment_id,
-	       COALESCE(applications.takeover->>'namespace', '') AS namespace
-	WHERE applications.takeover->>'status' = 'registered'
-	UNION ALL
-	SELECT DISTINCT dr.environment_id::text,
-	       COALESCE(NULLIF(dr.namespace, ''),
-	         (SELECT b.namespace FROM application_gitops_bindings b
-	          WHERE b.application_id = applications.id AND b.environment_id::text = dr.environment_id::text AND b.deleted_at IS NULL LIMIT 1),
-	         NULLIF(applications.gitops->>'namespace', ''), applications.name)
-	FROM deployment_records dr
-	WHERE dr.application_id = applications.id
-	  AND (applications.takeover IS NULL
-	       OR (applications.gitops IS NOT NULL AND dr.environment_id::text IS DISTINCT FROM applications.takeover->>'environment_id'))
-	UNION ALL
-	SELECT applications.gitops->>'environment_id',
-	       COALESCE(NULLIF(applications.gitops->>'namespace', ''), applications.name)
-	WHERE applications.gitops IS NOT NULL
-	  AND (applications.takeover IS NULL OR applications.takeover->>'status' <> 'registered'
-	       OR applications.takeover->>'environment_id' IS DISTINCT FROM applications.gitops->>'environment_id')
-	  AND NOT EXISTS (SELECT 1 FROM deployment_records dr WHERE dr.application_id = applications.id)
-	UNION ALL
-	-- 跨环境毕业的绑定行：本环境尚无部署记录时也展示（保证 dev 不消失）；
-	-- 排除 takeover 环境（第一段已覆盖）、主绑定环境（第三段已覆盖）、已有部署记录的环境（第二段已覆盖），避免重复
-	SELECT b.environment_id::text, COALESCE(NULLIF(b.namespace, ''), applications.name)
+	SELECT b.environment_id::text AS environment_id,
+	       COALESCE(NULLIF(b.namespace, ''), applications.name) AS namespace
 	FROM application_gitops_bindings b
 	WHERE b.application_id = applications.id AND b.deleted_at IS NULL
-	  AND (applications.takeover IS NULL OR applications.takeover->>'status' <> 'registered'
-	       OR b.environment_id::text IS DISTINCT FROM applications.takeover->>'environment_id')
-	  AND NOT EXISTS (SELECT 1 FROM deployment_records dr WHERE dr.application_id = applications.id AND dr.environment_id::text = b.environment_id::text)
-	  AND (applications.gitops IS NULL OR b.environment_id::text IS DISTINCT FROM applications.gitops->>'environment_id')
+	UNION ALL
+	SELECT DISTINCT dr.environment_id::text,
+	       COALESCE(NULLIF(dr.namespace, ''), applications.name)
+	FROM deployment_records dr
+	WHERE dr.application_id = applications.id
+	  AND NOT EXISTS (
+	      SELECT 1 FROM application_gitops_bindings b
+	      WHERE b.application_id = applications.id
+	        AND b.environment_id::text = dr.environment_id::text
+	        AND b.deleted_at IS NULL
+	  )
 `
 
 const applicationLocationsJoin = "CROSS JOIN LATERAL (" + applicationLocationsSQL + ") AS loc"
@@ -117,6 +97,11 @@ func (r *ApplicationRepository) List(ctx context.Context, f ApplicationListFilte
 	if f.CredentialID != "" {
 		query = query.Where("registry_credential_id = ?", f.CredentialID)
 	}
+	if f.ProjectID == "unassigned" {
+		query = query.Where("applications.project_id IS NULL")
+	} else if f.ProjectID != "" {
+		query = query.Where("applications.project_id = ?", f.ProjectID)
+	}
 	if f.EnvironmentID != "" || f.Namespace != "" {
 		locations := r.db.Table("(" + applicationLocationsSQL + ") AS loc").Select("1").Where("loc.environment_id <> ''")
 		if f.EnvironmentID != "" {
@@ -128,12 +113,23 @@ func (r *ApplicationRepository) List(ctx context.Context, f ApplicationListFilte
 		query = query.Where("EXISTS (?)", locations)
 	}
 	if f.MemberUserID != "" {
-		// 归属过滤：JOIN 成员表圈定用户参与的应用（成员表软删记录被排除）
-		query = query.Joins(
-			"JOIN application_members ON application_members.application_id = applications.id "+
-				"AND application_members.user_id = ? AND application_members.deleted_at IS NULL",
-			f.MemberUserID,
-		)
+		// 归属过滤：合并应用直属成员与所属活跃项目组成员
+		if r.hasProjectGroupTables(r.db.WithContext(ctx)) {
+			query = query.Where(
+				"(EXISTS (SELECT 1 FROM application_members am WHERE am.application_id = applications.id AND am.user_id = ? AND am.deleted_at IS NULL) "+
+					"OR (applications.project_id IS NOT NULL AND EXISTS ("+
+					"SELECT 1 FROM project_group_members pgm "+
+					"JOIN project_groups pg ON pg.id = pgm.project_group_id AND pg.deleted_at IS NULL "+
+					"WHERE pgm.project_group_id = applications.project_id AND pgm.user_id = ? AND pgm.deleted_at IS NULL)))",
+				f.MemberUserID, f.MemberUserID,
+			)
+		} else {
+			query = query.Joins(
+				"JOIN application_members ON application_members.application_id = applications.id "+
+					"AND application_members.user_id = ? AND application_members.deleted_at IS NULL",
+				f.MemberUserID,
+			)
+		}
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -150,7 +146,132 @@ func (r *ApplicationRepository) List(ctx context.Context, f ApplicationListFilte
 	if err := r.attachDeploymentLocations(ctx, items); err != nil {
 		return nil, err
 	}
+	if err := r.AttachProjectNames(ctx, items); err != nil {
+		return nil, err
+	}
 	return &ApplicationListResult{Items: items, Total: total, Page: f.Page, PageSize: f.PageSize}, nil
+}
+
+func (r *ApplicationRepository) hasProjectGroupTables(db *gorm.DB) bool {
+	return r.hasTable(db, &model.ProjectGroup{}, "project_groups") &&
+		r.hasTable(db, &model.ProjectGroupMember{}, "project_group_members")
+}
+
+// AttachProjectNames 批量为应用列表装配所属项目组名称（单次 IN 查询，零 N+1）。
+func (r *ApplicationRepository) AttachProjectNames(ctx context.Context, items []model.Application) error {
+	if len(items) == 0 || !r.hasProjectGroupTables(r.db.WithContext(ctx)) {
+		return nil
+	}
+	idSet := make(map[string]struct{}, len(items))
+	ids := make([]string, 0, len(items))
+	for i := range items {
+		items[i].ProjectName = ""
+		if items[i].ProjectID != nil && *items[i].ProjectID != "" {
+			pid := *items[i].ProjectID
+			if _, ok := idSet[pid]; !ok {
+				idSet[pid] = struct{}{}
+				ids = append(ids, pid)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var groups []struct {
+		ID   string `gorm:"column:id"`
+		Name string `gorm:"column:name"`
+	}
+	if err := r.db.WithContext(ctx).Model(&model.ProjectGroup{}).
+		Select("id::text AS id, name").
+		Where("id IN ?", ids).
+		Scan(&groups).Error; err != nil {
+		return err
+	}
+	nameByID := make(map[string]string, len(groups))
+	for _, g := range groups {
+		nameByID[g.ID] = g.Name
+	}
+	for i := range items {
+		if items[i].ProjectID != nil {
+			items[i].ProjectName = nameByID[*items[i].ProjectID]
+		}
+	}
+	return nil
+}
+
+// AttachProjectNameByID 单应用装配所属项目组名称。
+func (r *ApplicationRepository) AttachProjectNameByID(ctx context.Context, app *model.Application) error {
+	if app == nil {
+		return nil
+	}
+	tmp := []model.Application{*app}
+	if err := r.AttachProjectNames(ctx, tmp); err != nil {
+		return err
+	}
+	app.ProjectName = tmp[0].ProjectName
+	return nil
+}
+
+// AppEnvLatestDeployment 应用在单个环境的最近部署记录摘要（供多环境版本矩阵批量装配用）。
+type AppEnvLatestDeployment struct {
+	ApplicationID    string
+	EnvironmentID    string
+	DeploymentID     string
+	ImageTag         string
+	ImageDigest      string
+	DeploymentStatus string
+	DeployedAt       time.Time
+}
+
+// LatestDeploymentsByAppAndEnv 批量查询一批应用在每个环境的最新部署摘要（单次 DISTINCT ON，零 N+1）。
+func (r *ApplicationRepository) LatestDeploymentsByAppAndEnv(ctx context.Context, appIDs []string) (map[string]AppEnvLatestDeployment, error) {
+	out := make(map[string]AppEnvLatestDeployment)
+	if len(appIDs) == 0 {
+		return out, nil
+	}
+	db := r.db.WithContext(ctx)
+	if !r.hasTable(db, &model.DeploymentRecord{}, "deployment_records") {
+		return out, nil
+	}
+	var rows []struct {
+		ApplicationID    string    `gorm:"column:application_id"`
+		EnvironmentID    string    `gorm:"column:environment_id"`
+		DeploymentID     string    `gorm:"column:deployment_id"`
+		ImageTag         string    `gorm:"column:image_tag"`
+		ImageDigest      string    `gorm:"column:image_digest"`
+		DeploymentStatus string    `gorm:"column:deployment_status"`
+		DeployedAt       time.Time `gorm:"column:deployed_at"`
+	}
+	err := db.Raw(`
+		SELECT DISTINCT ON (d.application_id, d.environment_id)
+			d.application_id::text AS application_id,
+			d.environment_id::text AS environment_id,
+			d.id::text AS deployment_id,
+			COALESCE(d.image_tag, '') AS image_tag,
+			COALESCE(d.image_digest, '') AS image_digest,
+			d.status AS deployment_status,
+			COALESCE(d.finished_at, d.created_at) AS deployed_at
+		FROM deployment_records d
+		WHERE d.application_id IN ?
+		  AND COALESCE(d.trigger_source, '') <> 'external_git'
+		  AND COALESCE(d.change_type, '') <> 'scale'
+		ORDER BY d.application_id, d.environment_id, COALESCE(d.finished_at, d.created_at) DESC, d.id DESC
+	`, appIDs).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ApplicationID+"|"+row.EnvironmentID] = AppEnvLatestDeployment{
+			ApplicationID:    row.ApplicationID,
+			EnvironmentID:    row.EnvironmentID,
+			DeploymentID:     row.DeploymentID,
+			ImageTag:         row.ImageTag,
+			ImageDigest:      row.ImageDigest,
+			DeploymentStatus: row.DeploymentStatus,
+			DeployedAt:       row.DeployedAt,
+		}
+	}
+	return out, nil
 }
 
 func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, items []model.Application) error {
@@ -175,7 +296,7 @@ func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, i
 		Joins(applicationLocationsJoin).
 		Joins("LEFT JOIN environments e ON e.id::text = loc.environment_id").
 		Where("applications.id IN ? AND loc.environment_id <> ''", ids).
-		Order("environment_name, loc.environment_id, loc.namespace").
+		Order("COALESCE(e.sort_order, 0) ASC, environment_name ASC, loc.environment_id ASC, loc.namespace ASC").
 		Scan(&rows).Error; err != nil {
 		return err
 	}
@@ -358,17 +479,29 @@ type EnvironmentOption struct {
 
 func (r *ApplicationRepository) ListDeploymentLocationOptions(ctx context.Context, memberUserID string, memberIsAdmin bool, environmentID string) (*DeploymentLocationOptions, error) {
 	query := r.db.WithContext(ctx).Model(&model.Application{}).
-		Select("DISTINCT e.id, e.name, e.is_production, loc.namespace").
+		Select("DISTINCT e.id, e.name, e.is_production, COALESCE(e.sort_order, 0) AS sort_order, loc.namespace").
 		Joins(applicationLocationsJoin).
 		Joins("JOIN environments e ON e.id::text = loc.environment_id AND e.deleted_at IS NULL")
 	if memberUserID != "" && !memberIsAdmin {
-		query = query.Where("EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = applications.id AND m.user_id = ? AND m.deleted_at IS NULL)", memberUserID)
+		if r.hasProjectGroupTables(r.db.WithContext(ctx)) {
+			query = query.Where(
+				"(EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = applications.id AND m.user_id = ? AND m.deleted_at IS NULL) "+
+					"OR (applications.project_id IS NOT NULL AND EXISTS ("+
+					"SELECT 1 FROM project_group_members pgm "+
+					"JOIN project_groups pg ON pg.id = pgm.project_group_id AND pg.deleted_at IS NULL "+
+					"WHERE pgm.project_group_id = applications.project_id AND pgm.user_id = ? AND pgm.deleted_at IS NULL)))",
+				memberUserID, memberUserID,
+			)
+		} else {
+			query = query.Where("EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = applications.id AND m.user_id = ? AND m.deleted_at IS NULL)", memberUserID)
+		}
 	}
 	var rows []struct {
 		EnvironmentOption
+		SortOrder int
 		Namespace string
 	}
-	if err := query.Order("e.name, e.id, loc.namespace").Scan(&rows).Error; err != nil {
+	if err := query.Order("sort_order ASC, e.name ASC, e.id ASC, loc.namespace ASC").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := &DeploymentLocationOptions{Environments: []EnvironmentOption{}, Namespaces: []string{}}
@@ -392,28 +525,25 @@ func (r *ApplicationRepository) ListDeploymentLocationOptions(ctx context.Contex
 	return out, nil
 }
 
-// FindRegisteredTakeoverByEnvironment 列出接管绑定落在该环境的未软删应用（环境删除前置校验）
+// FindRegisteredTakeoverByEnvironment 列出存量导入（origin='imported'）落在该环境的未软删应用（环境删除前置校验）
 func (r *ApplicationRepository) FindRegisteredTakeoverByEnvironment(ctx context.Context, environmentID string) ([]model.Application, error) {
 	var apps []model.Application
 	err := r.db.WithContext(ctx).
-		Where("takeover IS NOT NULL AND takeover->>'status' = 'registered' AND takeover->>'environment_id' = ?", environmentID).
+		Where("id IN (SELECT application_id FROM application_gitops_bindings WHERE environment_id = ? AND origin = ? AND deleted_at IS NULL)", environmentID, model.GitOpsOriginImported).
 		Find(&apps).Error
 	return apps, err
 }
 
-// FindGitOpsByEnvironment 列出 GitOps 绑定落在该环境的未软删应用（环境删除前置校验）：
-// 含毕业后的接管应用与普通 GitOps 应用；environment_id 为空的旧式全局绑定不计入
+// FindGitOpsByEnvironment 列出 GitOps 绑定落在该环境的未软删应用（环境删除前置校验）
 func (r *ApplicationRepository) FindGitOpsByEnvironment(ctx context.Context, environmentID string) ([]model.Application, error) {
 	var apps []model.Application
-	// 主绑定（applications.gitops）或按环境绑定行命中该环境都算占用，环境删除前置校验用
 	err := r.db.WithContext(ctx).
-		Where("(gitops IS NOT NULL AND gitops->>'environment_id' = ?) OR id IN (SELECT application_id FROM application_gitops_bindings WHERE environment_id = ? AND deleted_at IS NULL)", environmentID, environmentID).
+		Where("id IN (SELECT application_id FROM application_gitops_bindings WHERE environment_id = ? AND deleted_at IS NULL)", environmentID).
 		Find(&apps).Error
 	return apps, err
 }
 
-// CountRegisteredTakeoverByEnvironmentIDs 批量统计环境上 registered 接管绑定数
-// （环境列表装配 counts 用，按 binding 的 environment_id 分组聚合）
+// CountRegisteredTakeoverByEnvironmentIDs 批量统计环境上存量导入绑定数（origin='imported'）
 func (r *ApplicationRepository) CountRegisteredTakeoverByEnvironmentIDs(ctx context.Context, environmentIDs []string) (map[string]int64, error) {
 	out := make(map[string]int64, len(environmentIDs))
 	if len(environmentIDs) == 0 {
@@ -423,10 +553,12 @@ func (r *ApplicationRepository) CountRegisteredTakeoverByEnvironmentIDs(ctx cont
 		EnvironmentID string
 		N             int64
 	}
-	if err := r.db.WithContext(ctx).Model(&model.Application{}).
-		Select("takeover->>'environment_id' AS environment_id, COUNT(*) AS n").
-		Where("takeover->>'status' = 'registered' AND takeover->>'environment_id' IN ?", environmentIDs).
-		Group("takeover->>'environment_id'").
+	if err := r.db.WithContext(ctx).
+		Table("application_gitops_bindings b").
+		Select("b.environment_id::text AS environment_id, COUNT(*) AS n").
+		Joins("JOIN applications a ON a.id = b.application_id AND a.deleted_at IS NULL").
+		Where("b.deleted_at IS NULL AND b.origin = ? AND b.environment_id IN ?", model.GitOpsOriginImported, environmentIDs).
+		Group("b.environment_id").
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -437,8 +569,7 @@ func (r *ApplicationRepository) CountRegisteredTakeoverByEnvironmentIDs(ctx cont
 }
 
 // CountAssociatedByEnvironmentIDs 批量统计与指定环境存在关联的未删除应用数
-// （覆盖 GitOps 主绑定/按环境绑定、接管绑定、部署记录、按环境构建配置与流水线；
-// 严格排除已软删除应用，避免应用已删除后仍误阻断环境删除）
+// （覆盖 application_gitops_bindings、部署记录、按环境构建配置与流水线）
 func (r *ApplicationRepository) CountAssociatedByEnvironmentIDs(ctx context.Context, environmentIDs []string) (map[string]int64, error) {
 	out := make(map[string]int64, len(environmentIDs))
 	if len(environmentIDs) == 0 {
@@ -446,18 +577,12 @@ func (r *ApplicationRepository) CountAssociatedByEnvironmentIDs(ctx context.Cont
 	}
 	db := r.db.WithContext(ctx)
 	unions := []string{
-		`SELECT a.gitops->>'environment_id' AS environment_id, a.id AS application_id
-		 FROM applications a
-		 WHERE a.deleted_at IS NULL AND a.gitops IS NOT NULL AND a.gitops->>'environment_id' IN ?`,
-		`SELECT a.takeover->>'environment_id' AS environment_id, a.id AS application_id
-		 FROM applications a
-		 WHERE a.deleted_at IS NULL AND a.takeover IS NOT NULL AND a.takeover->>'status' = 'registered' AND a.takeover->>'environment_id' IN ?`,
 		`SELECT d.environment_id::text AS environment_id, d.application_id
 		 FROM deployment_records d
 		 JOIN applications a ON a.id = d.application_id AND a.deleted_at IS NULL
 		 WHERE d.environment_id IN ?`,
 	}
-	args := []any{environmentIDs, environmentIDs, environmentIDs}
+	args := []any{environmentIDs}
 	if r.hasTable(db, &model.ApplicationGitOpsBinding{}, "application_gitops_bindings") {
 		unions = append(unions,
 			`SELECT b.environment_id::text AS environment_id, b.application_id
@@ -524,11 +649,22 @@ func (r *ApplicationRepository) ListOptions(ctx context.Context, memberUserID st
 		// 列带表前缀：JOIN application_members（同样有 id 列）时避免 PostgreSQL 歧义列报错
 		Select("applications.id", "applications.name")
 	if !memberIsAdmin {
-		query = query.Joins(
-			"JOIN application_members ON application_members.application_id = applications.id "+
-				"AND application_members.user_id = ? AND application_members.deleted_at IS NULL",
-			memberUserID,
-		)
+		if r.hasProjectGroupTables(r.db.WithContext(ctx)) {
+			query = query.Where(
+				"(EXISTS (SELECT 1 FROM application_members am WHERE am.application_id = applications.id AND am.user_id = ? AND am.deleted_at IS NULL) "+
+					"OR (applications.project_id IS NOT NULL AND EXISTS ("+
+					"SELECT 1 FROM project_group_members pgm "+
+					"JOIN project_groups pg ON pg.id = pgm.project_group_id AND pg.deleted_at IS NULL "+
+					"WHERE pgm.project_group_id = applications.project_id AND pgm.user_id = ? AND pgm.deleted_at IS NULL)))",
+				memberUserID, memberUserID,
+			)
+		} else {
+			query = query.Joins(
+				"JOIN application_members ON application_members.application_id = applications.id "+
+					"AND application_members.user_id = ? AND application_members.deleted_at IS NULL",
+				memberUserID,
+			)
+		}
 	}
 	var out []ApplicationOption
 	err := query.Order("applications.name ASC").Limit(1000).Scan(&out).Error
@@ -555,7 +691,7 @@ func (r *ApplicationRepository) Create(ctx context.Context, app *model.Applicati
 func (r *ApplicationRepository) Update(ctx context.Context, app *model.Application, until time.Time) error {
 	res := r.db.WithContext(ctx).Model(app).
 		Where("external_write_until = ? AND external_write_until > clock_timestamp()", until).
-		Select("name", "git_repo", "dockerfile_path", "dockerfile_source", "build_template_id", "build_template_version", "build_template_params", "dockerfile_inline", "registry_type", "registry_url", "registry_project", "registry_credential_id", "updated_at").
+		Select("name", "git_repo", "project_id", "dockerfile_path", "dockerfile_source", "build_template_id", "build_template_version", "build_template_params", "dockerfile_inline", "registry_type", "registry_url", "registry_project", "registry_credential_id", "updated_at").
 		Updates(app)
 	if res.Error != nil {
 		return res.Error
@@ -580,13 +716,19 @@ func (r *ApplicationRepository) UpdateDeploymentConfigSnapshot(ctx context.Conte
 		now := time.Now()
 		app.DeploymentConfigSyncedAt = &now
 		app.DefaultReplicas = cfg.Replicas
-		// 空 Containers 时保留旧 limits(当前调用链 readDeploymentConfig 保证非空,防御分支)
 		if len(cfg.Containers) > 0 {
 			app.CPULimit = cfg.Containers[0].CPULimit
 			app.MemoryLimit = cfg.Containers[0].MemoryLimit
+			if cfg.Containers[0].CPURequest != "" {
+				app.CPURequest = cfg.Containers[0].CPURequest
+				cols = append(cols, "cpu_request")
+			}
+			if cfg.Containers[0].MemoryRequest != "" {
+				app.MemoryRequest = cfg.Containers[0].MemoryRequest
+				cols = append(cols, "memory_request")
+			}
 		}
 	} else {
-		// cfg==nil 表示清空快照:两列写 NULL,派生三列不动
 		cols = cols[:2]
 		app.DeploymentConfigSyncedAt = nil
 	}
@@ -602,6 +744,27 @@ func (r *ApplicationRepository) CountByCredential(ctx context.Context, credentia
 		Where("registry_credential_id = ?", credentialID).
 		Count(&n).Error
 	return n, err
+}
+
+// ListByCredential 列出应用级直接关联了指定镜像凭证的全部活跃应用（凭证引用反查与 PullSecret 重推用）
+func (r *ApplicationRepository) ListByCredential(ctx context.Context, credentialID string) ([]model.Application, error) {
+	var apps []model.Application
+	err := r.db.WithContext(ctx).
+		Where("registry_credential_id = ?", credentialID).
+		Order("name ASC").
+		Find(&apps).Error
+	return apps, err
+}
+
+// ListGitRepoApps 列出所有配置了源码仓地址的活跃应用（GitLab 克隆凭证引用反查用）
+func (r *ApplicationRepository) ListGitRepoApps(ctx context.Context) ([]model.Application, error) {
+	var apps []model.Application
+	err := r.db.WithContext(ctx).
+		Select("id", "name", "git_repo").
+		Where("git_repo <> ''").
+		Order("name ASC").
+		Find(&apps).Error
+	return apps, err
 }
 
 func (r *ApplicationRepository) ExistsByName(ctx context.Context, name string, excludeID string) (bool, error) {
@@ -647,17 +810,14 @@ func (r *ApplicationRepository) ListGitRepos(ctx context.Context) ([]string, err
 	return urls, err
 }
 
-// ListTemplateRepoURLs 返回所有未软删应用在主绑定（gitops）或接管绑定（takeover）中引用的模板仓地址
-// （GitLab 模板仓删除/改址/改用途保护用）
+// ListTemplateRepoURLs 返回所有活跃应用在 application_gitops_bindings 中引用的 GitOps 配置仓地址
 func (r *ApplicationRepository) ListTemplateRepoURLs(ctx context.Context) ([]string, error) {
 	var urls []string
 	err := r.db.WithContext(ctx).Raw(`
-		SELECT DISTINCT url FROM (
-			SELECT COALESCE(gitops->>'repo_url', '') AS url FROM applications WHERE deleted_at IS NULL AND gitops IS NOT NULL
-			UNION ALL
-			SELECT COALESCE(takeover->>'repo_url', '') AS url FROM applications WHERE deleted_at IS NULL AND takeover IS NOT NULL
-		) t
-		WHERE url <> ''
+		SELECT DISTINCT b.repo_url
+		FROM application_gitops_bindings b
+		JOIN applications a ON a.id = b.application_id AND a.deleted_at IS NULL
+		WHERE b.deleted_at IS NULL AND b.repo_url <> ''
 	`).Scan(&urls).Error
 	return urls, err
 }

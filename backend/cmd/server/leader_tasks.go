@@ -355,14 +355,6 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		return nil
 	})
 
-	drainTasks["接管毕业补偿"] = startLeaderTicker(ctx, "takeover.graduationReconciler", time.Minute, 5*time.Minute, 2*time.Minute, func(runCtx context.Context) error {
-		n, err := d.deploySvc.ReconcilePendingGraduations(runCtx)
-		if n > 0 {
-			logger.L.Info("接管毕业补偿完成", zap.Int("graduated", n))
-		}
-		return err
-	})
-
 	// 漂移归因扫描（治理层 1，每 5 分钟）：对漂移应用做 managedFields 写入者归因，
 	// 旁路写入按签名去重后入通知发件箱（由 outbox.dispatcher 投递 @应用负责人）；
 	// 漂移列表复用 dashboard 60s 缓存，归因只读集群/ArgoCD

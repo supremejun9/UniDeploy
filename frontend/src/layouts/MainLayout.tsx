@@ -7,6 +7,7 @@ import {
   CloudServerOutlined,
   CompressOutlined,
   DashboardOutlined,
+  DeploymentUnitOutlined,
   DesktopOutlined,
   ExpandOutlined,
   HistoryOutlined,
@@ -68,6 +69,7 @@ const pageTitles: Record<string, string> = {
   '/dashboard': '仪表盘',
   '/applications': '应用管理',
   '/deployments': '部署控制台',
+  '/release-trains': '组合发版单',
   '/records': '发布记录',
   '/builds': '构建详情',
   '/deployments/pending-approvals': '待审批',
@@ -106,6 +108,13 @@ function buildMenuItems(
   // 运维/管理员保留部署控制台用于跨应用批量操作（/deployments 路由仍保持直达兼容）
   if (isOpsOrAdmin && can(ctx, PERM.DeploymentsView)) {
     deliveryChildren.push({ key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' })
+  }
+  if (can(ctx, PERM.DeploymentsView)) {
+    deliveryChildren.push({
+      key: '/release-trains',
+      icon: <DeploymentUnitOutlined />,
+      label: '组合发版单',
+    })
   }
   if (can(ctx, PERM.PipelinesView) || can(ctx, PERM.DeploymentsView)) {
     deliveryChildren.push({ key: '/records', icon: <HistoryOutlined />, label: '发布记录' })
@@ -189,6 +198,7 @@ const ROUTE_GROUP_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ['/dashboard', '总览与交付'],
   ['/applications', '总览与交付'],
   ['/deployments', '总览与交付'],
+  ['/release-trains', '总览与交付'],
   ['/records', '总览与交付'],
 ]
 

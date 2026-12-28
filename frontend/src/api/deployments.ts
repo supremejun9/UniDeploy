@@ -5,10 +5,14 @@ import type { ApiErrorEnvelope, Paged } from '../types/api'
 import type {
   CreateDeploymentPayload,
   DeploymentApproval,
+  DeploymentDiagnosis,
   DeploymentListParams,
   DeploymentRecord,
   DeploymentStatusResult,
   PromoteDeploymentPayload,
+  PromotePreviewResult,
+  RollbackMode,
+  RollbackPreviewResult,
   WorkloadChangeDetail,
 } from '../types/deployment'
 
@@ -51,11 +55,44 @@ export async function listDeployments(
 export async function rollbackDeployment(
   id: string,
   reason: string,
-  restoreValues = false,
+  options?: boolean | { restoreValues?: boolean; mode?: RollbackMode },
 ): Promise<DeploymentRecord> {
+  let body: { reason: string; restore_values?: boolean; mode?: RollbackMode } = { reason }
+  if (typeof options === 'boolean') {
+    if (options) body = { reason, restore_values: true, mode: 'full_directory' }
+  } else if (options) {
+    const mode = options.mode ?? (options.restoreValues ? 'full_directory' : 'image_only')
+    body = {
+      reason,
+      mode,
+      ...(mode === 'full_directory' || options.restoreValues ? { restore_values: true } : {}),
+    }
+  }
   const res = await apiPost<DeploymentRecord>(
     `/v1/deployments/${id}/rollback`,
-    { reason, ...(restoreValues ? { restore_values: true } : {}) },
+    body,
+  )
+  return res.data
+}
+
+export async function getRollbackPreview(
+  deploymentId: string,
+  mode: RollbackMode,
+): Promise<RollbackPreviewResult> {
+  const res = await apiGet<RollbackPreviewResult>(
+    `/v1/deployments/${deploymentId}/rollback-preview`,
+    { params: { mode } },
+  )
+  return res.data
+}
+
+export async function getPromotePreview(
+  deploymentId: string,
+  targetEnvironmentId: string,
+): Promise<PromotePreviewResult> {
+  const res = await apiGet<PromotePreviewResult>(
+    `/v1/deployments/${deploymentId}/promote-preview`,
+    { params: { target_environment_id: targetEnvironmentId } },
   )
   return res.data
 }
@@ -187,5 +224,29 @@ export async function getDeploymentStatus(id: string): Promise<DeploymentStatusR
   const res = await apiGet<DeploymentStatusResult>(
     `/v1/deployments/${id}/status`,
   )
+  return res.data
+}
+
+export async function getDeploymentDiagnosis(id: string): Promise<DeploymentDiagnosis> {
+  const res = await apiGet<DeploymentDiagnosis>(`/v1/deployments/${id}/diagnosis`)
+  return res.data
+}
+
+export interface CanaryPromoteResult {
+  canary_record: DeploymentRecord
+  rollout_deployment: DeploymentRecord
+}
+
+export interface CanaryAbortResult {
+  canary_record: DeploymentRecord
+}
+
+export async function promoteCanary(id: string): Promise<CanaryPromoteResult> {
+  const res = await apiPost<CanaryPromoteResult>(`/v1/deployments/${id}/canary/promote`)
+  return res.data
+}
+
+export async function abortCanary(id: string): Promise<CanaryAbortResult> {
+  const res = await apiPost<CanaryAbortResult>(`/v1/deployments/${id}/canary/abort`)
   return res.data
 }

@@ -7,12 +7,20 @@ import PodsPanel from '../../components/pod/PodsPanel'
 import MemberPanel from '../../components/applications/MemberPanel'
 import GlassCard from '../../components/ui/GlassCard'
 import { colors } from '../../theme/tokens'
-import type { Application, ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
+import type {
+  Application,
+  ApplicationEnvPermissions,
+  ApplicationRuntimeConfig,
+  DeploymentConfig,
+  ManifestSummary,
+} from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { Environment } from '../../types/environment'
 import type { PodSummary } from '../../types/pod'
 import type { ApplicationEnvironmentBinding } from '../../utils/applicationBinding'
 import BuildConfigPanel from './BuildConfigPanel'
+import BusinessSecretsPanel from './BusinessSecretsPanel'
+import ConfigFilesPanel from './ConfigFilesPanel'
 import DeploymentReleaseList from './DeploymentReleaseList'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import ExpectedVsActualCard from './ExpectedVsActualCard'
@@ -41,12 +49,15 @@ export interface ApplicationDetailTabsProps {
   activeEnvId?: string
   activeEnvName?: string
   activeEnv?: Environment
+  envPermissions?: ApplicationEnvPermissions
   podsBadge: PodsBadge | null
   pods?: PodSummary[]
   envArgocdUrl?: string
   expectedConfig?: DeploymentConfig | null
+  manifestSummary?: ManifestSummary | null
   expectedImageTag?: string
   expectedValuesError?: boolean
+  expectedValuesLoading?: boolean
   expectedValuesUnbound?: boolean
   runtimeLoading: boolean
   runtimeUpdatedAt: number
@@ -56,6 +67,7 @@ export interface ApplicationDetailTabsProps {
   deploymentsError?: boolean
   onRetryDeployments?: () => void
   onOpenDeployments: () => void
+  onOpenRuntimeConfig?: () => void
   onDeployDraftDirtyChange: (dirty: boolean) => void
   onBuildDraftDirtyChange: (dirty: boolean) => void
   canManageIgnoreFields?: boolean
@@ -103,12 +115,15 @@ export default function ApplicationDetailTabs({
   activeEnvId,
   activeEnvName,
   activeEnv,
+  envPermissions,
   podsBadge,
   pods,
   envArgocdUrl,
   expectedConfig,
+  manifestSummary,
   expectedImageTag,
   expectedValuesError,
+  expectedValuesLoading,
   expectedValuesUnbound,
   runtimeLoading,
   runtimeUpdatedAt,
@@ -117,6 +132,7 @@ export default function ApplicationDetailTabs({
   deploymentsStale,
   deploymentsError,
   onRetryDeployments,
+  onOpenRuntimeConfig,
   onDeployDraftDirtyChange,
   onBuildDraftDirtyChange,
   canManageIgnoreFields,
@@ -139,7 +155,11 @@ export default function ApplicationDetailTabs({
         ? 'deployments'
         : tab === 'pipeline'
           ? 'pipeline'
-          : 'settings'
+          : !isHostEnv && tab === 'configfiles'
+            ? 'configfiles'
+            : !isHostEnv && tab === 'secrets'
+              ? 'secrets'
+              : 'settings'
 
   const settingsSubKey =
     tab === 'deployconf' || tab === 'members' || (artifactsEnabled && tab === 'artifacts')
@@ -192,7 +212,9 @@ export default function ApplicationDetailTabs({
               app={app}
               environmentId={activeEnvId}
               environmentName={activeEnvName}
+              env={activeEnv}
               onDirtyChange={onDeployDraftDirtyChange}
+              onOpenRuntimeConfig={onOpenRuntimeConfig}
             />
           )}
         </GlassCard>
@@ -257,11 +279,14 @@ export default function ApplicationDetailTabs({
                   latestDeployment={deploymentsStale ? null : envLatestDeployment}
                   pods={pods}
                   expectedConfig={expectedConfig}
+                  manifestSummary={manifestSummary}
                   expectedImageTag={expectedImageTag}
                   expectedValuesError={expectedValuesError}
+                  expectedValuesLoading={expectedValuesLoading}
                   expectedValuesUnbound={expectedValuesUnbound}
                   loading={runtimeLoading}
                   updatedAt={runtimeUpdatedAt}
+                  onOpenRuntimeConfig={onOpenRuntimeConfig}
                 />
               </div>
               <div className="ud-overview-col">
@@ -270,6 +295,8 @@ export default function ApplicationDetailTabs({
                     app={app}
                     argocdUrl={envArgocdUrl}
                     environmentId={envBinding.environment_id}
+                    manifestSummary={manifestSummary}
+                    valuesLoading={expectedValuesLoading}
                     canManage={canManageIgnoreFields}
                     onRefresh={onRefreshIgnoreFields}
                   />
@@ -293,6 +320,7 @@ export default function ApplicationDetailTabs({
                   key={`${app.id}-${activeEnvId ?? 'all'}`}
                   applicationId={app.id}
                   environmentId={activeEnvId}
+                  envPermissions={envPermissions}
                 />
               )}
             </GlassCard>
@@ -345,6 +373,42 @@ export default function ApplicationDetailTabs({
           </GlassCard>
         ) : null,
     },
+    ...(!isHostEnv
+      ? [
+          {
+            key: 'configfiles',
+            label: <span>配置文件</span>,
+            children:
+              topActiveKey === 'configfiles' ? (
+                <GlassCard>
+                  <ConfigFilesPanel
+                    key={`${app.id}-${activeEnvId ?? 'none'}`}
+                    app={app}
+                    environmentId={activeEnvId}
+                    environmentName={activeEnvName}
+                    envPermissions={envPermissions}
+                  />
+                </GlassCard>
+              ) : null,
+          },
+          {
+            key: 'secrets',
+            label: <span>加密 Secret</span>,
+            children:
+              topActiveKey === 'secrets' ? (
+                <GlassCard>
+                  <BusinessSecretsPanel
+                    key={`${app.id}-${activeEnvId ?? 'none'}`}
+                    app={app}
+                    environmentId={activeEnvId}
+                    environmentName={activeEnvName}
+                    envPermissions={envPermissions}
+                  />
+                </GlassCard>
+              ) : null,
+          },
+        ]
+      : []),
     {
       key: 'settings',
       label: <span>应用设置</span>,

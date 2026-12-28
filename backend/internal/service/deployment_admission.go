@@ -99,6 +99,8 @@ type CreateDeploymentInput struct {
 	PromotedFromID string
 	// 零等待节点不能先成功、再让尚可执行的审批脱离该次运行。
 	DisallowPendingApproval bool
+	// Canary 为 true 时先下发 1 台轻量金丝雀验证 Pod，不立即改写正式 GitOps 清单
+	Canary bool
 }
 
 // idempotencyKeyPtr 幂等键入参 → 模型指针：空串落 NULL（人工部署不受唯一索引约束）
@@ -160,8 +162,28 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if env.IsHost() {
 		return nil, errx.Validation("Docker 主机环境不支持直接发起 ArgoCD 部署，请通过流水线执行 SSH 部署节点")
 	}
+	if err := EnforceAppEnvPermission(ctx, s.members, s.perms, user, app, env, EnvActionDeploy, EnvPermissionOptions{
+		Force:      in.Force,
+		IsPromoted: strings.TrimSpace(in.PromotedFromID) != "",
+	}); err != nil {
+		return nil, err
+	}
 	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
+	}
+	if env.IsFrozen && (!in.Force || !user.IsAdmin()) {
+		reason := strings.TrimSpace(env.FreezeReason)
+		if reason == "" {
+			reason = "环境已进入封网窗口"
+		}
+		return nil, errx.Conflict("目标环境 " + env.Name + " 已封网，暂停常规发版（" + reason + "）；紧急修复可由管理员开启强制发版或使用回滚").WithDetail(map[string]any{
+			"is_frozen":     true,
+			"freeze_reason": env.FreezeReason,
+		})
+	}
+	tagOnly, _, _ := strings.Cut(imageTag, "@")
+	if env.IsProduction && strings.EqualFold(tagOnly, "latest") {
+		return nil, errx.Validation("生产环境禁止部署 latest 标签镜像，请指定不可变的明确版本号 Tag")
 	}
 	if env.IsProduction && !env.RequireApproval && in.IdempotencyKey != "" {
 		return nil, errx.Validation("生产环境需开启部署审批后流水线才能部署")
@@ -184,8 +206,16 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if err != nil {
 		return nil, err
 	}
-	if target.ValuesPath != "" && !imageTagPattern.MatchString(imageTag) {
+	if target.ValuesPath != "" && !imageRefTagPattern(imageTag) {
 		return nil, errx.Validation("镜像 Tag 格式无效")
+	}
+	var precheckedDigest string
+	if target.ValuesPath != "" && s.applicationSvc != nil {
+		var merr error
+		precheckedDigest, merr = s.applicationSvc.VerifyDeployImageManifest(ctx, app, env.ID, imageTag)
+		if merr != nil {
+			return nil, merr
+		}
 	}
 	if in.ImageRepository != "" && target.ValuesPath != "" && s.applicationSvc != nil {
 		repo, err := s.applicationSvc.ValuesImageRepositoryForEnv(ctx, app.ID, env.ID)
@@ -217,12 +247,19 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	}
 
 	imageDigest := strings.TrimSpace(in.ImageDigest)
+	if imageDigest == "" {
+		imageDigest = precheckedDigest
+	}
 	if imageDigest == "" && s.applicationSvc != nil {
 		imageDigest = s.applicationSvc.ResolveImageDigest(ctx, app.ID, env.ID, imageTag)
 	}
 	var promotedFromPtr *string
 	if pid := strings.TrimSpace(in.PromotedFromID); pid != "" {
 		promotedFromPtr = &pid
+	}
+
+	if in.Canary {
+		return s.createCanaryDeployment(ctx, app, env, binding, target, imageTag, imageDigest, in, user)
 	}
 
 	// 需要审批的环境：developer 发起后进入审批流，由审批人放行。

@@ -29,18 +29,20 @@ import SettingsSection from './SettingsSection'
 const roleMeta: Record<UserRole, { color: string; text: string }> = {
   admin: { color: 'red', text: '管理员' },
   ops: { color: 'geekblue', text: '运维' },
+  qa: { color: 'cyan', text: '测试 (QA)' },
   developer: { color: 'green', text: '开发' },
 }
 
 const roleOptions = [
   { label: '管理员（全部权限）', shortLabel: '管理员', value: 'admin' },
   { label: '运维（部署/审批/环境，无用户与设置管理）', shortLabel: '运维', value: 'ops' },
+  { label: '测试 (QA)（测试发布/回滚/日志查看）', shortLabel: '测试 (QA)', value: 'qa' },
   { label: '开发（只读 + 基础操作）', shortLabel: '开发', value: 'developer' },
 ]
 
 function mergeRoleOptions(roles: Role[]) {
   const custom = roles
-    .filter((r) => !r.is_system && !['admin', 'ops', 'developer'].includes(r.name))
+    .filter((r) => !r.is_system && !['admin', 'ops', 'qa', 'developer'].includes(r.name))
     .map((r) => ({ label: `${r.name}（自定义）`, shortLabel: r.name, value: r.name }))
   return [...roleOptions, ...custom]
 }
