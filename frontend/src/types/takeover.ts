@@ -91,6 +91,8 @@ export interface TakeoverExecuteOptions {
   commit_message: string
   /** 清单文件已存在且内容不同时允许覆盖 */
   overwrite: boolean
+  /** 仅非生产环境允许显式确认后放行明文敏感环境变量护栏 */
+  allow_plaintext_sensitive_env?: boolean
   /** 各应用选定的目标主容器（key: namespace/name -> containerName） */
   target_containers?: Record<string, string>
   include_services?: boolean

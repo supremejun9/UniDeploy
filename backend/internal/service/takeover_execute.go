@@ -112,6 +112,8 @@ type ExecuteOptions struct {
 	CommitMessage string `json:"commit_message"`
 	// Overwrite 模板文件已存在且内容不同时允许覆盖（默认 false：该项 failed 并提示需 overwrite）
 	Overwrite bool `json:"overwrite"`
+	// AllowPlaintextSensitiveEnv 仅非生产环境允许显式确认后放行明文敏感环境变量护栏（生产环境强制拒绝）
+	AllowPlaintextSensitiveEnv bool `json:"allow_plaintext_sensitive_env,omitempty"`
 }
 
 // ExecuteRequest 执行接管请求
@@ -158,6 +160,9 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 	if !takeoverRoleAllowed(env, role, extraRoles...) {
 		return nil, errx.Forbidden("生产/需审批环境的存量接管仅 admin/ops 可执行；developer 可使用预览确认影响面")
 	}
+	if req.Options.AllowPlaintextSensitiveEnv && env.IsProduction {
+		return nil, errx.Validation("生产环境禁止跳过明文敏感环境变量护栏，请先改为加密 Secret 引用后再接管")
+	}
 	discovered, err := s.scan(ctx, req.EnvID)
 	if err != nil {
 		return nil, err
@@ -178,9 +183,10 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 	if err := s.rejectPlatformOccupied(ctx, req.EnvID, selected); err != nil {
 		return nil, err
 	}
-	// 深度护栏同步拦截：明文敏感 env / HPA 副本冲突直接拒绝发起，避免生成注定失败的 task
+	// 深度护栏同步拦截：明文敏感 env（除非非生产环境显式确认放行）/ HPA 探测失败直接拒绝发起，避免生成注定失败的 task
+	allowPlaintext := req.Options.AllowPlaintextSensitiveEnv && !env.IsProduction
 	for _, d := range selected {
-		if err := rejectGuardrailBlocking(d.Info); err != nil {
+		if err := rejectGuardrailBlockingWithOptions(d.Info, allowPlaintext); err != nil {
 			return nil, err
 		}
 	}
@@ -293,11 +299,20 @@ func (s *TakeoverService) runTask(taskID string) {
 }
 
 // findTarget 从预扫结果中定位 item 对应的 Deployment
-// rejectGuardrailBlocking 深度护栏：阻断级发现项（明文敏感 env / HPA 副本冲突）拒绝接管
+// rejectGuardrailBlocking 深度护栏：阻断级发现项（明文敏感 env / HPA 探测失败）拒绝接管
 func rejectGuardrailBlocking(info takeover.ScannedDeployment) error {
+	return rejectGuardrailBlockingWithOptions(info, false)
+}
+
+// rejectGuardrailBlockingWithOptions 深度护栏校验；仅当调用方确认非生产环境显式放行时，
+// 允许跳过 plaintext_env 阻断（其余阻断项如 HPA 探测失败仍强制 fail-closed 拦截）
+func rejectGuardrailBlockingWithOptions(info takeover.ScannedDeployment, allowPlaintextSensitiveEnv bool) error {
 	var blocked []string
 	for _, f := range takeover.GuardrailFindings(info) {
 		if f.Severity == takeover.GuardrailBlock {
+			if f.Kind == "plaintext_env" && allowPlaintextSensitiveEnv {
+				continue
+			}
 			blocked = append(blocked, f.Message)
 		}
 	}
@@ -358,20 +373,20 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		finish(model.TakeoverStatusSkipped, "被其它资源管理（ownerReferences），跳过")
 		return
 	}
-	// 深度护栏复检：扫描到执行之间集群可能新增 HPA/明文敏感 env，命中阻断级在触碰 GitLab/ArgoCD 前失败
-	if err := rejectGuardrailBlocking(target.Info); err != nil {
+	env, err := s.envRepo.FindByID(ctx, envID)
+	if err != nil {
+		finish(model.TakeoverStatusFailed, err.Error())
+		return
+	}
+	// 深度护栏复检：扫描到执行之间集群可能新增明文敏感 env 或 HPA 探测失败；生产环境绝不允许跳过明文敏感 env 护栏
+	allowPlaintext := options.AllowPlaintextSensitiveEnv && !env.IsProduction
+	if err := rejectGuardrailBlockingWithOptions(target.Info, allowPlaintext); err != nil {
 		finish(model.TakeoverStatusFailed, err.Error())
 		return
 	}
 	// 平台占用复检：Execute/RetryTask 入口到后台执行之间他环境可能已进入接管或本环境已绑定；
 	// 命中占用在触碰 GitLab/ArgoCD 前直接失败，避免最后一步登记才报冲突留下外部孤儿资源
 	if err := s.rejectPlatformOccupied(ctx, envID, []takeover.DiscoveredDeployment{*target}); err != nil {
-		finish(model.TakeoverStatusFailed, err.Error())
-		return
-	}
-
-	env, err := s.envRepo.FindByID(ctx, envID)
-	if err != nil {
 		finish(model.TakeoverStatusFailed, err.Error())
 		return
 	}
