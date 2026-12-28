@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getApplicationBuildConfig, saveApplicationBuildConfig } from '../../api/applications'
 import { getApplicationPipeline, listPipelineNodes, savePipelineNodes } from '../../api/pipelines'
 import { listBaseImageOptions } from '../../api/settings'
+import { toUniqueBaseImageSelectOptions } from '../../utils/baseImageOptions'
 import type { Application } from '../../types/application'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
@@ -90,11 +91,7 @@ export default function BuildConfigPanel({
       ? buildkitNode.config.runtime_base_image
       : ''
   const baseImageAutoOptions = useMemo(
-    () =>
-      (baseImagesQuery.data ?? []).map((img) => ({
-        value: img.image_ref,
-        label: `${img.name}（${img.image_ref}）`,
-      })),
+    () => toUniqueBaseImageSelectOptions(baseImagesQuery.data, { includeRefInLabel: true }),
     [baseImagesQuery.data],
   )
   const cfg = query.data

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Form, Input, Select } from 'antd'
 import { listBaseImageOptions, listBuildCredentialOptions } from '../../../api/settings'
+import { toUniqueBaseImageSelectOptions } from '../../../utils/baseImageOptions'
 
 interface BuildKitPropertiesFormProps {
   config: Record<string, unknown>
@@ -20,7 +21,9 @@ export default function BuildKitPropertiesForm({ config, str, setConfig }: Build
     queryFn: listBuildCredentialOptions,
     retry: false,
   })
-  const baseImageOptions = (baseImagesQuery.data ?? []).map((o) => ({ value: o.image_ref, label: o.name }))
+  const baseImageOptions = toUniqueBaseImageSelectOptions(baseImagesQuery.data, {
+    extraValues: [str('base_image'), str('runtime_base_image')],
+  })
   const buildCredentialOptions = (buildCredentialsQuery.data ?? []).map((o) => ({
     value: o.id,
     label: o.host ? `${o.name} (${o.type} · ${o.host})` : `${o.name} (${o.type})`,
