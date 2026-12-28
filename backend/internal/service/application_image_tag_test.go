@@ -218,3 +218,17 @@ func TestCommitImageTagSupportsDigestRef(t *testing.T) {
 		t.Fatalf("digest image not written:\n%s", content)
 	}
 }
+
+// 流水线构建产物切换了新镜像仓库（如从存量 dist 迁移至 uat）时，Kustomize 补丁自动更新目标仓库并保留基线 deployment.yaml
+func TestCommitImageTagSupportsRepositoryOverride(t *testing.T) {
+	svc, app, target, gitRepo := newImageTagFixture(t)
+	target.ImageRepository = "registry.example.com/uat/office-bpm"
+	committed, err := svc.CommitImageTag(context.Background(), app.ID, target, "v3.0.0", "admin", "dep-repo-switch", nil)
+	if err != nil || !committed {
+		t.Fatalf("commit with image repository override failed: committed=%v err=%v", committed, err)
+	}
+	content := commitContentOf(t, gitRepo.commits()[0], "envs/dev/office-bpm/kustomization.yaml")
+	if !strings.Contains(content, "registry.example.com/uat/office-bpm:v3.0.0") {
+		t.Fatalf("expected new repo image in kustomization.yaml, got:\n%s", content)
+	}
+}

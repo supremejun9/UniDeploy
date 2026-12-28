@@ -209,22 +209,17 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if target.ValuesPath != "" && !imageRefTagPattern(imageTag) {
 		return nil, errx.Validation("镜像 Tag 格式无效")
 	}
+	if in.ImageRepository != "" && target.ValuesPath != "" {
+		// 流水线构建产物携带明确镜像仓库（如从存量旧项目 dist 迁移至新项目 uat）时，
+		// 透传到 DeploymentTarget，供预检与 Kustomize Strategic Merge Patch 自动更新主容器镜像仓库。
+		target.ImageRepository = imageRepository(in.ImageRepository)
+	}
 	var precheckedDigest string
 	if target.ValuesPath != "" && s.applicationSvc != nil {
 		var merr error
-		precheckedDigest, merr = s.applicationSvc.VerifyDeployImageManifest(ctx, app, env.ID, imageTag)
+		precheckedDigest, merr = s.applicationSvc.VerifyDeployImageManifestForRepo(ctx, app, env.ID, target.ImageRepository, imageTag)
 		if merr != nil {
 			return nil, merr
-		}
-	}
-	if in.ImageRepository != "" && target.ValuesPath != "" && s.applicationSvc != nil {
-		repo, err := s.applicationSvc.ValuesImageRepositoryForEnv(ctx, app.ID, env.ID)
-		if err != nil {
-			return nil, err
-		}
-		if !sameImageRepository(repo, in.ImageRepository) {
-			return nil, errx.Validation("流水线构建产物仓库 " + in.ImageRepository + " 与部署配置镜像仓库 " + repo +
-				" 不一致；请先在部署配置把 image.repository 改为构建推送仓库，再重新运行流水线")
 		}
 	}
 	var chainSteps []model.ApprovalStep

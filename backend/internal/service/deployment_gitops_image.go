@@ -158,6 +158,12 @@ func validateTakeoverEnvironment(app *model.Application, env *model.Environment)
 // VerifyDeployImageManifest 若目标环境绑定了镜像凭证，在写入 GitLab 前调用 registry.CheckImageManifest
 // 校验目标镜像真实存在：明确 404 不存在或 401/403 凭证无权限时清晰报错阻断；未绑凭证或仓库离线不可达时按降级策略放行并记录告警。
 func (s *ApplicationService) VerifyDeployImageManifest(ctx context.Context, app *model.Application, envID, imageTag string) (string, error) {
+	return s.VerifyDeployImageManifestForRepo(ctx, app, envID, "", imageTag)
+}
+
+// VerifyDeployImageManifestForRepo 同 VerifyDeployImageManifest，支持显式指定目标镜像仓库（如流水线构建切换了新项目仓库），
+// 未指定时回落到目标环境当前 GitOps 清单主容器镜像仓库。
+func (s *ApplicationService) VerifyDeployImageManifestForRepo(ctx context.Context, app *model.Application, envID, repoOverride, imageTag string) (string, error) {
 	tag := strings.TrimSpace(imageTag)
 	if app == nil || strings.TrimSpace(envID) == "" || tag == "" || s.creds == nil {
 		return "", nil
@@ -177,9 +183,13 @@ func (s *ApplicationService) VerifyDeployImageManifest(ctx context.Context, app 
 		}
 		return "", err
 	}
-	repo, rerr := s.ValuesImageRepositoryForEnv(ctx, app.ID, envID)
-	if rerr != nil || strings.TrimSpace(repo) == "" {
-		return "", nil
+	repo := imageRepository(repoOverride)
+	if repo == "" {
+		var rerr error
+		repo, rerr = s.ValuesImageRepositoryForEnv(ctx, app.ID, envID)
+		if rerr != nil || strings.TrimSpace(repo) == "" {
+			return "", nil
+		}
 	}
 	imgHost, _ := normalizedImageLocation(repo)
 	credHost := credentialRegistryHost(*cred)
