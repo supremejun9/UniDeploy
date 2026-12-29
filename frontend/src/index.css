@@ -5322,10 +5322,15 @@ a.ud-env-pop-row:hover {
   gap: 8px;
   padding: 7px 12px;
   border-radius: 8px;
-  border: 1px solid rgba(251, 191, 36, 0.45);
+  border: 1px solid color-mix(in srgb, var(--ud-warning) 35%, var(--ud-border));
+  background: color-mix(in srgb, var(--ud-warning) 10%, var(--ud-glass-bg));
+  color: var(--ud-warning);
+  font-size: 12px;
+}
+:root[data-theme='dark'] .ud-log-slim-notice.is-warning {
+  border-color: rgba(251, 191, 36, 0.45);
   background: rgba(217, 119, 6, 0.18);
   color: #FEF3C7;
-  font-size: 12px;
 }
 
 .ud-log-pin-switch {

@@ -10,7 +10,7 @@ function inferFailureTag(reason: string): string | null {
   if (/argocd|degraded|outofsync/i.test(reason)) return 'ArgoCD'
   if (/审批|approv|reject/i.test(reason)) return '审批'
   if (/节点|config|流水线|pipeline|dag/i.test(reason)) return '流水线'
-  if (/镜像|image|docker|buildkit|构建|compile/i.test(reason)) return '构建'
+  if (/镜像|image|docker|buildkit|构建|compile|git|源码|克隆|clone|仓库|凭证|credential/i.test(reason)) return '构建'
   if (/pod|k8s|cluster|deploy|部署|超时|timeout/i.test(reason)) return '部署'
   return null
 }

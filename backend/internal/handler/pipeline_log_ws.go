@@ -92,7 +92,13 @@ func isAllowedWSOrigin(r *http.Request, allowed map[string]struct{}) bool {
 	if err != nil || u.Host == "" {
 		return false
 	}
-	return strings.EqualFold(u.Host, strings.TrimSpace(r.Host))
+	if strings.EqualFold(u.Host, strings.TrimSpace(r.Host)) {
+		return true
+	}
+	if xfHost := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); xfHost != "" {
+		return strings.EqualFold(u.Host, xfHost)
+	}
+	return false
 }
 
 // NewLogWSUpgrader 构建日志 WS 升级器：跨域白名单放行 CORS_ORIGINS 配置的前端源及同源请求，
