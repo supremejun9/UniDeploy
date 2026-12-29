@@ -134,39 +134,6 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 		return nil, err
 	}
 	environment = strings.TrimSpace(environment)
-	if app.Takeover != nil {
-		env, err := s.takeoverEnv(ctx, app)
-		if err != nil {
-			return nil, err
-		}
-		if environment != "" && environment != "all" && environment != env.Name {
-			// 请求的是非接管环境（跨环境接管的毕业绑定环境页签等）：
-			// 按部署位置聚合对应环境 Pod（失败静默跳过，与 GitOps 应用一致）。
-			// 旧单环境路径在这里返回空，毕业环境页签的 Pods/对比卡拿不到集群实际（实际镜像 '-'）
-			if err := s.apps.AttachDeploymentLocationsByID(ctx, app); err != nil {
-				return nil, err
-			}
-			return s.podsForLocations(ctx, app, environment, status, "")
-		}
-		// 接管环境：读取失败保持响亮报错（集群不可达不能呈现为空成功）
-		pods, err := k8s.ListWorkloadPods(ctx, []byte(env.K8sKubeconfig), app.Takeover.Namespace, s.workloadKindForEnv(ctx, app, env.ID), s.workloadNameForEnv(ctx, app, env.ID))
-		if err != nil {
-			return nil, errx.ServiceUnavailable("读取接管应用 Pod 失败，请检查绑定环境的 K8s 连接和工作负载读取权限")
-		}
-		out := summarizePods(pods, env.Name, status)
-		// all/未指定环境：附加毕业绑定等其他部署位置（失败静默跳过），
-		// 跨环境接管时毕业环境页签同样可见集群实际
-		if environment == "" || environment == "all" {
-			if err := s.apps.AttachDeploymentLocationsByID(ctx, app); err != nil {
-				return nil, err
-			}
-			extra, err := s.podsForLocations(ctx, app, "", status, env.ID)
-			if err == nil {
-				out = append(out, extra...)
-			}
-		}
-		return out, nil
-	}
 	// GitOps 应用按部署位置聚合：与列表/详情的位置装配同源（历史部署位置优先，
 	// 无历史回退 GitOps 绑定），迁移环境后旧环境的残留 Pod 仍可见，
 	// 不再只查当前绑定环境；旧式全局绑定（无环境且无历史）回退下方全启用环境遍历
@@ -324,25 +291,13 @@ func (s *PodService) podsForEnv(ctx context.Context, app *model.Application, env
 	namespace := app.DeploymentNamespace()
 	argocdName := ArgoCDApplicationName(app.Name, env.Name)
 	bound := false
-	switch {
-	case app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered && app.Takeover.EnvironmentID == env.ID:
-		// 接管进行中：ArgoCD 名与 namespace 以 takeover binding 为准
+	if b := s.envGitOpsBinding(ctx, app, env.ID); b != nil {
 		bound = true
-		if app.Takeover.ArgoCDApplication != "" {
-			argocdName = app.Takeover.ArgoCDApplication
+		if b.ArgoCDApplication != "" {
+			argocdName = b.ArgoCDApplication
 		}
-		if app.Takeover.Namespace != "" {
-			namespace = app.Takeover.Namespace
-		}
-	default:
-		if b := s.envGitOpsBinding(ctx, app, env.ID); b != nil {
-			bound = true
-			if b.ArgoCDApplication != "" {
-				argocdName = b.ArgoCDApplication
-			}
-			if b.Namespace != "" {
-				namespace = b.Namespace
-			}
+		if b.Namespace != "" {
+			namespace = b.Namespace
 		}
 	}
 	if bound {
@@ -398,24 +353,6 @@ func summarizePods(pods []k8s.PodInfo, environment, status string) []PodSummary 
 		})
 	}
 	return out
-}
-
-func (s *PodService) takeoverEnv(ctx context.Context, app *model.Application) (*model.Environment, error) {
-	b := app.Takeover
-	if b.Status != "registered" || b.EnvironmentID == "" || b.Namespace == "" {
-		return nil, errx.Validation("接管绑定未生效，请检查登记状态、环境和命名空间")
-	}
-	env, err := s.envs.FindByID(ctx, b.EnvironmentID)
-	if err != nil {
-		if errors.Is(err, model.ErrEnvironmentNotFound) {
-			return nil, errx.NotFound("接管应用绑定的环境不存在")
-		}
-		return nil, err
-	}
-	if !env.IsActive {
-		return nil, errx.Validation("接管应用绑定的环境未启用")
-	}
-	return env, nil
 }
 
 // PodLogResult Pod 日志读取结果
@@ -519,32 +456,12 @@ func (s *PodService) appScopedEnv(ctx context.Context, appID string, namespace s
 	}
 	want := app.DeploymentNamespace()
 	requested := strings.TrimSpace(environment)
-	var env *model.Environment
-	if requested == "" && app.Takeover != nil {
-		env, err = s.takeoverEnv(ctx, app)
-		if err != nil {
-			return nil, err
-		}
-		want = app.Takeover.Namespace
-	} else {
-		env, err = s.resolveEnv(ctx, requested)
-		if err != nil {
-			return nil, err
-		}
-		if isTakeoverEnv(app, env.ID) {
-			env, err = s.takeoverEnv(ctx, app)
-			if err != nil {
-				return nil, err
-			}
-			want = app.Takeover.Namespace
-		} else if b := s.envGitOpsBinding(ctx, app, env.ID); b != nil {
-			// 跨环境毕业的环境在绑定表有独立 namespace，须按环境绑定校验，不能用主绑定 namespace
-			if b.Namespace != "" {
-				want = b.Namespace
-			}
-		} else if app.Takeover != nil {
-			return nil, errx.Forbidden("Pod 环境与应用接管绑定不一致")
-		}
+	env, err := s.resolveEnv(ctx, requested)
+	if err != nil {
+		return nil, err
+	}
+	if b := s.envGitOpsBinding(ctx, app, env.ID); b != nil && b.Namespace != "" {
+		want = b.Namespace
 	}
 	if namespace != want {
 		return nil, errx.Forbidden("Pod 不属于该应用（namespace 与应用部署位置不一致）")
@@ -558,7 +475,7 @@ func (s *PodService) requireApplicationPod(ctx context.Context, appID string, en
 		return err
 	}
 	b := s.envGitOpsBinding(ctx, app, env.ID)
-	if app.Takeover == nil && app.GitOps == nil && b == nil {
+	if app.GitOps == nil && b == nil {
 		_, err := s.resolveForPod(ctx, namespace, pod, env.Name)
 		return err
 	}

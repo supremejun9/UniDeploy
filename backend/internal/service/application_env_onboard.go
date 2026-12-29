@@ -21,6 +21,8 @@ import (
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
@@ -69,13 +71,15 @@ type BindEnvironmentInput struct {
 	TargetContainer  string `json:"target_container"`
 	IncludeServices  bool   `json:"include_services"`
 	IncludeIngresses bool   `json:"include_ingresses"`
-	// mode=init 可选资源与服务端口
+	// mode=init 可选资源、服务端口与域名路由
 	CPURequest    string `json:"cpu_request"`
 	MemoryRequest string `json:"memory_request"`
 	CPULimit      string `json:"cpu_limit"`
 	MemoryLimit   string `json:"memory_limit"`
 	ServicePort   int    `json:"service_port"`
 	CreateService bool   `json:"create_service"`
+	IngressHost   string `json:"ingress_host"`
+	IngressClass  string `json:"ingress_class"`
 	Replicas      int    `json:"replicas"`
 }
 
@@ -468,7 +472,9 @@ func (s *ApplicationService) BindEnvironment(ctx context.Context, appID string, 
 		row, err = s.initializeEnvGitOps(ctx, app, env, GreenfieldOptions{
 			Namespace: namespace, Replicas: int32(in.Replicas),
 			CPURequest: in.CPURequest, MemoryRequest: in.MemoryRequest, CPULimit: in.CPULimit, MemoryLimit: in.MemoryLimit,
-			ServicePort: int32(in.ServicePort), CreateService: in.CreateService, CloneFromEnvID: in.CloneFromEnvID,
+			ServicePort: int32(in.ServicePort), CreateService: in.CreateService,
+			IngressHost: in.IngressHost, IngressClass: in.IngressClass,
+			CloneFromEnvID: in.CloneFromEnvID,
 		}, operator)
 		if err != nil {
 			return nil, err
@@ -482,8 +488,44 @@ func (s *ApplicationService) BindEnvironment(ctx context.Context, appID string, 
 		return nil, err
 	}
 	s.initEnvBuildConfigFromDefaults(ctx, app, env)
+	s.initEnvDefaultK8sPipeline(ctx, app, env)
 	s.notifyEnvCountsChanged()
 	return row.ToBinding(), nil
+}
+
+// initEnvDefaultK8sPipeline 为新接入的 K8s/GitOps 环境初始化标准 3 节点 DAG 流水线（已存在则不覆盖，失败仅告警）。
+func (s *ApplicationService) initEnvDefaultK8sPipeline(ctx context.Context, app *model.Application, env *model.Environment) {
+	if app == nil || env == nil || env.IsHost() || s.pipelines == nil {
+		return
+	}
+	plRepo := s.pipelines
+	if _, perr := plRepo.FindByApplicationAndEnv(ctx, app.ID, env.ID); !errors.Is(perr, model.ErrPipelineNotFound) {
+		return
+	}
+	eid := env.ID
+	p := &model.Pipeline{
+		ApplicationID: app.ID,
+		EnvironmentID: &eid,
+		Provider:      model.PipelineProviderDAG,
+	}
+	if _, uerr := plRepo.Upsert(ctx, p); uerr != nil {
+		logger.L.Warn("接入 K8s 环境后初始化默认流水线失败", zap.String("app_id", app.ID), zap.String("env_id", env.ID), zap.Error(uerr))
+		return
+	}
+	if p.ID == "" {
+		return
+	}
+	nodes := buildInitialK8sDAGNodes(p.ID, app, env)
+	if len(nodes) == 0 {
+		return
+	}
+	ptrs := make([]*model.PipelineNode, len(nodes))
+	for i := range nodes {
+		ptrs[i] = &nodes[i]
+	}
+	if rerr := plRepo.ReplaceNodes(ctx, p.ID, ptrs); rerr != nil {
+		logger.L.Warn("写入 K8s 环境默认 DAG 节点失败", zap.String("pipeline_id", p.ID), zap.Error(rerr))
+	}
 }
 
 // initEnvBuildConfigFromDefaults 接入新环境后按环境默认镜像凭证/项目初始化该环境构建配置（已存在则不覆盖，失败仅告警）。
@@ -646,41 +688,68 @@ func (s *ApplicationService) adoptExtendedEnvWorkload(ctx context.Context, app *
 	if s.clientsets != nil {
 		client, err = s.clientsets.Get(env.ID, []byte(env.K8sKubeconfig))
 	} else {
-		restCfg, rerr := k8s.RESTConfigFromCleanKubeconfig([]byte(env.K8sKubeconfig))
-		if rerr != nil {
-			err = rerr
-		} else {
-			restCfg.Timeout = 15 * time.Second
-			client, err = kubernetes.NewForConfig(restCfg)
-		}
+		client, err = k8s.ClientsetForKubeconfig([]byte(env.K8sKubeconfig))
 	}
 	if err != nil {
 		return nil, errx.ServiceUnavailableDetail("连接目标 K8s 集群失败: ", err)
 	}
 
-	header := kustomize.HeaderMeta{
-		EnvName:      env.Name,
-		Namespace:    namespace,
-		AppName:      app.Name,
-		WorkloadKind: kind,
-		WorkloadName: workload,
-	}
-	var out *kustomize.BrownfieldOutput
+	header := buildEnvHeaderMeta(env, namespace, app.Name, kind, workload)
+	var (
+		out         *kustomize.BrownfieldOutput
+		hpaManaged  bool
+		ignoreDiffs []map[string]any
+	)
 	switch kind {
 	case model.WorkloadKindStatefulSet:
 		liveSts, gerr := client.AppsV1().StatefulSets(namespace).Get(ctx, workload, metav1.GetOptions{})
 		if gerr != nil {
 			return nil, errx.Validation(fmt.Sprintf("读取存量 StatefulSet %s/%s 失败: %v", namespace, workload, gerr))
 		}
+		if k8s.HasManagedObjectLabel(liveSts.Labels) {
+			return nil, errx.Conflict(fmt.Sprintf("StatefulSet %s/%s 已被 ArgoCD 或其他平台纳管，不能原地收编", namespace, workload))
+		}
+		if sens := k8s.DetectPlaintextSensitiveEnvs(liveSts.Spec.Template.Spec.Containers, liveSts.Spec.Template.Spec.InitContainers); len(sens) > 0 {
+			return nil, errx.Validation("检测到明文敏感环境变量（请先改为 Secret 引用后再收编）: " + strings.Join(sens, ", "))
+		}
+		var hpaErr error
+		hpaManaged, hpaErr = k8s.ProbeWorkloadHPAManaged(ctx, []byte(env.K8sKubeconfig), namespace, model.WorkloadKindStatefulSet, workload)
+		if hpaErr != nil {
+			return nil, errx.ServiceUnavailableDetail("探测 HPA 失败（权限不足时拒绝收编，避免副本冲突）: ", hpaErr)
+		}
+		var stsSvcs []*corev1.Service
+		var stsIngs []*networkingv1.Ingress
+		if in.IncludeServices || in.IncludeIngresses {
+			svcs, ings := k8s.DiscoverWorkloadAccessEntries(ctx, client, namespace, workload, liveSts.Spec.Template.Labels)
+			if in.IncludeServices {
+				stsSvcs = svcs
+			}
+			if in.IncludeIngresses {
+				stsIngs = ings
+			}
+		}
 		out, err = kustomize.BuildBrownfieldStatefulSet(kustomize.BrownfieldStatefulSetInput{
 			Header:          header,
 			LiveStatefulSet: liveSts,
+			Services:        stsSvcs,
+			Ingresses:       stsIngs,
 			TargetContainer: strings.TrimSpace(in.TargetContainer),
+			HPAManaged:      hpaManaged,
 		})
+		ignoreDiffs = takeover.ChecksumIgnoreDifferencesForKind(liveSts.Spec.Template.Annotations, model.WorkloadKindStatefulSet)
 	case model.WorkloadKindCronJob:
 		liveCJ, gerr := client.BatchV1().CronJobs(namespace).Get(ctx, workload, metav1.GetOptions{})
 		if gerr != nil {
 			return nil, errx.Validation(fmt.Sprintf("读取存量 CronJob %s/%s 失败: %v", namespace, workload, gerr))
+		}
+		if k8s.HasManagedObjectLabel(liveCJ.Labels) {
+			return nil, errx.Conflict(fmt.Sprintf("CronJob %s/%s 已被 ArgoCD 或其他平台纳管，不能原地收编", namespace, workload))
+		}
+		if sens := k8s.DetectPlaintextSensitiveEnvs(
+			liveCJ.Spec.JobTemplate.Spec.Template.Spec.Containers,
+			liveCJ.Spec.JobTemplate.Spec.Template.Spec.InitContainers,
+		); len(sens) > 0 {
+			return nil, errx.Validation("检测到明文敏感环境变量（请先改为 Secret 引用后再收编）: " + strings.Join(sens, ", "))
 		}
 		out, err = kustomize.BuildBrownfieldCronJob(kustomize.BrownfieldCronJobInput{
 			Header:          header,
@@ -712,6 +781,7 @@ func (s *ApplicationService) adoptExtendedEnvWorkload(ctx context.Context, app *
 		Origin:            model.GitOpsOriginImported,
 		AutoSync:          true,
 		SelfHeal:          true,
+		HPAManaged:        hpaManaged,
 		IgnoreFields:      model.StringList{},
 		ArgoCDApplication: kustomize.ArgoCDApplicationName(app.Name, env.Name),
 		Project:           env.EffectiveArgoCDProject(),
@@ -743,11 +813,12 @@ func (s *ApplicationService) adoptExtendedEnvWorkload(ctx context.Context, app *
 		}
 		autoSync, selfHeal, allowNS := row.AutoSync, row.SelfHeal, env.AllowCreateNamespace
 		manifest, err := argocd.RenderApplicationMap(argocd.ApplicationSpec{
-			Kustomize: true, Name: row.ArgoCDApplication, Project: row.Project, SystemNamespace: "argocd",
+			Kustomize: true, WorkloadKind: kind, Name: row.ArgoCDApplication, Project: row.Project, SystemNamespace: "argocd",
 			RepoURL: row.RepoURL, TargetRevision: row.Revision, Path: row.KustomizePath,
 			DestinationServer: env.EffectiveArgoCDDestinationServer(), DestinationNamespace: namespace,
-			AutoSync: &autoSync, SelfHeal: &selfHeal, AllowCreateNamespace: &allowNS,
+			AutoSync: &autoSync, SelfHeal: &selfHeal, AllowCreateNamespace: &allowNS, HPAManaged: row.HPAManaged,
 			ApplicationID: app.ID, EnvironmentID: env.ID, EnvironmentName: env.Name,
+			IgnoreDifferences: ignoreDiffs,
 		})
 		if err != nil {
 			return nil, err

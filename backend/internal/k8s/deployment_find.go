@@ -124,8 +124,16 @@ func FindDeploymentsByNameWithClient(ctx context.Context, client kubernetes.Inte
 // hasManagedLabel 仅检查 Deployment 顶层 metadata.labels 的实例追踪标签，
 // 绝不检查 spec.template.labels（Helm/Kustomize/脚手架常在 Pod 模板打 app.kubernetes.io/instance，不能误判为已纳管）。
 func hasManagedLabel(d *appsv1.Deployment) bool {
+	if d == nil {
+		return false
+	}
+	return HasManagedObjectLabel(d.Labels)
+}
+
+// HasManagedObjectLabel 检查任意 K8s 工作负载顶层 metadata.labels 是否携带平台/ArgoCD 实例追踪标签。
+func HasManagedObjectLabel(labels map[string]string) bool {
 	for _, key := range []string{stdInstanceLabel, argoInstanceLabel} {
-		if v, ok := d.Labels[key]; ok && strings.TrimSpace(v) != "" {
+		if v, ok := labels[key]; ok && strings.TrimSpace(v) != "" {
 			return true
 		}
 	}
@@ -171,6 +179,11 @@ func detectDeploymentPlaintextSensitiveEnvs(d *appsv1.Deployment) []string {
 	if d == nil {
 		return nil
 	}
+	return DetectPlaintextSensitiveEnvs(d.Spec.Template.Spec.Containers, d.Spec.Template.Spec.InitContainers)
+}
+
+// DetectPlaintextSensitiveEnvs 检测工作负载容器/初始化容器中直接以明文 value 注入的敏感环境变量。
+func DetectPlaintextSensitiveEnvs(containers, initContainers []corev1.Container) []string {
 	var out []string
 	check := func(container string, envs []corev1.EnvVar) {
 		for _, e := range envs {
@@ -184,12 +197,12 @@ func detectDeploymentPlaintextSensitiveEnvs(d *appsv1.Deployment) []string {
 			}
 		}
 	}
-	for i := range d.Spec.Template.Spec.Containers {
-		c := &d.Spec.Template.Spec.Containers[i]
+	for i := range containers {
+		c := &containers[i]
 		check(c.Name, c.Env)
 	}
-	for i := range d.Spec.Template.Spec.InitContainers {
-		c := &d.Spec.Template.Spec.InitContainers[i]
+	for i := range initContainers {
+		c := &initContainers[i]
 		check(c.Name, c.Env)
 	}
 	sort.Strings(out)
@@ -399,4 +412,116 @@ func InspectDeploymentForAdopt(ctx context.Context, kubeconfig []byte, namespace
 		}
 	}
 	return res, nil
+}
+
+// ProbeWorkloadHPAManaged 检测指定命名空间工作负载（Deployment / StatefulSet）是否已被 HPA 接管副本数。
+func ProbeWorkloadHPAManaged(ctx context.Context, kubeconfig []byte, namespace, kind, workloadName string) (bool, error) {
+	client, err := newClientset(kubeconfig)
+	if err != nil {
+		return false, err
+	}
+	v2List, err := client.AutoscalingV2().HorizontalPodAutoscalers(namespace).List(ctx, metav1.ListOptions{})
+	if err == nil {
+		for i := range v2List.Items {
+			ref := v2List.Items[i].Spec.ScaleTargetRef
+			if strings.EqualFold(ref.Kind, kind) && ref.Name == workloadName {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if !isAutoscalingMissing(err) {
+		return false, err
+	}
+	v1List, v1Err := client.AutoscalingV1().HorizontalPodAutoscalers(namespace).List(ctx, metav1.ListOptions{})
+	if v1Err == nil {
+		for i := range v1List.Items {
+			ref := v1List.Items[i].Spec.ScaleTargetRef
+			if strings.EqualFold(ref.Kind, kind) && ref.Name == workloadName {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if isAutoscalingMissing(v1Err) {
+		return false, nil
+	}
+	return false, v1Err
+}
+
+// ListServices 列出指定命名空间的全部 Service。
+func ListServices(ctx context.Context, kubeconfig []byte, namespace string) ([]corev1.Service, error) {
+	client, err := newClientset(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	list, err := client.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return list.Items, nil
+}
+
+// ListIngresses 列出指定命名空间的全部 Ingress。
+func ListIngresses(ctx context.Context, kubeconfig []byte, namespace string) ([]networkingv1.Ingress, error) {
+	client, err := newClientset(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	list, err := client.NetworkingV1().Ingresses(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return list.Items, nil
+}
+
+// DiscoverWorkloadAccessEntries 从实时 K8s 命名空间发现与目标工作负载匹配（selector 匹配 podLabels 或同名）的伴生 Service 与 Ingress。
+func DiscoverWorkloadAccessEntries(
+	ctx context.Context,
+	client kubernetes.Interface,
+	namespace, workloadName string,
+	podLabels map[string]string,
+) ([]*corev1.Service, []*networkingv1.Ingress) {
+	if client == nil || strings.TrimSpace(namespace) == "" {
+		return nil, nil
+	}
+	var matchedSvcs []*corev1.Service
+	svcSet := map[string]bool{}
+	if svcList, err := client.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{}); err == nil && svcList != nil {
+		for i := range svcList.Items {
+			svc := &svcList.Items[i]
+			matched := false
+			if len(svc.Spec.Selector) > 0 && len(podLabels) > 0 {
+				matched = true
+				for k, v := range svc.Spec.Selector {
+					if podLabels[k] != v {
+						matched = false
+						break
+					}
+				}
+			} else if len(podLabels) == 0 && workloadName != "" && (svc.Name == workloadName || svc.Spec.Selector["app"] == workloadName || svc.Spec.Selector["app.kubernetes.io/name"] == workloadName) {
+				matched = true
+			}
+			if matched {
+				matchedSvcs = append(matchedSvcs, svc.DeepCopy())
+				svcSet[svc.Name] = true
+			}
+		}
+	}
+	if workloadName != "" && len(svcSet) == 0 {
+		// 即使未导入 Service 但存在直接指向同名后端 Service 的 Ingress，也尝试按 workloadName 匹配
+		svcSet[workloadName] = true
+	}
+	var matchedIngs []*networkingv1.Ingress
+	if len(svcSet) > 0 {
+		if ingList, err := client.NetworkingV1().Ingresses(namespace).List(ctx, metav1.ListOptions{}); err == nil && ingList != nil {
+			for i := range ingList.Items {
+				ing := &ingList.Items[i]
+				if ingressReferencesServices(ing, namespace, svcSet) {
+					matchedIngs = append(matchedIngs, ing.DeepCopy())
+				}
+			}
+		}
+	}
+	return matchedSvcs, matchedIngs
 }

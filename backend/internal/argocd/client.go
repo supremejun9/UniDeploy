@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,28 +31,9 @@ var (
 	ErrConflict            = errors.New("argocd application modified concurrently")
 	// ErrEndpointNotFound 表示 ArgoCD 网关未放行某个非核心接口（如 /api/v1/version）
 	ErrEndpointNotFound = errors.New("ArgoCD 接口不存在，请确认地址指向 ArgoCD 根路径")
-	// ErrMissingHelmSource 表示 Application 既无 spec.source 也无 spec.sources，无法更新 Helm 参数
-	ErrMissingHelmSource = errors.New("ArgoCD Application 缺少 Helm source 配置")
 )
 
-// DefaultReplicaParamKey 是 Helm 副本数参数的标准键名，与 Application 模板保持统一；
-// Chart 使用非标准键名时通过 ApplicationSpec.ReplicaParamKey 覆盖
-const DefaultReplicaParamKey = "replicaCount"
-
-// ImagePullSecretParamKey 是 Helm 镜像拉取凭证参数键（列表首项）：模板 values 的
-// imagePullSecrets[0].name（generic 系 chart 以 {{- with .Values.imagePullSecrets }}
-// 条件渲染，参数注入空数组时字段自动消失）
-const ImagePullSecretParamKey = "imagePullSecrets[0].name"
-
-// ImagePullSecretParamKeyAt 指定列表索引的拉取凭证参数键。平台凭证追加在
-// values 既有 imagePullSecrets 列表末尾（索引=列表长度），不顶替应用原有凭证
-func ImagePullSecretParamKeyAt(index int) string {
-	return fmt.Sprintf("imagePullSecrets[%d].name", index)
-}
-
-var imagePullSecretParamPattern = regexp.MustCompile(`^imagePullSecrets\[\d+]\.name$`)
-
-// MinReplicas 是副本数兜底下限（ArgoCD/K8s 渲染 replicaCount<=0 会导致 Deployment 非法）
+// MinReplicas 是副本数兜底下限（ArgoCD/K8s 渲染副本数<=0 会导致工作负载非法）
 const MinReplicas = 1
 
 // 并发保护：同一 ArgoCD Application 的 Helm 参数「读-改-写」串行化。
@@ -196,10 +176,8 @@ func appPath(name string) string {
 }
 
 type ApplicationSpec struct {
-	ValuesFiles       []string
-	ReleaseName       string
-	UseValuesReplicas bool
-	Name              string
+	ReleaseName string
+	Name        string
 	// Project ArgoCD AppProject 名：平台与接管应用统一按环境名派生（环境 dev → project dev）
 	Project string
 	// SystemNamespace Application 自身所在命名空间；空值渲染为 argocd
@@ -207,32 +185,20 @@ type ApplicationSpec struct {
 	RepoURL         string
 	TargetRevision  string
 	Path            string
-	// Takeover 接管形态开关：不渲染 finalizer、syncPolicy.automated 与
-	// image.tag 参数（接管瞬间不得突变工作负载，三项由接管渲染方追加标签）
+	// Takeover 接管形态开关：不渲染 finalizer 与 syncPolicy.automated
 	Takeover bool
-	// PureGitOps 纯 GitOps 模式（S5）：镜像版本由 Git values.yaml 承载，不向 ArgoCD
-	// 渲染 image.tag 参数，避免 helm.parameters 高优先级覆盖 Git values.yaml 与漂移回填
+	// PureGitOps 纯 GitOps 模式：镜像版本完全由 Git kustomization.yaml 承载
 	PureGitOps           bool
 	DestinationNamespace string
 	DestinationServer    string
 	ImageTag             string
-	// Replicas 期望副本数（helm 参数 replicaCount；<=0 时渲染为 1）
-	Replicas int
-	// ReplicaParamKey Helm 副本数参数键名；空值渲染为 DefaultReplicaParamKey（replicaCount），
-	// Chart 使用非标准键名（如 replicas）时显式覆盖，保证与 SetHelmParameters 使用同一键名
-	ReplicaParamKey string
-	// ImagePullSecret 镜像拉取凭证 Secret 名（helm 参数 imagePullSecrets[N].name）；
-	// 空值不渲染该参数（同时实现解绑时参数清除）
-	ImagePullSecret string
-	// ImagePullSecretIndex 拉取凭证注入的列表索引：取 values 既有 imagePullSecrets
-	// 列表长度（追加语义），避免 [0] 顶替应用原有第一项凭证
-	ImagePullSecretIndex int
-	// IgnoreDifferences ArgoCD 差异免管规则（spec.ignoreDifferences 原样透传）：
-	// 反推/种子模板无法复现的集群侧字段（如原 chart 的 checksum/* 注解）在此登记，
-	// 避免 ArgoCD 永久显示 drift。仅显式传入时渲染
+	Replicas             int
+	// IgnoreDifferences ArgoCD 差异免管规则（spec.ignoreDifferences 原样透传）
 	IgnoreDifferences []map[string]any
-	// Kustomize 纯 Kustomize 目录编排模式（v2.0 标配）：source 仅输出 repoURL/targetRevision/path，绝不输出 helm 块
+	// Kustomize 纯 Kustomize 目录编排模式（v2.0 标配）：source 仅输出 repoURL/targetRevision/path
 	Kustomize bool
+	// WorkloadKind 工作负载类型（Deployment / StatefulSet / CronJob），用于 HPA /spec/replicas 免管匹配
+	WorkloadKind string
 	// CascadeFinalizer 显式挂载 resources-finalizer.argocd.argoproj.io；v2.0 默认 false 确保解绑默认非级联
 	CascadeFinalizer bool
 	// AutoSync / SelfHeal 按环境绑定精细控制 syncPolicy.automated（nil 时按 !Takeover 默认开启）
@@ -240,21 +206,13 @@ type ApplicationSpec struct {
 	SelfHeal *bool
 	// AllowCreateNamespace 控制 syncOptions 是否包含 CreateNamespace=true（nil 时默认 true）
 	AllowCreateNamespace *bool
-	// HPAManaged HPA 接管副本数时自动在 apps/Deployment ignoreDifferences 追加 /spec/replicas
+	// HPAManaged HPA 接管副本数时自动在对应工作负载 ignoreDifferences 追加 /spec/replicas
 	HPAManaged bool
 	// ApplicationID / EnvironmentID / EnvironmentName / Labels 顶层归属标签
 	ApplicationID   string
 	EnvironmentID   string
 	EnvironmentName string
 	Labels          map[string]string
-}
-
-// IsHelmMode 判断是否渲染 legacy helm 块；v2.0 Kustomize 模式恒返回 false。
-func (s ApplicationSpec) IsHelmMode() bool {
-	if s.Kustomize {
-		return false
-	}
-	return len(s.ValuesFiles) > 0 || s.ReleaseName != "" || s.ImageTag != "" || s.ImagePullSecret != ""
 }
 
 // AutomatedEnabled 返回是否启用 syncPolicy.automated。
@@ -308,20 +266,31 @@ func (s ApplicationSpec) MergedIgnoreDifferences() []map[string]any {
 	if !s.HPAManaged {
 		return s.IgnoreDifferences
 	}
-	return EnsureReplicasIgnored(s.IgnoreDifferences)
+	return EnsureReplicasIgnored(s.IgnoreDifferences, s.WorkloadKind)
 }
 
-// EnsureReplicasIgnored 在 apps/Deployment 的 ignoreDifferences jsonPointers 中幂等注入 /spec/replicas。
-func EnsureReplicasIgnored(existing []map[string]any) []map[string]any {
+// EnsureReplicasIgnored 在 apps/<Deployment|StatefulSet> 的 ignoreDifferences jsonPointers 中幂等注入 /spec/replicas；
+// CronJob 无 spec.replicas 字段，保持原列表不变。
+func EnsureReplicasIgnored(existing []map[string]any, workloadKind ...string) []map[string]any {
+	targetKind := "Deployment"
+	if len(workloadKind) > 0 {
+		rawKind := strings.TrimSpace(workloadKind[0])
+		switch {
+		case strings.EqualFold(rawKind, "CronJob"):
+			return existing
+		case strings.EqualFold(rawKind, "StatefulSet"):
+			targetKind = "StatefulSet"
+		}
+	}
 	out := make([]map[string]any, 0, len(existing)+1)
-	foundDeployment := false
+	foundWorkload := false
 	for _, entry := range existing {
 		cloned, _ := cloneJSONValue(entry).(map[string]any)
 		if cloned == nil {
 			continue
 		}
-		if cloned["group"] == "apps" && cloned["kind"] == "Deployment" {
-			foundDeployment = true
+		if cloned["group"] == "apps" && cloned["kind"] == targetKind {
+			foundWorkload = true
 			seen := map[string]bool{"/spec/replicas": true}
 			ptrs := []string{"/spec/replicas"}
 			switch raw := cloned["jsonPointers"].(type) {
@@ -345,10 +314,10 @@ func EnsureReplicasIgnored(existing []map[string]any) []map[string]any {
 		}
 		out = append(out, cloned)
 	}
-	if !foundDeployment {
+	if !foundWorkload {
 		out = append([]map[string]any{{
 			"group":        "apps",
-			"kind":         "Deployment",
+			"kind":         targetKind,
 			"jsonPointers": []string{"/spec/replicas"},
 		}}, out...)
 	}
@@ -436,42 +405,69 @@ func (c *Client) DeleteApplicationInProject(ctx context.Context, name, project s
 	return c.withoutRedirects().do(ctx, http.MethodDelete, appPathInProject(name, project), nil, nil)
 }
 
-// ClearApplicationFinalizersInProject 非级联摘除前清理历史残留 finalizers，防止误级联销毁线上资源。
+// ClearApplicationFinalizersInProject 非级联摘除前同时清空 spec.syncPolicy 与 metadata.finalizers（带 409 冲突重试），
+// 防止残留 resources-finalizer 或 auto-sync prune 在解绑瞬间误级联销毁线上资源。
 func (c *Client) ClearApplicationFinalizersInProject(ctx context.Context, name, project string) error {
-	live, err := c.GetApplicationInProject(ctx, name, project)
-	if err != nil {
-		if errors.Is(err, ErrApplicationNotFound) {
+	lock := applicationParamLock(name)
+	lock.Lock()
+	defer lock.Unlock()
+
+	var lastErr error
+	for i := 0; i < maxUpdateRetries; i++ {
+		live, err := c.GetApplicationInProject(ctx, name, project)
+		if err != nil {
+			if errors.Is(err, ErrApplicationNotFound) {
+				return nil
+			}
+			return err
+		}
+		meta, _ := live["metadata"].(map[string]any)
+		spec, _ := live["spec"].(map[string]any)
+
+		hasFinalizers := false
+		if meta != nil {
+			switch f := meta["finalizers"].(type) {
+			case []any:
+				hasFinalizers = len(f) > 0
+			case []string:
+				hasFinalizers = len(f) > 0
+			}
+		}
+		hasSyncPolicy := false
+		if spec != nil && spec["syncPolicy"] != nil {
+			if sp, ok := spec["syncPolicy"].(map[string]any); !ok || len(sp) > 0 {
+				hasSyncPolicy = true
+			}
+		}
+		if !hasFinalizers && !hasSyncPolicy {
 			return nil
 		}
-		return err
-	}
-	meta, _ := live["metadata"].(map[string]any)
-	if meta == nil {
-		return nil
-	}
-	rawFinalizers, has := meta["finalizers"]
-	if !has || rawFinalizers == nil {
-		return nil
-	}
-	switch f := rawFinalizers.(type) {
-	case []any:
-		if len(f) == 0 {
+		if meta != nil {
+			delete(meta, "finalizers")
+		}
+		if spec != nil {
+			delete(spec, "syncPolicy")
+		}
+		err = c.PutApplicationInProject(ctx, name, project, live)
+		if err == nil || errors.Is(err, ErrApplicationNotFound) {
 			return nil
 		}
-	case []string:
-		if len(f) == 0 {
-			return nil
+		if !errors.Is(err, ErrConflict) {
+			return err
 		}
+		lastErr = err
 	}
-	delete(meta, "finalizers")
-	return c.PutApplicationInProject(ctx, name, project, live)
+	return lastErr
 }
 
 // DeleteApplicationWithCascade 按显式级联策略删除 Application：
-// cascade=false（默认安全解绑）只摘除 ArgoCD CR 保留集群运行负载；cascade=true 级联销毁集群资源。
+// cascade=false（默认安全解绑）先清空 spec.syncPolicy 与 metadata.finalizers 再摘除 ArgoCD CR（保留集群运行负载）；
+// cascade=true 级联销毁集群资源。404 视为已不存在幂等成功，其余错误原样上抛阻断后续删 Git 目录。
 func (c *Client) DeleteApplicationWithCascade(ctx context.Context, name, project string, cascade bool) error {
 	if !cascade {
-		_ = c.ClearApplicationFinalizersInProject(ctx, name, project)
+		if err := c.ClearApplicationFinalizersInProject(ctx, name, project); err != nil {
+			return err
+		}
 	}
 	q := url.Values{}
 	if cascade {
@@ -483,7 +479,13 @@ func (c *Client) DeleteApplicationWithCascade(ctx context.Context, name, project
 		q.Set("project", project)
 	}
 	path := appPath(name) + "?" + q.Encode()
-	return c.withoutRedirects().do(ctx, http.MethodDelete, path, nil, nil)
+	if err := c.withoutRedirects().do(ctx, http.MethodDelete, path, nil, nil); err != nil {
+		if errors.Is(err, ErrApplicationNotFound) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // maxUpdateRetries 读-改-写冲突重试上限：409 表示他人已先写入（resourceVersion 过期），
@@ -687,61 +689,63 @@ func (c *Client) confirmApplicationWrite(ctx context.Context, spec ApplicationSp
 	return err
 }
 
-// PatchDeploymentImage 镜像/拉取凭证参数读改写。imagePullSecrets[*].name 参数族
-// 由平台独占：注入前清除其他索引的历史注入（values 列表长度变化后残留参数会
-// 顶替原有凭证），解绑（pullSecret 为空）时清除全部索引
-func PatchDeploymentImage(source map[string]any, tag, pullSecret string, pullSecretIndex int) (bool, error) {
-	manifest := map[string]any{"spec": map[string]any{"source": source}}
-	changed := false
-	if HelmParameterValue(manifest, "image.tag") != tag {
-		if tag == "" {
-			removed, _ := removeHelmParameter(source, "image.tag")
-			changed = changed || removed
-		} else {
-			updated, err := upsertHelmParameter(source, "image.tag", tag)
-			if err != nil {
-				return false, err
-			}
-			changed = changed || updated
+// SpecInfoValue 读取 Application.spec.info 中指定键的值（非 Kustomize 场景跟踪键值用）。
+func SpecInfoValue(app map[string]any, name string) string {
+	spec, _ := app["spec"].(map[string]any)
+	infos, _ := spec["info"].([]any)
+	for _, raw := range infos {
+		item, _ := raw.(map[string]any)
+		if key, _ := item["name"].(string); key == name {
+			val, _ := item["value"].(string)
+			return val
 		}
 	}
-	key := ImagePullSecretParamKeyAt(pullSecretIndex)
-	if pullSecret != "" && HelmParameterValue(manifest, key) == pullSecret && !hasStrayPullSecretParams(source, key) {
-		return changed, nil
-	}
-	helm, _ := source["helm"].(map[string]any)
-	params, _ := helm["parameters"].([]any)
-	for _, p := range params {
-		param, _ := p.(map[string]any)
-		name, _ := param["name"].(string)
-		if imagePullSecretParamPattern.MatchString(name) && name != key {
-			removed, _ := removeHelmParameter(source, name)
-			changed = changed || removed
-		}
-	}
-	if pullSecret == "" {
-		removed, _ := removeHelmParameter(source, key)
-		return changed || removed, nil
-	}
-	updated, err := upsertHelmParameter(source, key, pullSecret)
-	if err != nil {
-		return false, err
-	}
-	return changed || updated, nil
+	return ""
 }
 
-// hasStrayPullSecretParams 是否存在注入索引之外的平台拉取凭证参数
-func hasStrayPullSecretParams(source map[string]any, key string) bool {
-	helm, _ := source["helm"].(map[string]any)
-	params, _ := helm["parameters"].([]any)
-	for _, p := range params {
-		param, _ := p.(map[string]any)
-		name, _ := param["name"].(string)
-		if imagePullSecretParamPattern.MatchString(name) && name != key {
+// SetSpecInfoValue 在 Application.spec.info 中写入或删除指定键值，返回是否发生变更。
+func SetSpecInfoValue(app map[string]any, name, value string) bool {
+	spec, ok := app["spec"].(map[string]any)
+	if !ok {
+		return false
+	}
+	infos, _ := spec["info"].([]any)
+	if value == "" {
+		if len(infos) == 0 {
+			return false
+		}
+		kept := make([]any, 0, len(infos))
+		removed := false
+		for _, raw := range infos {
+			item, _ := raw.(map[string]any)
+			if key, _ := item["name"].(string); key == name {
+				removed = true
+				continue
+			}
+			kept = append(kept, raw)
+		}
+		if !removed {
+			return false
+		}
+		if len(kept) == 0 {
+			delete(spec, "info")
+		} else {
+			spec["info"] = kept
+		}
+		return true
+	}
+	for _, raw := range infos {
+		item, _ := raw.(map[string]any)
+		if key, _ := item["name"].(string); key == name {
+			if cur, _ := item["value"].(string); cur == value {
+				return false
+			}
+			item["value"] = value
 			return true
 		}
 	}
-	return false
+	spec["info"] = append(infos, map[string]any{"name": name, "value": value})
+	return true
 }
 
 // ArgoCD may hide a missing app as 403 if the project is not specified.
@@ -752,190 +756,6 @@ func (c *Client) HasApplication(ctx context.Context, name string, project string
 		}
 		return false, err
 	}
-	return true, nil
-}
-
-// SetHelmParameters 单次读-改-写批量设置 Helm 参数（兼容 spec.source 与
-// spec.sources 两种结构）：value 为空删除该参数（解绑镜像拉取凭证等清除场景），
-// 参数本就不存在时视为已达标；replicaCount 值小于 MinReplicas 时兜底为
-// MinReplicas。全部 source 均无 helm 配置时报 ErrMissingHelmSource，所有参数
-// 均已达标时不发起 PUT。同一应用的读改写按应用名粒度互斥锁串行化；
-// 跨副本/外部修改引发的 409 冲突重新 GET 后重试
-func (c *Client) SetHelmParameters(ctx context.Context, appName string, params map[string]string) error {
-	if appName == "" || len(params) == 0 {
-		return errors.New("应用名与参数不能为空")
-	}
-
-	lock := applicationParamLock(appName)
-	lock.Lock()
-	defer lock.Unlock()
-
-	var lastErr error
-	for i := 0; i < maxUpdateRetries; i++ {
-		var app map[string]any
-		if err := c.do(ctx, http.MethodGet, appPath(appName), nil, &app); err != nil {
-			return err
-		}
-		spec, ok := app["spec"].(map[string]any)
-		if !ok {
-			return fmt.Errorf("%w: %s", ErrMissingHelmSource, appName)
-		}
-		writable := false
-		changed := false
-		apply := func(src map[string]any) {
-			for key, value := range params {
-				if value == "" {
-					found, has := removeHelmParameter(src, key)
-					writable = writable || has
-					changed = changed || found
-					continue
-				}
-				if key == DefaultReplicaParamKey {
-					if n, err := strconv.Atoi(value); err == nil && n < MinReplicas {
-						value = strconv.Itoa(MinReplicas)
-					}
-				}
-				ok, err := upsertHelmParameter(src, key, value)
-				if err != nil {
-					return
-				}
-				writable = writable || ok
-				changed = changed || ok
-			}
-		}
-		if src, ok := spec["source"].(map[string]any); ok {
-			apply(src)
-		}
-		if sources, ok := spec["sources"].([]any); ok {
-			for _, s := range sources {
-				src, ok := s.(map[string]any)
-				if !ok {
-					continue
-				}
-				apply(src)
-			}
-		}
-		if !writable {
-			return fmt.Errorf("%w: %s", ErrMissingHelmSource, appName)
-		}
-		if !changed {
-			return nil
-		}
-		err := c.do(ctx, http.MethodPut, appPath(appName), app, nil)
-		if err == nil || !errors.Is(err, ErrConflict) {
-			return err
-		}
-		lastErr = err
-	}
-	return lastErr
-}
-
-// removeHelmParameter 从单个 source 的 helm.parameters 中删除指定参数。
-// 返回（是否删除了参数，source 是否存在 helm 配置）
-func removeHelmParameter(source map[string]any, key string) (bool, bool) {
-	helm, ok := source["helm"].(map[string]any)
-	if !ok {
-		return false, false
-	}
-	params, ok := helm["parameters"].([]any)
-	if !ok {
-		return false, true
-	}
-	kept := make([]any, 0, len(params))
-	removed := false
-	for _, p := range params {
-		param, ok := p.(map[string]any)
-		if !ok {
-			kept = append(kept, p)
-			continue
-		}
-		if name, _ := param["name"].(string); name == key {
-			removed = true
-			continue
-		}
-		kept = append(kept, p)
-	}
-	if removed {
-		if len(kept) == 0 {
-			delete(helm, "parameters")
-		} else {
-			helm["parameters"] = kept
-		}
-	}
-	return removed, true
-}
-
-// HelmParameterValue 读取应用清单 source / sources[].helm.parameters 中的参数值，
-// 多 source 时返回首个命中；未配置返回空串（Webhook 收敛前比对目标镜像用）
-func HelmParameterValue(app map[string]any, name string) string {
-	spec, _ := app["spec"].(map[string]any)
-	read := func(source map[string]any) string {
-		helm, ok := source["helm"].(map[string]any)
-		if !ok {
-			return ""
-		}
-		params, ok := helm["parameters"].([]any)
-		if !ok {
-			return ""
-		}
-		for _, p := range params {
-			param, ok := p.(map[string]any)
-			if !ok {
-				continue
-			}
-			if key, _ := param["name"].(string); key == name {
-				value, _ := param["value"].(string)
-				return value
-			}
-		}
-		return ""
-	}
-	if source, ok := spec["source"].(map[string]any); ok {
-		if v := read(source); v != "" {
-			return v
-		}
-	}
-	sources, ok := spec["sources"].([]any)
-	if !ok {
-		return ""
-	}
-	for _, s := range sources {
-		source, ok := s.(map[string]any)
-		if !ok {
-			continue
-		}
-		if v := read(source); v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-// upsertHelmParameter 在单个 source 的 helm.parameters 中更新或追加参数；
-// source 无 helm 配置时补齐。返回是否命中了可写的 source
-func upsertHelmParameter(source map[string]any, key, value string) (bool, error) {
-	helm, ok := source["helm"].(map[string]any)
-	if !ok {
-		source["helm"] = map[string]any{
-			"parameters": []any{map[string]any{"name": key, "value": value}},
-		}
-		return true, nil
-	}
-	params, ok := helm["parameters"].([]any)
-	if !ok {
-		params = []any{}
-	}
-	for _, p := range params {
-		param, ok := p.(map[string]any)
-		if !ok {
-			continue
-		}
-		if name, _ := param["name"].(string); name == key {
-			param["value"] = value
-			return true, nil
-		}
-	}
-	helm["parameters"] = append(params, map[string]any{"name": key, "value": value})
 	return true, nil
 }
 
@@ -1124,78 +944,6 @@ func (c *Client) ListApplications(ctx context.Context) ([]ApplicationSummary, er
 	return apps, nil
 }
 
-// HistoryEntry 是 ArgoCD 部署历史的一条记录；ImageTag 从 source.helm.parameters 的 image.tag 参数中提取
-type HistoryEntry struct {
-	ID         int       `json:"id"`
-	Revision   string    `json:"revision"`
-	DeployedAt time.Time `json:"deployed_at"`
-	ImageTag   string    `json:"image_tag"`
-}
-
-type helmParameters struct {
-	Parameters []struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
-	} `json:"parameters"`
-}
-
-type applicationSource struct {
-	Helm *helmParameters `json:"helm"`
-}
-
-type applicationHistoryResponse struct {
-	Status struct {
-		History []struct {
-			ID         int                 `json:"id"`
-			Revision   string              `json:"revision"`
-			DeployedAt time.Time           `json:"deployedAt"`
-			Source     *applicationSource  `json:"source"`
-			Sources    []applicationSource `json:"sources"`
-		} `json:"history"`
-	} `json:"status"`
-}
-
-func (c *Client) GetApplicationHistory(ctx context.Context, name string) ([]HistoryEntry, error) {
-	var app applicationHistoryResponse
-	if err := c.do(ctx, http.MethodGet, appPath(name), nil, &app); err != nil {
-		return nil, err
-	}
-	history := make([]HistoryEntry, 0, len(app.Status.History))
-	for _, h := range app.Status.History {
-		entry := HistoryEntry{ID: h.ID, Revision: h.Revision, DeployedAt: h.DeployedAt}
-		extract := func(src *applicationSource) {
-			if src == nil || src.Helm == nil || entry.ImageTag != "" {
-				return
-			}
-			for _, p := range src.Helm.Parameters {
-				if p.Name == "image.tag" {
-					entry.ImageTag = p.Value
-					return
-				}
-			}
-		}
-		extract(h.Source)
-		for i := range h.Sources {
-			extract(&h.Sources[i])
-		}
-		history = append(history, entry)
-	}
-	return history, nil
-}
-
-// FindHistoryIDByImageTag 在部署历史中查找部署过指定镜像 Tag 的最新记录
-func FindHistoryIDByImageTag(history []HistoryEntry, imageTag string) (int, bool) {
-	found := false
-	historyID := -1
-	for _, h := range history {
-		if h.ImageTag == imageTag && h.ID > historyID {
-			historyID = h.ID
-			found = true
-		}
-	}
-	return historyID, found
-}
-
 func (c *Client) SyncApplication(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodPost, appPath(name)+"/sync", map[string]any{}, nil)
 }
@@ -1286,11 +1034,6 @@ func (c *Client) withoutRedirects() *Client {
 	copy := *c
 	copy.http = &h
 	return &copy
-}
-
-func (c *Client) RollbackApplication(ctx context.Context, name string, historyID int) error {
-	body := map[string]any{"id": historyID}
-	return c.do(ctx, http.MethodPost, appPath(name)+"/rollback", body, nil)
 }
 
 type VersionInfo struct {

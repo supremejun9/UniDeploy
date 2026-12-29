@@ -19,11 +19,15 @@ type HarborClient struct {
 }
 
 func NewHarborClient(baseURL string, username string, password string) *HarborClient {
+	return NewHarborClientWithTLS(baseURL, username, password, false)
+}
+
+func NewHarborClientWithTLS(baseURL string, username string, password string, insecureSkipVerify bool) *HarborClient {
 	return &HarborClient{
 		baseURL:  strings.TrimSuffix(baseURL, "/"),
 		username: username,
 		password: password,
-		http:     newRegistryHTTPClient(15 * time.Second),
+		http:     newRegistryHTTPClientWithTLS(15*time.Second, insecureSkipVerify),
 	}
 }
 

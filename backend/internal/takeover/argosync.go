@@ -118,8 +118,19 @@ func ChecksumIgnoreDifferences(d *appsv1.Deployment) []map[string]any {
 	if d == nil {
 		return nil
 	}
+	return ChecksumIgnoreDifferencesForKind(d.Spec.Template.Annotations, "Deployment")
+}
+
+// ChecksumIgnoreDifferencesForKind 对任意 apps/* 工作负载（Deployment / StatefulSet）Pod 模板上的 checksum/* 注解生成免管规则。
+func ChecksumIgnoreDifferencesForKind(podAnnotations map[string]string, kind string) []map[string]any {
+	if len(podAnnotations) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(kind) == "" {
+		kind = "Deployment"
+	}
 	var pointers []string
-	for k := range d.Spec.Template.Annotations {
+	for k := range podAnnotations {
 		if strings.HasPrefix(k, "checksum/") {
 			pointers = append(pointers, "/spec/template/metadata/annotations/"+strings.ReplaceAll(k, "/", "~1"))
 		}
@@ -130,7 +141,7 @@ func ChecksumIgnoreDifferences(d *appsv1.Deployment) []map[string]any {
 	sort.Strings(pointers)
 	return []map[string]any{{
 		"group":        "apps",
-		"kind":         "Deployment",
+		"kind":         kind,
 		"jsonPointers": pointers,
 	}}
 }

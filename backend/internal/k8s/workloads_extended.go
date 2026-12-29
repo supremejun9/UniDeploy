@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/model"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -84,9 +85,14 @@ func GetCronJob(ctx context.Context, kubeconfig []byte, namespace, name string) 
 	return cj, nil
 }
 
-// buildManualCronJobName 生成满足 K8s 63 字符上限的手动触发 Job 名：<cronJobName>-manual-<unix>。
-func buildManualCronJobName(cronJobName string, now time.Time) string {
-	suffix := fmt.Sprintf("-manual-%d", now.Unix())
+// buildManualCronJobName 生成满足 K8s 63 字符上限且带随机后缀的手动触发 Job 名：
+// <cronJobName>-manual-<6位随机hex>，消除同秒并发/连击触发时的 409 Conflict。
+func buildManualCronJobName(cronJobName string, _ time.Time) string {
+	uid := strings.ReplaceAll(uuid.NewString(), "-", "")
+	if len(uid) > 6 {
+		uid = uid[:6]
+	}
+	suffix := fmt.Sprintf("-manual-%s", uid)
 	maxPrefix := maxCronJobManualNameLen - len(suffix)
 	prefix := strings.ToLower(strings.TrimSpace(cronJobName))
 	if len(prefix) > maxPrefix {
@@ -328,14 +334,22 @@ func listWorkloadRawPods(ctx context.Context, clientset kubernetes.Interface, na
 
 // CollectWorkloadPodHealth 采集目标工作负载下所有匹配 Pod 的逐容器重启、OOM 与异常等待状态。
 func CollectWorkloadPodHealth(ctx context.Context, kubeconfig []byte, namespace, workloadKind, workloadName string) ([]PodRestartSnapshot, error) {
+	clientset, err := newClientset(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	return CollectWorkloadPodHealthWithClient(ctx, clientset, namespace, workloadKind, workloadName)
+}
+
+// CollectWorkloadPodHealthWithClient 复用已缓存的 kubernetes.Interface 采集目标工作负载的 Pod 容器健康快照。
+func CollectWorkloadPodHealthWithClient(ctx context.Context, clientset kubernetes.Interface, namespace, workloadKind, workloadName string) ([]PodRestartSnapshot, error) {
 	namespace = strings.TrimSpace(namespace)
 	workloadName = strings.TrimSpace(workloadName)
 	if namespace == "" || workloadName == "" {
 		return nil, fmt.Errorf("工作负载命名空间和名称不能为空")
 	}
-	clientset, err := newClientset(kubeconfig)
-	if err != nil {
-		return nil, err
+	if clientset == nil {
+		return nil, fmt.Errorf("kubernetes client 不能为空")
 	}
 	podItems, err := listWorkloadRawPods(ctx, clientset, namespace, workloadKind, workloadName)
 	if err != nil {

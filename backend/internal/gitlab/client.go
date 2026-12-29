@@ -565,6 +565,24 @@ func (c *Client) ListTags(ctx context.Context, projectID string) ([]Tag, error) 
 	return tags, nil
 }
 
+// CreateTag 在指定 ref（分支名、tag 或 commit SHA）上创建仓库标签（POST /projects/:id/repository/tags）。
+func (c *Client) CreateTag(ctx context.Context, projectID, tagName, ref, message string) error {
+	projectID = strings.TrimSpace(projectID)
+	tagName = strings.TrimSpace(tagName)
+	ref = strings.TrimSpace(ref)
+	if projectID == "" || tagName == "" || ref == "" {
+		return fmt.Errorf("创建标签的项目、标签名与引用均不能为空")
+	}
+	body := map[string]any{
+		"tag_name": tagName,
+		"ref":      ref,
+	}
+	if msg := strings.TrimSpace(message); msg != "" {
+		body["message"] = msg
+	}
+	return c.do(ctx, http.MethodPost, "/projects/"+ProjectIDPath(projectID)+"/repository/tags", nil, body, nil)
+}
+
 // CreateBranch 从 ref 创建分支（分支已存在返回 ErrConflict）
 func (c *Client) CreateBranch(ctx context.Context, projectID, branch, ref string) error {
 	q := url.Values{"branch": []string{branch}, "ref": []string{ref}}

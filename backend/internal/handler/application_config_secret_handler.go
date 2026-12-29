@@ -163,12 +163,12 @@ func (h *ApplicationConfigSecretHandler) CreateSecret(c *gin.Context) {
 			return
 		}
 	}
-	secret, err := h.svc.CreateSecret(c.Request.Context(), appID, req, user.Username)
+	res, err := h.svc.CreateSecretWithResult(c.Request.Context(), appID, req, user.Username)
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	response.Created(c, secret)
+	response.Created(c, res)
 }
 
 // UpdateSecret PUT /api/v1/applications/:id/secrets/:secretId
@@ -196,12 +196,12 @@ func (h *ApplicationConfigSecretHandler) UpdateSecret(c *gin.Context) {
 			return
 		}
 	}
-	secret, err := h.svc.UpdateSecret(c.Request.Context(), appID, secretID, req, user.Username)
+	res, err := h.svc.UpdateSecretWithResult(c.Request.Context(), appID, secretID, req, user.Username)
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	response.OK(c, secret)
+	response.OK(c, res)
 }
 
 // DeleteSecret DELETE /api/v1/applications/:id/secrets/:secretId

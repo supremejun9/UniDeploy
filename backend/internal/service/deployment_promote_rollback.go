@@ -17,12 +17,13 @@ import (
 
 // CrossRegistryCredential 跨仓镜像流式同步凭据（与 Track B1 registry.SyncImageAcrossRegistries 解耦）。
 type CrossRegistryCredential struct {
-	Type        string
-	RegistryURL string
-	Username    string
-	Secret      string
-	Region      string
-	ProjectID   string
+	Type                  string
+	RegistryURL           string
+	Username              string
+	Secret                string
+	Region                string
+	ProjectID             string
+	InsecureSkipTLSVerify bool
 }
 
 // CrossRegistrySyncRequest 跨镜像仓库流式同步请求。
@@ -116,12 +117,13 @@ func (s *ApplicationService) ResolveEnvRegistrySyncInfo(ctx context.Context, app
 	if cfg != nil && cfg.RegistryCredentialID != "" && s.creds != nil {
 		if rc, err := s.creds.FindByID(ctx, cfg.RegistryCredentialID); err == nil && rc != nil {
 			cred = &CrossRegistryCredential{
-				Type:        rc.Type,
-				RegistryURL: rc.RegistryURL,
-				Username:    rc.Username,
-				Secret:      rc.Secret,
-				Region:      rc.Region,
-				ProjectID:   rc.ProjectID,
+				Type:                  rc.Type,
+				RegistryURL:           rc.RegistryURL,
+				Username:              rc.Username,
+				Secret:                rc.Secret,
+				Region:                rc.Region,
+				ProjectID:             rc.ProjectID,
+				InsecureSkipTLSVerify: rc.InsecureSkipTLSVerify,
 			}
 			if repoRef == "" {
 				regURL, _ := applicationRegistryURL(cfg.RegistryURL, rc.RegistryURL)
@@ -147,12 +149,13 @@ func (s *ApplicationService) ResolveEnvRegistrySyncInfo(ctx context.Context, app
 				if credentialRegistryHost(creds[i]) == host {
 					rc := creds[i]
 					cred = &CrossRegistryCredential{
-						Type:        rc.Type,
-						RegistryURL: rc.RegistryURL,
-						Username:    rc.Username,
-						Secret:      rc.Secret,
-						Region:      rc.Region,
-						ProjectID:   rc.ProjectID,
+						Type:                  rc.Type,
+						RegistryURL:           rc.RegistryURL,
+						Username:              rc.Username,
+						Secret:                rc.Secret,
+						Region:                rc.Region,
+						ProjectID:             rc.ProjectID,
+						InsecureSkipTLSVerify: rc.InsecureSkipTLSVerify,
 					}
 					break
 				}
@@ -439,10 +442,15 @@ func (s *ApplicationService) PreviewRollbackManifests(ctx context.Context, appID
 	}
 
 	actions := envAppCommitActions(t.dir, curSnap, nextFiles)
+	dirPrefix := strings.TrimSuffix(t.dir, "/") + "/"
 	changes := make([]RollbackFileChange, 0, len(actions))
 	for _, a := range actions {
+		relPath := strings.TrimPrefix(a.FilePath, dirPrefix)
+		if relPath == "" || relPath == a.FilePath {
+			relPath = path.Base(a.FilePath)
+		}
 		changes = append(changes, RollbackFileChange{
-			Path:   path.Base(a.FilePath),
+			Path:   relPath,
 			Action: a.Action,
 		})
 	}
@@ -511,14 +519,21 @@ func (s *DeploymentService) syncCrossRegistryImageIfNeeded(ctx context.Context, 
 	}
 	syncCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
+	skipTLS := (srcCred != nil && srcCred.InsecureSkipTLSVerify) || (tgtCred != nil && tgtCred.InsecureSkipTLSVerify)
 	res, err := s.crossRegistrySyncer(syncCtx, CrossRegistrySyncRequest{
-		SourceRef:  srcRepo + ":" + source.ImageTag,
-		TargetRef:  tgtRepo + ":" + source.ImageTag,
-		SourceCred: srcCred,
-		TargetCred: tgtCred,
+		SourceRef:          srcRepo + ":" + source.ImageTag,
+		TargetRef:          tgtRepo + ":" + source.ImageTag,
+		SourceCred:         srcCred,
+		TargetCred:         tgtCred,
+		InsecureSkipVerify: skipTLS,
 	})
 	if err != nil {
 		return "", errx.ServiceUnavailableDetail("跨镜像仓库自动同步失败: ", err)
+	}
+	if wantDigest := strings.TrimSpace(source.ImageDigest); wantDigest != "" && res != nil {
+		if gotSrcDigest := strings.TrimSpace(res.SourceDigest); gotSrcDigest != "" && gotSrcDigest != wantDigest {
+			return "", errx.Conflict(fmt.Sprintf("源镜像 Digest 校验失败（镜像 Tag 可能已被覆盖篡改）：期望 %s，实际 %s", wantDigest, gotSrcDigest))
+		}
 	}
 	if res != nil && strings.TrimSpace(res.TargetDigest) != "" {
 		return strings.TrimSpace(res.TargetDigest), nil

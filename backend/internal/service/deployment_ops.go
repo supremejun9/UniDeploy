@@ -345,7 +345,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 	if err := checkDeploymentArgoUID(live, current.ArgoUID); err != nil {
 		return nil, errx.Conflict("历史发布所属的 ArgoCD 应用与当前对象不同，未回滚")
 	}
-	source, err := rollbackDeploymentSource(live, deploymentSpec(current, app, target.ImageTag), current.ValuesPath != "", isTakeoverEnv(app, env.ID))
+	source, err := rollbackDeploymentSource(live, deploymentSpec(current, app, target.ImageTag), current.ValuesPath != "")
 	if err != nil {
 		return nil, err
 	}

@@ -451,20 +451,10 @@ func TestDeploymentNamespaceHelper(t *testing.T) {
 	if got := deploymentNamespace(&model.DeploymentRecord{}, app); got != "order-service" {
 		t.Fatalf("空记录回退应用名,实际: %q", got)
 	}
-	app.Takeover = &model.TakeoverBinding{Status: "registered", EnvironmentID: "bound-env", ArgoCDApplication: "bound-argo", Namespace: "shared-ns"}
-	record := &model.DeploymentRecord{EnvironmentID: "bound-env", ArgoCDApplicationName: "bound-argo", Namespace: app.Name}
-	if got := deploymentNamespace(record, app); got != "shared-ns" {
-		t.Fatalf("接管历史记录应使用绑定命名空间,实际: %q", got)
-	}
-	record.EnvironmentID = "other-env"
-	if got := deploymentNamespace(record, app); got != app.Name {
-		t.Fatalf("其他环境的记录不能套用接管绑定,实际: %q", got)
-	}
 
-	// 毕业后 takeover 清空：误存应用名的旧记录按毕业 GitOps 绑定解析
-	app.Takeover = nil
+	// 误存应用名的旧记录按 GitOps 绑定解析
+	record := &model.DeploymentRecord{EnvironmentID: "bound-env", ArgoCDApplicationName: "bound-argo", Namespace: app.Name}
 	app.GitOps = &model.GitOpsBinding{EnvironmentID: "bound-env", Namespace: "shared-ns"}
-	record.EnvironmentID = "bound-env"
 	if got := deploymentNamespace(record, app); got != "shared-ns" {
 		t.Fatalf("毕业后旧记录应按 GitOps 绑定命名空间解析,实际: %q", got)
 	}

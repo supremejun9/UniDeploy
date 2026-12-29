@@ -128,10 +128,6 @@ func resolveDeploymentTarget(app *model.Application, env *model.Environment, pat
 }
 
 func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Application, env *model.Environment, binding *model.GitOpsBinding) (model.DeploymentTarget, error) {
-	if record.Target == nil && isTakeoverEnv(app, env.ID) && (stringValue(record.Path) != app.Takeover.ChartPath ||
-		stringValue(record.TargetRevision) != app.Takeover.Revision || record.Path == nil || record.TargetRevision == nil) {
-		return model.DeploymentTarget{}, errx.Conflict("旧发布记录与当前接管来源不一致，请重新发起部署")
-	}
 	target, err := resolveDeploymentTarget(app, env, stringValue(record.Path), stringValue(record.TargetRevision), binding)
 	if err != nil {
 		return model.DeploymentTarget{}, err
@@ -147,11 +143,9 @@ func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Applic
 		record.ArgoCDApplicationName != target.Name || (record.Target != nil && (!deploymentTargetIdentityMatches(*record.Target, target) || record.Namespace != target.Namespace)) {
 		return model.DeploymentTarget{}, errx.Conflict("发布目标与受理时不一致，请重新发起部署")
 	}
-	// 早期误存应用名的旧记录兼容：接管绑定与毕业后的 GitOps 绑定都会把工作负载
-	// 迁到绑定命名空间，旧记录按当前绑定解析（毕业清空 takeover 后仍须兼容）
-	legacyTakeoverNamespace := record.Namespace == app.Name &&
-		(isTakeoverEnv(app, record.EnvironmentID) || (binding != nil && binding.EnvironmentID == record.EnvironmentID))
-	if record.Target == nil && record.Namespace != "" && record.Namespace != target.Namespace && !legacyTakeoverNamespace {
+	// 早期误存应用名的旧记录兼容：按当前环境 GitOps 绑定命名空间解析
+	legacyGraduatedNamespace := record.Namespace == app.Name && binding != nil && binding.EnvironmentID == record.EnvironmentID
+	if record.Target == nil && record.Namespace != "" && record.Namespace != target.Namespace && !legacyGraduatedNamespace {
 		return model.DeploymentTarget{}, errx.Conflict("发布记录的命名空间与当前目标不一致")
 	}
 	return target, nil
@@ -203,9 +197,8 @@ func (s *DeploymentService) rejectUnmanagedDeploymentBeforeCreate(ctx context.Co
 func (s *DeploymentService) pinDeploymentTarget(ctx context.Context, app *model.Application, env *model.Environment, target *model.DeploymentTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, deploymentAdmissionReadTimeout)
 	defer cancel()
-	envTakeover := isTakeoverEnv(app, env.ID)
 	live, err := s.argo(env).GetApplicationInProject(ctx, target.Name, target.Project)
-	if errors.Is(err, argocd.ErrApplicationAbsent) && !envTakeover {
+	if errors.Is(err, argocd.ErrApplicationAbsent) {
 		if err := s.rejectUnmanagedDeploymentBeforeCreate(ctx, app, env, target.Namespace, target.WorkloadName); err != nil {
 			return err
 		}
@@ -215,7 +208,7 @@ func (s *DeploymentService) pinDeploymentTarget(ctx context.Context, app *model.
 	if err != nil {
 		return deploymentArgoWriteError(err)
 	}
-	if _, err := liveDeploymentSource(live, deploymentSpec(*target, app, ""), envTakeover || env.RequireApproval || kustomize.IsManagedEnvAppDir(target.Path, env.Name, app.Name)); err != nil {
+	if _, err := liveDeploymentSource(live, deploymentSpec(*target, app, ""), env.RequireApproval || kustomize.IsManagedEnvAppDir(target.Path, env.Name, app.Name)); err != nil {
 		return err
 	}
 	target.ArgoUID, err = deploymentApplicationUID(live)
@@ -248,9 +241,6 @@ func (s *DeploymentService) createDeploymentApplication(ctx context.Context, cli
 	spec.ApplicationID = app.ID
 	spec.EnvironmentID = env.ID
 	spec.EnvironmentName = env.Name
-	if envHasPullCredential && !spec.Kustomize {
-		spec.ImagePullSecret = registryPullSecretName(app.Name)
-	}
 	_, err := client.GetApplicationInProject(ctx, spec.Name, spec.Project)
 	if err == nil {
 		return false, errx.Conflict("受理后已有同名 ArgoCD 应用，请核对目标后重新发起")

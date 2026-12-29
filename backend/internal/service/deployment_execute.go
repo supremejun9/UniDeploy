@@ -107,6 +107,9 @@ func (s *DeploymentService) applyAndTrack(ctx context.Context, recordID string, 
 	}
 	rollback := record.RollbackFrom != nil
 	if record.AppliedAt == nil {
+		if record.CanaryEnabled || record.ChangeType == model.DeploymentChangeTypeCanary {
+			return s.executeApprovedCanaryDeployment(ctx, record, app, env, binding, target)
+		}
 		applied, noChange, err := s.applyDeployment(ctx, record, app, env, target, approved)
 		if err != nil || !applied {
 			return err
@@ -260,14 +263,17 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 	if len(record.PendingFiles) > 0 {
 		return s.applyConfigChangeDeployment(ctx, client, record, app, env, target)
 	}
+	// 审批通过后的常规发布执行前自动回收任何仍在 verifying 态的旧金丝雀工作负载
+	if verifying, verr := s.deploys.FindVerifyingCanaryByAppAndEnv(ctx, app.ID, env.ID); verr == nil && verifying != nil && verifying.ID != record.ID {
+		s.cleanupActiveVerifyingCanary(ctx, app, env, verifying)
+	}
 	if client == nil {
 		client = s.argo(env)
 	}
 	spec := deploymentSpec(target, app, record.ImageTag)
 	rollback := record.RollbackFrom != nil
-	envTakeover := isTakeoverEnv(app, env.ID)
 	if target.ArgoUID == "" {
-		if !rollback && !envTakeover && target.ArgoCreateState == model.ArgoCreateAllowed {
+		if !rollback && target.ArgoCreateState == model.ArgoCreateAllowed {
 			ok, err := s.createDeploymentApplication(ctx, client, record, app, env, target, spec)
 			return ok, false, err
 		}
@@ -290,24 +296,20 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			return false, false, err
 		}
 		if rollback {
-			if _, err := rollbackDeploymentSource(live, spec, true, envTakeover); err != nil {
+			if _, err := rollbackDeploymentSource(live, spec, true); err != nil {
 				return false, false, err
 			}
 			if takeoverArgoOperationActive(live) {
 				return false, false, errx.Conflict("ArgoCD 应用正在执行其他操作，暂不能回滚")
 			}
 		} else {
-			if _, err := liveDeploymentSource(live, spec, envTakeover || approved || spec.Kustomize); err != nil {
+			if _, err := liveDeploymentSource(live, spec, approved || spec.Kustomize); err != nil {
 				return false, false, err
 			}
 		}
 	}
-	pullSecret, err := s.ensureRegistryPullSecret(ctx, app, env, target.Namespace)
-	if err != nil {
+	if _, err := s.ensureRegistryPullSecret(ctx, app, env, target.Namespace); err != nil {
 		return false, false, err
-	}
-	if !spec.Kustomize {
-		spec.ImagePullSecret = pullSecret
 	}
 	// 纯 GitOps 单一真相源：Git Kustomize 清单优先强一致提交；失败直接中止部署，不触碰 ArgoCD
 	gitChanged := false
@@ -325,8 +327,7 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 	if rollback {
 		err = client.EnsureApplicationChecked(ctx, spec, false, func(live, _ map[string]any) (bool, error) {
 			change, err := func() (bool, error) {
-				source, err := rollbackDeploymentSource(live, spec, true, envTakeover)
-				if err != nil {
+				if _, err := rollbackDeploymentSource(live, spec, true); err != nil {
 					return false, err
 				}
 				if err := checkDeploymentArgoUID(live, target.ArgoUID); err != nil {
@@ -335,10 +336,10 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 				if takeoverArgoOperationActive(live) {
 					return false, errx.Conflict("ArgoCD 应用正在执行其他操作，暂不能回滚")
 				}
-				if spec.Kustomize {
+				if spec.Kustomize || spec.PureGitOps {
 					return false, nil
 				}
-				return argocd.PatchDeploymentImage(source, patchTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
+				return argocd.SetSpecInfoValue(live, "image.tag", patchTag), nil
 			}()
 			if err == nil && change {
 				specChanged = true
@@ -348,7 +349,7 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			if err := checkDeploymentArgoUID(live, target.ArgoUID); err != nil {
 				return err
 			}
-			if _, err := rollbackDeploymentSource(live, spec, true, envTakeover); err != nil {
+			if _, err := rollbackDeploymentSource(live, spec, true); err != nil {
 				return err
 			}
 			return verifyDeploymentImageSpec(live, spec)
@@ -385,7 +386,7 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			}
 		}
 	}
-	if rollback && (!envTakeover || spec.PureGitOps) {
+	if rollback {
 		live, err := readAppliedDeployment(ctx, client, record, spec)
 		if err != nil {
 			return false, false, err
@@ -435,11 +436,10 @@ func readAppliedDeployment(ctx context.Context, client *argocd.Client, record *m
 			return nil, err
 		}
 	}
-	source, err := liveDeploymentSource(live, spec, true)
-	if err != nil {
+	if _, err := liveDeploymentSource(live, spec, true); err != nil {
 		return nil, err
 	}
-	paramTag := helmSourceParameter(source, "image.tag")
+	paramTag := argocd.SpecInfoValue(live, "image.tag")
 	if spec.PureGitOps {
 		// 纯 GitOps 允许无 image.tag 参数（标准态）或与本次一致的旧在途兼容态，
 		// 仅拒绝残留其他版本的覆盖参数

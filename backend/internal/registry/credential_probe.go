@@ -15,12 +15,13 @@ const (
 
 // Credential 探针/客户端共用的凭证参数
 type CredentialParams struct {
-	Type        string
-	RegistryURL string
-	Username    string
-	Secret      string
-	Region      string
-	ProjectID   string
+	Type                  string
+	RegistryURL           string
+	Username              string
+	Secret                string
+	Region                string
+	ProjectID             string
+	InsecureSkipTLSVerify bool
 }
 
 // ProbeCredential 校验镜像仓库凭证连通性，返回 nil 表示凭证有效
@@ -35,7 +36,7 @@ func ProbeCredential(ctx context.Context, cred CredentialParams) error {
 		if err := ValidateEndpointURL(base); err != nil {
 			return err
 		}
-		return NewHarborClient(base, cred.Username, cred.Secret).Ping(ctx)
+		return NewHarborClientWithTLS(base, cred.Username, cred.Secret, cred.InsecureSkipTLSVerify).Ping(ctx)
 	case CredentialTypeDockerHub:
 		return NewDockerHubClient(cred.Username, cred.Secret).Ping(ctx)
 	case CredentialTypeHuaweiCloudSWR:
@@ -64,7 +65,7 @@ func ClientForCredential(cred CredentialParams) (Client, string, error) {
 		if err := ValidateEndpointURL(base); err != nil {
 			return nil, "", err
 		}
-		return NewHarborClient(base, cred.Username, cred.Secret), prefix, nil
+		return NewHarborClientWithTLS(base, cred.Username, cred.Secret, cred.InsecureSkipTLSVerify), prefix, nil
 	case CredentialTypeDockerHub:
 		return NewDockerHubClient(cred.Username, cred.Secret), prefix, nil
 	case CredentialTypeHuaweiCloudSWR:
@@ -94,7 +95,7 @@ func ListCredentialProjects(ctx context.Context, cred CredentialParams) ([]strin
 		if err := ValidateEndpointURL(base); err != nil {
 			return nil, err
 		}
-		return NewHarborClient(base, cred.Username, cred.Secret).ListProjects(ctx)
+		return NewHarborClientWithTLS(base, cred.Username, cred.Secret, cred.InsecureSkipTLSVerify).ListProjects(ctx)
 	case CredentialTypeHuaweiCloudSWR:
 		if err := ValidateSWRRegion(cred.Region); err != nil {
 			return nil, err

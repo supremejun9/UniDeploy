@@ -7,16 +7,15 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
 	"github.com/unideploy/unideploy/pkg/safego"
+	"go.uber.org/zap"
 )
 
 // CanaryPromoteResult 金丝雀转全量发布响应。
@@ -40,6 +39,161 @@ func (s *DeploymentService) SetDeleteCanaryFn(fn func(ctx context.Context, kubec
 	s.DeleteCanaryFn = fn
 }
 
+func (s *DeploymentService) validateCanaryAdmission(env *model.Environment, binding *model.GitOpsBinding, target model.DeploymentTarget) error {
+	workloadKind := model.WorkloadKindDeployment
+	if binding != nil && strings.TrimSpace(binding.WorkloadKind) != "" {
+		workloadKind = binding.WorkloadKind
+	} else if strings.TrimSpace(target.WorkloadKind) != "" {
+		workloadKind = target.WorkloadKind
+	}
+	if workloadKind != model.WorkloadKindDeployment {
+		return errx.Validation("轻量 1-Pod 金丝雀仅支持 Deployment 类型的工作负载（当前为 " + workloadKind + "）")
+	}
+	if s.applicationSvc == nil {
+		return errx.ServiceUnavailable("应用服务未装配，无法渲染金丝雀基线清单")
+	}
+	if s.ApplyCanaryFn == nil && (env == nil || strings.TrimSpace(env.K8sKubeconfig) == "") {
+		return errx.Validation("目标环境未配置 kubeconfig，无法下发金丝雀工作负载")
+	}
+	return nil
+}
+
+func (s *DeploymentService) buildAndApplyCanaryWorkload(
+	ctx context.Context,
+	app *model.Application,
+	env *model.Environment,
+	binding *model.GitOpsBinding,
+	target model.DeploymentTarget,
+	imageTag string,
+) (*appsv1.Deployment, string, error) {
+	if err := s.validateCanaryAdmission(env, binding, target); err != nil {
+		return nil, "", err
+	}
+	t, err := s.applicationSvc.resolveEnvAppTarget(ctx, app.ID, env.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	snap, err := readEnvAppDir(ctx, t.client, t.project, t.dir, t.branch)
+	if err != nil {
+		return nil, "", valuesGitError(err)
+	}
+	rendered, err := kustomize.RenderInMemory(snap.files, false)
+	if err != nil {
+		return nil, "", errx.Validation("Kustomize 基线清单渲染失败: " + err.Error())
+	}
+	workloadName := effectiveWorkloadName(binding, app.Name)
+	baseDep := rendered.PrimaryDeployment(workloadName)
+	if baseDep == nil {
+		return nil, "", errx.Validation("渲染清单中未找到目标 Deployment: " + workloadName)
+	}
+
+	targetContainer := strings.TrimSpace(target.TargetContainer)
+	if targetContainer == "" && len(baseDep.Spec.Template.Spec.Containers) > 0 {
+		targetContainer = baseDep.Spec.Template.Spec.Containers[0].Name
+	}
+	baseImage := ""
+	for _, c := range baseDep.Spec.Template.Spec.Containers {
+		if c.Name == targetContainer {
+			baseImage = c.Image
+			break
+		}
+	}
+	baseForTag := baseImage
+	if strings.TrimSpace(target.ImageRepository) != "" {
+		baseForTag = strings.TrimSpace(target.ImageRepository)
+	}
+	targetImage := replaceImageTag(baseForTag, imageTag)
+	if targetImage == "" {
+		return nil, "", errx.Validation("无法解析金丝雀目标容器镜像地址")
+	}
+
+	canaryName := kustomize.CanaryWorkloadName(baseDep.Name)
+	canaryDep, err := kustomize.BuildCanaryDeployment(baseDep, targetContainer, targetImage, canaryName)
+	if err != nil {
+		return nil, "", errx.Validation("构造金丝雀 Deployment 失败: " + err.Error())
+	}
+	if strings.TrimSpace(canaryDep.Namespace) == "" {
+		canaryDep.Namespace = target.Namespace
+	}
+
+	applyFn := s.ApplyCanaryFn
+	if applyFn == nil {
+		applyFn = defaultApplyCanary
+	}
+	applyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	err = applyFn(applyCtx, []byte(env.K8sKubeconfig), canaryDep)
+	cancel()
+	if err != nil {
+		return nil, "", errx.ServiceUnavailableDetail("下发金丝雀 Deployment 失败: ", err)
+	}
+	return canaryDep, targetImage, nil
+}
+
+// executeApprovedCanaryDeployment 执行审批通过后的 1-Pod 金丝雀部署，下发后标记 status="success"、canary_status="verifying"。
+func (s *DeploymentService) executeApprovedCanaryDeployment(
+	ctx context.Context,
+	record *model.DeploymentRecord,
+	app *model.Application,
+	env *model.Environment,
+	binding *model.GitOpsBinding,
+	target model.DeploymentTarget,
+) error {
+	if existing, err := s.deploys.FindVerifyingCanaryByAppAndEnv(ctx, app.ID, env.ID); err == nil && existing != nil && existing.ID != record.ID {
+		return errx.Conflict("该应用在此环境已有验证中的金丝雀发布（" + existing.ImageTag + "），请先转全量或中止清理")
+	}
+	canaryDep, targetImage, err := s.buildAndApplyCanaryWorkload(ctx, app, env, binding, target, record.ImageTag)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	if err := s.deploys.CompleteApprovedCanary(ctx, record.ID, targetImage, canaryDep.Name, canaryDep.Namespace, now); err != nil {
+		return err
+	}
+	record.Status = model.DeploymentStatusSuccess
+	record.CanaryEnabled = true
+	record.CanaryStatus = model.CanaryStatusVerifying
+	record.CanaryWorkloadName = canaryDep.Name
+	record.GitOpsImage = targetImage
+	record.Namespace = canaryDep.Namespace
+	record.AppliedAt = &now
+	record.FinishedAt = &now
+
+	snapRec := *record
+	snapRec.Application = app
+	snapRec.Environment = env
+	safego.Go("deployment.canary.approvedSnapshot", func() {
+		capCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		s.captureTerminalSnapshot(capCtx, &snapRec, now, nil)
+	})
+	s.publishTerminalEvent(record.ID, model.DeploymentStatusSuccess)
+	return nil
+}
+
+// cleanupActiveVerifyingCanary 常规全量发布执行前自动回收仍在 verifying 态的旧 1-Pod 金丝雀负载并标记 aborted。
+func (s *DeploymentService) cleanupActiveVerifyingCanary(
+	ctx context.Context,
+	app *model.Application,
+	env *model.Environment,
+	verifying *model.DeploymentRecord,
+) {
+	if verifying == nil || !verifying.CanaryEnabled || verifying.CanaryStatus != model.CanaryStatusVerifying {
+		return
+	}
+	ns := deploymentNamespace(verifying, app)
+	if err := s.deleteCanaryWorkload(ctx, env, ns, verifying.CanaryWorkloadName); err != nil {
+		logger.L.Warn("常规发布前自动清理旧金丝雀工作负载失败",
+			zap.String("canary_deployment", verifying.ID),
+			zap.String("canary_workload", verifying.CanaryWorkloadName),
+			zap.Error(err))
+		return
+	}
+	if err := s.deploys.UpdateCanaryStatus(ctx, verifying.ID, model.CanaryStatusAborted); err != nil {
+		logger.L.Warn("更新已自动清理的金丝雀记录状态失败",
+			zap.String("canary_deployment", verifying.ID), zap.Error(err))
+	}
+}
+
 // createCanaryDeployment 执行轻量 1-Pod 金丝雀部署：
 // 基于当前环境 Kustomize 渲染基线构造 1 副本金丝雀 Deployment，下发至集群后落库
 // change_type="canary"、canary_enabled=true、canary_status="verifying"、status="success"（不阻塞后续正常发布/转全量）。
@@ -54,74 +208,9 @@ func (s *DeploymentService) createCanaryDeployment(
 	in CreateDeploymentInput,
 	user middleware.CurrentUser,
 ) (*model.DeploymentRecord, error) {
-	workloadKind := model.WorkloadKindDeployment
-	if binding != nil && strings.TrimSpace(binding.WorkloadKind) != "" {
-		workloadKind = binding.WorkloadKind
-	} else if strings.TrimSpace(target.WorkloadKind) != "" {
-		workloadKind = target.WorkloadKind
-	}
-	if workloadKind != model.WorkloadKindDeployment {
-		return nil, errx.Validation("轻量 1-Pod 金丝雀仅支持 Deployment 类型的工作负载（当前为 " + workloadKind + "）")
-	}
-	if s.applicationSvc == nil {
-		return nil, errx.ServiceUnavailable("应用服务未装配，无法渲染金丝雀基线清单")
-	}
-
-	t, err := s.applicationSvc.resolveEnvAppTarget(ctx, app.ID, env.ID)
+	canaryDep, targetImage, err := s.buildAndApplyCanaryWorkload(ctx, app, env, binding, target, imageTag)
 	if err != nil {
 		return nil, err
-	}
-	snap, err := readEnvAppDir(ctx, t.client, t.project, t.dir, t.branch)
-	if err != nil {
-		return nil, valuesGitError(err)
-	}
-	rendered, err := kustomize.RenderInMemory(snap.files, false)
-	if err != nil {
-		return nil, errx.Validation("Kustomize 基线清单渲染失败: " + err.Error())
-	}
-	workloadName := effectiveWorkloadName(binding, app.Name)
-	baseDep := rendered.PrimaryDeployment(workloadName)
-	if baseDep == nil {
-		return nil, errx.Validation("渲染清单中未找到目标 Deployment: " + workloadName)
-	}
-
-	targetContainer := strings.TrimSpace(target.TargetContainer)
-	if targetContainer == "" && len(baseDep.Spec.Template.Spec.Containers) > 0 {
-		targetContainer = baseDep.Spec.Template.Spec.Containers[0].Name
-	}
-	baseImage := ""
-	for _, c := range baseDep.Spec.Template.Spec.Containers {
-		if c.Name == targetContainer {
-			baseImage = c.Image
-			break
-		}
-	}
-	targetImage := replaceImageTag(baseImage, imageTag)
-	if targetImage == "" {
-		return nil, errx.Validation("无法解析金丝雀目标容器镜像地址")
-	}
-
-	canaryName := kustomize.CanaryWorkloadName(baseDep.Name)
-	canaryDep, err := kustomize.BuildCanaryDeployment(baseDep, targetContainer, targetImage, canaryName)
-	if err != nil {
-		return nil, errx.Validation("构造金丝雀 Deployment 失败: " + err.Error())
-	}
-	if strings.TrimSpace(canaryDep.Namespace) == "" {
-		canaryDep.Namespace = target.Namespace
-	}
-
-	applyFn := s.ApplyCanaryFn
-	if applyFn == nil {
-		applyFn = defaultApplyCanary
-	}
-	if s.ApplyCanaryFn == nil && strings.TrimSpace(env.K8sKubeconfig) == "" {
-		return nil, errx.Validation("目标环境未配置 kubeconfig，无法下发金丝雀工作负载")
-	}
-	applyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	err = applyFn(applyCtx, []byte(env.K8sKubeconfig), canaryDep)
-	cancel()
-	if err != nil {
-		return nil, errx.ServiceUnavailableDetail("下发金丝雀 Deployment 失败: ", err)
 	}
 
 	now := time.Now()
@@ -212,13 +301,14 @@ func (s *DeploymentService) PromoteCanary(ctx context.Context, deploymentID stri
 		imageRepo = record.Target.ImageRepository
 	}
 	rollout, err := s.CreateDeployment(ctx, CreateDeploymentInput{
-		ApplicationID:   record.ApplicationID,
-		EnvironmentID:   record.EnvironmentID,
-		ImageTag:        record.ImageTag,
-		ImageDigest:     record.ImageDigest,
-		ImageRepository: imageRepo,
-		Description:     "金丝雀验证通过转全量发布: " + record.ImageTag,
-		Canary:          false,
+		ApplicationID:              record.ApplicationID,
+		EnvironmentID:              record.EnvironmentID,
+		ImageTag:                   record.ImageTag,
+		ImageDigest:                record.ImageDigest,
+		ImageRepository:            imageRepo,
+		Description:                "金丝雀验证通过转全量发布: " + record.ImageTag,
+		Canary:                     false,
+		skipVerifyingCanaryCleanup: true,
 	}, user)
 	if err != nil {
 		return nil, err
@@ -323,43 +413,10 @@ func replaceImageTag(baseImage, imageTag string) string {
 }
 
 func defaultApplyCanary(ctx context.Context, kubeconfig []byte, canary *appsv1.Deployment) error {
-	restCfg, err := k8s.RESTConfigFromCleanKubeconfig(kubeconfig)
-	if err != nil {
-		return err
-	}
-	restCfg.Timeout = 15 * time.Second
-	client, err := kubernetes.NewForConfig(restCfg)
-	if err != nil {
-		return err
-	}
-	deps := client.AppsV1().Deployments(canary.Namespace)
-	existing, err := deps.Get(ctx, canary.Name, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			_, cerr := deps.Create(ctx, canary, metav1.CreateOptions{})
-			return cerr
-		}
-		return err
-	}
-	updated := canary.DeepCopy()
-	updated.ResourceVersion = existing.ResourceVersion
-	_, uerr := deps.Update(ctx, updated, metav1.UpdateOptions{})
-	return uerr
+	_, err := k8s.ApplyCanaryDeployment(ctx, kubeconfig, canary)
+	return err
 }
 
 func defaultDeleteCanary(ctx context.Context, kubeconfig []byte, namespace, canaryName string) error {
-	restCfg, err := k8s.RESTConfigFromCleanKubeconfig(kubeconfig)
-	if err != nil {
-		return err
-	}
-	restCfg.Timeout = 15 * time.Second
-	client, err := kubernetes.NewForConfig(restCfg)
-	if err != nil {
-		return err
-	}
-	err = client.AppsV1().Deployments(namespace).Delete(ctx, canaryName, metav1.DeleteOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	return err
+	return k8s.DeleteCanaryDeployment(ctx, kubeconfig, namespace, canaryName)
 }

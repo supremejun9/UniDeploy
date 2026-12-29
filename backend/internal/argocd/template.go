@@ -16,9 +16,6 @@ func RenderApplicationManifest(spec ApplicationSpec) ([]byte, error) {
 	if spec.Replicas <= 0 {
 		spec.Replicas = MinReplicas
 	}
-	if spec.ReplicaParamKey == "" {
-		spec.ReplicaParamKey = DefaultReplicaParamKey
-	}
 	if spec.Project == "" {
 		return nil, fmt.Errorf("Application 的 project 不能为空（按环境名派生）")
 	}
@@ -48,9 +45,12 @@ func RenderApplicationMap(spec ApplicationSpec) (map[string]any, error) {
 	if err := yaml.Unmarshal(manifest, &out); err != nil {
 		return nil, fmt.Errorf("解析渲染后的 Application 失败: %w", err)
 	}
-	// 差异免管规则（含 HPA /spec/replicas 自动追加）程序化注入
-	if ig := spec.MergedIgnoreDifferences(); len(ig) > 0 {
-		if specMap, ok := out["spec"].(map[string]any); ok {
+	if specMap, ok := out["spec"].(map[string]any); ok {
+		if !spec.Kustomize && !spec.PureGitOps && !spec.Takeover && spec.ImageTag != "" {
+			specMap["info"] = []any{map[string]any{"name": "image.tag", "value": spec.ImageTag}}
+		}
+		// 差异免管规则（含 HPA /spec/replicas 自动追加）程序化注入
+		if ig := spec.MergedIgnoreDifferences(); len(ig) > 0 {
 			specMap["ignoreDifferences"] = ig
 		}
 	}

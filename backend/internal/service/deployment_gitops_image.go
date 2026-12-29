@@ -126,7 +126,15 @@ func (s *ApplicationService) envImageClient(ctx context.Context, app *model.Appl
 		}
 	}
 	if chosen != nil {
-		client, _, e := registry.ClientForCredential(registry.CredentialParams{Type: chosen.Type, RegistryURL: chosen.RegistryURL, Username: chosen.Username, Secret: chosen.Secret, Region: chosen.Region, ProjectID: chosen.ProjectID})
+		client, _, e := registry.ClientForCredential(registry.CredentialParams{
+			Type:                  chosen.Type,
+			RegistryURL:           chosen.RegistryURL,
+			Username:              chosen.Username,
+			Secret:                chosen.Secret,
+			Region:                chosen.Region,
+			ProjectID:             chosen.ProjectID,
+			InsecureSkipTLSVerify: chosen.InsecureSkipTLSVerify,
+		})
 		return client, repo, e
 	}
 	if cfg.RegistryType != "" && s.registry != nil {
@@ -203,12 +211,13 @@ func (s *ApplicationService) VerifyDeployImageManifestForRepo(ctx context.Contex
 	checkCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	exists, digest, checkErr := registry.CheckImageManifest(checkCtx, imageRef, registry.CredentialParams{
-		Type:        cred.Type,
-		RegistryURL: cred.RegistryURL,
-		Username:    cred.Username,
-		Secret:      cred.Secret,
-		Region:      cred.Region,
-		ProjectID:   cred.ProjectID,
+		Type:                  cred.Type,
+		RegistryURL:           cred.RegistryURL,
+		Username:              cred.Username,
+		Secret:                cred.Secret,
+		Region:                cred.Region,
+		ProjectID:             cred.ProjectID,
+		InsecureSkipTLSVerify: cred.InsecureSkipTLSVerify,
 	})
 	if checkErr == nil {
 		if !exists {

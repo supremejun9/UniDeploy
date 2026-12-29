@@ -69,6 +69,11 @@ type CreateEnvironmentRequest struct {
 	KubeconfigExpiresAt         *time.Time `json:"kubeconfig_expires_at"`
 	BuildkitMode                string     `json:"buildkit_mode"`
 	BuildkitDaemonAddr          string     `json:"buildkit_daemon_addr"`
+	AutoArchiveGitTag           bool       `json:"auto_archive_git_tag"`
+	ArchiveGitTagPrefix         string     `json:"archive_git_tag_prefix"`
+	AutoSleepEnabled            bool       `json:"auto_sleep_enabled"`
+	AutoSleepCron               string     `json:"auto_sleep_cron"`
+	AutoWakeCron                string     `json:"auto_wake_cron"`
 }
 
 type UpdateEnvironmentRequest struct {
@@ -108,6 +113,11 @@ type UpdateEnvironmentRequest struct {
 	KubeconfigExpiresAt         *time.Time `json:"kubeconfig_expires_at"`
 	BuildkitMode                *string    `json:"buildkit_mode"`
 	BuildkitDaemonAddr          *string    `json:"buildkit_daemon_addr"`
+	AutoArchiveGitTag           *bool      `json:"auto_archive_git_tag"`
+	ArchiveGitTagPrefix         *string    `json:"archive_git_tag_prefix"`
+	AutoSleepEnabled            *bool      `json:"auto_sleep_enabled"`
+	AutoSleepCron               *string    `json:"auto_sleep_cron"`
+	AutoWakeCron                *string    `json:"auto_wake_cron"`
 }
 
 // List
@@ -200,6 +210,11 @@ func (h *EnvironmentHandler) Create(c *gin.Context) {
 		KubeconfigExpiresAt:         req.KubeconfigExpiresAt,
 		BuildkitMode:                req.BuildkitMode,
 		BuildkitDaemonAddr:          req.BuildkitDaemonAddr,
+		AutoArchiveGitTag:           req.AutoArchiveGitTag,
+		ArchiveGitTagPrefix:         req.ArchiveGitTagPrefix,
+		AutoSleepEnabled:            req.AutoSleepEnabled,
+		AutoSleepCron:               req.AutoSleepCron,
+		AutoWakeCron:                req.AutoWakeCron,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -282,6 +297,11 @@ func (h *EnvironmentHandler) Update(c *gin.Context) {
 		ClearKubeconfigExpiresAt:    clearExpires,
 		BuildkitMode:                req.BuildkitMode,
 		BuildkitDaemonAddr:          req.BuildkitDaemonAddr,
+		AutoArchiveGitTag:           req.AutoArchiveGitTag,
+		ArchiveGitTagPrefix:         req.ArchiveGitTagPrefix,
+		AutoSleepEnabled:            req.AutoSleepEnabled,
+		AutoSleepCron:               req.AutoSleepCron,
+		AutoWakeCron:                req.AutoWakeCron,
 	})
 	if err != nil {
 		response.Fail(c, err)

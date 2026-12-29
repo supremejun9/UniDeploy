@@ -97,8 +97,10 @@ type ApplicationService struct {
 	perms *PermissionService
 	// configChanges 配置变更单受理器（DeploymentService 实现，main 装配）
 	configChanges ConfigChangeSubmitter
-	// pipelines 流水线仓储（可选装配）：接入 Host 型环境时自动初始化该环境的 DAG 流水线
+	// pipelines 流水线仓储（可选装配）：接入环境时自动初始化该环境的 DAG 流水线
 	pipelines *repository.PipelineRepository
+	// secrets 加密业务 Secret 仓储（可选装配）：单环境解绑时同步软删该环境业务 Secret
+	secrets *repository.ApplicationSecretRepository
 	// audits 审计仓储（可选装配）：实时清理动作留痕；未装配时仅记日志不落审计表
 	audits     *repository.AuditRepository
 	tableCache sync.Map
@@ -246,6 +248,11 @@ func (s *ApplicationService) SetPermissionService(p *PermissionService) {
 	s.perms = p
 }
 
+// SetSecretRepository 装配业务 Secret 仓储（供单环境解绑时同步软删孤儿 Secret）。
+func (s *ApplicationService) SetSecretRepository(r *repository.ApplicationSecretRepository) {
+	s.secrets = r
+}
+
 type CreateApplicationInput struct {
 	EnvironmentID        string
 	Namespace            string
@@ -264,6 +271,8 @@ type CreateApplicationInput struct {
 	MemoryRequest        string
 	ServicePort          int
 	CreateService        bool
+	IngressHost          string
+	IngressClass         string
 	RegistryType         string
 	RegistryURL          string
 	RegistryProject      string
@@ -493,6 +502,29 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 	if err := model.ValidateRegistryConfig(app.RegistryType, app.RegistryURL); err != nil {
 		return nil, errx.Validation(err.Error())
 	}
+	// 先在开启数据库事务前完成外部 GitLab I/O（15s 预算），避免慢网络请求长时间占用 Postgres 连接与行锁
+	app.ID = model.NewUUID()
+	var preparedBinding *model.ApplicationGitOpsBinding
+	if !isHostEnv && s.gitlabs != nil && targetEnv != nil {
+		initCtx, initCancel := context.WithTimeout(ctx, 15*time.Second)
+		row, initErr := s.initializeEnvGitOps(initCtx, app, targetEnv, GreenfieldOptions{
+			Namespace: in.Namespace, CPURequest: in.CPURequest, MemoryRequest: in.MemoryRequest,
+			CPULimit: in.CPULimit, MemoryLimit: in.MemoryLimit,
+			ServicePort: int32(in.ServicePort), CreateService: in.CreateService,
+			IngressHost: in.IngressHost, IngressClass: in.IngressClass,
+		}, operator)
+		initCancel()
+		if initErr != nil {
+			return nil, initErr
+		}
+		row.ApplicationID = app.ID
+		if s.gitopsBindings != nil {
+			if err := s.ensureBindingUnique(ctx, targetEnv, row); err != nil {
+				return nil, err
+			}
+		}
+		preparedBinding = row
+	}
 	if err := s.apps.CreateWithOwner(ctx, app, operatorID, func(tx *gorm.DB) error {
 		// Host 型环境（非 K8s Docker 主机发布）：跳过 GitOps 仓库初始化，登记轻量环境绑定，
 		// 并一步初始化标准 3 节点 DAG 流水线（git_clone → buildkit → ssh_deploy），创建完即可直接发版
@@ -524,16 +556,14 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 			}
 			return nil
 		}
-		// The production service always has repositories configured; legacy isolated services may omit them.
 		if s.gitlabs == nil {
 			return nil
 		}
-		if err := s.initializeGitOpsTx(ctx, tx, app, targetEnv, GreenfieldOptions{
-			Namespace: in.Namespace, CPURequest: in.CPURequest, MemoryRequest: in.MemoryRequest,
-			CPULimit: in.CPULimit, MemoryLimit: in.MemoryLimit,
-			ServicePort: int32(in.ServicePort), CreateService: in.CreateService,
-		}); err != nil {
-			return err
+		if preparedBinding != nil && s.gitopsBindings != nil {
+			preparedBinding.ApplicationID = app.ID
+			if err := s.gitopsBindings.UpsertTx(ctx, tx, preparedBinding); err != nil {
+				return err
+			}
 		}
 		// S16：同步初始化 K8s 标准 3 节点 DAG 流水线（git_clone → buildkit → argocd_deploy），
 		// 仅在目标环境明确且流水线表可用时写入，做到「创建完即可从代码一键构建发布」
@@ -741,10 +771,6 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 			hasGitOpsBinding = true
 		}
 	}
-	// 接管应用的镜像仓库/Dockerfile 改在环境构建配置（build-config）中维护
-	if app.Takeover != nil && (in.Name != nil || in.GitRepo == nil) {
-		return nil, errx.Validation("接管应用仅支持修改源码仓库（不支持重命名）；镜像仓库与 Dockerfile 请在环境构建配置中维护")
-	}
 	if hasGitOpsBinding && in.Name != nil && strings.TrimSpace(*in.Name) != app.Name {
 		return nil, errx.Conflict("已初始化 GitOps 模板的应用不支持重命名")
 	}
@@ -769,9 +795,8 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	}
 	if in.GitRepo != nil {
 		gitRepo := strings.TrimSpace(*in.GitRepo)
-		// 接管与 GitOps 托管（含存量导入纯镜像）应用允许无源码仓库：
-		// 部署走镜像 Tag，源码构建在缺仓库时由构建入口明确报错
-		if gitRepo == "" && app.Takeover == nil && !hasGitOpsBinding {
+		// GitOps 托管（含存量导入纯镜像）应用允许无源码仓库：部署走镜像 Tag，源码构建在缺仓库时由构建入口明确报错
+		if gitRepo == "" && !hasGitOpsBinding {
 			return nil, errx.Validation("Git 仓库地址不能为空")
 		}
 		app.GitRepo = gitRepo
@@ -868,12 +893,13 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id, envID string
 			return nil, urlErr
 		}
 		client, prefix, err = registry.ClientForCredential(registry.CredentialParams{
-			Type:        cred.Type,
-			RegistryURL: registryURL,
-			Username:    cred.Username,
-			Secret:      cred.Secret,
-			Region:      cred.Region,
-			ProjectID:   cred.ProjectID,
+			Type:                  cred.Type,
+			RegistryURL:           registryURL,
+			Username:              cred.Username,
+			Secret:                cred.Secret,
+			Region:                cred.Region,
+			ProjectID:             cred.ProjectID,
+			InsecureSkipTLSVerify: cred.InsecureSkipTLSVerify,
 		})
 		clientKey = "cred|" + cred.ID
 	} else {
@@ -943,13 +969,14 @@ type DeleteApplicationInput struct {
 	Reason       string
 	User         middleware.CurrentUser
 	IP           string
-	// CleanupArgoEnvIDs / CleanupGitEnvIDs 可选实时清理：按环境分别勾选删除
-	// ArgoCD 应用与 GitOps values 目录（仅自建 GitOps 应用），可只删其一以保留
-	// GitOps 文件供同名应用重建时复用
+	// CleanupArgoEnvIDs / CleanupGitEnvIDs 可选实时清理：勾选 CleanupGitEnvIDs 的环境强制先摘除 ArgoCD 应用再删 Git 目录
 	CleanupArgoEnvIDs []string
 	CleanupGitEnvIDs  []string
 	// CleanupConfirmed 防误删确认：必须等于应用名
 	CleanupConfirmed string
+	// DestroyWorkload / ConfirmName 可选：仅管理员显式传入 DestroyWorkload=true 且 ConfirmName==app.Name 时级联销毁集群资源
+	DestroyWorkload bool
+	ConfirmName     string
 }
 
 func (s *ApplicationService) ManagedArgoApplications(ctx context.Context, id string) (*ApplicationDeletionPreview, error) {
@@ -1106,8 +1133,8 @@ func (s *ApplicationService) LiveCleanupTargets(ctx context.Context, id string) 
 		}
 		return nil, err
 	}
-	if app.Takeover != nil || len(app.DeletionPlan) != 0 || app.DeletionPlan != nil {
-		return &LiveCleanupPreview{Targets: []LiveCleanupTarget{}, Blocked: "接管/历史清单应用请走原清单核验收尾"}, nil
+	if len(app.DeletionPlan) != 0 || app.DeletionPlan != nil {
+		return &LiveCleanupPreview{Targets: []LiveCleanupTarget{}, Blocked: "历史清单应用请走原清单核验收尾"}, nil
 	}
 	targets, err := s.liveCleanupTargets(ctx, app)
 	if err != nil {
@@ -1225,8 +1252,9 @@ func (s *ApplicationService) deleteWithLiveCleanup(ctx context.Context, id strin
 	return nil
 }
 
-// cleanupLiveTargets 执行勾选环境的实时清理；任一步失败保留平台记录（ArgoCD 已删/
-// Git 已删的项幂等跳过，可重试补齐）
+// cleanupLiveTargets 执行勾选环境的实时清理；严格执行 §1.3 #6 红线：
+// 任何勾选清理 Git 目录（CleanupGitEnvIDs）的环境必须先摘除 ArgoCD Application 并确认 CR 已消失（404），
+// 绝不允许在 ArgoCD 仍存活时删除 GitLab envs/<env>/<app>/ 触发 Prune 误杀线上业务！
 func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, in DeleteApplicationInput) error {
 	if !canLiveCleanupUser(in.User) {
 		return errx.Forbidden("实时清理仅管理员或运维可用；可仅删除平台记录")
@@ -1238,11 +1266,29 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 		}
 		return err
 	}
-	if strings.TrimSpace(in.CleanupConfirmed) != app.Name {
+	confirmedName := strings.TrimSpace(in.CleanupConfirmed)
+	if confirmedName == "" {
+		confirmedName = strings.TrimSpace(in.ConfirmName)
+	}
+	if confirmedName != app.Name {
 		return errx.Validation("请输入应用名确认实时清理")
 	}
-	if app.Takeover != nil || len(app.DeletionPlan) != 0 || app.DeletionPlan != nil {
-		return errx.Conflict("接管/历史清单应用请走原清单核验收尾，不能实时清理")
+	cascade := false
+	if in.DestroyWorkload {
+		if !in.User.IsAdmin() {
+			return errx.Forbidden("仅管理员可执行销毁集群工作负载的级联删除")
+		}
+		destroyConfirm := strings.TrimSpace(in.ConfirmName)
+		if destroyConfirm == "" {
+			destroyConfirm = strings.TrimSpace(in.CleanupConfirmed)
+		}
+		if destroyConfirm != app.Name {
+			return errx.Validation("级联销毁集群工作负载须输入完整应用名确认: " + app.Name)
+		}
+		cascade = true
+	}
+	if len(app.DeletionPlan) != 0 || app.DeletionPlan != nil {
+		return errx.Conflict("历史清单应用请走原清单核验收尾，不能实时清理")
 	}
 	targets, err := s.liveCleanupTargets(ctx, app)
 	if err != nil {
@@ -1253,7 +1299,7 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 	for _, t := range targets {
 		byEnv[t.EnvironmentID] = t
 	}
-	wantArgo := make(map[string]bool, len(in.CleanupArgoEnvIDs))
+	wantArgo := make(map[string]bool, len(in.CleanupArgoEnvIDs)+len(in.CleanupGitEnvIDs))
 	for _, envID := range in.CleanupArgoEnvIDs {
 		if _, ok := byEnv[envID]; !ok {
 			return errx.Conflict("勾选的环境没有可选清理目标")
@@ -1273,7 +1319,9 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 			continue
 		}
 		wantGit[envID] = true
+		// §1.3 #6 安全红线：删 Git 目录前强制先摘除该环境 ArgoCD Application
 		if !wantArgo[envID] {
+			wantArgo[envID] = true
 			selected = append(selected, byEnv[envID])
 		}
 	}
@@ -1288,9 +1336,13 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 	opCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
-	// 第一阶段：遵循「① 先非级联删除 ArgoCD Application 并确认不存在 → ② 再清理 GitLab envs/<env>/<app>/ 全部文件」
+	// 第一阶段：遵循「① 先删除 ArgoCD Application（默认 cascade=false 非级联）并确认 404 不存在 → ② 再清理 GitLab envs/<env>/<app>/ 全部文件」
 	// 防止先删 Git 目录触发在途 ArgoCD Prune 级联销毁集群运行负载。
 	deletedArgo := make([]string, 0, len(selected))
+	waitBudget := 10 * time.Second
+	if cascade {
+		waitBudget = 30 * time.Second
+	}
 	for _, t := range selected {
 		if !wantArgo[t.EnvironmentID] {
 			continue
@@ -1299,9 +1351,12 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 		if err != nil || env == nil {
 			return errx.Conflict("目标环境不可用，应用未删除：" + t.EnvironmentName)
 		}
+		if strings.TrimSpace(env.ArgoCDURL) == "" || s.argo == nil {
+			continue
+		}
 		client := s.argo(env)
 		live, err := client.GetApplicationInProject(opCtx, t.ArgoApp, t.Project)
-		if errors.Is(err, argocd.ErrApplicationAbsent) {
+		if errors.Is(err, argocd.ErrApplicationAbsent) || errors.Is(err, argocd.ErrApplicationNotFound) {
 			deletedArgo = append(deletedArgo, t.ArgoApp)
 			continue
 		} else if err != nil {
@@ -1310,10 +1365,10 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 		if _, err := validateLiveCleanupManifest(live, t, app.Name); err != nil {
 			return err
 		}
-		if err := client.DeleteApplicationWithCascade(opCtx, t.ArgoApp, t.Project, false); err != nil {
-			return errx.Conflict("ArgoCD 应用非级联删除失败，应用未删除：" + t.ArgoApp + "：" + err.Error())
+		if err := client.DeleteApplicationWithCascade(opCtx, t.ArgoApp, t.Project, cascade); err != nil {
+			return errx.Conflict("ArgoCD 应用删除失败，应用未删除：" + t.ArgoApp + "：" + err.Error())
 		}
-		if err := confirmLiveCleanupArgoAbsent(opCtx, client, t.ArgoApp, t.Project); err != nil {
+		if err := confirmLiveCleanupArgoAbsentWait(opCtx, client, t.ArgoApp, t.Project, waitBudget); err != nil {
 			return err
 		}
 		deletedArgo = append(deletedArgo, t.ArgoApp)

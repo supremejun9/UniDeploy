@@ -79,34 +79,41 @@ func BuildBrownfieldStatefulSet(in BrownfieldStatefulSetInput) (*BrownfieldOutpu
 	}
 	resources := []string{"statefulset.yaml"}
 
-	if len(in.Services) == 1 && in.Services[0] != nil {
-		_, svcYAML, err := SanitizeService(in.Services[0], header)
+	for idx, svc := range in.Services {
+		if svc == nil {
+			continue
+		}
+		_, svcYAML, err := SanitizeService(svc, header)
 		if err != nil {
 			return nil, err
 		}
-		files["service.yaml"] = svcYAML
-		resources = append(resources, "service.yaml")
-	} else if len(in.Services) > 1 {
-		for _, svc := range in.Services {
-			if svc == nil {
-				continue
+		fname := "service.yaml"
+		if len(in.Services) > 1 {
+			fname = fmt.Sprintf("service-%s.yaml", svc.Name)
+			if idx == 0 && svc.Name == cleanedSts.Name {
+				fname = "service.yaml"
 			}
-			_, svcYAML, err := SanitizeService(svc, header)
-			if err != nil {
-				return nil, err
-			}
-			fn := fmt.Sprintf("service-%s.yaml", svc.Name)
-			files[fn] = svcYAML
-			resources = append(resources, fn)
 		}
+		files[fname] = svcYAML
+		resources = append(resources, fname)
 	}
-	if len(in.Ingresses) == 1 && in.Ingresses[0] != nil {
-		_, ingYAML, err := SanitizeIngress(in.Ingresses[0], header)
+	for idx, ing := range in.Ingresses {
+		if ing == nil {
+			continue
+		}
+		_, ingYAML, err := SanitizeIngress(ing, header)
 		if err != nil {
 			return nil, err
 		}
-		files["ingress.yaml"] = ingYAML
-		resources = append(resources, "ingress.yaml")
+		fname := "ingress.yaml"
+		if len(in.Ingresses) > 1 {
+			fname = fmt.Sprintf("ingress-%s.yaml", ing.Name)
+			if idx == 0 && ing.Name == cleanedSts.Name {
+				fname = "ingress.yaml"
+			}
+		}
+		files[fname] = ingYAML
+		resources = append(resources, fname)
 	}
 
 	patchSpec := map[string]any{

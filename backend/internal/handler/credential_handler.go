@@ -21,25 +21,27 @@ func NewCredentialHandler(svc *service.CredentialService) *CredentialHandler {
 }
 
 type CreateCredentialRequest struct {
-	Name        string     `json:"name" binding:"required" example:"harbor-main"`
-	Type        string     `json:"type" binding:"required" example:"harbor"`
-	Username    string     `json:"username" binding:"required" example:"robot@team"`
-	Secret      string     `json:"secret" binding:"required" example:"xxx"`
-	RegistryURL string     `json:"registry_url" example:"https://harbor.example.com"`
-	Region      string     `json:"region" example:"cn-north-4"`
-	ProjectID   string     `json:"project_id" example:"0a1b2c3d"`
-	ExpiresAt   *time.Time `json:"expires_at"`
+	Name                  string     `json:"name" binding:"required" example:"harbor-main"`
+	Type                  string     `json:"type" binding:"required" example:"harbor"`
+	Username              string     `json:"username" binding:"required" example:"robot@team"`
+	Secret                string     `json:"secret" binding:"required" example:"xxx"`
+	RegistryURL           string     `json:"registry_url" example:"https://harbor.example.com"`
+	Region                string     `json:"region" example:"cn-north-4"`
+	ProjectID             string     `json:"project_id" example:"0a1b2c3d"`
+	ExpiresAt             *time.Time `json:"expires_at"`
+	InsecureSkipTLSVerify bool       `json:"insecure_skip_tls_verify"`
 }
 
 type UpdateCredentialRequest struct {
-	Name        *string    `json:"name" example:"harbor-main"`
-	Type        *string    `json:"type" example:"harbor"`
-	Username    *string    `json:"username" example:"robot@team"`
-	Secret      *string    `json:"secret" example:"xxx"`
-	RegistryURL *string    `json:"registry_url" example:"https://harbor.example.com"`
-	Region      *string    `json:"region" example:"cn-north-4"`
-	ProjectID   *string    `json:"project_id" example:"0a1b2c3d"`
-	ExpiresAt   *time.Time `json:"expires_at"`
+	Name                  *string    `json:"name" example:"harbor-main"`
+	Type                  *string    `json:"type" example:"harbor"`
+	Username              *string    `json:"username" example:"robot@team"`
+	Secret                *string    `json:"secret" example:"xxx"`
+	RegistryURL           *string    `json:"registry_url" example:"https://harbor.example.com"`
+	Region                *string    `json:"region" example:"cn-north-4"`
+	ProjectID             *string    `json:"project_id" example:"0a1b2c3d"`
+	ExpiresAt             *time.Time `json:"expires_at"`
+	InsecureSkipTLSVerify *bool      `json:"insecure_skip_tls_verify"`
 }
 
 // List
@@ -94,6 +96,13 @@ func (h *CredentialHandler) Create(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
+	if req.InsecureSkipTLSVerify {
+		cred, err = h.svc.SetInsecureSkipTLSVerify(c.Request.Context(), cred.ID, true)
+		if err != nil {
+			response.Fail(c, err)
+			return
+		}
+	}
 	response.Created(c, cred)
 }
 
@@ -142,6 +151,13 @@ func (h *CredentialHandler) Update(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
+	if req.InsecureSkipTLSVerify != nil {
+		cred, err = h.svc.SetInsecureSkipTLSVerify(c.Request.Context(), cred.ID, *req.InsecureSkipTLSVerify)
+		if err != nil {
+			response.Fail(c, err)
+			return
+		}
+	}
 	response.OK(c, cred)
 }
 
@@ -176,7 +192,7 @@ func (h *CredentialHandler) Delete(c *gin.Context) {
 //	@Failure		400	{object}	response.ErrorEnvelope	"验证失败"
 //	@Router			/api/v1/credentials/{id}/test [post]
 func (h *CredentialHandler) Test(c *gin.Context) {
-	if err := h.svc.Test(c.Request.Context(), c.Param("id")); err != nil {
+	if err := h.svc.TestWithTLS(c.Request.Context(), c.Param("id")); err != nil {
 		response.Fail(c, err)
 		return
 	}
@@ -214,7 +230,7 @@ func (h *CredentialHandler) ListOptions(c *gin.Context) {
 //	@Failure		400	{object}	response.ErrorEnvelope	"拉取失败"
 //	@Router			/api/v1/registry/credentials/{id}/projects [get]
 func (h *CredentialHandler) ListProjects(c *gin.Context) {
-	projects, err := h.svc.ListProjects(c.Request.Context(), c.Param("id"))
+	projects, err := h.svc.ListProjectsWithTLS(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		response.Fail(c, err)
 		return

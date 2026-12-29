@@ -101,6 +101,8 @@ type CreateDeploymentInput struct {
 	DisallowPendingApproval bool
 	// Canary 为 true 时先下发 1 台轻量金丝雀验证 Pod，不立即改写正式 GitOps 清单
 	Canary bool
+	// skipVerifyingCanaryCleanup 由 PromoteCanary 内部透传，避免转全量前提前将当前 verifying 记录误标为 aborted
+	skipVerifyingCanaryCleanup bool
 }
 
 // idempotencyKeyPtr 幂等键入参 → 模型指针：空串落 NULL（人工部署不受唯一索引约束）
@@ -191,14 +193,19 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if env.RequireApproval && in.DisallowPendingApproval {
 		return nil, errx.Validation("目标环境需要审批，部署节点的 wait_timeout_hours 必须大于 0")
 	}
-	if in.Canary && env.RequireApproval {
-		return nil, errx.Validation("开启审批的环境暂不支持跳过审批直接发起金丝雀发布")
-	}
 	// 部署并发互斥：同应用同环境只允许一条在途部署（审批流/执行中均算在途）
 	if active, err := s.deploys.FindActiveByAppAndEnv(ctx, app.ID, env.ID); err != nil {
 		return nil, err
 	} else if active != nil {
 		return nil, errx.Conflict("该应用在此环境已有进行中的部署（" + active.Status + "），请等待其结束后再发起")
+	}
+	// 验证中金丝雀互斥与自动收尾护栏
+	verifyingCanary, err := s.deploys.FindVerifyingCanaryByAppAndEnv(ctx, app.ID, env.ID)
+	if err != nil {
+		return nil, err
+	}
+	if verifyingCanary != nil && in.Canary {
+		return nil, errx.Conflict("该应用在此环境已有验证中的金丝雀发布（" + verifyingCanary.ImageTag + "），请先转全量（Promote）或中止清理（Abort）后再发起新的金丝雀验证")
 	}
 
 	binding, err := s.envBinding(ctx, app, env.ID)
@@ -227,6 +234,9 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	}
 	var chainSteps []model.ApprovalStep
 	if env.RequireApproval {
+		if s.approvals == nil {
+			return nil, errx.Validation("目标环境已开启部署审批，但审批仓储未配置，不得绕过审批门禁")
+		}
 		chainSteps = expandApprovalChain(env)
 		if len(chainSteps) == 0 && len(env.DefaultApprovers) == 0 {
 			return nil, errx.Validation("该环境已开启审批，但未配置审批人（default_approvers 或审批链）")
@@ -257,20 +267,38 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	}
 
 	if in.Canary {
-		return s.createCanaryDeployment(ctx, app, env, binding, target, imageTag, imageDigest, in, user)
+		if err := s.validateCanaryAdmission(env, binding, target); err != nil {
+			return nil, err
+		}
+		if !env.RequireApproval {
+			return s.createCanaryDeployment(ctx, app, env, binding, target, imageTag, imageDigest, in, user)
+		}
+	} else if verifyingCanary != nil && !in.skipVerifyingCanaryCleanup && !env.RequireApproval {
+		// 非审批环境直接发起常规发布时，自动清理残留在 verifying 态的旧 1-Pod 金丝雀并收敛为 aborted
+		s.cleanupActiveVerifyingCanary(ctx, app, env, verifyingCanary)
 	}
 
 	// 需要审批的环境：developer 发起后进入审批流，由审批人放行。
 	// 配置了审批链（approval_steps_config，R22）时按链展开；否则走单级 default_approvers
 	if env.RequireApproval {
+		desc := strings.TrimSpace(in.Description)
+		changeType := ""
+		if in.Canary {
+			changeType = model.DeploymentChangeTypeCanary
+			if desc == "" {
+				desc = "轻量 1-Pod 金丝雀验证: " + imageTag
+			}
+		}
 		record := &model.DeploymentRecord{
 			ApplicationID:         app.ID,
 			EnvironmentID:         env.ID,
 			ImageTag:              imageTag,
 			ImageDigest:           imageDigest,
 			PromotedFromID:        promotedFromPtr,
+			ChangeType:            changeType,
+			CanaryEnabled:         in.Canary,
 			Status:                model.DeploymentStatusPendingApproval,
-			Description:           in.Description,
+			Description:           desc,
 			Operator:              user.Username,
 			ArgoCDApplicationName: argoName,
 			Namespace:             target.Namespace,

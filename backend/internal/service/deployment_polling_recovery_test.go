@@ -222,10 +222,7 @@ func (f *fakeArgoWriter) setImageTag(t *testing.T, name, tag string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	manifest := f.apps[name]
-	source := manifest["spec"].(map[string]any)["source"].(map[string]any)
-	if _, err := argocd.PatchDeploymentImage(source, tag, "", 0); err != nil {
-		t.Fatal(err)
-	}
+	argocd.SetSpecInfoValue(manifest, "image.tag", tag)
 	f.save(name, manifest)
 }
 
@@ -238,7 +235,7 @@ func (f *fakeArgoWriter) setLiveTag(tag string) {
 func (f *fakeArgoWriter) currentImageTag(name string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return argocd.HelmParameterValue(f.apps[name], "image.tag")
+	return argocd.SpecInfoValue(f.apps[name], "image.tag")
 }
 
 func (f *fakeArgoWriter) writeCount() int {
@@ -807,8 +804,12 @@ func TestDeploymentCreateConfirmation(t *testing.T) {
 			case "release":
 				keeper.mu.Lock()
 				manifest := keeper.apps[record.ArgoCDApplicationName]
-				helm := manifest["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)
-				helm["releaseName"] = "different-release"
+				source := manifest["spec"].(map[string]any)["source"].(map[string]any)
+				if helm, ok := source["helm"].(map[string]any); ok {
+					helm["releaseName"] = "different-release"
+				} else {
+					source["targetRevision"] = "different-revision"
+				}
 				keeper.mu.Unlock()
 			case "missing-digest":
 				if err := db.Model(record).UpdateColumn("target", gorm.Expr("target - 'argo_create_helm_digest'")).Error; err != nil {
