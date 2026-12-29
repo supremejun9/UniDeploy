@@ -33,7 +33,6 @@ export default function GitOpsSourceCard({
   argocdUrl,
   environmentId,
   manifestSummary,
-  valuesLoading,
   canManage,
   onRefresh,
 }: GitOpsSourceCardProps) {
@@ -94,9 +93,24 @@ export default function GitOpsSourceCard({
     <GlassCard
       title={<CardTitle icon={<BranchesOutlined style={{ color: pipelineNodeTypes.approval }} />} text="GitOps 配置" />}
       extra={
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          ArgoCD 项目：{argoProject || '-'}
-        </Typography.Text>
+        <Space size={10} align="center">
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            ArgoCD 项目：{argoProject || '-'}
+          </Typography.Text>
+          {argocdUrl ? (
+            <Button
+              size="small"
+              type="link"
+              icon={<ExportOutlined />}
+              href={argocdUrl}
+              target="_blank"
+              rel="noreferrer"
+              style={{ padding: 0, fontSize: 12 }}
+            >
+              在 ArgoCD 中打开
+            </Button>
+          ) : null}
+        </Space>
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4 }}>
@@ -114,31 +128,33 @@ export default function GitOpsSourceCard({
         <InfoRow label="GitOps 仓库">
           <CodeValue value={binding?.repo_url} href={binding?.repo_url} />
         </InfoRow>
-        <InfoRow label="分支">
-          <CodeValue value={binding?.revision} />
-        </InfoRow>
         <InfoRow label="配置目录">
-          <CodeValue value={kustomizeDir} />
-        </InfoRow>
-        <InfoRow label="集群工作负载">
-          <Space size={6} wrap>
-            <CodeValue value={`${workloadKind}/${workloadName}`} />
-            {workloadName !== app.name && <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>异名绑定</Tag>}
+          <Space size={6} wrap align="center">
+            <CodeValue value={kustomizeDir} />
+            {binding?.revision ? (
+              <Tag className="ud-mono" style={{ marginInlineEnd: 0, fontSize: 12 }}>
+                @{binding.revision}
+              </Tag>
+            ) : null}
           </Space>
         </InfoRow>
-        <InfoRow label="目标主容器">
-          <CodeValue value={targetContainer} />
-        </InfoRow>
-        <InfoRow label="副本托管">
-          {hpaManaged ? (
-            <Tag color="processing" style={{ marginInlineEnd: 0 }}>
-              HPA 动态接管（hpa_managed）
+        <InfoRow label="工作负载">
+          <Space size={6} wrap align="center">
+            <CodeValue value={`${workloadKind}/${workloadName}`} />
+            {workloadName !== app.name && (
+              <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
+                异名绑定
+              </Tag>
+            )}
+            <Tag style={{ marginInlineEnd: 0, fontSize: 12 }}>
+              主容器：<span className="ud-mono">{targetContainer}</span>
             </Tag>
-          ) : valuesLoading && manifestSummary?.replicas == null ? (
-            <Typography.Text type="secondary">读取中…</Typography.Text>
-          ) : (
-            <CodeValue value={String(manifestSummary?.replicas ?? app.default_replicas)} />
-          )}
+            {hpaManaged ? (
+              <Tag color="processing" style={{ marginInlineEnd: 0 }}>
+                HPA 动态接管（hpa_managed）
+              </Tag>
+            ) : null}
+          </Space>
         </InfoRow>
         {binding && (
           <InfoRow label="同步策略">
@@ -192,13 +208,6 @@ export default function GitOpsSourceCard({
             ? '本环境暂无 GitOps 绑定：接入环境后将自动登记 envs/<env>/<app>/ 配置目录'
             : '未绑定独立 GitOps 仓库，部署由平台流程统一管理'}
         </Typography.Text>
-      ) : null}
-      {argocdUrl ? (
-        <div style={{ marginTop: 16 }}>
-          <Button size="small" icon={<ExportOutlined />} href={argocdUrl} target="_blank" rel="noreferrer">
-            在 ArgoCD 中打开
-          </Button>
-        </div>
       ) : null}
       {canConfigureIgnore && (
         <TakeoverIgnoreFieldsModal

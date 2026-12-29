@@ -134,6 +134,7 @@ export default function ApplicationDetailTabs({
   deploymentsStale,
   deploymentsError,
   onRetryDeployments,
+  onOpenDeployments,
   onOpenRuntimeConfig,
   onDeployDraftDirtyChange,
   onBuildDraftDirtyChange,
@@ -359,6 +360,7 @@ export default function ApplicationDetailTabs({
                   loading={runtimeLoading}
                   updatedAt={runtimeUpdatedAt}
                   onOpenRuntimeConfig={onOpenRuntimeConfig}
+                  onOpenDeployments={onOpenDeployments}
                 />
               </div>
               <div className="ud-overview-col">

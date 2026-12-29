@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
-import { SettingOutlined } from '@ant-design/icons'
-import { Button, Space, Table, Tooltip, Typography } from 'antd'
+import { ArrowRightOutlined, HistoryOutlined, SettingOutlined } from '@ant-design/icons'
+import { Button, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import GlassCard from '../../components/ui/GlassCard'
 import RelativeTime from '../../components/ui/RelativeTime'
@@ -34,6 +34,7 @@ interface ExpectedVsActualCardProps {
   /** 集群运行态最近刷新时间（runtimeQuery.dataUpdatedAt） */
   updatedAt: number
   onOpenRuntimeConfig?: () => void
+  onOpenDeployments?: () => void
 }
 
 type RowStatus = '一致' | '不一致' | '未就绪' | '拉取失败' | '读取失败' | '未部署' | '已休眠' | '未知'
@@ -83,6 +84,7 @@ export default function ExpectedVsActualCard({
   loading,
   updatedAt,
   onOpenRuntimeConfig,
+  onOpenDeployments,
 }: ExpectedVsActualCardProps) {
   const dataSource = useMemo<CompareRow[]>(() => {
     const fallbackDeployTag =
@@ -372,6 +374,35 @@ export default function ExpectedVsActualCard({
     },
   ]
 
+  const hpaManaged = Boolean(manifestSummary?.hpa_managed || expectedConfig?.hpa_managed)
+  const envCount = expectedConfig?.envs?.length ?? 0
+  const probe = expectedConfig?.readiness_probe
+  const probeLabel = probe?.enabled
+    ? probe.type === 'tcp'
+      ? `TCP :${probe.port || '-'}`
+      : `HTTP :${probe.port || '-'}${probe.path || ''}`
+    : null
+  const serviceCount = manifestSummary?.services?.length ?? 0
+  const ingressCount = manifestSummary?.ingresses?.length ?? 0
+
+  const latestStatusMeta = (() => {
+    if (!latestDeployment) return null
+    switch (latestDeployment.status) {
+      case 'success':
+        return { text: '成功', color: ui.successText }
+      case 'failed':
+      case 'rejected':
+        return {
+          text: latestDeployment.status === 'rejected' ? '已拒绝' : '失败',
+          color: ui.dangerText,
+        }
+      case 'pending_approval':
+        return { text: '待审批', color: ui.warningText }
+      default:
+        return { text: '发布中', color: ui.runningText }
+    }
+  })()
+
   return (
     <GlassCard
       title={<span style={{ fontWeight: 600 }}>期望配置 vs 集群实际</span>}
@@ -420,6 +451,90 @@ export default function ExpectedVsActualCard({
         pagination={false}
         rowClassName={(row) => (row.bad ? 'ud-row-bad' : '')}
       />
+      <div
+        style={{
+          padding: '12px 0 14px',
+          borderTop: '1px solid var(--ud-border-soft, var(--ud-border))',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+            fontSize: 12,
+          }}
+        >
+          <Space size={6} wrap align="center">
+            <HistoryOutlined style={{ color: ui.textTertiary }} />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              最近发布：
+            </Typography.Text>
+            {latestDeployment && latestStatusMeta ? (
+              <>
+                <span style={{ color: latestStatusMeta.color, fontWeight: 500 }}>
+                  ● {latestStatusMeta.text}
+                </span>
+                {latestDeployment.image_tag &&
+                latestDeployment.status !== 'failed' &&
+                latestDeployment.status !== 'rejected' ? (
+                  <Typography.Text className="ud-mono" style={{ fontSize: 12 }}>
+                    版本 {latestDeployment.image_tag}
+                  </Typography.Text>
+                ) : null}
+                {latestDeployment.operator ? (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {latestDeployment.operator}
+                  </Typography.Text>
+                ) : null}
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  <RelativeTime value={latestDeployment.created_at} />
+                </Typography.Text>
+              </>
+            ) : (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                暂无平台发布记录（存量已纳管）
+              </Typography.Text>
+            )}
+          </Space>
+          {onOpenDeployments ? (
+            <Button
+              size="small"
+              type="link"
+              style={{ padding: 0, fontSize: 12 }}
+              onClick={onOpenDeployments}
+            >
+              全部记录 <ArrowRightOutlined />
+            </Button>
+          ) : null}
+        </div>
+        <Space size={6} wrap>
+          <Tag style={{ marginInlineEnd: 0, fontSize: 12 }}>
+            {hpaManaged ? 'HPA 动态托管' : '固定副本模式'}
+          </Tag>
+          {expectedConfig ? (
+            <Tag style={{ marginInlineEnd: 0, fontSize: 12 }}>环境变量 {envCount} 项</Tag>
+          ) : null}
+          {probeLabel ? (
+            <Tag color="green" style={{ marginInlineEnd: 0, fontSize: 12 }}>
+              就绪探针 {probeLabel}
+            </Tag>
+          ) : expectedConfig ? (
+            <Tag style={{ marginInlineEnd: 0, fontSize: 12 }}>就绪探针 未配置</Tag>
+          ) : null}
+          {serviceCount > 0 ? (
+            <Tag style={{ marginInlineEnd: 0, fontSize: 12 }}>Service {serviceCount}</Tag>
+          ) : null}
+          {ingressCount > 0 ? (
+            <Tag style={{ marginInlineEnd: 0, fontSize: 12 }}>Ingress {ingressCount}</Tag>
+          ) : null}
+        </Space>
+      </div>
     </GlassCard>
   )
 }
