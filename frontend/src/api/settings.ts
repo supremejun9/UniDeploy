@@ -555,3 +555,81 @@ export async function listPipelineTemplateOptions(envType?: string): Promise<Pip
   )
   return res.data
 }
+
+export type PipelineTemplateBatchTargetStatus =
+  | 'unconfigured'
+  | 'upgradeable'
+  | 'up_to_date'
+  | 'other_template'
+  | 'custom'
+
+export interface PipelineTemplateBatchTargetItem {
+  application_id: string
+  application_name: string
+  pipeline_id?: string
+  status: PipelineTemplateBatchTargetStatus
+  node_count: number
+  current_template_id?: string
+  current_template_name?: string
+  current_template_version?: number
+  recommended: boolean
+}
+
+export interface PipelineTemplateBatchTargetsResult {
+  template_id: string
+  template_name: string
+  template_version: number
+  env_id: string
+  env_name: string
+  env_type: string
+  items: PipelineTemplateBatchTargetItem[]
+}
+
+export interface BatchApplyPipelineTemplatePayload {
+  env_id: string
+  application_ids: string[]
+  overwrite_customized?: boolean
+  preserve_app_config?: boolean
+}
+
+export interface BatchApplyPipelineTemplateSkipped {
+  application_id: string
+  application_name: string
+  reason: string
+}
+
+export interface BatchApplyPipelineTemplateFailure {
+  application_id: string
+  application_name: string
+  reason: string
+}
+
+export interface BatchApplyPipelineTemplateResult {
+  applied: number
+  created: number
+  skipped: BatchApplyPipelineTemplateSkipped[]
+  failures: BatchApplyPipelineTemplateFailure[]
+}
+
+export async function getPipelineTemplateBatchTargets(
+  templateId: string,
+  envId: string,
+): Promise<PipelineTemplateBatchTargetsResult> {
+  const res = await apiGet<PipelineTemplateBatchTargetsResult>(
+    `/v1/settings/pipeline-templates/${templateId}/batch-targets`,
+    { params: { env_id: envId } },
+  )
+  return res.data
+}
+
+export async function batchApplyPipelineTemplate(
+  templateId: string,
+  payload: BatchApplyPipelineTemplatePayload,
+): Promise<BatchApplyPipelineTemplateResult> {
+  const res = await apiPost<BatchApplyPipelineTemplateResult>(
+    `/v1/settings/pipeline-templates/${templateId}/batch-apply`,
+    payload,
+    { timeout: 120_000 },
+  )
+  return res.data
+}

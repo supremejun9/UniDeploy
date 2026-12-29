@@ -57,6 +57,13 @@ type SaveAsPipelineTemplateRequest struct {
 	Description   string `json:"description"`
 }
 
+type BatchApplyPipelineTemplateRequest struct {
+	EnvID               string   `json:"env_id" binding:"required"`
+	ApplicationIDs      []string `json:"application_ids" binding:"required,min=1"`
+	OverwriteCustomized bool     `json:"overwrite_customized"`
+	PreserveAppConfig   *bool    `json:"preserve_app_config"`
+}
+
 func (h *PipelineTemplateHandler) List(c *gin.Context) {
 	list, err := h.svc.List(c.Request.Context())
 	if err != nil {
@@ -175,4 +182,37 @@ func (h *PipelineTemplateHandler) SaveAsTemplate(c *gin.Context) {
 		return
 	}
 	response.Created(c, tmpl)
+}
+
+func (h *PipelineTemplateHandler) BatchTargets(c *gin.Context) {
+	envID := c.Query("env_id")
+	if envID == "" {
+		response.Fail(c, errx.Validation("env_id 不能为空"))
+		return
+	}
+	res, err := h.svc.BatchTargets(c.Request.Context(), c.Param("id"), envID)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+func (h *PipelineTemplateHandler) BatchApply(c *gin.Context) {
+	var req BatchApplyPipelineTemplateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	res, err := h.svc.BatchApply(c.Request.Context(), c.Param("id"), service.BatchApplyTemplateInput{
+		EnvID:               req.EnvID,
+		ApplicationIDs:      req.ApplicationIDs,
+		OverwriteCustomized: req.OverwriteCustomized,
+		PreserveAppConfig:   req.PreserveAppConfig,
+	})
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
 }

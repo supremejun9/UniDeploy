@@ -11,6 +11,7 @@ import {
   PartitionOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SendOutlined,
 } from '@ant-design/icons'
 import {
   Button,
@@ -45,6 +46,7 @@ import QueryState from '../../components/ui/QueryState'
 import { NODE_TYPE_META } from '../../components/pipeline/dagMeta'
 import { fontMono } from '../../theme/tokens'
 import SettingsSection from './SettingsSection'
+import BatchApplyTemplateModal from './BatchApplyTemplateModal'
 import type { PipelineNodeType } from '../../types/pipeline'
 import type {
   PipelineTemplate,
@@ -186,6 +188,7 @@ function draftsToNodes(drafts: NodeDraft[]): PipelineTemplateNode[] {
 export default function PipelineTemplateSettingsPage() {
   const queryClient = useQueryClient()
   const [previewing, setPreviewing] = useState<PipelineTemplate | null>(null)
+  const [batchApplying, setBatchApplying] = useState<PipelineTemplate | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<PipelineTemplate | null>(null)
   const [togglingId, setTogglingId] = useState<string | null>(null)
@@ -378,10 +381,9 @@ export default function PipelineTemplateSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 168,
-      fixed: 'right',
+      width: 210,
       render: (_, record) => (
-        <Space size={6}>
+        <Space size={6} wrap={false}>
           <Tooltip title="预览拓扑">
             <Button
               size="small"
@@ -389,6 +391,16 @@ export default function PipelineTemplateSettingsPage() {
               aria-label="预览"
               onClick={() => setPreviewing(record)}
             />
+          </Tooltip>
+          <Tooltip title={record.is_active ? '按环境批量下发到多个应用' : '停用状态的模板请先启用后再下发'}>
+            <Button
+              size="small"
+              icon={<SendOutlined />}
+              disabled={!record.is_active}
+              onClick={() => setBatchApplying(record)}
+            >
+              下发
+            </Button>
           </Tooltip>
           {record.is_builtin ? (
             <Button
@@ -400,57 +412,54 @@ export default function PipelineTemplateSettingsPage() {
               派生
             </Button>
           ) : (
-            <>
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  {
+                    key: 'edit',
+                    label: '编辑模板',
+                    onClick: () => {
+                      setEditing(record)
+                      setModalOpen(true)
+                    },
+                  },
+                  {
+                    key: 'clone',
+                    icon: <CopyOutlined />,
+                    label: '复制模板',
+                    disabled: cloningId === record.id,
+                    onClick: () => cloneMutation.mutate(record.id),
+                  },
+                  { type: 'divider' as const },
+                  {
+                    key: 'delete',
+                    danger: true,
+                    icon: <DeleteOutlined />,
+                    label: '删除模板',
+                    disabled: deletingId === record.id,
+                    onClick: () =>
+                      Modal.confirm({
+                        title: `删除模板「${record.name}」？`,
+                        content: '删除后不影响已套用该模板的存量流水线',
+                        okText: '删除',
+                        okButtonProps: { danger: true },
+                        cancelText: '取消',
+                        onOk: () => deleteMutation.mutateAsync(record.id),
+                      }),
+                  },
+                ],
+              }}
+            >
               <Button
                 size="small"
-                onClick={() => {
-                  setEditing(record)
-                  setModalOpen(true)
-                }}
+                icon={<MoreOutlined />}
+                aria-label={`更多操作-${record.name}`}
+                loading={cloningId === record.id || deletingId === record.id}
               >
-                编辑
+                更多
               </Button>
-              <Dropdown
-                trigger={['click']}
-                menu={{
-                  items: [
-                    {
-                      key: 'clone',
-                      icon: <CopyOutlined />,
-                      label: '复制模板',
-                      disabled: cloningId === record.id,
-                      onClick: () => cloneMutation.mutate(record.id),
-                    },
-                    { type: 'divider' as const },
-                    {
-                      key: 'delete',
-                      danger: true,
-                      icon: <DeleteOutlined />,
-                      label: '删除模板',
-                      disabled: deletingId === record.id,
-                      onClick: () =>
-                        Modal.confirm({
-                          title: `删除模板「${record.name}」？`,
-                          content: '删除后不影响已套用该模板的存量流水线',
-                          okText: '删除',
-                          okButtonProps: { danger: true },
-                          cancelText: '取消',
-                          onOk: () => deleteMutation.mutateAsync(record.id),
-                        }),
-                    },
-                  ],
-                }}
-              >
-                <Button
-                  size="small"
-                  icon={<MoreOutlined />}
-                  aria-label={`更多操作-${record.name}`}
-                  loading={cloningId === record.id || deletingId === record.id}
-                >
-                  更多
-                </Button>
-              </Dropdown>
-            </>
+            </Dropdown>
           )}
         </Space>
       ),
@@ -520,9 +529,13 @@ export default function PipelineTemplateSettingsPage() {
           columns={columns}
           dataSource={listQuery.data}
           pagination={{ pageSize: 10, showSizeChanger: false }}
-          scroll={{ x: 'max-content' }}
         />
       )}
+
+      <BatchApplyTemplateModal
+        template={batchApplying}
+        onClose={() => setBatchApplying(null)}
+      />
 
       <Modal
         title={previewing ? `模板拓扑预览：${previewing.name}` : '预览'}

@@ -297,6 +297,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 				settings.PUT("/pipeline-templates/:id", perm.Require(model.PermSettingsManage), h.PipelineTemplate.Update)
 				settings.DELETE("/pipeline-templates/:id", perm.Require(model.PermSettingsManage), h.PipelineTemplate.Delete)
 				settings.POST("/pipeline-templates/:id/clone", perm.Require(model.PermSettingsManage), h.PipelineTemplate.Clone)
+				settings.GET("/pipeline-templates/:id/batch-targets", perm.Require(model.PermSettingsManage), h.PipelineTemplate.BatchTargets)
+				settings.POST("/pipeline-templates/:id/batch-apply", perm.Require(model.PermSettingsManage), h.PipelineTemplate.BatchApply)
 			}
 		}
 

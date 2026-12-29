@@ -567,3 +567,39 @@ func (r *PipelineRepository) UpdateSourceTemplate(ctx context.Context, pipelineI
 			"source_template_version": version,
 		}).Error
 }
+
+// ListByEnvironment 列出绑定到指定环境的全部活跃流水线（供模板批量下发预检与执行复用，零 N+1）
+func (r *PipelineRepository) ListByEnvironment(ctx context.Context, environmentID string) ([]model.Pipeline, error) {
+	var list []model.Pipeline
+	if err := r.db.WithContext(ctx).
+		Where("environment_id = ?", environmentID).
+		Order("created_at ASC").
+		Find(&list).Error; err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+// CountNodesByPipelineIDs 批量统计一组流水线各自的活跃节点数（单次 GROUP BY 查询）
+func (r *PipelineRepository) CountNodesByPipelineIDs(ctx context.Context, pipelineIDs []string) (map[string]int, error) {
+	out := make(map[string]int, len(pipelineIDs))
+	if len(pipelineIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		PipelineID string `gorm:"column:pipeline_id"`
+		Cnt        int    `gorm:"column:cnt"`
+	}
+	if err := r.db.WithContext(ctx).
+		Model(&model.PipelineNode{}).
+		Select("pipeline_id, COUNT(*) AS cnt").
+		Where("pipeline_id IN ?", pipelineIDs).
+		Group("pipeline_id").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.PipelineID] = row.Cnt
+	}
+	return out, nil
+}

@@ -607,6 +607,550 @@ func (s *PipelineTemplateService) ApplyTemplate(ctx context.Context, pipelineID,
 	return res, nil
 }
 
+const (
+	BatchTargetStatusUnconfigured  = "unconfigured"
+	BatchTargetStatusUpgradeable   = "upgradeable"
+	BatchTargetStatusUpToDate      = "up_to_date"
+	BatchTargetStatusOtherTemplate = "other_template"
+	BatchTargetStatusCustom        = "custom"
+)
+
+// BatchTargetItem 模板批量下发预检中的单个目标应用状态
+type BatchTargetItem struct {
+	ApplicationID          string `json:"application_id"`
+	ApplicationName        string `json:"application_name"`
+	PipelineID             string `json:"pipeline_id,omitempty"`
+	Status                 string `json:"status"`
+	NodeCount              int    `json:"node_count"`
+	CurrentTemplateID      string `json:"current_template_id,omitempty"`
+	CurrentTemplateName    string `json:"current_template_name,omitempty"`
+	CurrentTemplateVersion int    `json:"current_template_version,omitempty"`
+	Recommended            bool   `json:"recommended"`
+}
+
+// BatchTargetsResult 模板批量下发目标预览结果
+type BatchTargetsResult struct {
+	TemplateID      string            `json:"template_id"`
+	TemplateName    string            `json:"template_name"`
+	TemplateVersion int               `json:"template_version"`
+	EnvID           string            `json:"env_id"`
+	EnvName         string            `json:"env_name"`
+	EnvType         string            `json:"env_type"`
+	Items           []BatchTargetItem `json:"items"`
+}
+
+// BatchApplyTemplateInput 模板批量下发请求参数
+type BatchApplyTemplateInput struct {
+	EnvID               string
+	ApplicationIDs      []string
+	OverwriteCustomized bool
+	PreserveAppConfig   *bool
+}
+
+// BatchApplySkippedItem 批量下发中被护栏跳过的应用明细
+type BatchApplySkippedItem struct {
+	ApplicationID   string `json:"application_id"`
+	ApplicationName string `json:"application_name"`
+	Reason          string `json:"reason"`
+}
+
+// BatchApplyFailureItem 批量下发中单项失败明细
+type BatchApplyFailureItem struct {
+	ApplicationID   string `json:"application_id"`
+	ApplicationName string `json:"application_name"`
+	Reason          string `json:"reason"`
+}
+
+// BatchApplyTemplateResult 模板批量下发执行回执
+type BatchApplyTemplateResult struct {
+	Applied  int                     `json:"applied"`
+	Created  int                     `json:"created"`
+	Skipped  []BatchApplySkippedItem `json:"skipped"`
+	Failures []BatchApplyFailureItem `json:"failures"`
+}
+
+func validateTemplateEnvCompatibility(tmpl *model.PipelineTemplate, env *model.Environment) error {
+	if tmpl == nil || env == nil {
+		return errx.Validation("模板或环境不能为空")
+	}
+	if !env.IsActive {
+		return errx.Conflict("目标环境已停用，无法批量下发模板")
+	}
+	switch tmpl.TargetEnvType {
+	case model.PipelineTemplateTargetHost:
+		if !env.IsHost() {
+			return errx.Validation("主机发布模板仅适用于 Docker 主机环境")
+		}
+	case model.PipelineTemplateTargetGitOps:
+		if env.IsHost() {
+			return errx.Validation("K8s / GitOps 发布模板仅适用于 K8s 环境")
+		}
+	}
+	return nil
+}
+
+func classifyBatchTargetStatus(p *model.Pipeline, nodeCount int, tmpl *model.PipelineTemplate) (string, bool) {
+	if p == nil || nodeCount == 0 {
+		return BatchTargetStatusUnconfigured, true
+	}
+	if p.SourceTemplateID != nil && strings.TrimSpace(*p.SourceTemplateID) != "" {
+		srcID := strings.TrimSpace(*p.SourceTemplateID)
+		srcVer := 0
+		if p.SourceTemplateVersion != nil {
+			srcVer = *p.SourceTemplateVersion
+		}
+		if srcID == tmpl.ID {
+			if srcVer < tmpl.Version {
+				return BatchTargetStatusUpgradeable, true
+			}
+			return BatchTargetStatusUpToDate, false
+		}
+		return BatchTargetStatusOtherTemplate, false
+	}
+	return BatchTargetStatusCustom, false
+}
+
+func batchTargetSortRank(status string) int {
+	switch status {
+	case BatchTargetStatusUnconfigured:
+		return 0
+	case BatchTargetStatusUpgradeable:
+		return 1
+	case BatchTargetStatusCustom:
+		return 2
+	case BatchTargetStatusOtherTemplate:
+		return 3
+	case BatchTargetStatusUpToDate:
+		return 4
+	default:
+		return 5
+	}
+}
+
+func (s *PipelineTemplateService) resolveBatchCandidateApps(ctx context.Context, env *model.Environment) ([]model.Application, error) {
+	if s.apps == nil {
+		return nil, nil
+	}
+	if !env.IsHost() {
+		return s.apps.FindGitOpsByEnvironment(ctx, env.ID)
+	}
+	return s.apps.ListAllApplications(ctx)
+}
+
+func (s *PipelineTemplateService) defaultSingleHostIDs(ctx context.Context, env *model.Environment) []string {
+	if env == nil || !env.IsHost() || s.deployHosts == nil {
+		return nil
+	}
+	allHosts, herr := s.deployHosts.ListSummary(ctx)
+	if herr != nil {
+		return nil
+	}
+	matched := make([]string, 0)
+	for _, h := range allHosts {
+		if h.MatchesEnvTags(env.HostTags) {
+			matched = append(matched, h.ID)
+		}
+	}
+	if len(matched) == 1 {
+		return matched
+	}
+	return nil
+}
+
+// BatchTargets 预览指定模板在目标环境下的可下发应用清单与当前流水线状态（零写操作）。
+func (s *PipelineTemplateService) BatchTargets(ctx context.Context, templateID, envID string) (*BatchTargetsResult, error) {
+	if _, err := uuid.Parse(templateID); err != nil {
+		return nil, errx.NotFound("流水线模板不存在")
+	}
+	if _, err := uuid.Parse(envID); err != nil {
+		return nil, errx.Validation("请选择有效的目标环境")
+	}
+	tmpl, err := s.templates.FindByID(ctx, templateID)
+	if err != nil {
+		if errors.Is(err, model.ErrPipelineTemplateNotFound) {
+			return nil, errx.NotFound("流水线模板不存在")
+		}
+		return nil, err
+	}
+	env, err := s.envs.FindByID(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateTemplateEnvCompatibility(tmpl, env); err != nil {
+		return nil, err
+	}
+	apps, err := s.resolveBatchCandidateApps(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	envPipelines, err := s.pipelines.ListByEnvironment(ctx, env.ID)
+	if err != nil {
+		return nil, err
+	}
+	pipeByApp := make(map[string]*model.Pipeline, len(envPipelines))
+	pipeIDs := make([]string, 0, len(envPipelines))
+	for i := range envPipelines {
+		p := &envPipelines[i]
+		pipeByApp[p.ApplicationID] = p
+		pipeIDs = append(pipeIDs, p.ID)
+	}
+	nodeCounts, err := s.pipelines.CountNodesByPipelineIDs(ctx, pipeIDs)
+	if err != nil {
+		return nil, err
+	}
+	tmplNameByID := make(map[string]string)
+	if allTmpls, terr := s.templates.List(ctx); terr == nil {
+		for _, t := range allTmpls {
+			tmplNameByID[t.ID] = t.Name
+		}
+	}
+
+	items := make([]BatchTargetItem, 0, len(apps))
+	for _, app := range apps {
+		p := pipeByApp[app.ID]
+		cnt := 0
+		if p != nil {
+			cnt = nodeCounts[p.ID]
+		}
+		status, recommended := classifyBatchTargetStatus(p, cnt, tmpl)
+		row := BatchTargetItem{
+			ApplicationID:   app.ID,
+			ApplicationName: app.Name,
+			Status:          status,
+			NodeCount:       cnt,
+			Recommended:     recommended,
+		}
+		if p != nil {
+			row.PipelineID = p.ID
+			if p.SourceTemplateID != nil {
+				row.CurrentTemplateID = strings.TrimSpace(*p.SourceTemplateID)
+				row.CurrentTemplateName = tmplNameByID[row.CurrentTemplateID]
+			}
+			if p.SourceTemplateVersion != nil {
+				row.CurrentTemplateVersion = *p.SourceTemplateVersion
+			}
+		}
+		items = append(items, row)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		ri, rj := batchTargetSortRank(items[i].Status), batchTargetSortRank(items[j].Status)
+		if ri != rj {
+			return ri < rj
+		}
+		return items[i].ApplicationName < items[j].ApplicationName
+	})
+
+	envType := env.EnvType
+	if strings.TrimSpace(envType) == "" {
+		envType = model.EnvTypeGitOps
+	}
+	return &BatchTargetsResult{
+		TemplateID:      tmpl.ID,
+		TemplateName:    tmpl.Name,
+		TemplateVersion: tmpl.Version,
+		EnvID:           env.ID,
+		EnvName:         env.Name,
+		EnvType:         envType,
+		Items:           items,
+	}, nil
+}
+
+// BatchApply 将指定流水线模板受控批量下发到目标环境中的选定应用：
+//  1. 校验环境类型兼容性（防 Host/K8s 错配）；
+//  2. 默认保护已手工自定义或绑定其他模板的流水线（除非显式开启 OverwriteCustomized）；
+//  3. 默认智能保留各应用已配置的私有构建/部署参数（git_ref、dockerfile、build_args、host_ids、env_vars 等）；
+//  4. 单项失败不阻断其余应用，返回完整成功/跳过/失败回执。
+func (s *PipelineTemplateService) BatchApply(ctx context.Context, templateID string, in BatchApplyTemplateInput) (*BatchApplyTemplateResult, error) {
+	if _, err := uuid.Parse(templateID); err != nil {
+		return nil, errx.NotFound("流水线模板不存在")
+	}
+	if _, err := uuid.Parse(in.EnvID); err != nil {
+		return nil, errx.Validation("请选择有效的目标环境")
+	}
+	if len(in.ApplicationIDs) == 0 {
+		return nil, errx.Validation("请至少选择一个目标应用")
+	}
+	tmpl, err := s.templates.FindByID(ctx, templateID)
+	if err != nil {
+		if errors.Is(err, model.ErrPipelineTemplateNotFound) {
+			return nil, errx.NotFound("流水线模板不存在")
+		}
+		return nil, err
+	}
+	env, err := s.envs.FindByID(ctx, in.EnvID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateTemplateEnvCompatibility(tmpl, env); err != nil {
+		return nil, err
+	}
+	preserveConfig := true
+	if in.PreserveAppConfig != nil {
+		preserveConfig = *in.PreserveAppConfig
+	}
+
+	candidates, err := s.resolveBatchCandidateApps(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	appByID := make(map[string]model.Application, len(candidates))
+	for _, a := range candidates {
+		appByID[a.ID] = a
+	}
+
+	envPipelines, err := s.pipelines.ListByEnvironment(ctx, env.ID)
+	if err != nil {
+		return nil, err
+	}
+	pipeByApp := make(map[string]*model.Pipeline, len(envPipelines))
+	pipeIDs := make([]string, 0, len(envPipelines))
+	for i := range envPipelines {
+		p := &envPipelines[i]
+		pipeByApp[p.ApplicationID] = p
+		pipeIDs = append(pipeIDs, p.ID)
+	}
+	nodeCounts, err := s.pipelines.CountNodesByPipelineIDs(ctx, pipeIDs)
+	if err != nil {
+		return nil, err
+	}
+	defaultHostIDs := s.defaultSingleHostIDs(ctx, env)
+
+	result := &BatchApplyTemplateResult{
+		Skipped:  make([]BatchApplySkippedItem, 0),
+		Failures: make([]BatchApplyFailureItem, 0),
+	}
+	seen := make(map[string]struct{}, len(in.ApplicationIDs))
+	for _, rawAppID := range in.ApplicationIDs {
+		appID := strings.TrimSpace(rawAppID)
+		if appID == "" {
+			continue
+		}
+		if _, dup := seen[appID]; dup {
+			continue
+		}
+		seen[appID] = struct{}{}
+
+		app, ok := appByID[appID]
+		if !ok {
+			result.Failures = append(result.Failures, BatchApplyFailureItem{
+				ApplicationID: appID,
+				Reason:        "应用不存在或未接入当前目标环境",
+			})
+			continue
+		}
+
+		existingPipe := pipeByApp[app.ID]
+		cnt := 0
+		if existingPipe != nil {
+			cnt = nodeCounts[existingPipe.ID]
+		}
+		status, _ := classifyBatchTargetStatus(existingPipe, cnt, tmpl)
+		if (status == BatchTargetStatusCustom || status == BatchTargetStatusOtherTemplate) && !in.OverwriteCustomized {
+			reason := "已存在手工自定义流水线（未勾选允许覆盖）"
+			if status == BatchTargetStatusOtherTemplate {
+				reason = "已绑定其他发布模板（未勾选允许覆盖）"
+			}
+			result.Skipped = append(result.Skipped, BatchApplySkippedItem{
+				ApplicationID:   app.ID,
+				ApplicationName: app.Name,
+				Reason:          reason,
+			})
+			continue
+		}
+
+		var oldNodes []*model.PipelineNode
+		if existingPipe != nil && preserveConfig && cnt > 0 {
+			if olds, nerr := s.pipelines.FindNodesByPipeline(ctx, existingPipe.ID); nerr == nil {
+				oldNodes = olds
+			}
+		}
+
+		var pipelineID string
+		if existingPipe == nil {
+			envIDCopy := env.ID
+			newPipe := &model.Pipeline{
+				ApplicationID: app.ID,
+				EnvironmentID: &envIDCopy,
+				Provider:      model.PipelineProviderDAG,
+				JenkinsJob:    "",
+				JenkinsParams: model.ParamMap{},
+				NativeConfig:  model.ParamMap{},
+				Variables:     model.JSONMap{},
+			}
+			created, uerr := s.pipelines.Upsert(ctx, newPipe)
+			if uerr != nil {
+				result.Failures = append(result.Failures, BatchApplyFailureItem{
+					ApplicationID:   app.ID,
+					ApplicationName: app.Name,
+					Reason:          "初始化环境流水线失败: " + uerr.Error(),
+				})
+				continue
+			}
+			if created {
+				result.Created++
+			}
+			if newPipe.ID != "" {
+				pipelineID = newPipe.ID
+			} else if refetched, ferr := s.pipelines.FindByApplicationAndEnv(ctx, app.ID, env.ID); ferr == nil && refetched != nil {
+				pipelineID = refetched.ID
+			}
+		} else {
+			pipelineID = existingPipe.ID
+			if existingPipe.Provider != model.PipelineProviderDAG {
+				existingPipe.Provider = model.PipelineProviderDAG
+				if _, uerr := s.pipelines.Upsert(ctx, existingPipe); uerr != nil {
+					result.Failures = append(result.Failures, BatchApplyFailureItem{
+						ApplicationID:   app.ID,
+						ApplicationName: app.Name,
+						Reason:          "切换流水线为 DAG 编排模式失败: " + uerr.Error(),
+					})
+					continue
+				}
+			}
+		}
+		if pipelineID == "" {
+			result.Failures = append(result.Failures, BatchApplyFailureItem{
+				ApplicationID:   app.ID,
+				ApplicationName: app.Name,
+				Reason:          "未能定位应用流水线 ID",
+			})
+			continue
+		}
+
+		inputs := buildTemplateApplyNodes(tmpl.Nodes, app.Name, env.Name, defaultHostIDs, oldNodes, preserveConfig)
+		if _, serr := s.pipelineSvc.SavePipelineNodes(ctx, pipelineID, inputs, ""); serr != nil {
+			result.Failures = append(result.Failures, BatchApplyFailureItem{
+				ApplicationID:   app.ID,
+				ApplicationName: app.Name,
+				Reason:          serr.Error(),
+			})
+			continue
+		}
+		if uerr := s.pipelines.UpdateSourceTemplate(ctx, pipelineID, tmpl.ID, tmpl.Version); uerr != nil {
+			result.Failures = append(result.Failures, BatchApplyFailureItem{
+				ApplicationID:   app.ID,
+				ApplicationName: app.Name,
+				Reason:          "更新模板溯源版本失败: " + uerr.Error(),
+			})
+			continue
+		}
+		result.Applied++
+	}
+	return result, nil
+}
+
+// preservedAppConfigKeys 批量下发模板时各节点类型默认保留的应用私有配置键，
+// 确保统一更新拓扑/审批/通知规范时不清空各应用个性化构建与主机参数。
+var preservedAppConfigKeys = map[string][]string{
+	model.NodeTypeGitClone: {
+		"repo_url", "git_ref", "branch", "depth", "submodules", "credential_id",
+	},
+	model.NodeTypeBuildKit: {
+		"dockerfile", "context", "build_args", "target", "platform",
+		"base_image", "runtime_base_image", "image_repo", "image_tag",
+		"build_credential_ids", "registry_credential_id",
+		"resource_profile", "disable_cache", "node_selector",
+	},
+	model.NodeTypeSSHDeploy: {
+		"host_ids", "host", "port", "username", "password", "private_key", "known_hosts",
+		"env_vars", "ports", "volumes", "extra_args", "container_name", "deploy_path", "health_check_url",
+	},
+	model.NodeTypeNotify: {
+		"webhook_url",
+	},
+}
+
+func isNonEmptyConfigValue(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x) != ""
+	case []string:
+		return len(x) > 0
+	case []any:
+		return len(x) > 0
+	case map[string]any:
+		return len(x) > 0
+	default:
+		return true
+	}
+}
+
+func mergePreservedNodeConfig(nodeType string, rendered, existing model.JSONMap) model.JSONMap {
+	if len(existing) == 0 {
+		return rendered
+	}
+	keys := preservedAppConfigKeys[nodeType]
+	if len(keys) == 0 {
+		return rendered
+	}
+	out := model.JSONMap{}
+	maps.Copy(out, rendered)
+	for _, k := range keys {
+		oldVal, ok := existing[k]
+		if !ok || !isNonEmptyConfigValue(oldVal) {
+			continue
+		}
+		// notify 节点：若新模板已显式配置了统一 webhook_url 则采用模板值；仅模板留空时继承应用原有 webhook
+		if nodeType == model.NodeTypeNotify && k == "webhook_url" && isNonEmptyConfigValue(out[k]) {
+			continue
+		}
+		out[k] = oldVal
+	}
+	return out
+}
+
+func buildTemplateApplyNodes(
+	tmplNodes []model.PipelineTemplateNode,
+	appName, envName string,
+	defaultHostIDs []string,
+	oldNodes []*model.PipelineNode,
+	preserveAppConfig bool,
+) []SaveNodesInput {
+	oldByName := make(map[string]*model.PipelineNode, len(oldNodes))
+	oldByType := make(map[string]*model.PipelineNode, len(oldNodes))
+	for _, n := range oldNodes {
+		oldByName[n.NodeName] = n
+		if _, exists := oldByType[n.NodeType]; !exists {
+			oldByType[n.NodeType] = n
+		}
+	}
+	inputs := make([]SaveNodesInput, 0, len(tmplNodes))
+	for _, tn := range tmplNodes {
+		cfg := renderTemplateNodeConfig(tn.NodeType, tn.Config, appName, envName, defaultHostIDs)
+		if preserveAppConfig && len(oldNodes) > 0 {
+			matched := oldByName[tn.NodeName]
+			if matched == nil || matched.NodeType != tn.NodeType {
+				matched = oldByType[tn.NodeType]
+			}
+			if matched != nil {
+				cfg = mergePreservedNodeConfig(tn.NodeType, cfg, matched.Config)
+			}
+		}
+		var px, py *float64
+		if tn.PositionX != nil {
+			v := float64(*tn.PositionX)
+			px = &v
+		}
+		if tn.PositionY != nil {
+			v := float64(*tn.PositionY)
+			py = &v
+		}
+		inputs = append(inputs, SaveNodesInput{
+			NodeName:       tn.NodeName,
+			NodeType:       tn.NodeType,
+			Config:         cfg,
+			DependsOn:      append([]string(nil), tn.DependsOn...),
+			TimeoutSeconds: tn.TimeoutSeconds,
+			PositionX:      px,
+			PositionY:      py,
+		})
+	}
+	return inputs
+}
+
 // SaveAsTemplate 将指定流水线当前画布另存为团队自定义模板：
 // 自动剥离敏感凭证（password / private_key / webhook_url）与专属主机 ID，
 // 并将当前应用名/环境名替换为 ${APP_NAME} / ${ENV_NAME} 占位符，确保跨应用复用安全。
