@@ -139,7 +139,11 @@ func (s *ApplicationService) RuntimeConfigs(ctx context.Context, id string) ([]A
 				item.ReadyReplicas = summary.Ready
 				for _, c := range summary.Containers {
 					item.Containers = append(item.Containers, model.ApplicationContainerLimit{
-						Name: c.Name, CPULimit: c.CPULimit, MemoryLimit: c.MemoryLimit,
+						Name:          c.Name,
+						CPURequest:    c.CPURequest,
+						MemoryRequest: c.MemoryRequest,
+						CPULimit:      c.CPULimit,
+						MemoryLimit:   c.MemoryLimit,
 					})
 				}
 			case apierrors.IsNotFound(getErr):

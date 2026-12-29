@@ -204,10 +204,15 @@ export default function UnifiedPublishModal({
       message.warning('请先选择要发布的目标环境')
       return
     }
+    const tag = String(values.image_tag ?? '').trim()
+    if (!tag) {
+      message.warning('请选择或输入镜像 Tag')
+      return
+    }
     const rec = await createDeployment({
       application_id: app.id,
       environment_id: env.id,
-      image_tag: values.image_tag.trim(),
+      image_tag: tag,
       description: values.description?.trim() || undefined,
       ...(force ? { force: true } : {}),
       ...(canUseCanary && canaryEnabled ? { canary: true } : {}),
@@ -438,7 +443,7 @@ export default function UnifiedPublishModal({
         )}
 
         {mode === 'image' ? (
-          <Form form={imageForm} layout="vertical">
+          <Form key="image-form" form={imageForm} layout="vertical">
             <Form.Item
               name="image_tag"
               label="镜像版本号（融合平台构建制品与远端仓库实时 Tag）"
@@ -553,7 +558,7 @@ export default function UnifiedPublishModal({
             }
           />
         ) : (
-          <Form form={buildForm} layout="vertical">
+          <Form key="build-form" form={buildForm} layout="vertical">
             <Form.Item
               name="git_ref"
               label="Git 分支 / Tag（可选）"

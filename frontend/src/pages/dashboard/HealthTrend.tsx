@@ -201,13 +201,22 @@ export function HealthPanel({ query, loading }: { query: { data?: DashboardHealt
             return (
               <li key={d.key} className="ud-health-dim">
                 <div className="ud-health-dim-l">
-                  <span className="ud-health-dim-lb" title={d.detail}>
+                  <span
+                    className="ud-health-dim-lb"
+                    title={[
+                      d.detail,
+                      d.value != null && d.sample != null && d.sample > 0 && d.sample < 5
+                        ? '样本不足（少于 5 次），暂不计入总分'
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  >
                     <span className="ud-health-dim-name">{d.label}</span>
-                    {d.detail ? <em className="ud-health-dim-detail">{d.detail}</em> : null}
-                    {d.value != null && d.sample != null && d.sample > 0 && d.sample < 5 ? (
-                      <em className="ud-health-dim-detail" title="样本不足（少于 5 次），暂不计入总分">
-                        样本不足
-                      </em>
+                    {d.detail ? (
+                      <em className="ud-health-dim-detail">{d.detail}</em>
+                    ) : d.value != null && d.sample != null && d.sample > 0 && d.sample < 5 ? (
+                      <em className="ud-health-dim-detail">样本不足</em>
                     ) : null}
                   </span>
                   <b className={`ud-health-dim-val is-${tone}`}>
