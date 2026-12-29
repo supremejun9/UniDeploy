@@ -5,6 +5,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import UnifiedPublishModal from './UnifiedPublishModal'
 import { createDeployment } from '../../api/deployments'
+import { getApplicationPipeline } from '../../api/pipelines'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
 import type { Environment } from '../../types/environment'
@@ -149,6 +150,48 @@ describe('UnifiedPublishModal 默认构建页签与金丝雀验证开关', () =>
           environment_id: 'env-dev',
           image_tag: 'v3.0.1-hotfix',
           force: true,
+        }),
+      ),
+    )
+  })
+
+  it('已配置流水线时（先挂载 buildForm）切到「选择已有镜像版本」并开启金丝雀可正常提交，不会因 Form 复用丢字段', async () => {
+    const user = userEvent.setup()
+    vi.mocked(getApplicationPipeline).mockResolvedValueOnce({ id: 'pipe-1', provider: 'dag' } as never)
+    vi.mocked(createDeployment).mockResolvedValue({ id: 'dep-switched-1', status: 'running' } as never)
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <UnifiedPublishModal
+            open
+            app={mockApp}
+            env={gitopsEnv}
+            workloadKind="Deployment"
+            onClose={vi.fn()}
+            onOpenPipeline={vi.fn()}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    const dialog = await screen.findByRole('dialog')
+    // 确认 buildForm 已经真实挂载（渲染了构建镜像版本号输入框）
+    await within(dialog).findByText('构建镜像版本号（Tag）')
+
+    await user.click(within(dialog).getByText('选择已有镜像版本'))
+    await user.type(within(dialog).getByRole('combobox'), '1.31-alpine-appuser')
+    await user.click(within(dialog).getByRole('switch', { name: '先发 1 台金丝雀验证' }))
+    await user.click(within(dialog).getByRole('button', { name: '确认发布' }))
+
+    await waitFor(() =>
+      expect(createDeployment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          application_id: 'app-1',
+          environment_id: 'env-dev',
+          image_tag: '1.31-alpine-appuser',
+          canary: true,
         }),
       ),
     )
