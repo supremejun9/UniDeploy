@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -38,9 +39,177 @@ func (s *TakeoverService) SyncItem(ctx context.Context, id, role string, extraRo
 		return nil, err
 	}
 	binding := repository.TakeoverItemBinding(item)
-	git, project, err := s.takeoverGitClient(ctx, binding.RepoURL)
+	if err := s.verifyTakeoverGitOpsFiles(ctx, item, env, binding); err != nil {
+		return nil, err
+	}
+	requestID := model.NewUUID()
+	if err := s.takeoverRepo.ClaimItemSync(ctx, item, binding, requestID); err != nil {
+		return nil, err
+	}
+	item.SyncStatus, item.SyncError, item.SyncRequestID = model.TakeoverSyncRunning, "", requestID
+	go s.runItemSync(context.WithoutCancel(ctx), *item, false)
+	return item, nil
+}
+
+// takeoverBatchSyncConcurrency 批量接管同步的最大并发 ArgoCD Sync 数，避免大批量一次打爆 ArgoCD / K8s。
+const takeoverBatchSyncConcurrency = 5
+
+// SyncTaskFailure 批量接管同步中的单项前置校验或抢占失败明细。
+type SyncTaskFailure struct {
+	ItemID  string `json:"item_id"`
+	AppName string `json:"app_name"`
+	Reason  string `json:"reason"`
+}
+
+// SyncTaskResult 批量接管同步接口响应。
+type SyncTaskResult struct {
+	Started  int               `json:"started"`
+	Failures []SyncTaskFailure `json:"failures"`
+}
+
+// SyncTaskItems 批量触发接管任务中指定明细（itemIDs 为空时默认全部待同步/失败明细）的 ArgoCD 同步。
+// 同步段完成权限/审批门禁与原子状态抢占（syncing），后台以受控并发 worker 池逐项执行，避免冲击 ArgoCD。
+func (s *TakeoverService) SyncTaskItems(ctx context.Context, taskID string, itemIDs []string, role string, extraRoles ...string) (*SyncTaskResult, error) {
+	task, err := s.takeoverRepo.FindTaskByID(ctx, taskID)
 	if err != nil {
 		return nil, err
+	}
+	env, err := s.envRepo.FindByID(ctx, task.EnvID)
+	if err != nil {
+		return nil, err
+	}
+	if !env.IsActive || takeoverArgoURL(env.ArgoCDURL) == "" {
+		return nil, errx.Conflict("原接管环境不可用或已变化，未同步")
+	}
+	if !takeoverRoleAllowed(env, role, extraRoles...) {
+		return nil, errx.Forbidden("生产/需审批环境的接管同步仅 admin/ops 可执行")
+	}
+	if env.RequireApproval {
+		return nil, errx.Forbidden("该环境要求部署审批，不能直接执行同步；请通过部署流程发起变更并审批，由统一部署链路完成同步")
+	}
+	items, err := s.takeoverRepo.ListItemsByTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	candidates, failures := selectBatchSyncItems(items, itemIDs)
+	if len(candidates) == 0 && len(failures) == 0 {
+		return nil, errx.Validation("没有待同步的接管应用")
+	}
+	claimed := make([]model.TakeoverItem, 0, len(candidates))
+	for i := range candidates {
+		it := candidates[i]
+		binding := repository.TakeoverItemBinding(&it)
+		requestID := model.NewUUID()
+		if err := s.takeoverRepo.ClaimItemSync(ctx, &it, binding, requestID); err != nil {
+			failures = append(failures, SyncTaskFailure{ItemID: it.ID, AppName: it.AppName, Reason: err.Error()})
+			continue
+		}
+		it.SyncStatus, it.SyncError, it.SyncRequestID = model.TakeoverSyncRunning, "", requestID
+		claimed = append(claimed, it)
+	}
+	if len(claimed) > 0 {
+		go s.runBatchItemSync(context.WithoutCancel(ctx), claimed)
+	}
+	return &SyncTaskResult{
+		Started:  len(claimed),
+		Failures: failures,
+	}, nil
+}
+
+func isTakeoverItemSyncable(it *model.TakeoverItem) (bool, string) {
+	if it.GraduatedAt != nil {
+		return false, "应用已归属纳管，无需在此同步"
+	}
+	if it.Status != model.TakeoverStatusSuccess || it.ApplicationID == "" || it.ArgoCDAppName == "" {
+		return false, "应用尚未完成接管登记，无法同步"
+	}
+	if it.RegistrationReviewRequired {
+		return false, "历史接管登记待核验，不能同步"
+	}
+	if it.CleanupTarget != nil || it.CleanupArgoDeleteState != "" {
+		return false, "应用处于清理流程中，不能同步"
+	}
+	switch it.SyncStatus {
+	case model.TakeoverSyncPending, model.TakeoverSyncFailed:
+		return true, ""
+	case model.TakeoverSyncRunning:
+		return false, "正在同步中，请等待完成"
+	case model.TakeoverSyncDone:
+		return false, "已完成同步，无需重复同步"
+	case model.TakeoverSyncUnknown:
+		return false, "上次同步结果待确认，平台仅回查不会重发"
+	default:
+		return false, "当前状态不支持接管同步"
+	}
+}
+
+func selectBatchSyncItems(items []model.TakeoverItem, itemIDs []string) ([]model.TakeoverItem, []SyncTaskFailure) {
+	failures := make([]SyncTaskFailure, 0)
+	if len(itemIDs) == 0 {
+		out := make([]model.TakeoverItem, 0, len(items))
+		for i := range items {
+			if ok, _ := isTakeoverItemSyncable(&items[i]); ok {
+				out = append(out, items[i])
+			}
+		}
+		return out, failures
+	}
+	byID := make(map[string]model.TakeoverItem, len(items))
+	for i := range items {
+		byID[items[i].ID] = items[i]
+	}
+	seen := make(map[string]struct{}, len(itemIDs))
+	out := make([]model.TakeoverItem, 0, len(itemIDs))
+	for _, rawID := range itemIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		it, exists := byID[id]
+		if !exists {
+			failures = append(failures, SyncTaskFailure{ItemID: id, Reason: "接管明细不存在或不属于当前任务"})
+			continue
+		}
+		if ok, reason := isTakeoverItemSyncable(&it); !ok {
+			failures = append(failures, SyncTaskFailure{ItemID: it.ID, AppName: it.AppName, Reason: reason})
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, failures
+}
+
+func (s *TakeoverService) runBatchItemSync(ctx context.Context, items []model.TakeoverItem) {
+	workers := takeoverBatchSyncConcurrency
+	if len(items) < workers {
+		workers = len(items)
+	}
+	ch := make(chan model.TakeoverItem, len(items))
+	for _, it := range items {
+		ch <- it
+	}
+	close(ch)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for it := range ch {
+				s.runItemSync(ctx, it, true)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func (s *TakeoverService) verifyTakeoverGitOpsFiles(ctx context.Context, item *model.TakeoverItem, env *model.Environment, binding model.TakeoverBinding) error {
+	git, project, err := s.takeoverGitClient(ctx, binding.RepoURL)
+	if err != nil {
+		return err
 	}
 	boundPath := strings.TrimSpace(binding.ValuesPath)
 	if boundPath == "" {
@@ -48,20 +217,14 @@ func (s *TakeoverService) SyncItem(ctx context.Context, id, role string, extraRo
 	}
 	paths, err := takeover.RequiredBoundAppFilePaths(env.Name, item.AppName, boundPath)
 	if err != nil {
-		return nil, errx.Conflict("接管 GitOps 目录路径与登记不一致，未同步")
+		return errx.Conflict("接管 GitOps 目录路径与登记不一致，未同步")
 	}
 	for _, path := range paths {
 		if _, err := git.GetFile(ctx, project, path, binding.Revision); err != nil {
-			return nil, fmt.Errorf("确认 GitOps 清单 %s 失败: %w", path, err)
+			return fmt.Errorf("确认 GitOps 清单 %s 失败: %w", path, err)
 		}
 	}
-	requestID := model.NewUUID()
-	if err := s.takeoverRepo.ClaimItemSync(ctx, item, binding, requestID); err != nil {
-		return nil, err
-	}
-	item.SyncStatus, item.SyncError, item.SyncRequestID = model.TakeoverSyncRunning, "", requestID
-	go s.runItemSync(context.WithoutCancel(ctx), *item)
-	return item, nil
+	return nil
 }
 
 func takeoverSyncPreflight(ctx context.Context, client *argocd.Client, item *model.TakeoverItem, env *model.Environment) (map[string]any, error) {
@@ -80,7 +243,7 @@ func takeoverSyncPreflight(ctx context.Context, client *argocd.Client, item *mod
 	return live, nil
 }
 
-func (s *TakeoverService) runItemSync(ctx context.Context, item model.TakeoverItem) {
+func (s *TakeoverService) runItemSync(ctx context.Context, item model.TakeoverItem, verifyGitFiles bool) {
 	// panic 兜底：同步状态置 failed，不留悬挂 running（回查 ArgoCD live 对象畸形字段可致 panic）
 	defer func() {
 		if r := recover(); r != nil {
@@ -108,6 +271,9 @@ func (s *TakeoverService) runItemSync(ctx context.Context, item model.TakeoverIt
 	env, client, err := s.takeoverOperationEnvironment(ctx, &item)
 	if err == nil {
 		_, err = takeoverSyncPreflight(ctx, client, &item, env)
+	}
+	if err == nil && verifyGitFiles {
+		err = s.verifyTakeoverGitOpsFiles(ctx, &item, env, repository.TakeoverItemBinding(&item))
 	}
 	if err != nil {
 		finish(model.TakeoverSyncFailed, "同步未发送："+err.Error(), nil)

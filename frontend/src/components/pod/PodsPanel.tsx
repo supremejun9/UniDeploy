@@ -526,7 +526,7 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
         dataSource={pods}
         loading={podsQuery.isLoading}
         tableLayout="fixed"
-        scroll={hasPods ? { x: 1180 } : undefined}
+        scroll={hasPods ? { x: 'max-content' } : undefined}
         pagination={{ pageSize: 20, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个 Pod` }}
         locale={{
           emptyText: (

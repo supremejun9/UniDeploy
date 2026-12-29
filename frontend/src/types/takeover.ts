@@ -156,6 +156,8 @@ export interface TakeoverTaskItem {
   synced_at?: string | null
   /** 毕业时间（批次 A）：归属转移后 ArgoCD/模板仓资源归应用生命周期，整批回滚跳过 */
   graduated_at?: string | null
+  /** 接管后是否存在新增发布或运行配置变更（后端运行期对比 GitOps 绑定最新提交得出） */
+  has_subsequent_changes?: boolean
   created_at: string
   updated_at: string
   finished_at: string | null

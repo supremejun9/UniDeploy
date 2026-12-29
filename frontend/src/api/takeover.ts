@@ -96,3 +96,25 @@ export function registerTaskFailedRegistrations(taskID: string): Promise<Registe
 export function syncTakeoverItem(itemID: string): Promise<void> {
   return apiPost<void>(`/v1/takeover/items/${itemID}/sync`).then(() => undefined)
 }
+
+export interface SyncTaskFailure {
+  item_id: string
+  app_name: string
+  reason: string
+}
+
+export interface SyncTaskResult {
+  started: number
+  failures: SyncTaskFailure[]
+}
+
+export function syncTakeoverTaskItems(
+  taskID: string,
+  itemIDs?: string[],
+): Promise<SyncTaskResult> {
+  return apiPost<SyncTaskResult>(
+    `/v1/takeover/tasks/${taskID}/sync`,
+    itemIDs && itemIDs.length > 0 ? { item_ids: itemIDs } : {},
+    { timeout: 60_000 },
+  ).then((res) => res.data)
+}

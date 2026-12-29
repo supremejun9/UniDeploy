@@ -132,6 +132,7 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/dashboard/drift/ignore-fields":        {"drift.ignore_fields", "drift_item"},
 	"PUT /api/v1/applications/:id/gitops/ignore-fields": {"application.update_ignore_fields", "application"},
 	"POST /api/v1/takeover/tasks/:id/retry":             {"takeover.task_retry", "takeover_task"},
+	"POST /api/v1/takeover/tasks/:id/sync":              {"takeover.batch_sync", "takeover_task"},
 	"POST /api/v1/takeover/tasks/:id/register-failed":   {"takeover.register_failed", "takeover_task"},
 	"POST /api/v1/takeover/items/:itemID/register":      {"takeover.register", "takeover_item"},
 	"POST /api/v1/takeover/items/:itemID/sync":          {"takeover.sync", "takeover_item"},

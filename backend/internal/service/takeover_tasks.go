@@ -24,7 +24,57 @@ func (s *TakeoverService) GetTask(ctx context.Context, taskID string) (*model.Ta
 		return nil, nil, err
 	}
 	task.SyncStatus = takeoverTaskSyncStatus(items)
+	s.markSubsequentChanges(ctx, task.EnvID, items)
 	return task, items, nil
+}
+
+// markSubsequentChanges 批量对比应用当前 GitOps 绑定最新提交与接管快照提交，
+// 标记接管后已发生过发布或运行配置修改的条目，供同步确认弹窗给出风险提示。
+func (s *TakeoverService) markSubsequentChanges(ctx context.Context, envID string, items []model.TakeoverItem) {
+	if s.gitopsBindings == nil || envID == "" || len(items) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(items))
+	appIDs := make([]string, 0, len(items))
+	for i := range items {
+		it := &items[i]
+		if it.Status != model.TakeoverStatusSuccess || it.GraduatedAt != nil || it.ApplicationID == "" || it.GitCommitSHA == "" {
+			continue
+		}
+		if _, ok := seen[it.ApplicationID]; ok {
+			continue
+		}
+		seen[it.ApplicationID] = struct{}{}
+		appIDs = append(appIDs, it.ApplicationID)
+	}
+	if len(appIDs) == 0 {
+		return
+	}
+	bindings, err := s.gitopsBindings.ListByAppIDs(ctx, appIDs)
+	if err != nil {
+		logger.L.Warn("查询接管条目后续变更状态失败（忽略，不影响任务展示）", zap.Error(err))
+		return
+	}
+	applySubsequentChangeFlags(envID, items, bindings)
+}
+
+func applySubsequentChangeFlags(envID string, items []model.TakeoverItem, bindings []model.ApplicationGitOpsBinding) {
+	latestSHA := make(map[string]string, len(bindings))
+	for i := range bindings {
+		b := &bindings[i]
+		if b.EnvironmentID == envID && strings.TrimSpace(b.LastSyncedCommitSHA) != "" {
+			latestSHA[b.ApplicationID] = strings.TrimSpace(b.LastSyncedCommitSHA)
+		}
+	}
+	for i := range items {
+		it := &items[i]
+		if it.Status != model.TakeoverStatusSuccess || it.GraduatedAt != nil || it.ApplicationID == "" || it.GitCommitSHA == "" {
+			continue
+		}
+		if cur, ok := latestSHA[it.ApplicationID]; ok && cur != strings.TrimSpace(it.GitCommitSHA) {
+			it.HasSubsequentChanges = true
+		}
+	}
 }
 
 // ListTasks 任务列表。

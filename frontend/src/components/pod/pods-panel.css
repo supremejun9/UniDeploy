@@ -13,6 +13,21 @@
 
 .pods-panel .ant-table-cell {
   vertical-align: middle;
+  overflow: hidden;
+}
+
+.pods-panel .ant-table-cell-fix-right {
+  background: var(--ud-surface) !important;
+  z-index: 3;
+}
+
+.pods-panel .ant-table-thead > tr > th.ant-table-cell-fix-right {
+  background: var(--ud-surface-subtle) !important;
+  z-index: 4;
+}
+
+.pods-panel .ant-table-tbody > tr.ant-table-row:hover > td.ant-table-cell-fix-right {
+  background: var(--ud-surface-subtle) !important;
 }
 
 .pods-panel__name {

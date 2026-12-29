@@ -37,6 +37,7 @@ import {
   registerTaskFailedRegistrations,
   retryTakeoverTask,
   syncTakeoverItem,
+  syncTakeoverTaskItems,
 } from '../../api/takeover'
 import { listEnvironments } from '../../api/environments'
 import { extractErrorMessage } from '../../api/client'
@@ -72,6 +73,18 @@ function canVerifyItemCleanup(item: TakeoverTaskItem) {
     (item.status === 'success' || item.status === 'failed' || item.status === 'rolled_back') &&
     item.sync_status !== 'syncing' &&
     item.sync_status !== 'unknown'
+  )
+}
+
+function isItemSyncable(item: TakeoverTaskItem) {
+  return (
+    !item.graduated_at &&
+    !item.registration_review_required &&
+    !item.cleanup_argo_status &&
+    !!item.application_id &&
+    !!item.argocd_app_name &&
+    item.status === 'success' &&
+    (item.sync_status === 'pending' || item.sync_status === 'failed')
   )
 }
 
@@ -178,6 +191,28 @@ export default function TakeoverTaskPage() {
     onError: (err) => message.error(extractErrorMessage(err)),
   })
 
+  const [selectedSyncIds, setSelectedSyncIds] = useState<string[]>([])
+  const [batchSyncTargets, setBatchSyncTargets] = useState<TakeoverTaskItem[] | null>(null)
+
+  const batchSyncMutation = useMutation({
+    mutationFn: (itemIDs: string[]) => syncTakeoverTaskItems(id!, itemIDs),
+    onSuccess: (result) => {
+      setBatchSyncTargets(null)
+      setSelectedSyncIds([])
+      if (result.started > 0) {
+        message.success(`已发起批量同步 ${result.started} 个应用，后台将按受控并发依次执行`)
+      }
+      if (result.failures.length > 0) {
+        const shown = result.failures.slice(0, 3)
+        const summary = shown.map((f) => `${f.app_name || f.item_id}：${f.reason}`).join('\n')
+        const suffix = result.failures.length > 3 ? `\n等 ${result.failures.length} 项未能发起同步` : ''
+        message.warning(`${summary}${suffix}`)
+      }
+      invalidate()
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+
   const task = data?.task
   const items = useMemo(() => data?.items ?? [], [data])
   const counts = useMemo(() => {
@@ -224,6 +259,19 @@ export default function TakeoverTaskPage() {
   const env = (environments ?? []).find((e) => e.id === task?.env_id)
   const argocdBase = env?.argocd_url?.replace(/\/+$/, '') ?? ''
 
+  const syncableItems = useMemo(() => items.filter(isItemSyncable), [items])
+  const syncableIdSet = useMemo(() => new Set(syncableItems.map((it) => it.id)), [syncableItems])
+  const activeSelectedIds = useMemo(
+    () => selectedSyncIds.filter((itemId) => syncableIdSet.has(itemId)),
+    [selectedSyncIds, syncableIdSet],
+  )
+  const allSyncableSelected =
+    syncableItems.length > 0 && activeSelectedIds.length === syncableItems.length
+  const batchSyncChangedItems = useMemo(
+    () => (batchSyncTargets ?? []).filter((it) => it.has_subsequent_changes),
+    [batchSyncTargets],
+  )
+
   const [retryModalOpen, setRetryModalOpen] = useState(false)
   const [retryOverwrite, setRetryOverwrite] = useState(false)
   const retrySelectedCount = retryableFailed + (retryOverwrite ? conflictSkipped : 0)
@@ -257,7 +305,20 @@ export default function TakeoverTaskPage() {
         if (hasPendingCleanup(record)) return <Tag color="warning">清理待核验</Tag>
         const sync =
           status === 'success' && record.sync_status ? syncStatusMeta[record.sync_status] : undefined
-        return sync ? <Tag color={sync.color}>{sync.label}</Tag> : <ItemStatusTag status={status} />
+        const showSubsequentTag =
+          record.has_subsequent_changes &&
+          status === 'success' &&
+          (record.sync_status === 'pending' || record.sync_status === 'failed')
+        return (
+          <Space size={4} wrap>
+            {sync ? <Tag color={sync.color}>{sync.label}</Tag> : <ItemStatusTag status={status} />}
+            {showSubsequentTag ? (
+              <Tooltip title="该应用接管后已有新的发布或运行配置提交，同步时会将新增变更一并下发，可能触发 Pod 滚动更新">
+                <Tag color="orange">接管后有变更</Tag>
+              </Tooltip>
+            ) : null}
+          </Space>
+        )
       },
     },
     {
@@ -348,17 +409,7 @@ export default function TakeoverTaskPage() {
             </Button>
           )
         }
-        if (
-          !canTakeover ||
-          record.graduated_at ||
-          record.registration_review_required ||
-          record.cleanup_argo_status ||
-          !record.application_id ||
-          !record.argocd_app_name ||
-          record.status !== 'success' ||
-          (record.sync_status !== 'pending' && record.sync_status !== 'failed')
-        )
-          return null
+        if (!canTakeover || !isItemSyncable(record)) return null
         if (env?.require_approval) {
           return (
             <Tooltip title="目标环境已开启部署审批，不支持在此直接同步；请前往应用详情发起部署走审批流程，或在检查差异后由管理员在 ArgoCD 控制台人工同步">
@@ -378,8 +429,9 @@ export default function TakeoverTaskPage() {
               onClick={() =>
                 Modal.confirm({
                   title: `确认同步 ${record.app_name}？`,
-                  content:
-                    '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
+                  content: record.has_subsequent_changes
+                    ? '注意：该应用在接管后已有新增发布或运行配置变更，本次 ArgoCD Sync 将把后续变更一并应用到集群，可能修改现有 Deployment 并触发 Pod 滚动更新。请确认后再同步。'
+                    : '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
                   okText: '确认同步',
                   cancelText: '取消',
                   onOk: () => syncMutation.mutateAsync(record.id).then(() => undefined),
@@ -577,6 +629,45 @@ export default function TakeoverTaskPage() {
       </Modal>
 
       <Modal
+        title={`确认批量同步 ${batchSyncTargets?.length ?? 0} 个应用？`}
+        open={batchSyncTargets !== null}
+        okText={`确认同步（${batchSyncTargets?.length ?? 0}）`}
+        cancelText="取消"
+        confirmLoading={batchSyncMutation.isPending}
+        okButtonProps={{ disabled: !batchSyncTargets || batchSyncTargets.length === 0 }}
+        onOk={() => {
+          if (!batchSyncTargets || batchSyncTargets.length === 0) return
+          batchSyncMutation.mutate(batchSyncTargets.map((it) => it.id))
+        }}
+        onCancel={() => {
+          if (!batchSyncMutation.isPending) setBatchSyncTargets(null)
+        }}
+      >
+        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          <Typography.Text>
+            将按受控并发（最多同时 5 个）依次执行 ArgoCD Sync，将各应用的 GitOps 清单同步到集群；纯存量首同步已通过 Pod 模板零差异门禁，不会触发业务 Pod 重启。
+          </Typography.Text>
+          {batchSyncChangedItems.length > 0 ? (
+            <Alert
+              type="warning"
+              showIcon
+              message={`以下 ${batchSyncChangedItems.length} 个应用在接管后存在新增发布或运行配置变更`}
+              description={`同步会将这些新增变更一并下发至集群，可能触发 Pod 滚动更新：${batchSyncChangedItems
+                .slice(0, 8)
+                .map((it) => it.app_name)
+                .join('、')}${batchSyncChangedItems.length > 8 ? ` 等 ${batchSyncChangedItems.length} 个` : ''}`}
+            />
+          ) : null}
+          {batchSyncTargets && batchSyncTargets.length > 0 ? (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              本次同步范围：{batchSyncTargets.slice(0, 6).map((it) => it.app_name).join('、')}
+              {batchSyncTargets.length > 6 ? ` 等共 ${batchSyncTargets.length} 个应用` : ''}
+            </Typography.Text>
+          ) : null}
+        </Space>
+      </Modal>
+
+      <Modal
         title={`重试 ${retrySelectedCount} 个失败/冲突应用？`}
         open={retryModalOpen}
         okText="重试"
@@ -722,15 +813,66 @@ export default function TakeoverTaskPage() {
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 10,
                 marginBottom: 12,
               }}
             >
-              <Typography.Text strong style={{ fontSize: 15 }}>
-                应用明细（{items.length}）
-              </Typography.Text>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                共 {items.length} 个应用
-              </Typography.Text>
+              <Space size={10} wrap>
+                <Typography.Text strong style={{ fontSize: 15 }}>
+                  应用明细（{items.length}）
+                </Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  共 {items.length} 个应用
+                  {syncableItems.length > 0 ? ` · 待同步 ${syncableItems.length}` : ''}
+                  {activeSelectedIds.length > 0 ? ` · 已选 ${activeSelectedIds.length}` : ''}
+                </Typography.Text>
+              </Space>
+              {canTakeover && syncableItems.length > 0 ? (
+                <Space size={8} wrap>
+                  {env?.require_approval ? (
+                    <Tooltip title="目标环境已开启部署审批，不支持在任务页直接触发批量同步">
+                      <span>
+                        <Button icon={<SyncOutlined />} disabled>
+                          批量同步
+                        </Button>
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    <>
+                      <Button
+                        size="small"
+                        onClick={() =>
+                          setSelectedSyncIds(
+                            allSyncableSelected ? [] : syncableItems.map((it) => it.id),
+                          )
+                        }
+                      >
+                        {allSyncableSelected
+                          ? '取消全选'
+                          : `全选待同步（${syncableItems.length}）`}
+                      </Button>
+                      <Button
+                        type="primary"
+                        size="small"
+                        icon={<SyncOutlined />}
+                        loading={batchSyncMutation.isPending}
+                        onClick={() => {
+                          const targets =
+                            activeSelectedIds.length > 0
+                              ? syncableItems.filter((it) => activeSelectedIds.includes(it.id))
+                              : syncableItems
+                          setBatchSyncTargets(targets)
+                        }}
+                      >
+                        {activeSelectedIds.length > 0
+                          ? `批量同步所选（${activeSelectedIds.length}）`
+                          : `一键同步全部（${syncableItems.length}）`}
+                      </Button>
+                    </>
+                  )}
+                </Space>
+              ) : null}
             </div>
             {items.length === 0 ? (
               <EmptyState description="任务暂无明细记录" />
@@ -741,10 +883,22 @@ export default function TakeoverTaskPage() {
                 columns={columns}
                 scroll={{ x: 'max-content' }}
                 dataSource={items}
+                rowSelection={
+                  canTakeover && !env?.require_approval && syncableItems.length > 0
+                    ? {
+                        selectedRowKeys: activeSelectedIds,
+                        preserveSelectedRowKeys: true,
+                        onChange: (keys) => setSelectedSyncIds(keys.map(String)),
+                        getCheckboxProps: (record) => ({
+                          disabled: !isItemSyncable(record),
+                        }),
+                      }
+                    : undefined
+                }
                 pagination={{
                   pageSize: 20,
                   showSizeChanger: true,
-                  pageSizeOptions: [20, 50],
+                  pageSizeOptions: [20, 50, 100],
                   hideOnSinglePage: true,
                 }}
               />

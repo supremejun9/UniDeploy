@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { Modal } from 'antd'
 import TakeoverTaskPage from './TakeoverTaskPage'
-import { getTakeoverTask, registerTakeoverApplication, retryTakeoverTask, confirmTakeoverCleanup, syncTakeoverItem } from '../../api/takeover'
+import { getTakeoverTask, registerTakeoverApplication, retryTakeoverTask, confirmTakeoverCleanup, syncTakeoverItem, syncTakeoverTaskItems } from '../../api/takeover'
 import { listEnvironments } from '../../api/environments'
 import { useAuthStore } from '../../stores/authStore'
 import type { TakeoverTaskDetail } from '../../types/takeover'
@@ -15,6 +15,7 @@ vi.mock('../../api/takeover', () => ({
   retryTakeoverTask: vi.fn(),
   confirmTakeoverCleanup: vi.fn(),
   syncTakeoverItem: vi.fn(),
+  syncTakeoverTaskItems: vi.fn(),
 }))
 vi.mock('../../api/environments', () => ({ listEnvironments: vi.fn() }))
 
@@ -346,5 +347,38 @@ describe('毕业状态展示', () => {
     expect(screen.queryByTestId('outcome-icon-success')).not.toBeInTheDocument()
     expect(screen.getByText(/目标环境「prod」已开启部署审批，暂不支持在任务页直接触发同步/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '同步' })).toBeDisabled()
+  })
+
+  it('支持跨页全选待同步并发起批量同步，且对有接管后新增变更的应用弹出滚动更新风险提示', async () => {
+    const batch = detail({ taskStatus: 'success', itemStatus: 'success', argoName: 'office-bpm-uat', taskSync: 'pending', itemSync: 'pending' })
+    batch.task.total = 3
+    batch.task.completed = 3
+    batch.items = [
+      { ...batch.items[0], id: 'i-1', app_name: 'office-bpm', application_id: 'a-1', argocd_app_name: 'office-bpm-uat', sync_status: 'pending', has_subsequent_changes: true },
+      { ...batch.items[0], id: 'i-2', app_name: 'bpm-web-vue3', application_id: 'a-2', argocd_app_name: 'bpm-web-vue3-uat', sync_status: 'pending', has_subsequent_changes: false },
+      { ...batch.items[0], id: 'i-3', app_name: 'already-synced', application_id: 'a-3', argocd_app_name: 'already-synced-uat', sync_status: 'synced', has_subsequent_changes: false },
+    ]
+    vi.mocked(getTakeoverTask).mockResolvedValue(batch)
+    vi.mocked(syncTakeoverTaskItems).mockResolvedValue({ started: 2, failures: [] })
+    renderPage()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+    // 展示「接管后有变更」标签及跨页全选按钮
+    expect(screen.getByText('接管后有变更')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '全选待同步（2）' }))
+    expect(screen.getByRole('button', { name: '取消全选' })).toBeInTheDocument()
+
+    // 打开批量同步确认弹窗，检查变更风险提示并确认提交
+    fireEvent.click(screen.getByRole('button', { name: /批量同步所选（2）/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText('确认批量同步 2 个应用？')).toBeInTheDocument()
+    expect(dialog.getByText(/以下 1 个应用在接管后存在新增发布或运行配置变更/)).toBeInTheDocument()
+    expect(dialog.getByText(/可能触发 Pod 滚动更新：office-bpm/)).toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.click(dialog.getByRole('button', { name: /确认同步（2）/ }))
+      await Promise.resolve()
+    })
+    expect(syncTakeoverTaskItems).toHaveBeenCalledWith('task-1', ['i-1', 'i-2'])
   })
 })

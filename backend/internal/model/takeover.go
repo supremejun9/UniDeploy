@@ -137,6 +137,9 @@ type TakeoverItem struct {
 	SyncDispatchedAt       *time.Time             `json:"-"`
 	// GraduatedAt 归属转移（毕业）时间；nil=尚未毕业
 	GraduatedAt *time.Time `gorm:"column:graduated_at" json:"graduated_at,omitempty"`
+	// HasSubsequentChanges 运行期计算（不落库）：应用在接管后已有新的 GitOps 提交（如发布或运行配置变更），
+	// 用于前端提示「存在接管后新增变更，同步可能触发 Pod 滚动更新」。
+	HasSubsequentChanges bool `gorm:"-" json:"has_subsequent_changes,omitempty"`
 
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`

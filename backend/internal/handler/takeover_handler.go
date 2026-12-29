@@ -58,6 +58,34 @@ func (h *TakeoverHandler) SyncItem(c *gin.Context) {
 	response.OK(c, item)
 }
 
+// SyncTaskItems 批量触发接管任务中勾选（或全部待同步）明细的 ArgoCD 同步。
+//
+//	@Summary		批量同步接管应用
+//	@Description	批量触发任务内勾选（或全部待同步/失败）明细的 ArgoCD 同步，后台按受控并发执行，单项失败不阻断其余项
+//	@Tags			存量接管
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string	true	"任务 ID"
+//	@Param			body	body		object	false	"可选：item_ids（空则同步全部待同步/失败项）"
+//	@Success		200		{object}	response.Envelope{data=service.SyncTaskResult}
+//	@Failure		400		{object}	response.ErrorEnvelope
+//	@Failure		403		{object}	response.ErrorEnvelope
+//	@Router			/api/v1/takeover/tasks/{id}/sync [post]
+func (h *TakeoverHandler) SyncTaskItems(c *gin.Context) {
+	var in struct {
+		ItemIDs []string `json:"item_ids"`
+	}
+	_ = c.ShouldBindJSON(&in) // body 可选
+	user := middleware.GetUser(c)
+	res, err := h.svc.SyncTaskItems(c.Request.Context(), c.Param("id"), in.ItemIDs, user.Role, user.Roles...)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
 // Scan
 //
 //	@Summary		扫描存量 Deployment
