@@ -213,11 +213,11 @@ func liveImagesFromManifest(manifest map[string]any) []string {
 	if manifest == nil {
 		return nil
 	}
-	tag := argocd.HelmParameterValue(manifest, "image.tag")
+	tag := argocd.SpecInfoValue(manifest, "image.tag")
 	if tag == "" {
 		return nil
 	}
-	repo := argocd.HelmParameterValue(manifest, "image.repository")
+	repo := argocd.SpecInfoValue(manifest, "image.repository")
 	if repo == "" {
 		repo = "fake/registry/app"
 	}

@@ -646,6 +646,7 @@ func (s *ApplicationService) enrichManifestSummaryFromLiveK8s(ctx context.Contex
 		sum.Ingresses = kustomize.SummarizeIngresses(ings)
 	}
 }
+
 // deploymentConfigFromSummary 由 krusty 渲染摘要派生结构化部署配置（副本数 + 容器成对 request/limit）。
 func deploymentConfigFromSummary(sum *kustomize.ManifestSummary) *model.ApplicationDeploymentConfig {
 	if sum == nil {

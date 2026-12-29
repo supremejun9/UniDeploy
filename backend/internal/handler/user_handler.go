@@ -4,6 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
+	_ "github.com/unideploy/unideploy/internal/repository" // Swagger response types
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"

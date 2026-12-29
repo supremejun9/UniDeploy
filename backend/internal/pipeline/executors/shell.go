@@ -194,7 +194,7 @@ func shellJobSpec(in shellJobInput) *batchv1.Job {
 						Image:           in.image,
 						ImagePullPolicy: corev1.PullIfNotPresent,
 						Command:         []string{"/bin/sh", "-c", in.script},
-						Env:     buildEnv(in.variables),
+						Env:             buildEnv(in.variables),
 						Resources: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{
 								corev1.ResourceCPU:    resource.MustParse("500m"),

@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/unideploy/unideploy/internal/middleware"
+	_ "github.com/unideploy/unideploy/internal/model" // Swagger response types
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
@@ -104,7 +105,7 @@ func (h *ApplicationHandler) GetDriftAttribution(c *gin.Context) {
 //	@Security		BearerAuth
 //	@Param			id		path	string						true	"应用 ID"
 //	@Param			request	body	service.TakeoverIgnoreFieldsRequest	true	"免管字段列表（整体覆写）"
-//	@Success		200		{object}	response.Envelope{data=model.TakeoverBinding}	"更新后的接管绑定"
+//	@Success		200		{object}	response.Envelope{data=model.GitOpsBinding}	"更新后的 GitOps 绑定"
 //	@Failure		401		{object}	response.ErrorEnvelope	"未认证"
 //	@Router			/api/v1/applications/{id}/takeover/ignore-fields [put]
 func (h *ApplicationHandler) PutTakeoverIgnoreFields(c *gin.Context) {

@@ -223,11 +223,10 @@ func ApplyPatchUpdate(existingFiles map[string]string, req PatchUpdateRequest) (
 				if _, active := probeMap[handlerKey]; active {
 					continue
 				}
-				hadInBase := baseContainer.ReadinessProbe != nil && (
-					(handlerKey == "httpGet" && baseContainer.ReadinessProbe.HTTPGet != nil) ||
-						(handlerKey == "tcpSocket" && baseContainer.ReadinessProbe.TCPSocket != nil) ||
-						(handlerKey == "exec" && baseContainer.ReadinessProbe.Exec != nil) ||
-						(handlerKey == "grpc" && baseContainer.ReadinessProbe.GRPC != nil))
+				hadInBase := baseContainer.ReadinessProbe != nil && ((handlerKey == "httpGet" && baseContainer.ReadinessProbe.HTTPGet != nil) ||
+					(handlerKey == "tcpSocket" && baseContainer.ReadinessProbe.TCPSocket != nil) ||
+					(handlerKey == "exec" && baseContainer.ReadinessProbe.Exec != nil) ||
+					(handlerKey == "grpc" && baseContainer.ReadinessProbe.GRPC != nil))
 				_, hadInPatch := prevProbePatch[handlerKey]
 				if hadInBase || hadInPatch {
 					probeMap[handlerKey] = nil

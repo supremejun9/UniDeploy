@@ -45,7 +45,7 @@ function PermissionMatrix({
   onChange?: (perms: string[]) => void
   showArtifacts?: boolean
 }) {
-  const perms = value ?? []
+  const perms = useMemo(() => value ?? [], [value])
   const setPerms = (next: string[]) => onChange?.(next)
 
   const visibleGroups = useMemo(

@@ -190,8 +190,8 @@ type EnvOverride struct {
 // ProbeSpec 就绪探针配置（完整支持 http/HTTPS、tcp、exec、grpc 及命名端口 IntOrString）。
 type ProbeSpec struct {
 	Enabled             bool     `json:"enabled"`
-	Type                string   `json:"type,omitempty"`      // "http" (default) | "tcp" | "exec" | "grpc"
-	Scheme              string   `json:"scheme,omitempty"`    // "HTTP" | "HTTPS"
+	Type                string   `json:"type,omitempty"`   // "http" (default) | "tcp" | "exec" | "grpc"
+	Scheme              string   `json:"scheme,omitempty"` // "HTTP" | "HTTPS"
 	Path                string   `json:"path,omitempty"`
 	Port                int32    `json:"port,omitempty"`
 	PortName            string   `json:"port_name,omitempty"` // IntOrString 字符串命名端口

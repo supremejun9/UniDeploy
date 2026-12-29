@@ -102,7 +102,7 @@ func startDeployArgoStub(t *testing.T, project, name string) *httptest.Server {
 			app["status"] = map[string]any{
 				"health":  map[string]string{"status": "Healthy"},
 				"sync":    map[string]string{"status": "Synced"},
-				"summary": map[string]any{"images": []string{"registry.example.com/ut/prodgate:" + argocd.HelmParameterValue(app, "image.tag")}},
+				"summary": map[string]any{"images": []string{"registry.example.com/ut/prodgate:" + argocd.SpecInfoValue(app, "image.tag")}},
 			}
 			live = app
 			w.WriteHeader(http.StatusCreated)

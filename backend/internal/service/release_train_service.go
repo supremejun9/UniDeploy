@@ -921,9 +921,9 @@ func (s *ReleaseTrainService) cancelActiveTrainDeployment(ctx context.Context, d
 }
 
 // ReconcileRunningTrains leader 后台轻量周期对账（默认 15s）：
-//   1. 同步所有 running 组合发版单子项状态（消除仅靠 GET 触发状态更新的滞后）；
-//   2. 若当前波次任一子项变为 failed（含部署失败与审批驳回），自动将发版单切换为 paused 止损；
-//   3. 若开启 AutoAdvance 且当前波次全部子项已 success，自动推进下一波次（末波次自动标记发版单 success）。
+//  1. 同步所有 running 组合发版单子项状态（消除仅靠 GET 触发状态更新的滞后）；
+//  2. 若当前波次任一子项变为 failed（含部署失败与审批驳回），自动将发版单切换为 paused 止损；
+//  3. 若开启 AutoAdvance 且当前波次全部子项已 success，自动推进下一波次（末波次自动标记发版单 success）。
 func (s *ReleaseTrainService) ReconcileRunningTrains(ctx context.Context) error {
 	if s == nil || s.repo == nil {
 		return nil

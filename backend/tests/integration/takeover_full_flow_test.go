@@ -349,7 +349,7 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 	}
 	manifest := fx.argo.Manifest(argoName)
 	// v2.0 纯 GitOps Kustomize：部署将新镜像提交到 envs/<env>/<app>/kustomization.yaml，不向 ArgoCD 写入 image.tag 参数覆盖
-	if argocd.HelmParameterValue(manifest, "image.tag") != "" {
+	if argocd.SpecInfoValue(manifest, "image.tag") != "" {
 		t.Fatal("v2.0 Kustomize 纯 GitOps 部署不得向 ArgoCD 写入 image.tag 参数覆盖")
 	}
 	if committed := fx.gl.Files()[kustFile]; !strings.Contains(committed, newImage) {
@@ -421,7 +421,7 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 	rec := waitDeploymentApplied(t, rollback.ID)
 	live := fx.argo.Manifest(argoName)
 	if rec.Target == nil || rec.Target.ArgoUID != history.Target.ArgoUID || live["metadata"].(map[string]any)["uid"] != history.Target.ArgoUID ||
-		argocd.HelmParameterValue(live, "image.tag") != "" || !strings.Contains(fx.gl.Files()[kustFile], newImage) {
+		argocd.SpecInfoValue(live, "image.tag") != "" || !strings.Contains(fx.gl.Files()[kustFile], newImage) {
 		t.Fatalf("导入应用必须以纯 GitOps Kustomize 回滚原 UID 上的镜像，实际 kustomization.yaml:\n%s", fx.gl.Files()[kustFile])
 	}
 	mutateFakeDeployment(t, fx.k8s, name, func(d *appsv1.Deployment) { d.Spec.Template.Spec.Containers[0].Image = newImage })

@@ -248,8 +248,8 @@ func validateCreatedBuildKitJob(t *testing.T, createdJob *batchv1.Job) {
 }
 
 type stubRecordingProvider struct {
-	mu     sync.Mutex
-	calls  []map[string]string
+	mu    sync.Mutex
+	calls []map[string]string
 }
 
 func (s *stubRecordingProvider) ProviderName() string { return model.PipelineProviderJenkins }

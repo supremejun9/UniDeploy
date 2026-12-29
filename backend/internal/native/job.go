@@ -430,9 +430,9 @@ func buildInitContainer(in BuildInput) corev1.Container {
 		Command:         []string{"sh", "-c"},
 		Args:            []string{script},
 		WorkingDir:      workspaceMountPath,
-		Env:          env,
-		EnvFrom:      envFrom,
-		VolumeMounts: []corev1.VolumeMount{{Name: workspaceVolumeName, MountPath: workspaceMountPath}},
+		Env:             env,
+		EnvFrom:         envFrom,
+		VolumeMounts:    []corev1.VolumeMount{{Name: workspaceVolumeName, MountPath: workspaceMountPath}},
 		SecurityContext: &corev1.SecurityContext{
 			Privileged:               boolPtr(false),
 			RunAsNonRoot:             boolPtr(true),

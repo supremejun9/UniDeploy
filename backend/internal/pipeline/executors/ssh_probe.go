@@ -125,7 +125,7 @@ func SSHProbeResources(name, namespace, image string, cfg model.JSONMap) (*batch
 						Image:           image,
 						ImagePullPolicy: corev1.PullIfNotPresent,
 						Command:         []string{"/bin/sh", "-c", probeScript(parsed)},
-						VolumeMounts: []corev1.VolumeMount{{Name: "ssh-auth", MountPath: "/root/.ssh", ReadOnly: true}},
+						VolumeMounts:    []corev1.VolumeMount{{Name: "ssh-auth", MountPath: "/root/.ssh", ReadOnly: true}},
 						Resources: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{
 								corev1.ResourceCPU:    resource.MustParse("50m"),
