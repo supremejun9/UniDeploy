@@ -52,11 +52,11 @@ beforeEach(() => {
   ])
 })
 
-describe('GitLabRepoSettingsPage（GitOps 模板仓库）', () => {
-  it('标题明确为 GitOps 模板仓库，提供直达「构建凭证 → Git Token」链接，且连通状态按真实测试展示而非写死绿色已配置', async () => {
+describe('GitLabRepoSettingsPage（GitOps 配置仓库）', () => {
+  it('标题明确为 GitOps 配置仓库，提供直达「构建凭证 → Git Token」链接，且连通状态按真实测试展示而非写死绿色已配置', async () => {
     vi.mocked(testGitLabRepo).mockRejectedValueOnce(new Error('401 Unauthorized'))
     renderPage()
-    expect(await screen.findByText('GitOps 模板仓库')).toBeInTheDocument()
+    expect(await screen.findByText('GitOps 配置仓库')).toBeInTheDocument()
     expect(await screen.findByText('未测试')).toBeInTheDocument()
     expect(screen.queryByText('已配置')).not.toBeInTheDocument()
 

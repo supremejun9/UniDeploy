@@ -6,6 +6,7 @@ import {
   DeleteOutlined,
   EditOutlined,
   LinkOutlined,
+  MoreOutlined,
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
@@ -13,6 +14,7 @@ import {
   Alert,
   Button,
   DatePicker,
+  Dropdown,
   Form,
   Input,
   Modal,
@@ -43,7 +45,7 @@ import ReferenceDrawer from './ReferenceDrawer'
 import SettingsSection from './SettingsSection'
 
 const purposeLabels: Record<string, string> = {
-  template: '应用模板仓',
+  template: 'GitOps 配置仓',
   clone: '代码克隆凭证（历史兼容）',
 }
 
@@ -72,6 +74,7 @@ export default function GitLabRepoSettingsPage() {
   const purpose = Form.useWatch('purpose', form)
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({})
   const [refTarget, setRefTarget] = useState<GitLabRepo | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   const listQuery = useQuery({
     queryKey: ['gitlab-repos'],
@@ -139,12 +142,16 @@ export default function GitLabRepoSettingsPage() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => deleteGitLabRepo(id),
+    mutationFn: (id: string) => {
+      setDeletingId(id)
+      return deleteGitLabRepo(id)
+    },
     onSuccess: () => {
       message.success('仓库已删除')
       void invalidate()
     },
     onError: (error) => message.error(extractErrorMessage(error)),
+    onSettled: () => setDeletingId(null),
   })
 
   const [testingId, setTestingId] = useState<string | null>(null)
@@ -192,11 +199,9 @@ export default function GitLabRepoSettingsPage() {
       dataIndex: 'url',
       ellipsis: { showTitle: false },
       render: (v: string) => (
-        <Tooltip title={v}>
-          <Typography.Text code ellipsis style={{ maxWidth: '100%' }}>
-            {v}
-          </Typography.Text>
-        </Tooltip>
+        <Typography.Text code ellipsis={{ tooltip: true }} style={{ maxWidth: '100%' }}>
+          {v}
+        </Typography.Text>
       ),
     },
     { title: '分支', dataIndex: 'default_branch', width: 96, responsive: ['xxl'] },
@@ -242,15 +247,16 @@ export default function GitLabRepoSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 232,
+      width: 196,
+      fixed: 'right',
       render: (_, record) => (
         <Space size={6}>
           <Button
             size="small"
-            icon={<LinkOutlined />}
-            onClick={() => setRefTarget(record)}
+            loading={testingId === record.id}
+            onClick={() => void handleTest(record)}
           >
-            关联引用
+            测试连接
           </Button>
           <Button
             size="small"
@@ -262,20 +268,37 @@ export default function GitLabRepoSettingsPage() {
           >
             编辑
           </Button>
-          <Button
-            size="small"
-            loading={testingId === record.id}
-            onClick={() => void handleTest(record)}
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                {
+                  key: 'refs',
+                  icon: <LinkOutlined />,
+                  label: '关联引用',
+                  onClick: () => setRefTarget(record),
+                },
+                { type: 'divider' as const },
+                {
+                  key: 'delete',
+                  danger: true,
+                  icon: <DeleteOutlined />,
+                  label: '删除仓库',
+                  disabled: deletingId === record.id,
+                  onClick: () => confirmDeleteRepo(record),
+                },
+              ],
+            }}
           >
-            测试连接
-          </Button>
-          <Button
-            size="small"
-            danger
-            icon={<DeleteOutlined />}
-            aria-label={`删除仓库-${record.name}`}
-            onClick={() => confirmDeleteRepo(record)}
-          />
+            <Button
+              size="small"
+              icon={<MoreOutlined />}
+              aria-label={`更多操作-${record.name}`}
+              loading={deletingId === record.id}
+            >
+              更多
+            </Button>
+          </Dropdown>
         </Space>
       ),
     },
@@ -284,13 +307,13 @@ export default function GitLabRepoSettingsPage() {
   return (
     <SettingsSection
       icon={<ApiOutlined />}
-      title="GitOps 模板仓库"
+      title="GitOps 配置仓库"
       description="配置应用 GitOps 配置仓库（purpose=template）：新建应用与存量导入统一按环境强隔离写入 envs/<环境>/<应用>/（原生 deployment.yaml + kustomization.yaml）。"
       extra={
         <Space>
           <Button
             icon={<ReloadOutlined />}
-            aria-label="刷新模板仓库"
+            aria-label="刷新配置仓库"
             onClick={() => void listQuery.refetch()}
             loading={listQuery.isFetching}
           />
@@ -325,20 +348,19 @@ export default function GitLabRepoSettingsPage() {
       <QueryState
         isError={listQuery.isError && !listQuery.data}
         error={listQuery.error}
-        errorTitle="GitOps 模板仓库加载失败"
+        errorTitle="GitOps 配置仓库加载失败"
         onRetry={() => void listQuery.refetch()}
         retrying={listQuery.isFetching}
       >
         <Table<GitLabRepo>
           rowKey="id"
           size="middle"
-          tableLayout="fixed"
-          scroll={{ x: 780 }}
+          scroll={{ x: 'max-content' }}
           columns={columns}
           dataSource={listQuery.data ?? []}
           loading={listQuery.isLoading}
           pagination={false}
-          locale={{ emptyText: <EmptyState description="还没有配置 GitOps 模板仓库" /> }}
+          locale={{ emptyText: <EmptyState description="还没有配置 GitOps 配置仓库" /> }}
         />
       </QueryState>
 

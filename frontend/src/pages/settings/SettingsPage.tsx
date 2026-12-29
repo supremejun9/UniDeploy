@@ -134,7 +134,7 @@ export default function SettingsPage() {
           { key: 'platform', label: '平台设置', group: '通用', children: <PlatformSettingsPage /> },
           { key: 'ldap', label: 'LDAP 配置', group: '认证与集成', children: <LDAPSettingsPage /> },
           { key: 'jenkins', label: 'Jenkins 配置', group: '认证与集成', children: <JenkinsSettingsPage /> },
-          { key: 'gitlab', label: 'GitOps 模板仓库', group: '认证与集成', children: <GitLabRepoSettingsPage /> },
+          { key: 'gitlab', label: 'GitOps 配置仓库', group: '认证与集成', children: <GitLabRepoSettingsPage /> },
           { key: 'credentials', label: '镜像凭证', group: '构建与制品', children: <CredentialSettingsPage /> },
           { key: 'build-credentials', label: '构建凭证', group: '构建与制品', children: <BuildCredentialSettingsPage /> },
           { key: 'base-images', label: '基础镜像', group: '构建与制品', children: <BaseImageSettingsPage /> },
@@ -238,7 +238,7 @@ export default function SettingsPage() {
           style={{ marginBottom: 16 }}
           title={
             <Space size={8}>
-              <CompassOutlined style={{ color: '#1677ff' }} />
+              <CompassOutlined style={{ color: 'var(--ud-primary)' }} />
               <span>管理员 3 步快速初始化清单</span>
               <Typography.Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>
                 先完成前两项必填配置即可开始发版，其余高级项可按需再配
@@ -255,7 +255,7 @@ export default function SettingsPage() {
             <Button
               type={hasCreds ? 'default' : 'primary'}
               ghost={!hasCreds}
-              icon={hasCreds ? <CheckCircleFilled style={{ color: '#52c41a' }} /> : undefined}
+              icon={hasCreds ? <CheckCircleFilled style={{ color: 'var(--ud-success)' }} /> : undefined}
               onClick={() => setTab('credentials')}
             >
               1. 配置镜像凭证 {hasCreds ? '（已完成）' : '（必填）'}
@@ -263,7 +263,7 @@ export default function SettingsPage() {
             <Button
               type={hasEnvs ? 'default' : 'primary'}
               ghost={!hasEnvs}
-              icon={hasEnvs ? <CheckCircleFilled style={{ color: '#52c41a' }} /> : undefined}
+              icon={hasEnvs ? <CheckCircleFilled style={{ color: 'var(--ud-success)' }} /> : undefined}
               onClick={() => navigate('/environments')}
             >
               2. 接入发布环境 {hasEnvs ? '（已完成）' : '（必填）'}
@@ -311,6 +311,34 @@ export default function SettingsPage() {
               role="tablist"
               aria-orientation="vertical"
               aria-label="设置分区"
+              onKeyDown={(event) => {
+                const target = event.target as HTMLElement | null
+                if (!target || target.getAttribute('role') !== 'tab') return
+                if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+                if (visibleTabs.length === 0) return
+                event.preventDefault()
+                const curIdx = visibleTabs.findIndex((t) => t.key === activeKey)
+                let nextIdx = 0
+                if (event.key === 'ArrowDown') {
+                  nextIdx = curIdx >= 0 ? (curIdx + 1) % visibleTabs.length : 0
+                } else if (event.key === 'ArrowUp') {
+                  nextIdx = curIdx > 0 ? curIdx - 1 : visibleTabs.length - 1
+                } else if (event.key === 'Home') {
+                  nextIdx = 0
+                } else if (event.key === 'End') {
+                  nextIdx = visibleTabs.length - 1
+                }
+                const nextTab = visibleTabs[nextIdx]
+                if (!nextTab) return
+                setTab(nextTab.key)
+                const navEl = event.currentTarget
+                window.requestAnimationFrame(() => {
+                  const btn = navEl.querySelector<HTMLButtonElement>(
+                    `button[role="tab"][data-tab-key="${nextTab.key}"]`,
+                  )
+                  btn?.focus()
+                })
+              }}
             >
               <div className="ud-settings-search">
                 <Input.Search
@@ -331,6 +359,7 @@ export default function SettingsPage() {
                       key={tab.key}
                       type="button"
                       role="tab"
+                      data-tab-key={tab.key}
                       aria-selected={tab.key === activeKey}
                       tabIndex={tab.key === activeKey ? 0 : -1}
                       className={`ud-settings-navitem${tab.key === activeKey ? ' is-active' : ''}`}

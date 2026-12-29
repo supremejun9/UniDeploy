@@ -5,6 +5,8 @@ import {
   BranchesOutlined,
   DisconnectOutlined,
   DownOutlined,
+  EditOutlined,
+  FileTextOutlined,
   GlobalOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
@@ -27,11 +29,13 @@ import { hasPerm, PERM } from '../../auth/permissions'
 import { restartApplication, scaleApplication, unbindApplicationEnvironment } from '../../api/applications'
 import { triggerCronJob } from '../../api/secrets'
 import { extractWorkloadChangeDetail, promoteDeployment, rollbackDeployment } from '../../api/deployments'
+import { invalidateDeployments } from '../../api/queryKeys'
 import { extractErrorMessage } from '../../api/client'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import RelativeTime from '../../components/ui/RelativeTime'
 import StatusPill from '../../components/ui/StatusPill'
 import { argoTone, environmentTone } from '../../components/ui/statusMeta'
+import { useIsMobile } from '../../theme/hooks'
 import { ui } from '../../theme/tokens'
 import type {
   Application,
@@ -140,6 +144,8 @@ export default function DetailHeader({
   const permissions = useAuthStore((s) => s.permissions)
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const isCompactActions = useIsMobile(1320)
+  const [editAppOpen, setEditAppOpen] = useState(false)
   const canSyncBase = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const canEditBase = hasPerm(user, permissions, PERM.ApplicationsEdit)
   // 回滚与同步是后端两个独立权限（deployments:rollback / deployments:create），
@@ -263,13 +269,12 @@ export default function DetailHeader({
     onSuccess: () => {
       message.success('已触发回滚，可在发布记录中查看进度')
       void Promise.all([
+        invalidateDeployments(queryClient),
         queryClient.invalidateQueries({
           queryKey: ['application-detail-deployments', app.id, environmentId ?? 'all'],
         }),
         queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] }),
         queryClient.invalidateQueries({ queryKey: ['application-values'] }),
-        queryClient.invalidateQueries({ queryKey: ['approvals'] }),
-        queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] }),
       ])
     },
     onError: (error) => message.error(extractErrorMessage(error)),
@@ -320,6 +325,7 @@ export default function DetailHeader({
       setPromoteOpen(false)
       setPromoteWorkloadDetail(null)
       setPendingPromoteBody(null)
+      void invalidateDeployments(queryClient)
       void queryClient.invalidateQueries({ queryKey: ['application-detail-deployments', app.id] })
       void queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] })
       navigate(`/deployments/${rec.id}`)
@@ -471,25 +477,28 @@ export default function DetailHeader({
   })
 
   const moreItems = [
-    ...(!isHostEnv
+    ...(isCompactActions
       ? [
           {
-            key: 'restart',
-            label: (
-              <span>
-                一键滚动重启
-                {!restartPerm.allowed ? (
-                  <span style={{ color: ui.textTertiary, fontSize: 12 }}>（{restartPerm.reason}）</span>
-                ) : null}
-              </span>
-            ),
-            icon: <SyncOutlined aria-hidden="true" />,
-            disabled: !restartPerm.allowed || !activeEnvId,
-            onClick: () => {
-              setRestartReason('')
-              setRestartOpen(true)
-            },
+            key: 'console-logs',
+            label: isHostEnv ? 'Docker 日志' : '控制台日志',
+            icon: <FileTextOutlined aria-hidden="true" />,
+            onClick: onOpenLogs,
           },
+          ...(canEditBase
+            ? [
+                {
+                  key: 'edit-app',
+                  label: '编辑应用',
+                  icon: <EditOutlined aria-hidden="true" />,
+                  onClick: () => setEditAppOpen(true),
+                },
+              ]
+            : []),
+        ]
+      : []),
+    ...(!isHostEnv
+      ? [
           {
             key: 'resync',
             label: (
@@ -725,7 +734,6 @@ export default function DetailHeader({
               const url = `${scheme}://${ing.host}${path}`
               return (
                 <Tag
-                  color="cyan"
                   key={`${ing.ingress_name}-${ing.host}-${ing.path}`}
                   style={{
                     marginInlineEnd: 0,
@@ -735,10 +743,18 @@ export default function DetailHeader({
                     alignItems: 'center',
                     gap: 6,
                     lineHeight: '20px',
+                    background: 'color-mix(in srgb, var(--ud-primary) 8%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--ud-primary) 26%, transparent)',
                   }}
                 >
-                  <span style={{ fontSize: 12 }}>外部域名</span>
-                  <a href={url} target="_blank" rel="noreferrer" className="ud-mono" style={{ fontSize: 12.5 }}>
+                  <span style={{ color: ui.textSecondary, fontSize: 12 }}>外部域名</span>
+                  <a
+                    href={url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="ud-mono"
+                    style={{ fontSize: 12.5, color: ui.primaryText, fontWeight: 500 }}
+                  >
                     {url}
                   </a>
                 </Tag>
@@ -753,7 +769,7 @@ export default function DetailHeader({
           borderTop: '1px solid var(--ud-border-soft)',
         }}
       >
-      <Space size={10} wrap>
+      <Space size={8} wrap>
         {!deployPerm.allowed ? (
           <DisabledWithReason reason={deployPerm.reason}>
             <Button
@@ -917,13 +933,20 @@ export default function DetailHeader({
             </Tooltip>
           )
         )}
-        <Button onClick={onOpenLogs}>{isHostEnv ? 'Docker 日志' : '控制台日志'}</Button>
+        {!isCompactActions && (
+          <Button icon={<FileTextOutlined />} onClick={onOpenLogs}>
+            {isHostEnv ? 'Docker 日志' : '控制台日志'}
+          </Button>
+        )}
         <ApplicationEditor
           app={app}
           environmentId={environmentId}
           environmentName={environmentName}
           onOpenDeploymentConfig={onOpenDeploymentConfig}
           onOpenRuntimeConfig={onOpenRuntimeConfig}
+          hideTrigger={isCompactActions}
+          externalOpen={editAppOpen}
+          onExternalOpenChange={setEditAppOpen}
         />
         <Dropdown menu={{ items: moreItems }} trigger={['click']}>
           <Button icon={<DownOutlined />} aria-label="更多操作" />
@@ -1106,27 +1129,27 @@ export default function DetailHeader({
               }}
             >
               <div style={{ minWidth: 0 }}>
-                <Typography.Text type="secondary" style={{ fontSize: 11.5, display: 'block' }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
                   当前线上版本
                 </Typography.Text>
                 <Typography.Text strong className="ud-mono" style={{ fontSize: 13 }} ellipsis>
                   {latestDeployment?.image_tag ?? '—'}
                 </Typography.Text>
                 {latestDeployment && (
-                  <Typography.Text type="secondary" style={{ fontSize: 11.5, display: 'block', marginTop: 2 }}>
+                  <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 2 }}>
                     {latestDeployment.operator} · {dayjs(latestDeployment.created_at).format('MM-DD HH:mm')}
                   </Typography.Text>
                 )}
               </div>
               <ArrowRightOutlined style={{ color: 'var(--ud-primary)', fontSize: 15 }} aria-hidden="true" />
               <div style={{ minWidth: 0 }}>
-                <Typography.Text style={{ fontSize: 11.5, display: 'block', color: 'var(--ud-success)', fontWeight: 600 }}>
+                <Typography.Text style={{ fontSize: 12, display: 'block', color: 'var(--ud-success)', fontWeight: 600 }}>
                   回滚目标版本
                 </Typography.Text>
                 <Typography.Text strong className="ud-mono" style={{ fontSize: 13 }} ellipsis>
                   {selectedRollbackTarget.image_tag}
                 </Typography.Text>
-                <Typography.Text type="secondary" style={{ fontSize: 11.5, display: 'block', marginTop: 2 }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 2 }}>
                   {selectedRollbackTarget.operator} · {dayjs(selectedRollbackTarget.created_at).format('MM-DD HH:mm')}
                 </Typography.Text>
               </div>
@@ -1168,7 +1191,7 @@ export default function DetailHeader({
       <Modal
         title={
           <Space size={8}>
-            <SendOutlined style={{ color: '#1677ff' }} />
+            <SendOutlined style={{ color: ui.primaryText }} />
             <span>环境晋升（{environmentName || '当前环境'} → 目标环境）</span>
           </Space>
         }
@@ -1223,7 +1246,7 @@ export default function DetailHeader({
                   {latestDeployment.image_tag}
                 </Typography.Text>
                 {latestDeployment.image_digest && (
-                  <Typography.Text type="secondary" code style={{ fontSize: 11 }}>
+                  <Typography.Text type="secondary" code style={{ fontSize: 12 }}>
                     {latestDeployment.image_digest.slice(0, 19)}…
                   </Typography.Text>
                 )}

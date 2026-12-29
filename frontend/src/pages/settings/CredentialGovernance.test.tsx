@@ -85,13 +85,15 @@ describe('系统设置基建治理：凭证到期预警、引用反查、PullSec
     expect(await screen.findByText('3 天后到期')).toBeInTheDocument()
     expect(screen.getByText('已过期')).toBeInTheDocument()
 
-    // 点击第一行「关联引用」打开抽屉
-    await user.click(screen.getAllByRole('button', { name: /关联引用/ })[0])
+    // 点击第一行「更多 → 关联引用」打开抽屉
+    await user.click(screen.getByRole('button', { name: '更多操作-harbor-uat' }))
+    await user.click(await screen.findByRole('menuitem', { name: /关联引用/ }))
     await waitFor(() => expect(getCredentialReferences).toHaveBeenCalledWith('cred-1'))
     expect(await screen.findByText('order-service')).toBeInTheDocument()
 
-    // 点击第一行「重推 PullSecret」展示逐命名空间成功/失败回执
-    await user.click(screen.getAllByRole('button', { name: /重推 PullSecret/ })[0])
+    // 点击第一行「更多 → 重推 PullSecret」展示逐命名空间成功/失败回执
+    await user.click(screen.getByRole('button', { name: '更多操作-harbor-uat' }))
+    await user.click(await screen.findByRole('menuitem', { name: /重推 PullSecret/ }))
     await waitFor(() => expect(repushCredentialPullSecrets).toHaveBeenCalledWith('cred-1'))
     const modalTitle = await screen.findByText(/PullSecret 批量重推回执/, {
       selector: '.ant-modal-title',

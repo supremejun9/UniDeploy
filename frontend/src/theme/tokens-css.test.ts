@@ -85,7 +85,7 @@ describe('motion.css 与 tokens 漂移护栏', () => {
     for (const name of [
       'ud-bg-page', 'ud-page-gradient', 'ud-bg-subtle', 'ud-bg-faint', 'ud-border',
       'ud-text-primary', 'ud-text-secondary', 'ud-text-tertiary',
-      'ud-glass-bg', 'ud-glass-border', 'ud-sidebar-start', 'ud-sidebar-selected',
+      'ud-glass-bg', 'ud-surface-elevated', 'ud-glass-border', 'ud-sidebar-start', 'ud-sidebar-selected',
       'ud-warning-text', 'ud-accent-text',
     ]) {
       expect(dark).toContain(`--${name}:`)

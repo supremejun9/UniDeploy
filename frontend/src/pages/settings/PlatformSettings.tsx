@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DashboardOutlined, ReloadOutlined } from '@ant-design/icons'
-import { Alert, Button, Form, InputNumber, Skeleton, Space, Typography, message } from 'antd'
+import { Alert, Button, Form, InputNumber, Skeleton, Space, Tag, Typography, message } from 'antd'
 import { getPlatformSettings, updatePlatformSettings } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import QueryState from '../../components/ui/QueryState'
@@ -22,6 +22,11 @@ interface FormValues {
 export default function PlatformSettingsPage() {
   const [form] = Form.useForm<FormValues>()
   const queryClient = useQueryClient()
+  const wBuild = Form.useWatch('health_weight_build', form) ?? 0
+  const wDeploy = Form.useWatch('health_weight_deploy', form) ?? 0
+  const wApproval = Form.useWatch('health_weight_approval', form) ?? 0
+  const wGitops = Form.useWatch('health_weight_gitops', form) ?? 0
+  const weightSum = Number(wBuild) + Number(wDeploy) + Number(wApproval) + Number(wGitops)
 
   const settingsQuery = useQuery({
     queryKey: ['platform-settings'],
@@ -160,42 +165,59 @@ export default function PlatformSettingsPage() {
             >
               <InputNumber min={0} max={365} style={{ width: 160 }} placeholder="7" />
             </Form.Item>
-            <Typography.Title level={5} style={{ margin: '8px 0 4px' }}>
-              交付健康分权重（%）
-            </Typography.Title>
+            <Space align="center" size={10} style={{ margin: '8px 0 4px' }} wrap>
+              <Typography.Title level={5} style={{ margin: 0 }}>
+                交付健康分权重（%）
+              </Typography.Title>
+              <Tag
+                color={weightSum === 100 ? 'success' : 'warning'}
+                style={{ marginInlineEnd: 0, fontVariantNumeric: 'tabular-nums' }}
+              >
+                合计 {weightSum}%{weightSum === 100 ? '（已达 100%）' : '（建议配平 100%）'}
+              </Tag>
+            </Space>
             <Typography.Paragraph type="secondary" style={{ marginTop: 0, fontSize: 12 }}>
               仪表盘「交付健康度」按 4 个维度加权合成 0-100 分，无样本维度自动剔除；全 0 保存按各 25 生效
             </Typography.Paragraph>
-            <Form.Item
-              name="health_weight_build"
-              label="构建稳定性权重"
-              rules={[{ required: true, message: '权重不能为空' }]}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: '0 20px',
+                maxWidth: 680,
+              }}
             >
-              <InputNumber min={0} max={100} style={{ width: 160 }} placeholder="25" />
-            </Form.Item>
-            <Form.Item
-              name="health_weight_deploy"
-              label="部署成功率权重"
-              rules={[{ required: true, message: '权重不能为空' }]}
-            >
-              <InputNumber min={0} max={100} style={{ width: 160 }} placeholder="25" />
-            </Form.Item>
-            <Form.Item
-              name="health_weight_approval"
-              label="审批时效权重"
-              rules={[{ required: true, message: '权重不能为空' }]}
-              extra="口径：审批单在 4 小时 SLA 内完成裁决的比例"
-            >
-              <InputNumber min={0} max={100} style={{ width: 160 }} placeholder="25" />
-            </Form.Item>
-            <Form.Item
-              name="health_weight_gitops"
-              label="GitOps 一致性权重"
-              rules={[{ required: true, message: '权重不能为空' }]}
-              extra="口径：100% ×（1 − 漂移应用数 / 应用总数），数据源为 drift 检测"
-            >
-              <InputNumber min={0} max={100} style={{ width: 160 }} placeholder="25" />
-            </Form.Item>
+              <Form.Item
+                name="health_weight_build"
+                label="构建稳定性权重"
+                rules={[{ required: true, message: '权重不能为空' }]}
+              >
+                <InputNumber min={0} max={100} style={{ width: '100%' }} placeholder="25" />
+              </Form.Item>
+              <Form.Item
+                name="health_weight_deploy"
+                label="部署成功率权重"
+                rules={[{ required: true, message: '权重不能为空' }]}
+              >
+                <InputNumber min={0} max={100} style={{ width: '100%' }} placeholder="25" />
+              </Form.Item>
+              <Form.Item
+                name="health_weight_approval"
+                label="审批时效权重"
+                rules={[{ required: true, message: '权重不能为空' }]}
+                extra="口径：审批单在 4 小时 SLA 内完成裁决的比例"
+              >
+                <InputNumber min={0} max={100} style={{ width: '100%' }} placeholder="25" />
+              </Form.Item>
+              <Form.Item
+                name="health_weight_gitops"
+                label="GitOps 一致性权重"
+                rules={[{ required: true, message: '权重不能为空' }]}
+                extra="口径：100% ×（1 − 漂移应用数 / 应用总数），数据源为 drift 检测"
+              >
+                <InputNumber min={0} max={100} style={{ width: '100%' }} placeholder="25" />
+              </Form.Item>
+            </div>
             <Space>
               <Button type="primary" loading={saveMutation.isPending} onClick={() => form.submit()}>
                 保存

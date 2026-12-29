@@ -24,6 +24,7 @@ import type { Application } from '../../types/application'
 import type { Environment } from '../../types/environment'
 import type { PipelineRun } from '../../types/pipeline'
 import type { DeployHostOption } from '../../types/setting'
+import { formatDuration } from '../../utils/format'
 
 interface HostEnvOverviewCardProps {
   app: Application
@@ -50,15 +51,12 @@ function extractHostIDs(cfg?: Record<string, unknown>): string[] {
   return []
 }
 
-function formatDuration(run: PipelineRun): string {
+function formatRunDuration(run: PipelineRun): string {
   if (run.duration_seconds && run.duration_seconds > 0) {
-    return run.duration_seconds >= 60
-      ? `${Math.floor(run.duration_seconds / 60)}m ${run.duration_seconds % 60}s`
-      : `${run.duration_seconds}s`
+    return formatDuration(run.duration_seconds)
   }
   if (run.started_at && run.finished_at) {
-    const sec = Math.max(0, dayjs(run.finished_at).diff(dayjs(run.started_at), 'second'))
-    return sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`
+    return formatDuration(Math.max(0, dayjs(run.finished_at).diff(dayjs(run.started_at), 'second')))
   }
   return '-'
 }
@@ -351,7 +349,7 @@ export default function HostEnvOverviewCard({
                             : latestRun.status}
                     </StatusPill>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {latestRun.triggered_by || '—'} · {dayjs(latestRun.created_at).format('MM-DD HH:mm')} · {formatDuration(latestRun)}
+                      {latestRun.triggered_by || '—'} · {dayjs(latestRun.created_at).format('MM-DD HH:mm')} · {formatRunDuration(latestRun)}
                     </Typography.Text>
                   </Space>
                 ) : (

@@ -69,7 +69,7 @@
 
 .ud-record-toolbar {
   display: grid;
-  grid-template-columns: minmax(180px, 1.4fr) repeat(3, minmax(108px, 1fr)) auto;
+  grid-template-columns: minmax(180px, 1.4fr) repeat(3, minmax(108px, 1fr)) auto auto;
   align-items: center;
   gap: 8px;
   padding: 12px;
@@ -785,11 +785,11 @@
 /* 侧栏三组信息架构标题与 64px 折叠态分隔线 */
 .ud-sider.ant-menu .ant-menu-item-group-title {
   padding: 12px 12px 4px;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0;
   color: var(--ud-text-tertiary);
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
 .ud-sider.ant-menu > .ant-menu-item-group:first-child > .ant-menu-item-group-title {
@@ -882,14 +882,25 @@
 }
 
 .ud-topbar-group {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ud-text-tertiary);
   white-space: nowrap;
+}
+
+.ud-topbar-link.ant-typography {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.ud-topbar-title.ant-typography {
+  font-size: 13.5px;
+  font-weight: 600;
 }
 
 .ud-topbar-sep {
   font-size: 12px;
   color: var(--ud-border-strong);
+  flex-shrink: 0;
 }
 
 .ud-header-divider {
@@ -911,6 +922,8 @@
   color: var(--ud-text-tertiary);
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition:
     border-color var(--ud-dur-fast) ease,
@@ -925,13 +938,27 @@
 }
 
 .ud-cmd-trigger-text {
-  padding-right: 6px;
+  padding-right: 4px;
   white-space: nowrap;
+}
+
+.ud-cmd-trigger-short {
+  display: none;
+}
+
+@media (min-width: 768px) and (max-width: 1359.98px) {
+  .ud-cmd-trigger-long {
+    display: none;
+  }
+
+  .ud-cmd-trigger-short {
+    display: inline;
+  }
 }
 
 .ud-cmd-trigger-kbd {
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 999px;
@@ -939,6 +966,7 @@
   background: var(--ud-surface);
   color: var(--ud-text-tertiary);
   line-height: 15px;
+  flex-shrink: 0;
 }
 
 @media (max-width: 767.98px) {
@@ -977,6 +1005,11 @@
   background: color-mix(in srgb, var(--ud-pill-color, var(--ud-neutral)) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--ud-pill-color, var(--ud-neutral)) 24%, transparent);
   white-space: nowrap;
+}
+
+.ud-pill-warning,
+.ud-pill[data-tone='warning'] {
+  color: var(--ud-warning-text);
 }
 
 .ud-pill-dot {
@@ -1445,39 +1478,6 @@
   opacity: 1 !important;
 }
 
-@media (max-width: 991.98px) {
-  .login-root {
-    flex-direction: column;
-  }
-
-  .login-brand {
-    flex: none;
-    padding: 18px 24px;
-    border-right: none;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  }
-
-  .login-brand-body,
-  .login-footer {
-    display: none;
-  }
-
-  .login-version-mobile {
-    display: inline-block;
-  }
-
-  .login-panel {
-    flex: 1;
-    padding: 40px 24px 32px;
-    justify-content: flex-start;
-  }
-
-  .login-theme-bar {
-    top: 14px;
-    right: 20px;
-  }
-}
-
 /* ---- 侧边菜单激活态：原型为纯蓝底胶囊选中，无左缘指示条 ---- */
 
 /* ---- 部署模板 values YAML：暗色代码块（预览与编辑共用） ---- */
@@ -1528,6 +1528,7 @@
 .ud-stat-number {
   letter-spacing: -0.02em;
   font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 页头标题字重层级 */
@@ -1560,8 +1561,8 @@
 }
 
 .ud-page-eyebrow {
-  font-size: 11px;
-  letter-spacing: .16em;
+  font-size: 12px;
+  letter-spacing: 0.08em;
   color: var(--ud-text-tertiary);
   font-weight: 600;
   margin-block-end: 4px;
@@ -1959,19 +1960,31 @@
 
   .login-brand {
     flex: none;
-    padding: 28px 24px;
+    padding: 20px 24px;
     border-right: none;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   }
 
+  .login-brand-body,
+  .login-footer,
   .login-brand .login-pipeline-card {
     display: none;
+  }
+
+  .login-version-mobile {
+    display: inline-block;
   }
 
   .login-panel {
     flex: none;
     padding: 32px 24px 40px;
+    justify-content: flex-start;
     overflow: visible;
+  }
+
+  .login-theme-bar {
+    top: 14px;
+    right: 20px;
   }
 }
 

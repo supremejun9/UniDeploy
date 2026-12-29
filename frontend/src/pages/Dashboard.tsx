@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ReloadOutlined } from '@ant-design/icons'
 import { Alert, Button, Segmented, Space, message } from 'antd'
@@ -494,9 +494,9 @@ export default function DashboardPage() {
                 title={<PanelTitle>环境状态</PanelTitle>}
                 extra={
                   driftEnabled ? (
-                    <a className="ud-panel-extra" onClick={() => navigate('/environments')}>
+                    <Link to="/environments" className="ud-panel-extra">
                       环境管理 →
-                    </a>
+                    </Link>
                   ) : undefined
                 }
               >
@@ -566,9 +566,9 @@ export default function DashboardPage() {
                   </span>
                 }
                 extra={
-                  <a className="ud-panel-extra" onClick={() => navigate('/records?tab=deploys')}>
+                  <Link to="/records?tab=deploys" className="ud-panel-extra">
                     查看全部 →
-                  </a>
+                  </Link>
                 }
               >
                 <RecentTable

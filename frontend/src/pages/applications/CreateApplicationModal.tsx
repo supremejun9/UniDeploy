@@ -88,6 +88,8 @@ interface FormValues {
   port_mode?: 'http' | 'worker'
   service_port?: number
   create_service?: boolean
+  ingress_host?: string
+  ingress_class?: string
   // 非 K8s 主机应用一步初始化字段
   host_base_image?: string
   host_runtime_base_image?: string
@@ -172,6 +174,8 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const portMode = Form.useWatch('port_mode', form) ?? 'http'
   const servicePort = Form.useWatch('service_port', form)
   const createService = Form.useWatch('create_service', form)
+  const ingressHost = Form.useWatch('ingress_host', form)
+  const ingressClass = Form.useWatch('ingress_class', form)
   const matchedType = registryType === 'harbor' || registryType === 'huaweicloud_swr'
 
   const environmentsQuery = useQuery({
@@ -460,6 +464,14 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
             memory_limit: values.memory_limit?.trim() || undefined,
             service_port: resolvedPort,
             create_service: isWorker ? false : Boolean(values.create_service ?? true),
+            ...(!isWorker && Boolean(values.create_service ?? true) && values.ingress_host?.trim()
+              ? {
+                  ingress_host: values.ingress_host.trim(),
+                  ...(values.ingress_class?.trim()
+                    ? { ingress_class: values.ingress_class.trim() }
+                    : {}),
+                }
+              : {}),
           }),
     })
   }
@@ -483,7 +495,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       destroyOnHidden
       styles={{
         body: { padding: 0 },
-        mask: { background: 'rgba(0, 0, 0, 0.45)', backdropFilter: 'blur(4px)' },
+        mask: { background: 'rgba(0, 0, 0, 0.45)' },
       }}
     >
       <div className="ud-wizard">
@@ -608,7 +620,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                       showIcon
                       style={{ marginBottom: 14, gridColumn: '1 / -1' }}
                       message="Docker 主机发布模式（非 K8s）"
-                      description="无需选择 K8s 命名空间或初始化 GitOps 模板仓库；创建后将自动初始化该环境的 DAG 流水线，可直接套用主机发布模板通过 SSH 部署容器。"
+                      description="无需选择 K8s 命名空间或初始化 GitOps 配置仓库；创建后将自动初始化该环境的 DAG 流水线，可直接套用主机发布模板通过 SSH 部署容器。"
                     />
                   ) : (
                     <Form.Item
@@ -730,7 +742,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                           style={{
                             display: 'grid',
                             gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-                            gap: 8,
+                            gap: 10,
                           }}
                         >
                           {K8S_RESOURCE_PRESETS.map((p) => {
@@ -751,19 +763,19 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                                 }}
                                 style={{
                                   textAlign: 'left',
-                                  padding: '8px 10px',
+                                  padding: '10px 12px',
                                   borderRadius: 8,
                                   cursor: 'pointer',
                                   border: active
-                                    ? '1.5px solid var(--ud-primary, #1677ff)'
-                                    : '1px solid var(--ud-border, #d9d9d9)',
+                                    ? '1.5px solid var(--ud-primary)'
+                                    : '1px solid var(--ud-border)',
                                   background: active
-                                    ? 'color-mix(in srgb, var(--ud-primary, #1677ff) 8%, transparent)'
+                                    ? 'color-mix(in srgb, var(--ud-primary) 8%, transparent)'
                                     : 'var(--ud-bg-faint, transparent)',
                                 }}
                               >
                                 <div style={{ fontWeight: 600, fontSize: 12.5 }}>{p.title}</div>
-                                <div style={{ fontSize: 11, color: 'var(--ud-text-secondary)', marginTop: 2 }}>
+                                <div style={{ fontSize: 12, color: 'var(--ud-text-secondary)', marginTop: 3, fontVariantNumeric: 'tabular-nums' }}>
                                   {p.desc}
                                 </div>
                               </button>
@@ -775,21 +787,21 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                             onClick={() => form.setFieldValue('resource_preset', 'custom')}
                             style={{
                               textAlign: 'left',
-                              padding: '8px 10px',
+                              padding: '10px 12px',
                               borderRadius: 8,
                               cursor: 'pointer',
                               border:
                                 resourcePreset === 'custom'
-                                  ? '1.5px solid var(--ud-primary, #1677ff)'
-                                  : '1px solid var(--ud-border, #d9d9d9)',
+                                  ? '1.5px solid var(--ud-primary)'
+                                  : '1px solid var(--ud-border)',
                               background:
                                 resourcePreset === 'custom'
-                                  ? 'color-mix(in srgb, var(--ud-primary, #1677ff) 8%, transparent)'
+                                  ? 'color-mix(in srgb, var(--ud-primary) 8%, transparent)'
                                   : 'var(--ud-bg-faint, transparent)',
                             }}
                           >
                             <div style={{ fontWeight: 600, fontSize: 12.5 }}>自定义规格</div>
-                            <div style={{ fontSize: 11, color: 'var(--ud-text-secondary)', marginTop: 2 }}>
+                            <div style={{ fontSize: 12, color: 'var(--ud-text-secondary)', marginTop: 3 }}>
                               手动配置 Request / Limit
                             </div>
                           </button>
@@ -863,6 +875,34 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                           </Space>
                         )}
                       </div>
+                      {portMode !== 'worker' && createService !== false && (
+                        <div
+                          style={{
+                            gridColumn: '1 / -1',
+                            display: 'grid',
+                            gridTemplateColumns: 'minmax(0, 1.4fr) minmax(0, 1fr)',
+                            gap: 10,
+                            marginBottom: 8,
+                          }}
+                        >
+                          <Form.Item
+                            name="ingress_host"
+                            label="Ingress 域名（可选）"
+                            style={itemStyle}
+                            extra="填写后同步生成 ingress.yaml，留空则不创建外部路由"
+                          >
+                            <Input placeholder="如 api.example.com（可选）" />
+                          </Form.Item>
+                          <Form.Item
+                            name="ingress_class"
+                            label="IngressClass（可选）"
+                            style={itemStyle}
+                            extra="如 nginx / traefik，留空使用集群默认"
+                          >
+                            <Input placeholder="如 nginx（可选）" />
+                          </Form.Item>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -1061,17 +1101,32 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                   dockerfileSummary={dockerfileSummary}
                   resourceSummary={
                     !isHostEnv
-                      ? `${cpuRequest || '100m'} / ${memoryRequest || '256Mi'} ~ ${cpuLimit || '500m'} / ${memoryLimit || '1Gi'}`
+                      ? cpuRequest?.trim() || memoryRequest?.trim() || cpuLimit?.trim() || memoryLimit?.trim()
+                        ? `${cpuRequest?.trim() || '不限'} / ${memoryRequest?.trim() || '不限'} ~ ${cpuLimit?.trim() || '不限'} / ${memoryLimit?.trim() || '不限'}`
+                        : '不限制（未配置 Request / Limit）'
                       : undefined
                   }
                   serviceSummary={
                     !isHostEnv
                       ? portMode === 'worker'
                         ? '无端口后台 Worker（0）'
-                        : `端口 ${servicePort ?? 8080}${createService !== false ? '（同步生成 service.yaml）' : '（仅容器端口）'}`
+                        : `端口 ${servicePort ?? 8080}${
+                            createService !== false
+                              ? `（同步生成 service.yaml${
+                                  ingressHost?.trim()
+                                    ? ` · Ingress: ${ingressHost.trim()}${
+                                        ingressClass?.trim() ? ` [${ingressClass.trim()}]` : ''
+                                      }`
+                                    : ''
+                                }）`
+                              : '（仅容器端口）'
+                          }`
                       : undefined
                   }
                   createService={!isHostEnv && portMode !== 'worker' && createService !== false}
+                  createIngress={Boolean(
+                    !isHostEnv && portMode !== 'worker' && createService !== false && ingressHost?.trim(),
+                  )}
                   deployHostOptions={deployHostOptions}
                   deployHostsFetching={deployHostsQuery.isFetching}
                 />

@@ -88,6 +88,7 @@ export default function BusinessSecretsPanel({
   const [modalOpen, setModalOpen] = useState(false)
   const [editingSecret, setEditingSecret] = useState<ApplicationSecretItem | null>(null)
   const [syncingId, setSyncingId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [form] = Form.useForm<SecretFormValues>()
 
   const listQuery = useQuery({
@@ -157,12 +158,16 @@ export default function BusinessSecretsPanel({
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (secretId: string) => deleteApplicationSecret(app.id, secretId),
+    mutationFn: (secretId: string) => {
+      setDeletingId(secretId)
+      return deleteApplicationSecret(app.id, secretId)
+    },
     onSuccess: () => {
       message.success('加密 Secret 已删除')
       void invalidateList()
     },
     onError: (err) => message.error(extractErrorMessage(err)),
+    onSettled: () => setDeletingId(null),
   })
 
   const syncMutation = useMutation({
@@ -286,7 +291,7 @@ export default function BusinessSecretsPanel({
                 <Tag color="error" style={{ marginInlineEnd: 0 }}>
                   同步失败
                 </Tag>
-                <Typography.Text type="danger" style={{ fontSize: 11 }} ellipsis>
+                <Typography.Text type="danger" style={{ fontSize: 12 }} ellipsis>
                   {row.last_sync_error}
                 </Typography.Text>
               </Space>
@@ -299,7 +304,7 @@ export default function BusinessSecretsPanel({
               <Tag color="success" style={{ marginInlineEnd: 0 }}>
                 已同步
               </Tag>
-              <Typography.Text type="secondary" style={{ fontSize: 11, fontFamily: fontMono }}>
+              <Typography.Text type="secondary" style={{ fontSize: 12, fontFamily: fontMono }}>
                 {dayjs(row.last_synced_at).format('MM-DD HH:mm:ss')}
               </Typography.Text>
             </Space>
@@ -359,7 +364,7 @@ export default function BusinessSecretsPanel({
                 size="small"
                 danger
                 icon={<DeleteOutlined />}
-                loading={deleteMutation.isPending}
+                loading={deletingId === row.id}
               >
                 删除
               </Button>

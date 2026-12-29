@@ -116,6 +116,14 @@ describe('CommandPalette', () => {
     fireEvent.change(input, { target: { value: '告警事件' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/settings?tab=notifications'))
+    // 搜「组合发版单」与「部署主机」直达对应页面
+    fireEvent.change(input, { target: { value: '组合发版单' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/release-trains'))
+    fireEvent.change(input, { target: { value: '部署主机' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/environments?tab=hosts'))
+    expect(screen.getByRole('listbox', { name: '命令列表' })).toBeInTheDocument()
   })
 
   it('键盘上下导航严格遵循 GROUP_ORDER（动作组优先于页面组）', async () => {

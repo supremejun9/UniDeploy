@@ -15,6 +15,7 @@ vi.mock('../../api/applications', () => ({
 }))
 vi.mock('../../api/pipelines', () => ({
   getApplicationPipeline: vi.fn().mockResolvedValue(null),
+  listPipelineGitRefs: vi.fn().mockResolvedValue({ branches: ['main', 'release/v1.0'], tags: ['v1.0.0'] }),
   triggerPipelineBuild: vi.fn(),
 }))
 vi.mock('../../api/deployments', () => ({

@@ -274,7 +274,7 @@ export default function LDAPSettingsPage() {
           </Divider>
           <Space style={{ marginBottom: 12 }} wrap>
             <Button
-              type={userSearchOpen ? 'default' : 'primary'}
+              type="default"
               icon={<TeamOutlined />}
               disabled={!enabled}
               onClick={() => setUserSearchOpen((v) => !v)}

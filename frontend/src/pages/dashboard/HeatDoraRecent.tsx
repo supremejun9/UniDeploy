@@ -315,11 +315,13 @@ export function RecentTable({
   loading,
   filter = 'all',
   onNavigate,
+  compact = false,
 }: {
   items?: DashboardActivity[]
   loading: boolean
   filter?: ActivityFilter
   onNavigate: (to: string) => void
+  compact?: boolean
 }) {
   if (loading && !items) return <Skeleton active paragraph={{ rows: 4 }} />
   const base = (items ?? []).slice(0, 8)
@@ -337,16 +339,16 @@ export function RecentTable({
   }
   return (
     <div className="ud-recent" style={{ overflowX: 'auto' }}>
-      <table className="ud-recent-table">
+      <table className={`ud-recent-table${compact ? ' is-compact' : ''}`}>
         <thead>
           <tr>
             <th>应用</th>
             <th>类型</th>
             <th>环境</th>
-            <th>流水线</th>
+            {!compact && <th>流水线</th>}
             <th>状态</th>
             <th>镜像 / 构建号</th>
-            <th>耗时</th>
+            {!compact && <th>耗时</th>}
             <th>操作人</th>
             <th className="ud-recent-time-h">时间</th>
           </tr>
@@ -368,12 +370,14 @@ export function RecentTable({
                 onClick={() => a.detail_url && onNavigate(a.detail_url)}
               >
                 <td>
-                  <span className="ud-recent-app">
-                    <i className={`ud-recent-avatar is-av-${avatarBucket(a.application_name)}`} aria-hidden="true">
-                      {a.application_name.slice(0, 2)}
-                    </i>
-                    {a.application_name}
-                  </span>
+                  <Tooltip title={a.application_name}>
+                    <span className="ud-recent-app">
+                      <i className={`ud-recent-avatar is-av-${avatarBucket(a.application_name)}`} aria-hidden="true">
+                        {a.application_name.slice(0, 2)}
+                      </i>
+                      <span className="ud-recent-app-name">{a.application_name}</span>
+                    </span>
+                  </Tooltip>
                 </td>
                 <td>
                   <StatusPill tone={a.type === 'build' ? 'running' : 'neutral'} dot={false}>
@@ -381,7 +385,17 @@ export function RecentTable({
                   </StatusPill>
                 </td>
                 <td>{a.environment ?? '—'}</td>
-                <td className="ud-recent-mono">{a.pipeline_name ?? '—'}</td>
+                {!compact && (
+                  <td className="ud-recent-mono">
+                    {a.pipeline_name ? (
+                      <Tooltip title={a.pipeline_name}>
+                        <span>{a.pipeline_name}</span>
+                      </Tooltip>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
+                )}
                 <td>
                   <StatusPill tone={meta?.tone}>{meta?.text ?? a.status}</StatusPill>
                 </td>
@@ -389,12 +403,16 @@ export function RecentTable({
                   {refText === '—' ? (
                     <span className="ud-panel-note">—</span>
                   ) : (
-                    <code className="ud-recent-ref">{refText}</code>
+                    <Tooltip title={refText}>
+                      <code className="ud-recent-ref">{refText}</code>
+                    </Tooltip>
                   )}
                 </td>
-                <td className="ud-recent-num">
-                  {a.duration_seconds != null ? formatDuration(a.duration_seconds) : '—'}
-                </td>
+                {!compact && (
+                  <td className="ud-recent-num">
+                    {a.duration_seconds != null ? formatDuration(a.duration_seconds) : '—'}
+                  </td>
+                )}
                 <td>{a.operator ?? '—'}</td>
                 <td className="ud-recent-num ud-recent-time">
                   <RelativeTime value={a.created_at} />

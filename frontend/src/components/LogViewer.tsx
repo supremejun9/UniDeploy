@@ -158,7 +158,7 @@ const LogRow = memo(function LogRow({
             marginRight: 12,
             borderRight: '1px solid rgba(201,209,217,0.14)',
             textAlign: 'right',
-            color: 'rgba(201,209,217,0.42)',
+            color: 'rgba(201,209,217,0.58)',
             background: terminal.background,
             userSelect: 'none',
             fontVariantNumeric: 'tabular-nums',
@@ -578,7 +578,7 @@ const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer
         border: '1px solid rgba(255, 255, 255, 0.12)',
         background: terminal.background,
       }
-    : { position: 'relative', height, display: 'flex', flexDirection: 'column' }
+    : { position: 'relative', height, minWidth: 0, display: 'flex', flexDirection: 'column' }
 
   return (
     <div style={containerStyle} className={fullscreen ? 'ud-log-fullscreen' : undefined}>
@@ -721,19 +721,23 @@ const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer
           </Space>
         </div>
       )}
-      <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <div style={{ position: 'relative', flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <pre
           ref={boxRef}
           onScroll={handleScroll}
           style={{
             background: terminal.background,
             color: terminal.foreground,
+            fontFamily: fontMono,
             boxSizing: 'border-box',
             padding: 12,
             borderRadius: toolbar && !fullscreen ? '0 0 8px 8px' : 0,
             flex: 1,
             minHeight: 0,
-            overflow: 'auto',
+            minWidth: 0,
+            ...(effectiveWrap
+              ? { overflowX: 'hidden', overflowY: 'auto' }
+              : { overflow: 'auto' }),
             fontSize: 12,
             lineHeight: '20px',
             margin: 0,

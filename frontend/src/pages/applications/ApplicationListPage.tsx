@@ -198,6 +198,7 @@ export default function ApplicationListPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canDelete = hasPerm(user, permissions, PERM.ApplicationsDelete)
   const canCreate = hasPerm(user, permissions, PERM.ApplicationsCreate)
+  const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
   const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const { openPromote, modals: deployActionModals } = useDeploymentActions()
 
@@ -379,6 +380,7 @@ export default function ApplicationListPage() {
       title: '应用',
       dataIndex: 'name',
       width: 224,
+      minWidth: 210,
       render: (_, record) => {
         const repo = record.git_repo?.trim()
         const st = record.runtime_status?.status ?? 'unknown'
@@ -411,7 +413,7 @@ export default function ApplicationListPage() {
               </Link>
             </Tooltip>
             {record.project_name && (
-              <Tag style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px', paddingInline: 5 }}>
+              <Tag style={{ marginInlineEnd: 0, fontSize: 12, lineHeight: '18px', paddingInline: 5 }}>
                 {record.project_name}
               </Tag>
             )}
@@ -651,7 +653,7 @@ export default function ApplicationListPage() {
             {record.name}
           </Link>
           {record.project_name && (
-            <Tag style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px', paddingInline: 5 }}>
+            <Tag style={{ marginInlineEnd: 0, fontSize: 12, lineHeight: '18px', paddingInline: 5 }}>
               {record.project_name}
             </Tag>
           )}
@@ -663,7 +665,7 @@ export default function ApplicationListPage() {
         <Space size={4}>
           <span>{env.name}</span>
           {env.is_production && (
-            <Tag color="red" style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 4 }}>
+            <Tag color="red" style={{ marginInlineEnd: 0, fontSize: 12, lineHeight: '18px', paddingInline: 6 }}>
               生产
             </Tag>
           )}
@@ -678,12 +680,12 @@ export default function ApplicationListPage() {
         }
         const sleeping = Boolean(ev.is_sleeping || ev.health_status === 'sleeping')
         const dotColor = sleeping
-          ? '#8c8c8c'
+          ? ui.neutral
           : ev.health_status === 'healthy'
-            ? '#52c41a'
+            ? ui.successText
             : ev.health_status === 'unhealthy'
-              ? '#ff4d4f'
-              : '#bfbfbf'
+              ? ui.errorText
+              : ui.textTertiary
         const statusText = sleeping
           ? '已休眠 0/0'
           : ev.health_status === 'healthy'
@@ -695,6 +697,14 @@ export default function ApplicationListPage() {
                 ? `异常 ${ev.ready_replicas}/${ev.desired_replicas}`
                 : '异常'
               : '未知'
+        const isBrownfieldRunning =
+          !ev.image_tag &&
+          !sleeping &&
+          (ev.health_status === 'healthy' ||
+            ev.health_status === 'unhealthy' ||
+            (ev.desired_replicas ?? 0) > 0 ||
+            (ev.ready_replicas ?? 0) > 0)
+        const versionLabel = ev.image_tag || (isBrownfieldRunning ? '存量运行中' : '未发布')
         const canQuickPromote = Boolean(
           canDeploy && ev.deployment_id && ev.deployment_status === 'success' && ev.env_type !== 'host',
         )
@@ -760,25 +770,42 @@ export default function ApplicationListPage() {
                     flexShrink: 0,
                   }}
                 />
-                <span
-                  className="ud-mono"
-                  style={{
-                    fontSize: 12.5,
-                    fontWeight: 500,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {ev.image_tag || '未发布'}
-                </span>
+                {isBrownfieldRunning ? (
+                  <Tooltip title="尚未通过平台发版，当前展示集群实时运行态">
+                    <span
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: 500,
+                        color: ui.textSecondary,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {versionLabel}
+                    </span>
+                  </Tooltip>
+                ) : (
+                  <span
+                    className="ud-mono"
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 500,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {versionLabel}
+                  </span>
+                )}
               </span>
               {sleeping ? (
-                <Tag style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px', width: 'fit-content' }}>
+                <Tag style={{ marginInlineEnd: 0, fontSize: 12, lineHeight: '18px', width: 'fit-content' }}>
                   已休眠 0/0
                 </Tag>
               ) : (
-                <span style={{ fontSize: 11.5, color: ui.textTertiary }}>{statusText}</span>
+                <span style={{ fontSize: 12, color: ui.textTertiary, fontVariantNumeric: 'tabular-nums' }}>{statusText}</span>
               )}
             </Link>
           </Popover>
@@ -803,9 +830,11 @@ export default function ApplicationListPage() {
         subtitle="应用清单、部署环境与实时运行状态"
         extra={
           <Space>
-            <Button icon={<FolderOutlined />} onClick={() => setProjectDrawerOpen(true)}>
-              管理项目组
-            </Button>
+            {canCreate || canEdit ? (
+              <Button icon={<FolderOutlined />} onClick={() => setProjectDrawerOpen(true)}>
+                管理项目组
+              </Button>
+            ) : null}
             {canCreate ? (
               <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
                 新建应用
@@ -830,35 +859,72 @@ export default function ApplicationListPage() {
       )}
       <GlassCard styles={{ body: { padding: 0 } }} className="ud-applist-card">
         <div className="ud-applist-toolbar">
-          <div className="ud-applist-seg" role="group" aria-label="按状态筛选">
-            {STATUS_TABS.map((tab) => {
-              const active = params.status === tab.key
-              const count = counts?.[tab.countKey]
-              const hasAlert = tab.danger && (count ?? 0) > 0
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  aria-pressed={active}
-                  className={`ud-applist-seg-btn${active ? ' is-active' : ''}${hasAlert ? ' is-alert' : ''}`}
-                  onClick={() =>
-                    setParams((p) => ({ ...p, status: tab.key as typeof p.status, page: 1 }))
+          <div className="ud-applist-toolbar-top">
+            <div className="ud-applist-seg" role="group" aria-label="按状态筛选">
+              {STATUS_TABS.map((tab) => {
+                const active = params.status === tab.key
+                const count = counts?.[tab.countKey]
+                const hasAlert = tab.danger && (count ?? 0) > 0
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    aria-pressed={active}
+                    className={`ud-applist-seg-btn${active ? ' is-active' : ''}${hasAlert ? ' is-alert' : ''}`}
+                    onClick={() =>
+                      setParams((p) => ({ ...p, status: tab.key as typeof p.status, page: 1 }))
+                    }
+                  >
+                    {tab.label}
+                    {count !== undefined ? ` (${count})` : ''}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="ud-applist-toolbar-right">
+              <Segmented
+                aria-label="应用列表视图切换"
+                value={viewMode}
+                onChange={(v) => {
+                  const next = v as AppListViewMode
+                  setViewMode(next)
+                  try {
+                    window.localStorage.setItem(LIST_VIEW_STORAGE_KEY, next)
+                  } catch {
+                    // ignore storage errors
                   }
-                >
-                  {tab.label}
-                  {count !== undefined ? ` (${count})` : ''}
-                </button>
-              )
-            })}
+                }}
+                options={[
+                  { label: '标准列表', value: 'list', icon: <UnorderedListOutlined /> },
+                  { label: '多环境矩阵', value: 'matrix', icon: <AppstoreOutlined /> },
+                ]}
+              />
+              <Button icon={<ReloadOutlined />} aria-label="刷新应用列表" onClick={() => refetch()}>
+                刷新
+              </Button>
+            </div>
           </div>
           <div className="ud-applist-filters">
+            <Input.Search
+              aria-label="搜索应用"
+              placeholder="搜索应用名称 / 仓库..."
+              allowClear
+              style={{ width: 224, flex: '1 1 200px', maxWidth: 280 }}
+              value={searchText}
+              onChange={(e) => {
+                setSearchText(e.target.value)
+                // allowClear 点 × 只触发 onChange：输入框清空时同步重置过滤条件
+                if (!e.target.value) setParams((p) => ({ ...p, q: '', page: 1 }))
+              }}
+              onSearch={(q) => setParams((p) => ({ ...p, q, page: 1 }))}
+            />
             <Select
               aria-label="按项目组筛选"
               placeholder="全部项目组"
               allowClear
               showSearch
               optionFilterProp="label"
-              style={{ width: 160 }}
+              style={{ width: 152 }}
               value={params.project_id || undefined}
               onChange={(v) => setParams((p) => ({ ...p, project_id: v || undefined, page: 1 }))}
               options={[
@@ -870,26 +936,13 @@ export default function ApplicationListPage() {
                 })),
               ]}
             />
-            <Input.Search
-              aria-label="搜索应用"
-              placeholder="搜索应用名称 / 仓库..."
-              allowClear
-              style={{ width: 220 }}
-              value={searchText}
-              onChange={(e) => {
-                setSearchText(e.target.value)
-                // allowClear 点 × 只触发 onChange：输入框清空时同步重置过滤条件
-                if (!e.target.value) setParams((p) => ({ ...p, q: '', page: 1 }))
-              }}
-              onSearch={(q) => setParams((p) => ({ ...p, q, page: 1 }))}
-            />
             <Select
               aria-label="按环境筛选"
               placeholder="全部环境"
               allowClear
               showSearch
               optionFilterProp="label"
-              style={{ width: 148 }}
+              style={{ width: 144 }}
               value={params.environment_id || undefined}
               onChange={(v) =>
                 // 切环境后旧命名空间可能不属于新环境，命名空间选项已按环境级联，筛选值一并重置
@@ -902,7 +955,7 @@ export default function ApplicationListPage() {
               placeholder="全部命名空间"
               allowClear
               showSearch
-              style={{ width: 156 }}
+              style={{ width: 152 }}
               value={params.namespace || undefined}
               onChange={(v) => setParams((p) => ({ ...p, namespace: v, page: 1 }))}
               options={(locationOptions?.namespaces ?? []).map((n) => ({ label: n, value: n }))}
@@ -912,24 +965,6 @@ export default function ApplicationListPage() {
                 重置筛选
               </Button>
             )}
-            <Segmented
-              aria-label="应用列表视图切换"
-              value={viewMode}
-              onChange={(v) => {
-                const next = v as AppListViewMode
-                setViewMode(next)
-                try {
-                  window.localStorage.setItem(LIST_VIEW_STORAGE_KEY, next)
-                } catch {
-                  // ignore storage errors
-                }
-              }}
-              options={[
-                { label: '标准列表', value: 'list', icon: <UnorderedListOutlined /> },
-                { label: '多环境矩阵', value: 'matrix', icon: <AppstoreOutlined /> },
-              ]}
-            />
-            <Button icon={<ReloadOutlined />} aria-label="刷新应用列表" onClick={() => refetch()} />
           </div>
         </div>
         <Table<Application>
@@ -944,7 +979,7 @@ export default function ApplicationListPage() {
               ? { x: Math.max(820, 220 + matrixEnvs.length * 196) }
               : isMobile
                 ? { x: 'max-content' }
-                : undefined
+                : { x: 1020 }
           }
           rowClassName={(record) =>
             record.runtime_status?.status === 'unhealthy' ? 'ud-row-bad' : ''

@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   CheckCircleOutlined,
   RightOutlined,
   RocketOutlined,
 } from '@ant-design/icons'
-import { Button, Typography } from 'antd'
+import { Button, Tooltip, Typography } from 'antd'
 import { listApplications } from '../../api/applications'
 import { listDeployments } from '../../api/deployments'
 import { PERM, hasPerm } from '../../auth/permissions'
@@ -36,6 +36,44 @@ function appHealthSummary(app: Application): { tone: 'success' | 'error' | 'neut
   if (status === 'healthy') return { tone: 'success', text: '健康' }
   if (status === 'unhealthy') return { tone: 'error', text: '异常' }
   return { tone: 'neutral', text: '未部署' }
+}
+
+function buildWorkspaceEnvPills(app: Application) {
+  const locs = app.deployment_locations ?? []
+  const rtByEnv = new Map<string, NonNullable<Application['runtime_status']>['locations']>()
+  for (const rl of app.runtime_status?.locations ?? []) {
+    const arr = rtByEnv.get(rl.environment_name) ?? []
+    arr.push(rl)
+    rtByEnv.set(rl.environment_name, arr)
+  }
+  const map = new Map<string, { id: string; name: string; isProd: boolean; isHost: boolean }>()
+  for (const l of locs) {
+    if (!l.environment_name) continue
+    const key = l.environment_id || l.environment_name
+    const prev = map.get(key)
+    if (prev) {
+      if (l.is_production) prev.isProd = true
+      if (l.env_type === 'host') prev.isHost = true
+    } else {
+      map.set(key, {
+        id: l.environment_id,
+        name: l.environment_name,
+        isProd: !!l.is_production,
+        isHost: l.env_type === 'host',
+      })
+    }
+  }
+  return [...map.values()].map((item) => {
+    const rts = rtByEnv.get(item.name) ?? []
+    const hasErr = rts.some((r) => !r.error && !r.not_found && r.desired_replicas > 0 && r.ready_replicas < r.desired_replicas)
+    const hasOk = !hasErr && rts.some((r) => !r.error && !r.not_found)
+    const classes = ['ud-ws-envpill']
+    if (item.isProd) classes.push('is-prod')
+    else if (item.isHost) classes.push('is-host')
+    if (hasErr) classes.push('is-error')
+    else if (hasOk) classes.push('is-success')
+    return { ...item, className: classes.join(' ') }
+  })
 }
 
 export default function DeveloperWorkspace({
@@ -142,9 +180,9 @@ export default function DeveloperWorkspace({
       <GlassCard
         title={<PanelTitle>常用应用快捷发布</PanelTitle>}
         extra={
-          <a className="ud-panel-extra" onClick={() => navigate('/applications')}>
+          <Link to="/applications" className="ud-panel-extra">
             全部应用 →
-          </a>
+          </Link>
         }
       >
         <QueryState
@@ -160,11 +198,7 @@ export default function DeveloperWorkspace({
           <div className="ud-ws-appgrid">
             {displayedApps.map((app) => {
               const health = appHealthSummary(app)
-              const envNames = [
-                ...new Set(
-                  (app.deployment_locations ?? []).map((l) => l.environment_name).filter(Boolean),
-                ),
-              ]
+              const envPills = buildWorkspaceEnvPills(app)
               return (
                 <div key={app.id} className="ud-ws-appcard">
                   <div className="ud-ws-appcard-top">
@@ -179,21 +213,24 @@ export default function DeveloperWorkspace({
                       >
                         {(app.name.trim()[0] ?? 'A').toUpperCase()}
                       </i>
-                      <span className="ud-ws-appname">{app.name}</span>
+                      <Tooltip title={app.name}>
+                        <span className="ud-ws-appname">{app.name}</span>
+                      </Tooltip>
                     </button>
                     <StatusPill tone={health.tone}>{health.text}</StatusPill>
                   </div>
 
                   <div className="ud-ws-appenvs">
-                    {envNames.length > 0 ? (
-                      envNames.slice(0, 4).map((envName) => (
-                        <span
-                          key={envName}
-                          className={`ud-ws-envpill is-${health.tone}`}
+                    {envPills.length > 0 ? (
+                      envPills.slice(0, 4).map((env) => (
+                        <Link
+                          key={env.id || env.name}
+                          to={`/applications/${app.id}${env.id ? `?env=${encodeURIComponent(env.id)}` : ''}`}
+                          className={env.className}
                         >
                           <i aria-hidden="true" />
-                          {envName}
-                        </span>
+                          {env.name}
+                        </Link>
                       ))
                     ) : (
                       <span className="ud-panel-note">尚未接入部署环境</span>
@@ -284,11 +321,15 @@ export default function DeveloperWorkspace({
                       >
                         <div className="ud-ws-runmain">
                           <div className="ud-ws-runtitle">
-                            <Typography.Text strong ellipsis>
-                              {rec.application?.name || rec.application_id}
-                            </Typography.Text>
+                            <Tooltip title={rec.application?.name || rec.application_id}>
+                              <Typography.Text strong ellipsis>
+                                {rec.application?.name || rec.application_id}
+                              </Typography.Text>
+                            </Tooltip>
                             {rec.image_tag && (
-                              <code className="ud-recent-ref">{rec.image_tag}</code>
+                              <Tooltip title={rec.image_tag}>
+                                <code className="ud-recent-ref">{rec.image_tag}</code>
+                              </Tooltip>
                             )}
                           </div>
                           <span className="ud-panel-note">
@@ -327,9 +368,9 @@ export default function DeveloperWorkspace({
             </span>
           }
           extra={
-            <a className="ud-panel-extra" onClick={() => navigate('/records?tab=deploys')}>
+            <Link to="/records?tab=deploys" className="ud-panel-extra">
               全部记录 →
-            </a>
+            </Link>
           }
         >
           <QueryState
@@ -342,6 +383,7 @@ export default function DeveloperWorkspace({
               loading={activityLoading}
               filter={activityFilter}
               onNavigate={navigate}
+              compact
             />
           </QueryState>
         </GlassCard>

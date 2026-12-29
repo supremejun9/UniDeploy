@@ -37,6 +37,7 @@ import {
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
 import QueryState from '../../components/ui/QueryState'
+import { fontMono } from '../../theme/tokens'
 import type { BuildTemplate, BuildTemplateParam, BuildTemplateVersion } from '../../types/setting'
 import SettingsSection from './SettingsSection'
 
@@ -153,11 +154,13 @@ export default function BuildTemplateSettingsPage() {
       render: (v: string, record) => (
         <div style={{ minWidth: 0 }}>
           <Space size={6} wrap={false} style={{ maxWidth: '100%' }}>
-            <Tooltip title={v}>
-              <Typography.Text strong ellipsis style={{ maxWidth: record.is_builtin ? 176 : 220 }}>
-                {v}
-              </Typography.Text>
-            </Tooltip>
+            <Typography.Text
+              strong
+              ellipsis={{ tooltip: true }}
+              style={{ maxWidth: record.is_builtin ? 176 : 220 }}
+            >
+              {v}
+            </Typography.Text>
             {record.is_builtin ? (
               <Tag color="blue" style={{ margin: 0, flexShrink: 0 }}>
                 内置
@@ -190,11 +193,9 @@ export default function BuildTemplateSettingsPage() {
       ellipsis: { showTitle: false },
       render: (v: string | undefined) =>
         v ? (
-          <Tooltip title={v}>
-            <Typography.Text ellipsis style={{ display: 'block' }}>
-              {v}
-            </Typography.Text>
-          </Tooltip>
+          <Typography.Text ellipsis={{ tooltip: true }} style={{ display: 'block' }}>
+            {v}
+          </Typography.Text>
         ) : (
           <Typography.Text type="secondary">-</Typography.Text>
         ),
@@ -367,7 +368,7 @@ export default function BuildTemplateSettingsPage() {
             ]}
             extra="基础镜像用 ARG BUILD_BASE_IMAGE / RUNTIME_BASE_IMAGE 接收流水线注入；参数须先 ARG 声明再经 build-arg 覆盖"
           >
-            <Input.TextArea rows={12} style={{ fontFamily: 'monospace', fontSize: 12 }} />
+            <Input.TextArea rows={12} style={{ fontFamily: fontMono, fontSize: 12 }} />
           </Form.Item>
           <Typography.Text strong>参数定义（build-arg 注入）</Typography.Text>
           <Form.List name="params_schema">
@@ -474,7 +475,7 @@ export default function BuildTemplateSettingsPage() {
                     style={{
                       margin: 0,
                       whiteSpace: 'pre-wrap',
-                      fontFamily: 'monospace',
+                      fontFamily: fontMono,
                       fontSize: 12,
                     }}
                   >
@@ -527,6 +528,7 @@ export default function BuildTemplateSettingsPage() {
                 background: 'var(--ud-bg-subtle)',
                 padding: 12,
                 borderRadius: 8,
+                fontFamily: fontMono,
                 fontSize: 12,
               }}
             >
@@ -540,6 +542,7 @@ export default function BuildTemplateSettingsPage() {
                 background: 'var(--ud-bg-subtle)',
                 padding: 12,
                 borderRadius: 8,
+                fontFamily: fontMono,
                 fontSize: 12,
                 whiteSpace: 'pre-wrap',
               }}

@@ -81,9 +81,13 @@ export function QueueCard({
         按优先级排序，处理后自动消失
         <span className="ud-queue-foot-sp" />
         {canViewApprovals && (
-          <a className="ud-panel-extra" onClick={() => onNavigate('/deployments/pending-approvals')}>
+          <button
+            type="button"
+            className="ud-panel-extra"
+            onClick={() => onNavigate('/deployments/pending-approvals')}
+          >
             全部处理 →
-          </a>
+          </button>
         )}
       </li>
     </ul>

@@ -10,6 +10,9 @@ export interface Pipeline {
   /** native 引擎私有配置：dockerfile_path（流水线级覆盖）、context_dir 等 */
   native_config?: Record<string, string>
   auto_trigger: boolean
+  auto_trigger_tag?: boolean
+  tag_filter?: string
+  watch_paths?: string[]
   /** 流水线级变量（触发时并入参数基底，后端 pipeline.variables） */
   variables: Record<string, unknown>
   /** 套用 DAG 模板时的溯源信息（快照复制，不随模板升级自动覆盖） */
@@ -101,6 +104,9 @@ export interface UpsertPipelinePayload {
   /** 绑定的构建凭证 ID 列表（Maven/NPM/Git 私仓），触发构建时挂载为 deps Secret */
   native_build_credential_ids?: string[]
   auto_trigger?: boolean
+  auto_trigger_tag?: boolean
+  tag_filter?: string
+  watch_paths?: string[]
   /** 流水线全局变量（节点 config 以 ${KEY} 插值，触发参数优先级更高）；
    * 缺省表示不修改存量变量（向后兼容），传 {} 即清空 */
   variables?: Record<string, string>

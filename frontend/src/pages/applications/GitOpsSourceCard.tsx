@@ -149,9 +149,9 @@ export default function GitOpsSourceCard({
                 value={syncMode}
                 disabled={!canManage || !ignoreEnvId || syncPolicyMutation.isPending}
                 options={[
-                  { value: 'manual', label: '手动同步' },
+                  { value: 'manual', label: '手动' },
                   { value: 'auto', label: '自动同步' },
-                  { value: 'self_heal', label: '自动同步 + 自愈' },
+                  { value: 'self_heal', label: '自动+自愈' },
                 ]}
                 onChange={(mode) => {
                   if (mode !== syncMode) syncPolicyMutation.mutate(mode)

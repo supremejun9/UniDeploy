@@ -36,7 +36,7 @@ function SectionTitle({ index, title }: { index: string; title: string }) {
       }}
     >
       <Typography.Text
-        style={{ color: ui.primaryText, fontWeight: 700, fontSize: 12, letterSpacing: '0.06em' }}
+        style={{ color: ui.primaryText, fontWeight: 700, fontSize: 12, letterSpacing: 0 }}
       >
         {index}. {title}
       </Typography.Text>
@@ -51,6 +51,9 @@ export default function ApplicationEditor({
   environmentName,
   onOpenDeploymentConfig,
   onOpenRuntimeConfig,
+  hideTrigger = false,
+  externalOpen,
+  onExternalOpenChange,
 }: {
   app: Application
   environmentId?: string
@@ -59,8 +62,17 @@ export default function ApplicationEditor({
   onOpenDeploymentConfig?: () => void
   /** 打开当前环境「运行配置」抽屉 */
   onOpenRuntimeConfig?: () => void
+  /** 窄视口下隐藏独立按钮，改由页头「···」更多菜单唤起 */
+  hideTrigger?: boolean
+  externalOpen?: boolean
+  onExternalOpenChange?: (open: boolean) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const [internalOpen, setInternalOpen] = useState(false)
+  const open = externalOpen ?? internalOpen
+  const setOpen = (next: boolean) => {
+    setInternalOpen(next)
+    onExternalOpenChange?.(next)
+  }
   const [form] = Form.useForm<EditValues>()
   const [originalRepository, setOriginalRepository] = useState<UpdateApplicationPayload>()
   const user = useAuthStore((s) => s.user)
@@ -107,23 +119,25 @@ export default function ApplicationEditor({
     },
   })
 
+  const prepareAndOpen = () => {
+    mutation.reset()
+    form.resetFields()
+    const initial: EditValues = {
+      git_repo: app.git_repo,
+      project_id: app.project_id ?? undefined,
+    }
+    form.setFieldsValue(initial)
+    setOriginalRepository(repositoryPayload(initial))
+    setOpen(true)
+  }
+
   return (
     <>
-      {canEdit ? (
+      {canEdit && !hideTrigger ? (
         <Button
           aria-label="编辑应用"
           icon={<EditOutlined />}
-          onClick={() => {
-            mutation.reset()
-            form.resetFields()
-            const initial: EditValues = {
-              git_repo: app.git_repo,
-              project_id: app.project_id ?? undefined,
-            }
-            form.setFieldsValue(initial)
-            setOriginalRepository(repositoryPayload(initial))
-            setOpen(true)
-          }}
+          onClick={prepareAndOpen}
         >
           编辑应用
         </Button>
@@ -131,6 +145,17 @@ export default function ApplicationEditor({
       <Modal
         title="编辑应用全局元数据"
         open={open}
+        afterOpenChange={(visible) => {
+          if (visible && hideTrigger) {
+            mutation.reset()
+            const initial: EditValues = {
+              git_repo: app.git_repo,
+              project_id: app.project_id ?? undefined,
+            }
+            form.setFieldsValue(initial)
+            setOriginalRepository(repositoryPayload(initial))
+          }
+        }}
         width={620}
         styles={{ body: { maxHeight: '65vh', overflowY: 'auto' } }}
         okText="保存"

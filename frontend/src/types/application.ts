@@ -335,6 +335,8 @@ export interface CreateApplicationPayload {
   memory_limit?: string
   service_port?: number
   create_service?: boolean
+  ingress_host?: string
+  ingress_class?: string
   registry_type?: string
   registry_url?: string
   registry_project?: string
@@ -428,6 +430,8 @@ export interface BindEnvironmentPayload {
   clone_from_env_id?: string
   service_port?: number
   create_service?: boolean
+  ingress_host?: string
+  ingress_class?: string
   workload_name?: string
   workload_kind?: string
   target_container?: string

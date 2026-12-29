@@ -369,7 +369,7 @@ export default function EnvironmentsPage() {
                 </Tooltip>
               </div>
             ) : (
-              <span style={{ fontSize: 11, color: 'var(--ud-text-tertiary)' }}>近 24h 无样本</span>
+              <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary)' }}>近 24h 无样本</span>
             )}
           </div>
         )
@@ -625,7 +625,7 @@ export default function EnvironmentsPage() {
           dataSource={data ?? []}
           loading={isFetching}
           pagination={false}
-          scroll={{ x: (data?.length ?? 0) > 0 ? 940 : undefined }}
+          scroll={{ x: 980 }}
           rowClassName={(record) => (record.id === highlightId ? 'deployment-row-highlight' : '')}
           locale={{
             emptyText: isError ? (

@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Node } from '@xyflow/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftOutlined, BranchesOutlined, CheckCircleOutlined, ClockCircleOutlined, EditOutlined,
-  ExclamationCircleOutlined, FileTextOutlined, HomeOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
+  ExclamationCircleOutlined, FileTextOutlined, HomeOutlined, MoonOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined, SunOutlined,
 } from '@ant-design/icons'
-import { Button, Popconfirm, Result, Spin, message } from 'antd'
+import { Button, Popconfirm, Result, Spin, Tooltip, message } from 'antd'
 import dayjs from 'dayjs'
 import { useNavigate } from 'react-router-dom'
 import { formatDuration } from '../../../utils/format'
@@ -27,7 +26,7 @@ import { computeTopologicalLayers } from '../editor/topologicalFlow'
 import RunInspector from './RunInspector'
 import DagOutline from '../DagOutline'
 import ErrorBoundary from '../../ErrorBoundary'
-import type { DagFlowEdge, StageFlowNode } from '../editor/types'
+import type { DagFlowEdge, Node, StageFlowNode } from '../editor/types'
 import type {
   PipelineFailureDetail,
   PipelineNodeRunStatus,
@@ -37,6 +36,7 @@ import type {
 } from '../../../types/pipeline'
 import { useIsMobile } from '../../../theme/hooks'
 import { useAuthStore } from '../../../stores/authStore'
+import { useThemeStore } from '../../../stores/themeStore'
 import { PERM, hasPerm } from '../../../auth/permissions'
 
 export interface RunNodeData extends Record<string, unknown> {
@@ -541,6 +541,9 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
   })
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
+  const resolvedTheme = useThemeStore((s) => s.resolvedMode)
+  const toggleTheme = useThemeStore((s) => s.toggle)
+  const isDarkTheme = resolvedTheme === 'dark'
   const canTrigger = hasPerm(user, permissions, PERM.PipelinesTrigger)
   const canConfigure = hasPerm(user, permissions, PERM.PipelinesConfigure)
   const runActive = run?.status === 'running' || run?.status === 'pending'
@@ -622,6 +625,16 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
           </div>
         </div>
         <div className="ud-dag-actions">
+          <Tooltip title={isDarkTheme ? '切换到浅色主题' : '切换到暗色主题'}>
+            <Button
+              type="text"
+              size="small"
+              icon={isDarkTheme ? <SunOutlined /> : <MoonOutlined />}
+              aria-label={isDarkTheme ? '切换到浅色主题' : '切换到暗色主题'}
+              data-testid="dag-run-theme-toggle"
+              onClick={toggleTheme}
+            />
+          </Tooltip>
           {onGoHome && (
             <Button type="text" size="small" icon={<HomeOutlined />} data-testid="run-home" onClick={onGoHome}>
               返回首页

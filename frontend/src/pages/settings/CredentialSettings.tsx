@@ -5,17 +5,19 @@ import {
   DeleteOutlined,
   KeyOutlined,
   LinkOutlined,
+  MoreOutlined,
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
 import {
   Alert,
   Button,
+  Checkbox,
   DatePicker,
+  Dropdown,
   Form,
   Input,
   Modal,
-  Popconfirm,
   Select,
   Space,
   Table,
@@ -66,6 +68,7 @@ interface CredentialFormValues {
   username: string
   secret?: string
   registry_url?: string
+  insecure_skip_tls_verify?: boolean
   region?: string
   project_id?: string
   expires_at?: Dayjs | null
@@ -80,6 +83,7 @@ export default function CredentialSettingsPage() {
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({})
   const [refTarget, setRefTarget] = useState<RegistryCredential | null>(null)
   const [repushingId, setRepushingId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [repushReceipt, setRepushReceipt] = useState<{
     credName: string
     result: PullSecretRepushResult
@@ -105,6 +109,7 @@ export default function CredentialSettingsPage() {
         username: editing.username,
         secret: undefined,
         registry_url: editing.registry_url,
+        insecure_skip_tls_verify: editing.insecure_skip_tls_verify ?? false,
         region: editing.region,
         project_id: editing.project_id,
         expires_at: editing.expires_at ? dayjs(editing.expires_at) : null,
@@ -125,6 +130,10 @@ export default function CredentialSettingsPage() {
         username: values.username.trim(),
         secret: values.secret ?? '',
         registry_url: values.registry_url?.trim() || undefined,
+        ...(values.type === 'harbor' &&
+        (values.insecure_skip_tls_verify || editing?.insecure_skip_tls_verify)
+          ? { insecure_skip_tls_verify: Boolean(values.insecure_skip_tls_verify) }
+          : {}),
         region: values.region?.trim() || undefined,
         project_id: values.project_id?.trim() || undefined,
         ...(values.expires_at
@@ -155,12 +164,16 @@ export default function CredentialSettingsPage() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => deleteCredential(id),
+    mutationFn: (id: string) => {
+      setDeletingId(id)
+      return deleteCredential(id)
+    },
     onSuccess: () => {
       message.success('凭证已删除')
       void invalidate()
     },
     onError: (error) => message.error(extractErrorMessage(error)),
+    onSettled: () => setDeletingId(null),
   })
 
   const [testingId, setTestingId] = useState<string | null>(null)
@@ -225,18 +238,25 @@ export default function CredentialSettingsPage() {
               : '-'
         if (val === '-') return <Typography.Text type="secondary">-</Typography.Text>
         return (
-          <Typography.Text
-            copyable
-            style={{
-              fontFamily: 'var(--ud-font-mono)',
-              fontSize: 12.5,
-              lineHeight: 1.5,
-              wordBreak: 'break-all',
-              whiteSpace: 'normal',
-            }}
-          >
-            {val}
-          </Typography.Text>
+          <Space size={6} wrap>
+            <Typography.Text
+              copyable
+              style={{
+                fontFamily: 'var(--ud-font-mono)',
+                fontSize: 12.5,
+                lineHeight: 1.5,
+                wordBreak: 'break-all',
+                whiteSpace: 'normal',
+              }}
+            >
+              {val}
+            </Typography.Text>
+            {r.insecure_skip_tls_verify && (
+              <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                跳过 TLS
+              </Tag>
+            )}
+          </Space>
         )
       },
     },
@@ -271,24 +291,10 @@ export default function CredentialSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 248,
+      width: 176,
+      fixed: 'right',
       render: (_, record) => (
         <Space size={6}>
-          <Button
-            size="small"
-            icon={<LinkOutlined />}
-            onClick={() => setRefTarget(record)}
-          >
-            关联引用
-          </Button>
-          <Button
-            size="small"
-            icon={<CloudSyncOutlined />}
-            loading={repushingId === record.id}
-            onClick={() => void handleRepushPullSecrets(record)}
-          >
-            重推 PullSecret
-          </Button>
           <Button
             size="small"
             loading={testingId === record.id}
@@ -305,23 +311,52 @@ export default function CredentialSettingsPage() {
           >
             编辑
           </Button>
-          <Popconfirm
-            title="确认删除该凭证？"
-            description="已被应用关联的凭证无法删除"
-            onConfirm={() => deleteMutation.mutate(record.id)}
-            okText="删除"
-            cancelText="取消"
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                {
+                  key: 'refs',
+                  icon: <LinkOutlined />,
+                  label: '关联引用',
+                  onClick: () => setRefTarget(record),
+                },
+                {
+                  key: 'repush',
+                  icon: <CloudSyncOutlined />,
+                  label: '重推 PullSecret',
+                  disabled: repushingId === record.id,
+                  onClick: () => void handleRepushPullSecrets(record),
+                },
+                { type: 'divider' as const },
+                {
+                  key: 'delete',
+                  danger: true,
+                  icon: <DeleteOutlined />,
+                  label: '删除凭证',
+                  disabled: deletingId === record.id,
+                  onClick: () =>
+                    Modal.confirm({
+                      title: '确认删除该凭证？',
+                      content: '已被应用关联的凭证无法删除',
+                      okText: '删除',
+                      okButtonProps: { danger: true },
+                      cancelText: '取消',
+                      onOk: () => deleteMutation.mutateAsync(record.id),
+                    }),
+                },
+              ],
+            }}
           >
-            <Tooltip title="删除">
-              <Button
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
-                aria-label="删除"
-                loading={deleteMutation.isPending}
-              />
-            </Tooltip>
-          </Popconfirm>
+            <Button
+              size="small"
+              icon={<MoreOutlined />}
+              aria-label={`更多操作-${record.name}`}
+              loading={repushingId === record.id || deletingId === record.id}
+            >
+              更多
+            </Button>
+          </Dropdown>
         </Space>
       ),
     },
@@ -363,8 +398,7 @@ export default function CredentialSettingsPage() {
         <Table<RegistryCredential>
           rowKey="id"
           size="middle"
-          tableLayout="fixed"
-          scroll={{ x: 820 }}
+          scroll={{ x: 'max-content' }}
           columns={columns}
           dataSource={listQuery.data ?? []}
           loading={listQuery.isLoading}
@@ -394,7 +428,12 @@ export default function CredentialSettingsPage() {
         destroyOnHidden
         width={520}
       >
-        <Form form={form} layout="vertical" autoComplete="off" initialValues={{ type: 'harbor' }}>
+        <Form
+          form={form}
+          layout="vertical"
+          autoComplete="off"
+          initialValues={{ type: 'harbor', insecure_skip_tls_verify: false }}
+        >
           <Form.Item name="name" label="名称" rules={[{ required: true, message: '名称不能为空' }]}>
             <Input placeholder="如 harbor-main" />
           </Form.Item>
@@ -402,13 +441,22 @@ export default function CredentialSettingsPage() {
             <Select options={typeOptions} />
           </Form.Item>
           {credType === 'harbor' && (
-            <Form.Item
-              name="registry_url"
-              label="Harbor 地址"
-              rules={[{ required: true, message: 'Harbor 凭证必须填写仓库地址' }]}
-            >
-              <Input placeholder="https://harbor.example.com" />
-            </Form.Item>
+            <>
+              <Form.Item
+                name="registry_url"
+                label="Harbor 地址"
+                rules={[{ required: true, message: 'Harbor 凭证必须填写仓库地址' }]}
+              >
+                <Input placeholder="https://harbor.example.com" />
+              </Form.Item>
+              <Form.Item
+                name="insecure_skip_tls_verify"
+                valuePropName="checked"
+                extra="仅用于内网自签证书或无公网 CA 的私有 Harbor 仓库，公网镜像仓请保持关闭"
+              >
+                <Checkbox>跳过 TLS 证书校验（内网自签 Harbor）</Checkbox>
+              </Form.Item>
+            </>
           )}
           <Form.Item
             name="username"

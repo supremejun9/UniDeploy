@@ -286,13 +286,13 @@ describe('历史清理核验', () => {
 })
 
 describe('毕业状态展示', () => {
-  it('graduated_at 非空时只显示已毕业且不提供核验入口', async () => {
+  it('graduated_at 非空时只显示已纳管且不提供核验入口', async () => {
     const d = detail({ taskStatus: 'success', itemStatus: 'success', argoName: 'office-bpm-kr' })
     d.items[0].graduated_at = '2026-11-20T10:00:00Z'
     vi.mocked(getTakeoverTask).mockResolvedValue(d)
     renderPage()
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    expect(screen.getByText('已毕业')).toBeInTheDocument()
+    expect(screen.getByText('已纳管')).toBeInTheDocument()
   })
 
   it('仅存在冲突跳过项时重试弹窗默认勾选覆盖且取消勾选后禁用确认按钮，且操作列位于错误列之后', async () => {

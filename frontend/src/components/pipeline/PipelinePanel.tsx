@@ -111,10 +111,14 @@ function RulesBar({ pipeline }: { pipeline: Pipeline }) {
           {p.value}
         </span>
       ))}
-      <span style={{ marginLeft: 'auto' }}>
-        {pipeline.auto_trigger ? (
-          <StatusPill tone="success">Git push 自动构建</StatusPill>
-        ) : (
+      <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        {pipeline.auto_trigger && <StatusPill tone="success">Git push 自动构建</StatusPill>}
+        {pipeline.auto_trigger_tag && (
+          <StatusPill tone="success">
+            Tag 自动构建{pipeline.tag_filter ? ` (${pipeline.tag_filter})` : ''}
+          </StatusPill>
+        )}
+        {!pipeline.auto_trigger && !pipeline.auto_trigger_tag && (
           <StatusPill tone="neutral">仅手动触发</StatusPill>
         )}
       </span>
@@ -303,6 +307,17 @@ export default function PipelinePanel({
         native_base_image: values.native_base_image ?? '',
         native_build_credential_ids: values.native_build_credential_ids ?? [],
         auto_trigger: values.auto_trigger ?? false,
+        ...(values.auto_trigger_tag || Boolean(pipeline?.auto_trigger_tag)
+          ? {
+              auto_trigger_tag: Boolean(values.auto_trigger_tag),
+              tag_filter: values.auto_trigger_tag ? (values.tag_filter?.trim() ?? '') : '',
+            }
+          : {}),
+        ...((values.watch_paths?.length ?? 0) > 0 || (pipeline?.watch_paths?.length ?? 0) > 0
+          ? {
+              watch_paths: (values.watch_paths ?? []).map((p) => p.trim()).filter(Boolean),
+            }
+          : {}),
       }),
     onSuccess: async (saved) => {
       message.success('流水线配置已保存')
@@ -391,6 +406,9 @@ export default function PipelinePanel({
         .map((id) => id.trim())
         .filter(Boolean),
       auto_trigger: pipeline?.auto_trigger ?? false,
+      auto_trigger_tag: pipeline?.auto_trigger_tag ?? false,
+      tag_filter: pipeline?.tag_filter ?? '',
+      watch_paths: pipeline?.watch_paths ?? [],
     })
     setConfigOpen(true)
   }

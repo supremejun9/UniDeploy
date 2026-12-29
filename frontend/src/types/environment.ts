@@ -45,6 +45,11 @@ export interface Environment {
   kubeconfig_expires_at?: string | null
   buildkit_mode?: 'job' | 'daemon'
   buildkit_daemon_addr?: string
+  auto_archive_git_tag?: boolean
+  archive_git_tag_prefix?: string
+  auto_sleep_enabled?: boolean
+  auto_sleep_cron?: string
+  auto_wake_cron?: string
   last_connection_status: 'healthy' | 'unhealthy' | 'unknown'
   last_connection_at: string | null
   created_at: string
@@ -93,6 +98,11 @@ export interface CreateEnvironmentPayload {
   kubeconfig_expires_at?: string | null
   buildkit_mode?: 'job' | 'daemon'
   buildkit_daemon_addr?: string
+  auto_archive_git_tag?: boolean
+  archive_git_tag_prefix?: string
+  auto_sleep_enabled?: boolean
+  auto_sleep_cron?: string
+  auto_wake_cron?: string
 }
 
 export interface UpdateEnvironmentPayload {
@@ -130,6 +140,11 @@ export interface UpdateEnvironmentPayload {
   kubeconfig_expires_at?: string | null
   buildkit_mode?: 'job' | 'daemon'
   buildkit_daemon_addr?: string
+  auto_archive_git_tag?: boolean
+  archive_git_tag_prefix?: string
+  auto_sleep_enabled?: boolean
+  auto_sleep_cron?: string
+  auto_wake_cron?: string
 }
 
 export interface ConnectionComponentResult {

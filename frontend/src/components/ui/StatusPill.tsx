@@ -34,6 +34,7 @@ const StatusPill = forwardRef<HTMLSpanElement, StatusPillProps>(function StatusP
 ) {
   const cls = [
     'ud-pill',
+    `ud-pill-${tone}`,
     pulsing ? 'ud-pill-pulsing' : '',
     active ? 'ud-pill-active' : '',
   ]

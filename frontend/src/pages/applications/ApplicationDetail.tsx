@@ -172,6 +172,7 @@ export default function ApplicationDetailPage() {
         activeEnvId={detail.activeEnvId}
         activeEnvName={detail.activeEnvName}
         activeEnv={activeEnv}
+        environments={environmentsQuery.data}
         envPermissions={detail.envPermissionsQuery.data}
         podsBadge={detail.podsBadge}
         pods={podsQuery.data}

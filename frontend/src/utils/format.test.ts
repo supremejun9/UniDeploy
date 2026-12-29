@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import dayjs from 'dayjs'
-import { dayLabel, formatDuration, localizeLogTimestamp } from './format'
+import { dayLabel, formatDuration, formatSize, localizeLogTimestamp } from './format'
 
 describe('formatDuration', () => {
   it('分钟级保持 m/s', () => {
@@ -25,6 +25,17 @@ describe('formatDuration', () => {
     expect(formatDuration(-5)).toBe('0s')
     expect(formatDuration(Number.NaN)).toBe('-')
     expect(formatDuration(Number.POSITIVE_INFINITY)).toBe('-')
+  })
+})
+
+describe('formatSize', () => {
+  it('字节单位自动进位且零/负/非法值返回 -', () => {
+    expect(formatSize(0)).toBe('-')
+    expect(formatSize(-10)).toBe('-')
+    expect(formatSize(null)).toBe('-')
+    expect(formatSize(512)).toBe('512 B')
+    expect(formatSize(2048)).toBe('2.0 KB')
+    expect(formatSize(150 * 1024 * 1024)).toBe('150 MB')
   })
 })
 

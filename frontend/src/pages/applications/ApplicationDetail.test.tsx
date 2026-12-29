@@ -229,7 +229,7 @@ it('GitOps 配置卡片展示 envs/<env>/<app> 目录、异名负载、主容器
   expect(screen.getByText('bpm-server')).toBeInTheDocument()
   expect(screen.getByText('HPA 动态接管（hpa_managed）')).toBeInTheDocument()
 
-  await userEvent.click(screen.getByText('自动同步 + 自愈'))
+  await userEvent.click(screen.getByText('自动+自愈'))
   await waitFor(() =>
     expect(updateGitOpsSyncPolicy).toHaveBeenCalledWith('app-1', {
       environment_id: 'env-1',
@@ -841,7 +841,9 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
         clone_from_env_id: 'env-1',
       })
     })
-    expect(await screen.findByRole('tab', { name: /prod（生产）/ })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: /prod（生产）/ })).toHaveAttribute('aria-selected', 'true')
+    })
   })
 
   it('环境栏「接入环境」场景 B：探测到存量未纳管负载时智能推荐 0 重启原地收编（支持异名负载、主容器与 HPA 免管）', async () => {

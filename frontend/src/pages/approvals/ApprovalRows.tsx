@@ -44,23 +44,24 @@ export function ApprovalRow({
   const changeMeta = resolveDeploymentChangeTypeMeta(record)
 
   return (
-    <div
-      className="ud-approval-row"
-      role="button"
-      tabIndex={0}
-      aria-label={`查看 ${appName} 的审批详情`}
-      onClick={onOpen}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          onOpen()
-        }
-      }}
-    >
-      <div className="ud-approval-state">
+    <div className="ud-approval-row">
+      <div className="ud-approval-state" onClick={onOpen} style={{ cursor: 'pointer' }}>
         <StatusPill tone={tone}>{toneText}</StatusPill>
       </div>
-      <div className="ud-approval-main">
+      <div
+        className="ud-approval-main"
+        role="button"
+        tabIndex={0}
+        aria-label={`查看 ${appName} 的审批详情`}
+        onClick={onOpen}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onOpen()
+          }
+        }}
+        style={{ cursor: 'pointer' }}
+      >
         <div className="ud-approval-title">
           <Tag color={changeMeta.color} style={{ marginInlineEnd: 2 }}>
             {changeMeta.label}
@@ -192,23 +193,24 @@ export function PipelineApprovalRow({
   const sla = pending ? slaWarning(item.created_at) : null
 
   return (
-    <div
-      className="ud-approval-row"
-      role="button"
-      tabIndex={0}
-      aria-label={`查看流水线 ${appName} · ${item.node_name} 的审批详情`}
-      onClick={onOpen}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          onOpen()
-        }
-      }}
-    >
-      <div className="ud-approval-state">
+    <div className="ud-approval-row">
+      <div className="ud-approval-state" onClick={onOpen} style={{ cursor: 'pointer' }}>
         <StatusPill tone={tone}>{toneText}</StatusPill>
       </div>
-      <div className="ud-approval-main">
+      <div
+        className="ud-approval-main"
+        role="button"
+        tabIndex={0}
+        aria-label={`查看流水线 ${appName} · ${item.node_name} 的审批详情`}
+        onClick={onOpen}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onOpen()
+          }
+        }}
+        style={{ cursor: 'pointer' }}
+      >
         <div className="ud-approval-title">
           <Tag color="cyan" icon={<PartitionOutlined />} style={{ marginRight: 2 }}>
             流水线审批

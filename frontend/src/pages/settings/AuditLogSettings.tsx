@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   Button,
@@ -64,6 +64,8 @@ function statusCodeTag(code?: number | null) {
 export default function AuditLogSettingsPage() {
   const [actor, setActor] = useState('')
   const [action, setAction] = useState('')
+  const [debouncedActor, setDebouncedActor] = useState('')
+  const [debouncedAction, setDebouncedAction] = useState('')
   const [resourceType, setResourceType] = useState<string | undefined>(undefined)
   const [range, setRange] = useState<[Dayjs | null, Dayjs | null] | null>(null)
   const [page, setPage] = useState(1)
@@ -71,15 +73,23 @@ export default function AuditLogSettingsPage() {
   const [exporting, setExporting] = useState(false)
   const [selected, setSelected] = useState<AuditLogItem | null>(null)
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedActor(actor.trim())
+      setDebouncedAction(action.trim())
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [actor, action])
+
   const startTime = range?.[0]?.toISOString()
   const endTime = range?.[1]?.toISOString()
 
   const query = useQuery({
-    queryKey: ['audit-logs', actor.trim(), action.trim(), resourceType ?? '', startTime ?? '', endTime ?? '', page, pageSize],
+    queryKey: ['audit-logs', debouncedActor, debouncedAction, resourceType ?? '', startTime ?? '', endTime ?? '', page, pageSize],
     queryFn: () =>
       listAuditLogs({
-        actor: actor.trim() || undefined,
-        action: action.trim() || undefined,
+        actor: debouncedActor || undefined,
+        action: debouncedAction || undefined,
         resource_type: resourceType || undefined,
         start_time: startTime,
         end_time: endTime,
@@ -91,7 +101,13 @@ export default function AuditLogSettingsPage() {
   const handleExport = async () => {
     setExporting(true)
     try {
-      await exportAuditLogsCsv()
+      await exportAuditLogsCsv({
+        actor: actor.trim() || undefined,
+        action: action.trim() || undefined,
+        resource_type: resourceType || undefined,
+        start_time: startTime,
+        end_time: endTime,
+      })
       message.success('审计日志 CSV 已开始下载')
     } catch (err) {
       message.error(extractErrorMessage(err))
@@ -124,7 +140,7 @@ export default function AuditLogSettingsPage() {
           <Space size={4}>
             <span>{displayName}</span>
             {row.actor_role && row.actor_role !== displayName && (
-              <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>{row.actor_role}</Tag>
+              <Tag style={{ marginInlineEnd: 0, fontSize: 12 }}>{row.actor_role}</Tag>
             )}
           </Space>
         )
@@ -259,6 +275,8 @@ export default function AuditLogSettingsPage() {
           onClick={() => {
             setActor('')
             setAction('')
+            setDebouncedActor('')
+            setDebouncedAction('')
             setResourceType(undefined)
             setRange(null)
             setPage(1)
@@ -278,8 +296,7 @@ export default function AuditLogSettingsPage() {
         <Table<AuditLogItem>
           rowKey="id"
           size="middle"
-          tableLayout="fixed"
-          scroll={{ x: 760 }}
+          scroll={{ x: 'max-content' }}
           columns={columns}
           dataSource={query.data?.items ?? []}
           loading={query.isLoading}

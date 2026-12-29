@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Checkbox, Input, Modal, Table, message } from 'antd'
+import { Alert, Button, Checkbox, Input, Modal, Table, Tooltip, Typography, message } from 'antd'
 import {
   deleteApplication,
   listLiveCleanupTargets,
@@ -32,6 +32,8 @@ export default function DeleteApplicationModal({
   const [cleanupArgoChecked, setCleanupArgoChecked] = useState<string[]>([])
   const [cleanupGitChecked, setCleanupGitChecked] = useState<string[]>([])
   const [cleanupConfirmName, setCleanupConfirmName] = useState('')
+  const [destroyWorkload, setDestroyWorkload] = useState(false)
+  const [destroyAck, setDestroyAck] = useState(false)
 
   useEffect(() => {
     setCleanupEvidence(null)
@@ -39,6 +41,8 @@ export default function DeleteApplicationModal({
     setCleanupArgoChecked([])
     setCleanupGitChecked([])
     setCleanupConfirmName('')
+    setDestroyWorkload(false)
+    setDestroyAck(false)
   }, [deleting?.id])
 
   const {
@@ -90,8 +94,14 @@ export default function DeleteApplicationModal({
       ? (cleanupEvidence?.reason.trim() ?? '')
       : ''
   const validReason = reason.length > 0 && new TextEncoder().encode(reason).length <= 1000
+  const destroyValid = !destroyWorkload || (isAdminUser(user) && cleanupArgoChecked.length > 0 && destroyAck && cleanupNameValid)
   const cleanupReady =
-    anyCleanupChecked && cleanupNameValid && validReason && !liveCleanupLoading && !liveCleanupError
+    anyCleanupChecked &&
+    cleanupNameValid &&
+    validReason &&
+    destroyValid &&
+    !liveCleanupLoading &&
+    !liveCleanupError
   const deleteDisabled =
     !canDelete ||
     managedLoading ||
@@ -112,7 +122,14 @@ export default function DeleteApplicationModal({
     }: {
       id: string
       historical?: { confirmation: string; reason: string }
-      liveCleanup?: { argoEnvIds: string[]; gitEnvIds: string[]; confirmed: string; reason: string }
+      liveCleanup?: {
+        argoEnvIds: string[]
+        gitEnvIds: string[]
+        confirmed: string
+        reason: string
+        destroyWorkload?: boolean
+        confirmName?: string
+      }
     }) => deleteApplication(id, historical, liveCleanup),
     retry: false,
     onSuccess: async () => {
@@ -160,10 +177,13 @@ export default function DeleteApplicationModal({
           liveCleanup:
             !cleanupInProgress && anyCleanupChecked
               ? {
-                  argoEnvIds: cleanupArgoChecked,
+                  argoEnvIds: Array.from(new Set([...cleanupArgoChecked, ...cleanupGitChecked])),
                   gitEnvIds: cleanupGitChecked,
                   confirmed: cleanupConfirmName.trim(),
                   reason,
+                  ...(destroyWorkload && isAdminUser(user)
+                    ? { destroyWorkload: true, confirmName: cleanupConfirmName.trim() }
+                    : {}),
                 }
               : undefined,
         })
@@ -175,13 +195,13 @@ export default function DeleteApplicationModal({
           marginBottom: 12,
           padding: '10px 14px',
           borderRadius: 8,
-          border: '1px solid color-mix(in srgb, var(--ud-success, #52c41a) 40%, transparent)',
-          background: 'color-mix(in srgb, var(--ud-success, #52c41a) 8%, transparent)',
+          border: '1px solid color-mix(in srgb, var(--ud-success) 40%, transparent)',
+          background: 'color-mix(in srgb, var(--ud-success) 8%, transparent)',
           fontSize: 13,
           lineHeight: 1.6,
         }}
       >
-        <div style={{ fontWeight: 600, color: 'var(--ud-success, #389e0d)' }}>
+        <div style={{ fontWeight: 600, color: 'var(--ud-success-text, var(--ud-success))' }}>
           仅解除平台纳管（移除 ArgoCD Application 与 GitLab envs/&lt;env&gt;/{deleting?.name ?? '<app>'}/ 配置目录，100% 保留集群内正在运行的业务 Pod）
         </div>
         <div style={{ fontSize: 12, color: 'var(--ud-text-secondary)', marginTop: 2 }}>
@@ -275,38 +295,60 @@ export default function DeleteApplicationModal({
             columns={[
               { title: '环境', dataIndex: 'environment_name' },
               {
-                title: '删 ArgoCD 应用',
-                render: (_, r) => (
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Checkbox
-                      aria-label={`删ArgoCD-${r.environment_name}`}
-                      checked={cleanupArgoChecked.includes(r.environment_id)}
-                      onChange={(e) =>
-                        setCleanupArgoChecked((prev) =>
-                          e.target.checked
-                            ? [...prev, r.environment_id]
-                            : prev.filter((v) => v !== r.environment_id),
-                        )
-                      }
-                    />
-                    {r.argo_app}
-                  </label>
-                ),
+                title: '摘除 ArgoCD 应用',
+                render: (_, r) => {
+                  const lockedByGit = cleanupGitChecked.includes(r.environment_id)
+                  const isChecked = lockedByGit || cleanupArgoChecked.includes(r.environment_id)
+                  const checkboxNode = (
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Checkbox
+                        aria-label={`删ArgoCD-${r.environment_name}`}
+                        checked={isChecked}
+                        disabled={lockedByGit}
+                        onChange={(e) => {
+                          if (lockedByGit) return
+                          const next = e.target.checked
+                            ? [...cleanupArgoChecked, r.environment_id]
+                            : cleanupArgoChecked.filter((v) => v !== r.environment_id)
+                          setCleanupArgoChecked(next)
+                          if (next.length === 0) {
+                            setDestroyWorkload(false)
+                            setDestroyAck(false)
+                          }
+                        }}
+                      />
+                      {r.argo_app}
+                    </label>
+                  )
+                  return lockedByGit ? (
+                    <Tooltip title="清理 Git 目录前必须先摘除 ArgoCD 应用，防止触发集群级联误删业务 Pod">
+                      {checkboxNode}
+                    </Tooltip>
+                  ) : (
+                    checkboxNode
+                  )
+                },
               },
               {
-                title: '删 GitOps 目录',
+                title: '清理 GitOps 目录',
                 render: (_, r) => (
                   <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <Checkbox
                       aria-label={`删GitOps-${r.environment_name}`}
                       checked={cleanupGitChecked.includes(r.environment_id)}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const checked = e.target.checked
                         setCleanupGitChecked((prev) =>
-                          e.target.checked
+                          checked
                             ? [...prev, r.environment_id]
                             : prev.filter((v) => v !== r.environment_id),
                         )
-                      }
+                        if (checked) {
+                          setCleanupArgoChecked((prev) =>
+                            prev.includes(r.environment_id) ? prev : [...prev, r.environment_id],
+                          )
+                        }
+                      }}
                     />
                     {r.values_dir}
                   </label>
@@ -314,6 +356,57 @@ export default function DeleteApplicationModal({
               },
             ]}
           />
+          {cleanupGitChecked.length > 0 && (
+            <Typography.Text
+              type="warning"
+              style={{ display: 'block', fontSize: 12, marginTop: 6, color: 'var(--ud-warning-text)' }}
+            >
+              安全红线联动：清理 Git 目录前必须先摘除 ArgoCD 应用，防止触发集群级联误删业务 Pod（已自动勾选并锁定对应环境的 ArgoCD 摘除项）。
+            </Typography.Text>
+          )}
+          {isAdminUser(user) && (cleanupArgoChecked.length > 0 || cleanupGitChecked.length > 0) && (
+            <div
+              style={{
+                marginTop: 10,
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: destroyWorkload
+                  ? '1px solid var(--ud-error)'
+                  : '1px dashed var(--ud-border)',
+                background: destroyWorkload
+                  ? 'color-mix(in srgb, var(--ud-error) 7%, transparent)'
+                  : 'var(--ud-bg-faint)',
+              }}
+            >
+              <Checkbox
+                checked={destroyWorkload}
+                onChange={(e) => {
+                  setDestroyWorkload(e.target.checked)
+                  setDestroyAck(false)
+                }}
+              >
+                <span style={{ fontWeight: 600, color: 'var(--ud-danger-text, var(--ud-error))' }}>
+                  同时销毁集群内运行的工作负载（仅管理员高危选项）
+                </span>
+              </Checkbox>
+              {destroyWorkload && (
+                <div style={{ marginTop: 8 }}>
+                  <Alert
+                    type="error"
+                    showIcon
+                    style={{ marginBottom: 8 }}
+                    message="高危不可逆操作：确认后将级联销毁所选环境 K8s 集群中正在运行的真实业务 Deployment / Service / Pod！"
+                  />
+                  <Checkbox
+                    checked={destroyAck}
+                    onChange={(e) => setDestroyAck(e.target.checked)}
+                  >
+                    我已核对应用名并确认销毁集群内运行的工作负载（不可恢复）
+                  </Checkbox>
+                </div>
+              )}
+            </div>
+          )}
           <Input
             aria-label="输入应用名确认清理"
             placeholder={`输入应用名「${deleting?.name ?? ''}」确认清理`}
@@ -335,7 +428,7 @@ export default function DeleteApplicationModal({
         </div>
       )}
       {!needsVerification && !canLiveCleanup && !!liveTargets.length && (
-        <p style={{ color: 'var(--ud-text-tertiary, #94a3b8)' }}>
+        <p style={{ color: 'var(--ud-text-tertiary)' }}>
           实时清理仅管理员或运维可用，可仅删除平台记录。
         </p>
       )}

@@ -104,11 +104,32 @@ export async function updateApplication(
 export async function deleteApplication(
   id: string,
   historical?: { confirmation: string; reason: string },
-  liveCleanup?: { argoEnvIds: string[]; gitEnvIds: string[]; confirmed: string; reason: string },
+  liveCleanup?: {
+    argoEnvIds: string[]
+    gitEnvIds: string[]
+    confirmed: string
+    reason: string
+    destroyWorkload?: boolean
+    confirmName?: string
+  },
 ): Promise<void> {
   let data: unknown
   if (historical) data = { cleanup_argo: true, ...historical }
-  else if (liveCleanup) data = { cleanup_argo: false, cleanup_argo_env_ids: liveCleanup.argoEnvIds, cleanup_git_env_ids: liveCleanup.gitEnvIds, cleanup_confirmed: liveCleanup.confirmed, reason: liveCleanup.reason }
+  else if (liveCleanup) {
+    data = {
+      cleanup_argo: false,
+      cleanup_argo_env_ids: liveCleanup.argoEnvIds,
+      cleanup_git_env_ids: liveCleanup.gitEnvIds,
+      cleanup_confirmed: liveCleanup.confirmed,
+      reason: liveCleanup.reason,
+      ...(liveCleanup.destroyWorkload
+        ? {
+            destroy_workload: true,
+            confirm_name: liveCleanup.confirmName ?? liveCleanup.confirmed,
+          }
+        : {}),
+    }
+  }
   await apiDelete<void>(`/v1/applications/${id}`, {
     data,
     timeout: historical || liveCleanup ? 60_000 : undefined,
