@@ -193,6 +193,8 @@ export default function TakeoverTaskPage() {
 
   const [selectedSyncIds, setSelectedSyncIds] = useState<string[]>([])
   const [batchSyncTargets, setBatchSyncTargets] = useState<TakeoverTaskItem[] | null>(null)
+  const [tablePage, setTablePage] = useState(1)
+  const [tablePageSize, setTablePageSize] = useState(20)
 
   const batchSyncMutation = useMutation({
     mutationFn: (itemIDs: string[]) => syncTakeoverTaskItems(id!, itemIDs),
@@ -896,10 +898,20 @@ export default function TakeoverTaskPage() {
                     : undefined
                 }
                 pagination={{
-                  pageSize: 20,
+                  current: tablePage,
+                  pageSize: tablePageSize,
                   showSizeChanger: true,
                   pageSizeOptions: [20, 50, 100],
-                  hideOnSinglePage: true,
+                  showTotal: (t) => `共 ${t} 条`,
+                  hideOnSinglePage: items.length <= 20,
+                  onChange: (page, size) => {
+                    if (size !== tablePageSize) {
+                      setTablePageSize(size)
+                      setTablePage(1)
+                    } else {
+                      setTablePage(page)
+                    }
+                  },
                 }}
               />
             )}

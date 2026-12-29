@@ -182,7 +182,7 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
     {
       title: 'Pod 名称',
       dataIndex: 'name',
-      width: 230,
+      width: 200,
       ellipsis: true,
       render: (name: string, record) => (
         <div style={{ minWidth: 0 }}>
@@ -202,7 +202,7 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
           {
             title: '环境',
             dataIndex: 'environment',
-            width: 76,
+            width: 72,
             ellipsis: true,
             render: (env: string) => <Tag color="geekblue">{env}</Tag>,
           },
@@ -211,19 +211,19 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
     {
       title: '命名空间',
       dataIndex: 'namespace',
-      width: 92,
+      width: 78,
       ellipsis: true,
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 100,
+      width: 90,
       render: (s: string) => <StatusTag {...k8sStatusToTag(s)} />,
     },
     {
       title: 'Pod IP',
       dataIndex: 'ip',
-      width: 146,
+      width: 130,
       render: (ip?: string) =>
         ip ? (
           <Typography.Text copyable={{ text: ip, tooltips: ['复制 IP', '已复制'] }} className="pods-panel__ip">
@@ -236,7 +236,7 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
     {
       title: '镜像版本',
       key: 'image-version',
-      width: 184,
+      width: 146,
       render: (_, record) => {
         const containers = record.containers ?? []
         if (containers.length === 0) return '-'
@@ -258,7 +258,7 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
           {
             title: '实时资源水位',
             key: 'live-metrics',
-            width: 214,
+            width: 168,
             render: (_: unknown, record: PodSummary) => {
               const hasCpu = record.cpu_usage_milli != null
               const hasMem = record.memory_usage_bytes != null
@@ -336,9 +336,9 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
       render: (n: string) => <Typography.Text type="secondary">{n || '-'}</Typography.Text>,
     },
     {
-      title: '重启次数',
+      title: '重启',
       dataIndex: 'restarts',
-      width: 76,
+      width: 54,
       align: 'right',
       render: (n: number) =>
         n > 0 ? (
@@ -352,16 +352,15 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
     {
       title: '创建时间',
       dataIndex: 'created_at',
-      width: 165,
+      width: 156,
       responsive: ['xxl'],
       render: (v: string) => <span className="pods-panel__timestamp">{dayjs(v).format('YYYY-MM-DD HH:mm:ss')}</span>,
     },
     {
       title: '操作',
       key: 'actions',
-      width: 324,
+      width: 266,
       align: 'right',
-      fixed: 'right' as const,
       render: (_, record) => {
         const isProd = prodEnvs.has(record.environment)
         const logsPerm = resolveEnvActionPermission(
@@ -393,9 +392,9 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
         const nettestBlocked = !nettestPerm.allowed
         const recreateBlocked = !recreatePerm.allowed
         const podKey = `${record.environment}/${record.namespace}/${record.name}`
-        const small = { size: 'small' as const }
+        const small = { size: 'small' as const, className: 'pods-panel__action-btn' }
         return (
-          <Space size={4}>
+          <Space size={4} wrap={false}>
             {logsBlocked ? (
               <DisabledWithReason reason={logsPerm.reason}>
                 <Button {...small} icon={<FileTextOutlined />} disabled>
