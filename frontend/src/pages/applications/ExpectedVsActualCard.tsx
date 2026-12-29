@@ -36,7 +36,7 @@ interface ExpectedVsActualCardProps {
   onOpenRuntimeConfig?: () => void
 }
 
-type RowStatus = '一致' | '不一致' | '未就绪' | '拉取失败' | '读取失败' | '未部署' | '未知'
+type RowStatus = '一致' | '不一致' | '未就绪' | '拉取失败' | '读取失败' | '未部署' | '已休眠' | '未知'
 
 interface CompareRow {
   key: string
@@ -184,14 +184,17 @@ export default function ExpectedVsActualCard({
         return rowsOut
       }
 
+      const isHibernated = r.desired_replicas === 0 && r.ready_replicas === 0 && !actualImage
       const imagePullFailed = envPods.some((p) => p.reason && IMAGE_PULL_REASONS.includes(p.reason))
       const imageStatus: RowStatus = imagePullFailed
         ? '拉取失败'
-        : expectedTag
-          ? imageMatches(expectedTag, actualImage)
-            ? '一致'
-            : '不一致'
-          : '未知'
+        : isHibernated
+          ? '已休眠'
+          : expectedTag
+            ? imageMatches(expectedTag, actualImage)
+              ? '一致'
+              : '不一致'
+            : '未知'
 
       // 副本数与 GitOps 期望比对：ready<desired 只说明未就绪，集群被手动扩缩
       // （desired≠期望）时必须标「不一致」，不能因集群内部自洽而显示一致
@@ -235,7 +238,7 @@ export default function ExpectedVsActualCard({
         key: `${rowPrefix}-image`,
         item: `镜像${envSuffix}`,
         expected: expectedTag ?? '-',
-        actual: actualImage ?? '-',
+        actual: isHibernated ? '已休眠（0 实例）' : (actualImage ?? '-'),
         status: imageStatus,
         bad: imageStatus === '不一致' || imageStatus === '拉取失败',
       })

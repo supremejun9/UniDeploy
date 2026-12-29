@@ -484,7 +484,7 @@ export default function ApplicationListPage() {
       title: '命名空间',
       key: 'namespaces',
       width: 104,
-      responsive: ['lg'],
+      responsive: ['xl'],
       render: (_, record) => {
         if (isHostOnlyApp(record)) {
           return <span className="ud-applist-muted">—</span>
@@ -509,7 +509,7 @@ export default function ApplicationListPage() {
     {
       title: '当前版本',
       key: 'latest_version',
-      width: 172,
+      width: 150,
       responsive: ['md'],
       render: (_, record) => {
         const ld = record.latest_deployment

@@ -347,7 +347,7 @@ export default function PodsPanel({ applicationId, environmentId, envPermissions
     {
       title: '操作',
       key: 'actions',
-      width: 292,
+      width: 324,
       align: 'right',
       fixed: 'right' as const,
       render: (_, record) => {
