@@ -37,8 +37,9 @@ type RegistryCredential struct {
 	// Region 华为云 SWR 专用：IAM 区域（其他类型忽略）
 	Region string `gorm:"size:100" json:"region,omitempty"`
 	// ProjectID 华为云 SWR 专用：IAM 项目 ID（测试连通性时可选，拉取 Tag 必填）
-	ProjectID string     `gorm:"size:100" json:"project_id,omitempty"`
-	ExpiresAt *time.Time `gorm:"column:expires_at" json:"expires_at,omitempty"`
+	ProjectID             string     `gorm:"size:100" json:"project_id,omitempty"`
+	InsecureSkipTLSVerify bool       `gorm:"column:insecure_skip_tls_verify;not null;default:false" json:"insecure_skip_tls_verify"`
+	ExpiresAt             *time.Time `gorm:"column:expires_at" json:"expires_at,omitempty"`
 
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`

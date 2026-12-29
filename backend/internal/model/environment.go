@@ -67,6 +67,11 @@ type Environment struct {
 	FreezeReason                string     `gorm:"column:freeze_reason;size:500;not null;default:''" json:"freeze_reason,omitempty"`
 	AllowedDeployRoles          StringList `gorm:"column:allowed_deploy_roles;type:jsonb;not null;default:'[]'" json:"allowed_deploy_roles,omitempty"`
 	RequirePromotedArtifact     bool       `gorm:"column:require_promoted_artifact;not null;default:false" json:"require_promoted_artifact"`
+	AutoArchiveGitTag           bool       `gorm:"column:auto_archive_git_tag;not null;default:false" json:"auto_archive_git_tag"`
+	ArchiveGitTagPrefix         string     `gorm:"column:archive_git_tag_prefix;size:64;not null;default:'release-'" json:"archive_git_tag_prefix,omitempty"`
+	AutoSleepEnabled            bool       `gorm:"column:auto_sleep_enabled;not null;default:false" json:"auto_sleep_enabled"`
+	AutoSleepCron               string     `gorm:"column:auto_sleep_cron;size:64;not null;default:''" json:"auto_sleep_cron,omitempty"`
+	AutoWakeCron                string     `gorm:"column:auto_wake_cron;size:64;not null;default:''" json:"auto_wake_cron,omitempty"`
 	KubeconfigExpiresAt         *time.Time `gorm:"column:kubeconfig_expires_at" json:"kubeconfig_expires_at,omitempty"`
 	BuildkitMode                string     `gorm:"column:buildkit_mode;size:32;not null;default:'job'" json:"buildkit_mode"`
 	BuildkitDaemonAddr          string     `gorm:"column:buildkit_daemon_addr;size:255;not null;default:''" json:"buildkit_daemon_addr,omitempty"`
@@ -124,6 +129,9 @@ func (e *Environment) BeforeCreate(tx *gorm.DB) error {
 	}
 	if e.BuildkitMode == "" {
 		e.BuildkitMode = BuildkitModeJob
+	}
+	if e.ArchiveGitTagPrefix == "" {
+		e.ArchiveGitTagPrefix = "release-"
 	}
 	if e.HostTags == nil {
 		e.HostTags = StringList{}

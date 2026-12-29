@@ -30,6 +30,7 @@ type ReleaseTrain struct {
 	EnvironmentID string             `gorm:"column:environment_id;type:uuid;not null;index:idx_release_trains_env_id" json:"environment_id"`
 	Status        string             `gorm:"size:32;not null;default:'draft';index:idx_release_trains_status" json:"status"`
 	CurrentWave   int                `gorm:"column:current_wave;not null;default:0" json:"current_wave"`
+	AutoAdvance   bool               `gorm:"column:auto_advance;not null;default:false" json:"auto_advance"`
 	CreatedBy     string             `gorm:"column:created_by;size:255;not null;default:''" json:"created_by"`
 	StartedAt     *time.Time         `gorm:"column:started_at" json:"started_at,omitempty"`
 	FinishedAt    *time.Time         `gorm:"column:finished_at" json:"finished_at,omitempty"`
