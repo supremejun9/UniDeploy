@@ -30,9 +30,9 @@
 | 加密业务 Secret 与三级权限矩阵（0086/0087） | `application_secrets` AES-256-GCM 落库（严禁入 Git），经目标集群零读权限 SSA（`FieldManager: unideploy-app-<appID>`, `Force: false`）直推；`project_groups` 按组批量成员继承 × 应用成员 × 环境级角色控版/封网，应用列表支持「标准列表 / 多环境版本矩阵」双视图 | ✅ |
 | FinOps 休眠与归档 Tag（0088） | 非生产环境一键停机休眠（`Scale to 0` 记忆 `last_nonzero_replicas`）与 Cron 定时自动休眠/唤醒；环境上线成功可选自动给源码补打归档 Git Tag | ✅ |
 | 统一审批中心（S4） | 部署审批（含配置变更渲染 Diff）与 DAG 审批节点统一汇入「待审批」中心、侧栏角标与 SSE 推送；单/多级审批链（`any`/`all`）、多角色并集匹配、超时过期 | ✅ |
-| 存量工作负载 0 重启无损导入 | 独立「接管工作台」（`/takeover`）与详情页「`+ 接入环境`」双入口；自动清洗原生 YAML、**HPA 副本托管态自动兼容（`hpa_managed=true`）**、明文敏感 env（含 URI/JVM 参数）阻断、伴生 `Service/Ingress` 导入、`krusty` 首同步零差异保障现网 Pod 0 重启 | ✅ |
-| 多环境流水线、DAG 与常驻 `buildkitd`（0077/0081/0087/0088） | 按「应用 × 环境」隔离流水线 + 分支 / `tag_push` / Monorepo `watch_paths` 过滤 + 编排模板库；全环境开放 `build_env_id` 构建集群借用（生产 0 特权构建 Pod）、Harbor/SWR 自适应远端缓存、三档资源规格与可选常驻 `StatefulSet/buildkitd` 守护池（50Gi PVC，构建 Job 零特权） | ✅ |
-| Pod 排障四件套与主机部署（0080） | 生产只读日志（含 `--previous` 崩溃日志、`initContainers`）与事件解绑 `POD_PROD_OPERATIONS_ENABLED`；实时 CPU/内存水位（`metrics.k8s.io` 优雅降级）、单 Pod 安全驱逐重建；`deploy_hosts` 主机资源池支撑 Host 环境运维 | ✅ |
+| 存量工作负载 0 重启无损导入 | 独立「接管工作台」（`/takeover`）与详情页「`+ 接入环境`」双入口；自动清洗原生 YAML、**HPA 副本托管态自动兼容（`hpa_managed=true`）**、明文敏感 env（含 URI/JVM 参数）阻断、伴生 `Service/Ingress` 导入、`krusty` 首同步零差异保障现网 Pod 0 重启；任务页支持**跨页勾选 / 一键全选批量同步**（5 并发受控 + 接管后变更预警） | ✅ |
+| 多环境流水线、DAG 与常驻 `buildkitd`（0077/0081/0087/0088） | 按「应用 × 环境」隔离流水线 + 分支 / `tag_push` / Monorepo `watch_paths` 过滤 + **发布模板库与按环境批量受控下发**（保护手工自定义、智能保留应用私有构建参数）；全环境开放 `build_env_id` 构建集群借用（生产 0 特权构建 Pod）、Harbor/SWR 自适应远端缓存、三档资源规格与可选常驻 `StatefulSet/buildkitd` 守护池（50Gi PVC，构建 Job 零特权） | ✅ |
+| Pod 排障四件套与主机部署（0080） | 应用详情 5 大核心页签（**运行实例 Pods 置顶 5 列双行聚合表** / 流水线 / 发布记录 / 配置与密钥 / 应用设置）+ 左右分层头部操作栏；生产只读日志（含 `--previous` 崩溃日志、`initContainers`）与事件解绑 `POD_PROD_OPERATIONS_ENABLED`；实时 CPU/内存水位（`metrics.k8s.io` 优雅降级）、单 Pod 安全驱逐重建；`deploy_hosts` 主机资源池支撑 Host 环境运维 | ✅ |
 | 一键装机与全离线包（`unideployctl.sh`） | 唯一 `deploy/unideploy.yaml` 驱动 `mode: compose | k8s` 与四大基础设施内外置可插拔，`.env.local` 跨升级持久化扩展变量，`offline-bundle` 支持 `docker` / `nerdctl` / `ctr` 全离线导入 | ✅ |
 
 ## 3. 模块地图（backend/internal，34 个）

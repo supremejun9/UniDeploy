@@ -133,7 +133,7 @@ kubectl -n uat-verify get pods -o custom-columns=NAME:.metadata.name,UID:.metada
    - 查看清洗后的 `deployment.yaml` / `cronjob.yaml` 与 `kustomization.yaml`（已自动回填 `apiVersion`/`kind` 与环境身份横幅，剔除 `managedFields`/`uid`/`resourceVersion`，未注入 `restartedAt`）；
    - `billing-hpa` 的 `kustomization.yaml` 中不包含静态 `replicas` 字段；
    - `krusty` 试渲染校验通过，Pod 模板零差异。
-3. **执行导入与同步**：点击批量导入，跳转任务页等待状态变为 **已接管，未同步** → 核对 ArgoCD Application 差异后点击 **同步**，状态收敛至 **已接管，已同步**。
+3. **执行导入与同步**：点击批量导入，跳转任务页等待状态变为 **已接管，未同步** → 核对 ArgoCD Application 差异后，可单条点击 **同步**，或勾选多项 / 点击 **「一键同步全部」**（`POST /api/v1/takeover/tasks/:id/sync`，后台以最大 5 并发受控推进，单项失败不阻断其余项；若某应用接管后已有新发布或配置变更，会显式标出「接管后有变更」并预警），状态收敛至 **已接管，已同步**。
 4. **核心三项结果断言**：
 
 ```bash

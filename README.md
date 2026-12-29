@@ -1,18 +1,18 @@
 # UniDeploy — 统一云原生交付平台
 
-UniDeploy 在 Jenkins + ArgoCD 之上封装一层自服务交付平台：开发人员通过 Web UI 完成「选择应用 → 选择版本 → 点击部署」，无需理解 Jenkinsfile 与 ArgoCD Application YAML。平台负责凭证加密、权限隔离、审批流、状态轮询、通知与审计，GitOps 的复杂度留在平台侧。
+UniDeploy 是面向 Kubernetes（原生 Kustomize GitOps / ArgoCD）与 Docker 主机的统一云原生交付平台：内置可视化 DAG 流水线、BuildKit 容器化构建（可选兼容 Jenkins）与存量集群 0 重启无损接管，开发人员通过 Web UI 即可完成「构建 → 审批 → 发布 / 跨仓晋升 / 回滚」全流程，无需手写 Kustomize 补丁或维护 ArgoCD Application YAML。平台负责凭证加密、多级权限隔离、审批流、状态观测、通知与审计，将 GitOps 与多集群复杂度留在平台侧。
 
 ## 核心能力
 
 | 能力 | 说明 |
 | --- | --- |
-| 应用部署 | 选择应用与镜像 Tag 一键部署，采用 **v2.0 原生 Kustomize GitOps 单一真相源**（目录 `envs/<env>/<app>/`，通过 `kustomization.yaml` Strategic Merge Patch 锚定目标容器镜像、配额、探针、`env` 与 `configMapGenerator` 配置文件，并强制经 `krusty` 内存试渲染校验与 `HEAD Manifest` 存在性预检）；支持轻量 1 台金丝雀、多服务组合发版单（Release Train）、失败一句话自动根因诊断与发版后 5 分钟稳定观察窗告警；支持双源镜像选择、跨仓 `crane` 同步晋升（Harbor→SWR）、双模式回滚 Diff 预览、资源树 / Pod 实时水位 / `--previous` 崩溃日志 / `initContainers` / 单 Pod 重建 / Web 终端 |
-| 流水线构建 | Jenkins 与 **DAG 可视化编排**（画布拖拽、顶部工具栏撤销/重做、并行分支、变量优先级、运行定义冻结、租约接管、构建模板版本快照 0074）；**多环境流水线隔离**（0077，按「应用 × 环境」独立配置）+ **Git Push 分支过滤**（HMAC 校验）、构建状态与日志聚合、失败详情归档 |
+| 应用部署 | 选择应用与镜像 Tag 一键部署，采用 **v2.0 原生 Kustomize GitOps 单一真相源**（目录 `envs/<env>/<app>/`，通过 `kustomization.yaml` Strategic Merge Patch 锚定目标容器镜像、配额、探针、`env` 与 `configMapGenerator` 配置文件，并强制经 `krusty` 内存试渲染校验与 `HEAD Manifest` 存在性预检）；支持轻量 1 台金丝雀、多服务组合发版单（Release Train）、失败一句话自动根因诊断与发版后 5 分钟稳定观察窗告警；支持双源镜像选择、跨仓 `crane` 同步晋升（Harbor→SWR）、双模式回滚 Diff 预览；应用详情收口为 5 大核心页签（概览与实例 Pods 置顶 / 流水线 / 发布记录 / 配置与密钥 / 应用设置），支持 Pod 实时水位、`--previous` 崩溃日志、`initContainers`、单 Pod 重建与 Web 终端 |
+| 流水线构建 | **DAG 可视化编排**与原生 BuildKit 构建（可选兼容 Jenkins；画布拖拽、顶部工具栏撤销/重做、并行分支、变量优先级、运行定义冻结、租约接管、构建模板版本快照 0074）；**发布模板库与按环境批量受控下发**（自动保护已手工自定义流水线并保留各应用私有构建参数）；**多环境流水线隔离**（0077，按「应用 × 环境」独立配置）+ **Git Push 分支 / Git Tag / Monorepo 路径过滤**（HMAC 校验）、构建状态与日志聚合、失败详情归档 |
 | 发布记录 | 部署历史与构建记录聚合为「发布记录」页：多维筛选、分页、回滚（先落库后外调，生成 `rollback_from` 新记录），历史已删应用/流水线仍可只读回看 |
 | 多环境管理 | dev/test/staging/prod 多集群登记（kubeconfig / ArgoCD Token AES-256-GCM 加密落库），连通性测试，两段式「接入环境」预检与显式绑定，生产环境角色限制 |
 | 审批流 | **S4 统一审批中心**（部署审批与 DAG 审批节点统一接入待审批页、侧栏角标与 SSE 推送）；单级 / 多级审批链（any/all 模式）、**多角色并集匹配**、48h 超时自动过期、回滚可独立要求审批；钉钉 / 飞书 / 企业微信通知 |
 | 仪表盘与 DORA | 总览统计、7 天趋势、环境健康、**最近活动**时间线；DORA 四指标（部署频率 / 前置时长 / MTTR / 变更失败率）；**三层 GitOps 漂移治理**（managedFields 漂移归因与旁路写入告警 / 一键回填集群配置到 Git / 免管字段透传 ArgoCD `ignoreDifferences`） |
-| 存量应用接管 | 独立一级入口「接管工作台」与详情页「`+ 接入环境`」：扫描集群存量 `Deployment` / `StatefulSet` / `CronJob` → 清洗为原生 YAML + `kustomization.yaml` → `krusty` 首同步零差异校验（保证现网 Pod 0 重启）→ GitLab `envs/<env>/<app>/` 原子写入 → ArgoCD 纳管；内置 **深度护栏**（HPA 副本免管兼容、明文敏感 env 含 URI/JVM 参数拦截、sidecar 隔离、关联 `Service/Ingress` 导入与 5 重共享 ArgoCD 防撞校验） |
+| 存量应用接管 | 独立一级入口「接管工作台」与详情页「`+ 接入环境`」：扫描集群存量 `Deployment` / `StatefulSet` / `CronJob` → 清洗为原生 YAML + `kustomization.yaml` → `krusty` 首同步零差异校验（保证现网 Pod 0 重启）→ GitLab `envs/<env>/<app>/` 原子写入 → ArgoCD 纳管；支持任务明细**跨页全选 / 一键批量同步**（5 并发受控推进 + 接管后变更预警）；内置 **深度护栏**（HPA 副本免管兼容、明文敏感 env 含 URI/JVM 参数拦截、sidecar 隔离、关联 `Service/Ingress` 导入与 5 重共享 ArgoCD 防撞校验） |
 | 制品管理 | 制品仓库上传 / 下载 / 检索，SHA256 校验，权限点隔离（默认关闭，需设 `ARTIFACTS_ENABLED=true` 启用） |
 | 安全与合规 | RBAC（24 权限点）+ 应用成员归属双层隔离、登录限流、**审计日志 Web UI 与防 CSV 公式注入导出**（30+ 写路由可靠 outbox 留痕）、轻量用户搜索目录（`GET /api/v1/users/options`）、个人 API Token、密钥轮换工具 |
 | 平台事件 | 事件总线驱动：SSE 实时推送、出站 Webhook（HMAC-SHA256 签名 + `OUTBOUND_WEBHOOK_ALLOWLIST` 内网白名单放行）、通知 outbox（失败退避重试） |
@@ -190,9 +190,9 @@ cd backend && swag init -g cmd/server/main.go -o internal/docs --parseDependency
 | 应用与配置 | `GET|POST /api/v1/applications`、`GET|PUT|DELETE /api/v1/applications/:id`、`GET .../environments/:envId/preflight`、`POST .../environments`、`/api/v1/applications/:id/environments/:envId/{configs,secrets}`、`/api/v1/project-groups` |
 | 部署与发版单 | `POST /api/v1/deployments`、`GET .../:id/status`、`POST .../:id/{sync,rollback,promote}`、`/api/v1/release-trains` |
 | 审批 | `GET /api/v1/approvals/pending`、`GET .../:id/approval`、`POST .../approval/{approve,reject}` |
-| 流水线 | `POST /api/v1/pipelines/:id/build`、`GET /api/v1/pipeline-runs/:id/{status,logs}` |
+| 流水线 | `POST /api/v1/pipelines/:id/build`、`GET /api/v1/pipeline-runs/:id/{status,logs}`、`GET|POST /api/v1/settings/pipeline-templates/:id/batch-{targets,apply}` |
 | 仪表盘 | `GET /api/v1/dashboard/{overview,trends,environments,activity,dora,drift}` |
-| 接管 | `GET /api/v1/takeover/scan`、`POST /api/v1/takeover/{preview,execute}`、任务重试与历史清理只读核验 |
+| 接管 | `GET /api/v1/takeover/scan`、`POST /api/v1/takeover/{preview,execute}`、`POST /api/v1/takeover/tasks/:id/{sync,retry}`、历史清理只读核验 |
 | 制品 | `GET|POST /api/v1/artifact-repositories`、上传/下载/删除制品（默认关闭，`ARTIFACTS_ENABLED=true` 开启） |
 | 管理 | 用户 / 用户搜索目录（`GET /api/v1/users/options`）/ 角色 / LDAP / 通知 / 构建与镜像凭证 / GitOps 模板仓库 / 基础镜像 / 构建模板 / 审计日志 / API Token |
 | 事件 | `GET /api/v1/events/stream`（SSE）、出站 Webhook（HMAC 签名） |
@@ -225,7 +225,7 @@ cd frontend && npm run lint && npm test && npm run build
 - 集成测试（`backend/tests/integration`）走完整 HTTP 栈（真实 PG + 模拟 K8s/ArgoCD/Jenkins）
 - schema 漂移门禁：同一模型分别跑 SQL 迁移与 GORM AutoMigrate，逐表比对，漂移即 CI 失败
 - e2e 冒烟（`backend/tests/e2e`）：进程内全链路 登录 → 构建 → 审批 → 部署 → 回滚，纳入发布门禁
-- 前端：Vitest 单测（91 文件 / 776 用例）+ Playwright 冒烟（`frontend/e2e`）
+- 前端：Vitest 单测（103 文件 / 813+ 用例）+ Playwright 冒烟（`frontend/e2e`）
 - CI（`.github/workflows/ci.yml`）：gofmt / golangci-lint / go vet / govulncheck / trivy / `-race` 默认并行测试 / 漂移比对 / 覆盖率门禁 / promtool、`kubeconform -strict`（全 overlay + 5 份独立 K8s 清单 + `unideployctl.sh --render-only` 渲染冒烟 + 负向样例）与备份脚本 32 项回归 / 前端 lint+test+build / npm audit 阻断；E2E 门禁通过后 `main` 才构建推送 GHCR 镜像
 - 当前基线（v2.0.0，迁移 `0001~0088`）：后端全包单测 + 全量集成测试 + `-race` 并行全绿；前端 Vitest + tsc + eslint 0 错误
 

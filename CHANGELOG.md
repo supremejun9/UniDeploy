@@ -36,6 +36,10 @@
 - **Pod 排障四件套与 Native BuildKit 守护池架构**（迁移 `0087`）：
   - 生产环境只读 Pod 日志（新增 `--previous` 上次崩溃日志与 `initContainers` 分组）及 K8s Events 解绑 `POD_PROD_OPERATIONS_ENABLED`（仅由 RBAC `pods:logs` 控制；高危 `exec`/`network-test` 仍受 `allow_pod_exec` 或 `POD_PROD_OPERATIONS_ENABLED` 严格门禁）；新增 Pod 实时 CPU/内存水位（`metrics.k8s.io` 优雅降级）与单异常 Pod 安全驱逐重建；
   - 全环境开放 `build_env_id` 构建集群借用（生产集群 0 特权构建 Pod），支持 Harbor/SWR 自适应远端层缓存、三档构建资源规格（`small`/`medium`/`large`）与可选常驻 `StatefulSet/buildkitd` 守护进程池（50Gi 本地缓存 PVC，构建 Job Pod 降为完全非特权）。
+- **存量接管批量同步、发布模板批量下发与应用详情信息架构升级**：
+  - 接管任务明细页新增跨页勾选、**「全选待同步」**与**「一键同步全部」**（`POST /api/v1/takeover/tasks/:id/sync`，后台 5 并发受控推进 + 审计 `takeover.batch_sync`），并支持识别接管后已发生的后续发布/配置变更（`has_subsequent_changes`），同步前给出滚动更新预警；
+  - 流水线模板库新增**按环境批量受控下发**（`GET/POST /api/v1/settings/pipeline-templates/:id/batch-{targets,apply}`，审计 `pipeline_template.batch_apply`）：自动校验 K8s/主机环境类型匹配、默认跳过已手工自定义或已绑定其他模板的流水线、默认智能保留各应用私有构建/部署参数（Git 分支、Dockerfile、构建参数、构建凭据、主机/环境变量等）；
+  - 应用详情页一级页签收口为 5 项（**概览与实例** / **流水线** / **发布记录** / **配置与密钥**（整合配置文件、加密密钥与部署清单 YAML） / **应用设置**），头部操作栏改为左右分区与「更多」分组收纳，概览页将 **运行实例（Pods）** 置顶并重构为 5 列双行聚合表（1280px/1440px 零横向滚动条）。
 - **一键部署 CLI（`deploy/unideployctl.sh`）与全离线安装闭环**：
   - 唯一主配置文件 `deploy/unideploy.yaml` 统一驱动 `mode: compose | k8s` 及四大基础设施（PostgreSQL / Redis / S3 / 监控）内外置可插拔，支持 `deploy/.env.local` 跨升级持久化自定义扩展环境变量；
   - `unideployctl.sh` 提供 `preflight`（含宿主机端口冲突实测）/ `install` / `upgrade`（支持 `--build` 与 `--render-only`）/ `status` / `logs` / `stop` / `restart` / `uninstall` / `backup` / `restore`（自动停后端放锁）/ `offline-bundle`（自动制备辅助镜像，`--load` 支持 `docker` / `nerdctl -n k8s.io` / `ctr -n k8s.io` 回退）/ `install-buildkitd`（自动放宽 PVC 配额并适配 `storage_class`）；
