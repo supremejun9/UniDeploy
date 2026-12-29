@@ -695,8 +695,8 @@
 }
 .ud-sider-brand .ud-sider-subtitle {
   color: var(--ud-text-tertiary);
-  font-size: 11px;
-  letter-spacing: 0.5px;
+  font-size: 10px;
+  letter-spacing: 0.2px;
   line-height: 14px;
   white-space: nowrap;
 }
