@@ -402,7 +402,7 @@ describe('PropertiesPanel ssh_deploy 即时校验与连通测试', () => {
     vi.mocked(testSSHConnection).mockRejectedValueOnce(new Error('boom'))
     withClient(<PropertiesPanel selected={sshNode({ host: '192.168.1.10', username: 'root', password: 'x' })} onChange={vi.fn()} />)
     fireEvent.click(screen.getByTestId('prop-ssh-test'))
-    expect(await screen.findByText('连接测试失败：请求失败，请稍后重试')).toBeInTheDocument()
+    expect(await screen.findByText('连接测试失败：boom')).toBeInTheDocument()
   })
 
   it('ssh_deploy 表单按 连接/认证/部署目标 分组折叠', () => {

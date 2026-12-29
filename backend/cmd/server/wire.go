@@ -430,6 +430,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	}
 	permGuard := middleware.NewPermissionGuard(permSvc)
 	podHandler := handler.NewPodHandler(podSvc, permGuard, memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled)
+	podHandler.SetPermissionService(permSvc)
 	podHandler.SetAuditRepo(auditRepo)
 
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo, appRepo, gitopsBindingRepo)
