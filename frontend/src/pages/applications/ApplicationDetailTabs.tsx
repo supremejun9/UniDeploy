@@ -308,6 +308,29 @@ export default function ApplicationDetailTabs({
       label: overviewLabel,
       children: (
         <div>
+          <div ref={instancesRef} id="app-instances-section" style={{ marginBottom: 16 }}>
+            {isHostEnv ? (
+              <GlassCard title="运行实例（Docker 容器）">
+                <HostDockerPanel
+                  key={`${app.id}-${activeEnvId ?? 'all'}`}
+                  applicationId={app.id}
+                  environmentId={activeEnvId}
+                  environmentName={activeEnvName}
+                />
+              </GlassCard>
+            ) : (
+              <GlassCard>
+                <PodsPanel
+                  key={`${app.id}-${activeEnvId ?? 'all'}`}
+                  applicationId={app.id}
+                  environmentId={activeEnvId}
+                  environments={environments}
+                  envPermissions={envPermissions}
+                  headerTitle="运行实例（Pods）"
+                />
+              </GlassCard>
+            )}
+          </div>
           {isHostEnv && activeEnv ? (
             <HostEnvOverviewCard
               app={app}
@@ -354,26 +377,6 @@ export default function ApplicationDetailTabs({
               </div>
             </div>
           )}
-          <div ref={instancesRef} id="app-instances-section" style={{ marginTop: 16 }}>
-            <GlassCard title={isHostEnv ? '运行实例（Docker 容器）' : '运行实例（Pods）'}>
-              {isHostEnv ? (
-                <HostDockerPanel
-                  key={`${app.id}-${activeEnvId ?? 'all'}`}
-                  applicationId={app.id}
-                  environmentId={activeEnvId}
-                  environmentName={activeEnvName}
-                />
-              ) : (
-                <PodsPanel
-                  key={`${app.id}-${activeEnvId ?? 'all'}`}
-                  applicationId={app.id}
-                  environmentId={activeEnvId}
-                  environments={environments}
-                  envPermissions={envPermissions}
-                />
-              )}
-            </GlassCard>
-          </div>
         </div>
       ),
     },

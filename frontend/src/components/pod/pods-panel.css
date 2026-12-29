@@ -7,6 +7,15 @@
   margin-bottom: 16px;
 }
 
+.pods-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+
 .pods-panel .ant-table-thead > tr > th {
   white-space: nowrap;
 }
@@ -55,6 +64,9 @@
 }
 
 .pods-panel__ip {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
   font-family: var(--ud-font-mono);
   font-size: 13px;
 }

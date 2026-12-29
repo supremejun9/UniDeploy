@@ -40,6 +40,8 @@ interface PodsPanelProps {
   environmentId?: string
   environments?: Environment[]
   envPermissions?: ApplicationEnvPermissions
+  /** 嵌入概览卡片时传入标题：将标题与状态筛选/刷新合并为单行顶栏，节省垂直空间 */
+  headerTitle?: string
 }
 
 function formatCpuMilli(milli?: number): string {
@@ -92,7 +94,7 @@ function imageTag(image: string): string {
   return idx >= 0 ? lastSegment.slice(idx + 1) : lastSegment
 }
 
-export default function PodsPanel({ applicationId, environmentId, environments: environmentsProp, envPermissions }: PodsPanelProps) {
+export default function PodsPanel({ applicationId, environmentId, environments: environmentsProp, envPermissions, headerTitle }: PodsPanelProps) {
   const queryClient = useQueryClient()
   const [environment, setEnvironment] = useState<string>('all')
   const [status, setStatus] = useState<string | undefined>()
@@ -223,7 +225,7 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
     {
       title: 'Pod IP',
       dataIndex: 'ip',
-      width: 130,
+      width: 146,
       render: (ip?: string) =>
         ip ? (
           <Typography.Text copyable={{ text: ip, tooltips: ['复制 IP', '已复制'] }} className="pods-panel__ip">
@@ -473,50 +475,89 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
 
   return (
     <div className="pods-panel">
-      <Form layout="inline" component="div" className="pods-panel__filters">
-        <Form.Item label="环境" style={{ marginBottom: 8 }}>
-          {environmentId ? (
-            <Space size={4}>
-              {/* 详情页已有页级环境切换器，这里锁环境只读展示即可，不再渲染冗余的禁用下拉 */}
-              <Typography.Text strong>
-                {envQuery.isLoading ? '加载环境…' : envName || (envQuery.isError ? '环境信息加载失败' : '环境不存在或已停用')}
-              </Typography.Text>
-              {/* 环境名解析失败时 Pod 查询按环境名过滤，无法发起；给出原因并提供重试入口 */}
-              {envQuery.isError ? (
-                <Button size="small" icon={<ReloadOutlined />} onClick={() => void envQuery.refetch()}>
-                  重试
-                </Button>
-              ) : null}
-            </Space>
-          ) : (
+      {headerTitle ? (
+        <div className="pods-panel__header">
+          <Space size={8} align="center" wrap>
+            <Typography.Text strong style={{ fontSize: 15 }}>
+              {headerTitle}
+            </Typography.Text>
+            {environmentId ? (
+              <Tag style={{ marginInlineEnd: 0 }}>
+                {envQuery.isLoading ? '加载环境…' : envName || (envQuery.isError ? '环境加载失败' : '环境已停用')}
+              </Tag>
+            ) : null}
+            {envQuery.isError ? (
+              <Button size="small" icon={<ReloadOutlined />} onClick={() => void envQuery.refetch()}>
+                重试
+              </Button>
+            ) : null}
+          </Space>
+          <Space size={8} wrap>
             <Select
-              style={{ width: 160 }}
-              value={environment}
-              onChange={setEnvironment}
-              options={[
-                { value: 'all', label: '全部环境' },
-                ...(envList ?? []).map((env) => ({ value: env.name, label: env.name })),
-              ]}
-              placeholder="选择环境"
+              allowClear
+              size="small"
+              style={{ width: 136 }}
+              value={status}
+              onChange={setStatus}
+              options={statusOptions}
+              placeholder="全部状态"
             />
-          )}
-        </Form.Item>
-        <Form.Item label="状态" style={{ marginBottom: 8 }}>
-          <Select
-            allowClear
-            style={{ width: 140 }}
-            value={status}
-            onChange={setStatus}
-            options={statusOptions}
-            placeholder="全部状态"
-          />
-        </Form.Item>
-        <Form.Item style={{ marginBottom: 8 }}>
-          <Button icon={<ReloadOutlined />} onClick={() => podsQuery.refetch()} loading={podsQuery.isFetching}>
-            刷新
-          </Button>
-        </Form.Item>
-      </Form>
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              onClick={() => podsQuery.refetch()}
+              loading={podsQuery.isFetching}
+            >
+              刷新
+            </Button>
+          </Space>
+        </div>
+      ) : (
+        <Form layout="inline" component="div" className="pods-panel__filters">
+          <Form.Item label="环境" style={{ marginBottom: 8 }}>
+            {environmentId ? (
+              <Space size={4}>
+                {/* 详情页已有页级环境切换器，这里锁环境只读展示即可，不再渲染冗余的禁用下拉 */}
+                <Typography.Text strong>
+                  {envQuery.isLoading ? '加载环境…' : envName || (envQuery.isError ? '环境信息加载失败' : '环境不存在或已停用')}
+                </Typography.Text>
+                {/* 环境名解析失败时 Pod 查询按环境名过滤，无法发起；给出原因并提供重试入口 */}
+                {envQuery.isError ? (
+                  <Button size="small" icon={<ReloadOutlined />} onClick={() => void envQuery.refetch()}>
+                    重试
+                  </Button>
+                ) : null}
+              </Space>
+            ) : (
+              <Select
+                style={{ width: 160 }}
+                value={environment}
+                onChange={setEnvironment}
+                options={[
+                  { value: 'all', label: '全部环境' },
+                  ...(envList ?? []).map((env) => ({ value: env.name, label: env.name })),
+                ]}
+                placeholder="选择环境"
+              />
+            )}
+          </Form.Item>
+          <Form.Item label="状态" style={{ marginBottom: 8 }}>
+            <Select
+              allowClear
+              style={{ width: 140 }}
+              value={status}
+              onChange={setStatus}
+              options={statusOptions}
+              placeholder="全部状态"
+            />
+          </Form.Item>
+          <Form.Item style={{ marginBottom: 8 }}>
+            <Button icon={<ReloadOutlined />} onClick={() => podsQuery.refetch()} loading={podsQuery.isFetching}>
+              刷新
+            </Button>
+          </Form.Item>
+        </Form>
+      )}
 
       <Table<PodSummary>
         rowKey={(record) => `${record.environment}/${record.namespace}/${record.name}`}
