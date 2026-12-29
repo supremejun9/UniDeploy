@@ -53,6 +53,29 @@ func TestGitCloneImageConfig(t *testing.T) {
 	}
 }
 
+func TestBuildkitModeAndCORSOriginsTrim(t *testing.T) {
+	t.Setenv("APP_MODE", "debug")
+	t.Setenv("BUILDKIT_MODE", "")
+	t.Setenv("BUILDKIT_DAEMON_ADDR", "")
+	t.Setenv("CORS_ORIGINS", "https://console.example.com/, http://localhost:5173/// ")
+	cfg := Load()
+	if cfg.Build.BuildkitMode != "job" || cfg.Build.BuildkitDaemonAddr != "" {
+		t.Fatalf("默认 BUILDKIT_MODE 应为 job 且地址为空: %+v", cfg.Build)
+	}
+	if len(cfg.Server.CORSOrigins) != 2 ||
+		cfg.Server.CORSOrigins[0] != "https://console.example.com" ||
+		cfg.Server.CORSOrigins[1] != "http://localhost:5173" {
+		t.Fatalf("CORS_ORIGINS 应自动修剪末尾斜杠: %+v", cfg.Server.CORSOrigins)
+	}
+
+	t.Setenv("BUILDKIT_MODE", "DAEMON")
+	t.Setenv("BUILDKIT_DAEMON_ADDR", "tcp://buildkitd.unideploy-builds.svc:1234")
+	cfg = Load()
+	if cfg.Build.BuildkitMode != "daemon" || cfg.Build.BuildkitDaemonAddr != "tcp://buildkitd.unideploy-builds.svc:1234" {
+		t.Fatalf("BUILDKIT_MODE/BUILDKIT_DAEMON_ADDR 解析不符: %+v", cfg.Build)
+	}
+}
+
 func TestDatabaseMigrationDefaults(t *testing.T) {
 	t.Setenv("APP_MODE", "debug")
 	t.Setenv("DB_AUTO_MIGRATE", "")

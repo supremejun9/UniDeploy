@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/unideploy/unideploy/internal/config"
 	"github.com/unideploy/unideploy/internal/dashboard"
 	"github.com/unideploy/unideploy/internal/eventbus"
+	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/jenkins"
@@ -38,6 +40,7 @@ import (
 	"github.com/unideploy/unideploy/internal/router"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/internal/storage"
+	"github.com/unideploy/unideploy/internal/webhook"
 	"github.com/unideploy/unideploy/pkg/database"
 	"github.com/unideploy/unideploy/pkg/jwtx"
 	"github.com/unideploy/unideploy/pkg/logger"
@@ -307,18 +310,24 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 
 	nativeBuilderClient := native.NewClient(cfg.Build.Namespace)
 	nativeClusterResolver := native.NewResolver(nativeBuilderClient, envRepo)
+	nativeClusterResolver.SetDefaultBuildkitOptions(cfg.Build.BuildkitMode, cfg.Build.BuildkitDaemonAddr)
 	buildCredentialRepo := repository.NewBuildCredentialRepository(db)
 	buildTemplateRepo := repository.NewBuildTemplateRepository(db)
+	cacheEnabled := cfg.Build.CacheEnabled
 	nativeProvider := service.NewNativeProvider(
 		nativeBuilderClient,
 		appRepo,
 		credentialRepo,
 		gitlabRepoRepo,
 		service.NativeProviderConfig{
-			BuildkitImage:  cfg.Build.BuildkitImage,
-			GitCloneImage:  cfg.Build.GitCloneImage,
-			BuildkitdToml:  cfg.Build.BuildkitdToml,
-			TimeoutMinutes: cfg.Build.TimeoutMinutes,
+			BuildkitImage:      cfg.Build.BuildkitImage,
+			GitCloneImage:      cfg.Build.GitCloneImage,
+			BuildkitdToml:      cfg.Build.BuildkitdToml,
+			TimeoutMinutes:     cfg.Build.TimeoutMinutes,
+			ResourceProfile:    cfg.Build.ResourceProfile,
+			CacheEnabled:       &cacheEnabled,
+			BuildkitMode:       cfg.Build.BuildkitMode,
+			BuildkitDaemonAddr: cfg.Build.BuildkitDaemonAddr,
 		},
 	)
 	nativeProvider.SetBuildCredentials(buildCredentialRepo)
@@ -411,7 +420,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 		staleDays.Store(int32(ps.StaleActiveDays))
 	})
 
-	bootstrapRuntimeSettingsAndSeeds(cfg, db, authSvc, settingSvc)
+	bootstrapRuntimeSettingsAndSeeds(rootCtx, cfg, db, authSvc, settingSvc)
 
 	authHandler := handler.NewAuthHandler(cfg, authSvc)
 	authHandler.SetPermissionService(permSvc)
@@ -438,6 +447,8 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	gitlabRepoSvc.SetEnvironments(envRepo)
 	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
 	settingSvc.SetExpiringCredentialRepos(credentialRepo, gitlabRepoRepo, buildCredentialRepo, envRepo)
+	credExpiryScanner := service.NewCredentialExpiryScanner(db, settingSvc)
+	autoSleepScheduler := service.NewEnvAutoSleepScheduler(envRepo, gitopsBindingRepo, deployRepo, appSvc)
 	baseImageRepo := repository.NewBaseImageRepository(db)
 	baseImageSvc := service.NewBaseImageService(baseImageRepo)
 	buildTemplateSvc := service.NewBuildTemplateService(buildTemplateRepo)
@@ -474,13 +485,25 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	userHandler := handler.NewUserHandler(userSvc, roleSvc)
 	userHandler.SetPermissionService(permSvc)
 
+	webhookHandler := handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken)
+	webhookHandler.SetGitWebhookSecret(cfg.GitHook.Secret)
+	webhookHandler.SetPipelineService(pipelineSvc)
+	webhookHandler.SetGitOpsRepoMatcher(buildGitOpsRepoMatcher(gitlabRepoRepo, gitopsBindingRepo))
+	webhookHandler.SetOnGitOpsPushEvent(buildGitOpsPushInvalidator(db, gitopsBindingRepo))
+	webhookHandler.SetOnGitOpsRepoPush(func(ctx context.Context) {
+		appSvc.SyncDeploymentConfigSnapshots(ctx)
+		dashboardSvc.InvalidateDriftCache("")
+	})
+	pipelineHandler.SetOnGitWebhookEvent(webhookHandler.MaybeTriggerGitOpsSync)
+	prepareGitOpsSnapshotSync := buildResponsiveGitOpsHeadChecker(db, gitlabRepoRepo, gitopsBindingRepo, envRepo, dashboardSvc.InvalidateDriftCache)
+
 	engine := router.New(cfg, router.Handlers{
 		Auth:             authHandler,
 		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
 		User:             userHandler,
 		Environment:      handler.NewEnvironmentHandler(envSvc),
 		Deployment:       handler.NewDeploymentHandler(deploySvc, memberSvc),
-		Webhook:          handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
+		Webhook:          webhookHandler,
 		Pipeline:         pipelineHandler,
 		PipelineApproval: pipelineApprovalHandler,
 		PipelineSSH:      pipelineSSHHandler,
@@ -518,21 +541,25 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	return &wiredApp{
 		engine: engine,
 		leaderDeps: leaderTaskDeps{
-			cfg:              cfg,
-			deploySvc:        deploySvc,
-			pipelineSvc:      pipelineSvc,
-			approvalSvc:      approvalSvc,
-			outboxDispatcher: outboxDispatcher,
-			auditDispatcher:  auditDispatcher,
-			driftWatcher:     driftAttributionWatcher,
-			eventDispatcher:  eventDispatcher,
-			envSvc:           envSvc,
-			retentionSvc:     retentionSvc,
-			ldapSvc:          ldapSvc,
-			appSvc:           appSvc,
-			takeoverSvc:      takeoverSvc,
-			artifactUsage:    artifactUsage,
-			staleDays:        &staleDays,
+			cfg:                       cfg,
+			deploySvc:                 deploySvc,
+			pipelineSvc:               pipelineSvc,
+			approvalSvc:               approvalSvc,
+			outboxDispatcher:          outboxDispatcher,
+			auditDispatcher:           auditDispatcher,
+			driftWatcher:              driftAttributionWatcher,
+			eventDispatcher:           eventDispatcher,
+			envSvc:                    envSvc,
+			retentionSvc:              retentionSvc,
+			ldapSvc:                   ldapSvc,
+			appSvc:                    appSvc,
+			takeoverSvc:               takeoverSvc,
+			releaseTrainSvc:           releaseTrainSvc,
+			credExpiryScanner:         credExpiryScanner,
+			autoSleepScheduler:        autoSleepScheduler,
+			prepareGitOpsSnapshotSync: prepareGitOpsSnapshotSync,
+			artifactUsage:             artifactUsage,
+			staleDays:                 &staleDays,
 		},
 		deploySvc:   deploySvc,
 		sseHub:      sseHub,
@@ -544,11 +571,14 @@ func initArtifactStorage(cfg *config.Config) (artifact.Storage, artifact.UsageRe
 	var artifactS3Opts artifact.S3Options
 	if strings.EqualFold(strings.TrimSpace(cfg.Artifact.StorageBackend), "s3") {
 		artifactS3Opts = artifact.S3Options{
-			Endpoint:  cfg.S3.Endpoint,
-			AccessKey: cfg.S3.AccessKey,
-			SecretKey: cfg.S3.SecretKey,
-			Bucket:    cfg.S3.BucketArtifacts,
-			Secure:    cfg.S3.Secure,
+			Endpoint:       cfg.S3.Endpoint,
+			AccessKey:      cfg.S3.AccessKey,
+			SecretKey:      cfg.S3.SecretKey,
+			Bucket:         cfg.S3.BucketArtifacts,
+			Secure:         cfg.S3.Secure,
+			Region:         cfg.S3.Region,
+			BucketLookup:   cfg.S3.BucketLookup,
+			SkipMakeBucket: cfg.S3.SkipMakeBucket,
 		}
 	}
 	artifactStorage, artifactStorageErr := artifact.NewStorage(cfg.Artifact.StorageBackend, os.Getenv("ARTIFACT_STORAGE_DIR"), artifactS3Opts)
@@ -657,7 +687,7 @@ func initWorkspaceStore(cfg *config.Config) *storage.Client {
 	return storeClient
 }
 
-func bootstrapRuntimeSettingsAndSeeds(cfg *config.Config, db *gorm.DB, authSvc *service.AuthService, settingSvc *service.SettingService) {
+func bootstrapRuntimeSettingsAndSeeds(rootCtx context.Context, cfg *config.Config, db *gorm.DB, authSvc *service.AuthService, settingSvc *service.SettingService) {
 	ctx := context.Background()
 	if err := settingSvc.LoadNotificationSettingsOnStartup(ctx); err != nil {
 		logger.L.Warn("加载通知配置失败，使用环境变量配置", zap.Error(err))
@@ -668,19 +698,32 @@ func bootstrapRuntimeSettingsAndSeeds(cfg *config.Config, db *gorm.DB, authSvc *
 	if err := settingSvc.LoadPlatformSettingsOnStartup(ctx); err != nil {
 		logger.L.Warn("加载平台运行参数失败，使用环境变量配置", zap.Error(err))
 	}
+	if rootCtx == nil {
+		rootCtx = context.Background()
+	}
 	safego.Go("settings.platformRefresh", func() {
 		ticker := time.NewTicker(60 * time.Second)
 		defer ticker.Stop()
-		for range ticker.C {
-			settingSvc.RefreshPlatformSettings(ctx)
+		for {
+			select {
+			case <-rootCtx.Done():
+				return
+			case <-ticker.C:
+				settingSvc.RefreshPlatformSettings(rootCtx)
+			}
 		}
 	})
 	safego.Go("settings.notifyJenkinsRefresh", func() {
 		ticker := time.NewTicker(60 * time.Second)
 		defer ticker.Stop()
-		for range ticker.C {
-			settingSvc.RefreshNotificationSettings(ctx)
-			settingSvc.RefreshJenkinsSettings(ctx)
+		for {
+			select {
+			case <-rootCtx.Done():
+				return
+			case <-ticker.C:
+				settingSvc.RefreshNotificationSettings(rootCtx)
+				settingSvc.RefreshJenkinsSettings(rootCtx)
+			}
 		}
 	})
 	if cfg.Jenkins.URL != "" && cfg.Jenkins.WebhookToken == "" {
@@ -716,4 +759,244 @@ type workspaceReleaser struct {
 
 func (r workspaceReleaser) ReleaseWorkspace(ctx context.Context, runID uuid.UUID) error {
 	return r.store.DeletePrefix(ctx, pipeline.WorkspaceRunPrefix(runID))
+}
+
+// buildGitOpsRepoMatcher 构造 GitOps 配置仓 URL 匹配器（命中 purpose=template 配置仓或活跃应用绑定仓）。
+func buildGitOpsRepoMatcher(
+	gitlabRepos *repository.GitLabRepoRepository,
+	gitopsBindings *repository.ApplicationGitOpsBindingRepository,
+) func(ctx context.Context, repoURLs []string) bool {
+	return func(ctx context.Context, repoURLs []string) bool {
+		pushed := make(map[string]struct{}, len(repoURLs))
+		for _, u := range repoURLs {
+			if norm := service.NormalizeGitURL(u); norm != "" {
+				pushed[norm] = struct{}{}
+			}
+		}
+		if len(pushed) == 0 {
+			return false
+		}
+		if gitlabRepos != nil {
+			if repos, err := gitlabRepos.List(ctx, model.GitLabRepoPurposeTemplate); err == nil {
+				for i := range repos {
+					if _, ok := pushed[service.NormalizeGitURL(repos[i].URL)]; ok {
+						return true
+					}
+				}
+			}
+		}
+		if gitopsBindings != nil {
+			if urls, err := gitopsBindings.ListRepoURLs(ctx); err == nil {
+				for _, u := range urls {
+					if _, ok := pushed[service.NormalizeGitURL(u)]; ok {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+}
+
+// buildGitOpsPushInvalidator 在配置仓收到 Webhook push 后将受影响应用的 deployment_config_synced_at 置空，
+// 使 SyncDeploymentConfigSnapshots 不受 24h 新鲜度窗口限制立即对账并写入 external_git 变更记录。
+func buildGitOpsPushInvalidator(
+	db *gorm.DB,
+	gitopsBindings *repository.ApplicationGitOpsBindingRepository,
+) func(ctx context.Context, event *webhook.GitPushEvent) {
+	return func(ctx context.Context, event *webhook.GitPushEvent) {
+		if db == nil || event == nil {
+			return
+		}
+		appNames := make([]string, 0)
+		seenNames := make(map[string]struct{})
+		for _, raw := range event.ChangedFiles {
+			clean := strings.Trim(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+			clean = strings.TrimPrefix(clean, "./")
+			parts := strings.Split(clean, "/")
+			if len(parts) >= 4 && parts[0] == "envs" && parts[1] != "" && parts[2] != "" {
+				if _, ok := seenNames[parts[2]]; !ok {
+					seenNames[parts[2]] = struct{}{}
+					appNames = append(appNames, parts[2])
+				}
+			}
+		}
+		if len(appNames) > 0 {
+			_ = db.WithContext(ctx).
+				Model(&model.Application{}).
+				Where("name IN ?", appNames).
+				Update("deployment_config_synced_at", nil).Error
+			return
+		}
+
+		// 若 payload 未携带文件清单，则按推送仓库 URL 失效所有绑定至该配置仓的应用快照新鲜度
+		if gitopsBindings == nil {
+			return
+		}
+		pushed := make(map[string]struct{}, len(event.RepoURLs))
+		for _, u := range event.RepoURLs {
+			if norm := service.NormalizeGitURL(u); norm != "" {
+				pushed[norm] = struct{}{}
+			}
+		}
+		bindings, err := gitopsBindings.ListAllActive(ctx)
+		if err != nil || len(bindings) == 0 {
+			return
+		}
+		appIDs := make([]string, 0)
+		seenIDs := make(map[string]struct{})
+		for i := range bindings {
+			normRepo := service.NormalizeGitURL(bindings[i].RepoURL)
+			if len(pushed) > 0 && normRepo != "" {
+				if _, ok := pushed[normRepo]; !ok {
+					continue
+				}
+			}
+			if _, dup := seenIDs[bindings[i].ApplicationID]; !dup {
+				seenIDs[bindings[i].ApplicationID] = struct{}{}
+				appIDs = append(appIDs, bindings[i].ApplicationID)
+			}
+		}
+		if len(appIDs) > 0 {
+			_ = db.WithContext(ctx).
+				Model(&model.Application{}).
+				Where("id IN ?", appIDs).
+				Update("deployment_config_synced_at", nil).Error
+		}
+	}
+}
+
+// buildResponsiveGitOpsHeadChecker 供 leader 5 分钟周期任务在调用 SyncDeploymentConfigSnapshots 前快速探测
+// GitOps 配置仓分支最新 HEAD SHA：仅当分支 HEAD 较上轮发生变化（或首次启动对账）时，将对应绑定应用的快照时间戳失效，
+// 在零额外日常负载下将无 Webhook 场景的外部 Git 感知延迟从 24h 缩短到 5 分钟以内。
+func buildResponsiveGitOpsHeadChecker(
+	db *gorm.DB,
+	gitlabRepos *repository.GitLabRepoRepository,
+	gitopsBindings *repository.ApplicationGitOpsBindingRepository,
+	envs *repository.EnvironmentRepository,
+	onDriftChanged func(string),
+) func(ctx context.Context) {
+	var (
+		mu       sync.Mutex
+		lastHead = make(map[string]string)
+	)
+	return func(ctx context.Context) {
+		if db == nil || gitlabRepos == nil || gitopsBindings == nil {
+			return
+		}
+		bindings, err := gitopsBindings.ListAllActive(ctx)
+		if err != nil || len(bindings) == 0 {
+			return
+		}
+		repos, err := gitlabRepos.List(ctx, model.GitLabRepoPurposeTemplate)
+		if err != nil || len(repos) == 0 {
+			return
+		}
+		repoByID := make(map[string]model.GitLabRepo, len(repos))
+		repoByNormURL := make(map[string]model.GitLabRepo, len(repos))
+		for i := range repos {
+			repoByID[repos[i].ID] = repos[i]
+			if norm := service.NormalizeGitURL(repos[i].URL); norm != "" {
+				repoByNormURL[norm] = repos[i]
+			}
+		}
+		envByID := make(map[string]model.Environment)
+		if envs != nil {
+			if envRows, eerr := envs.List(ctx, repository.EnvironmentListFilter{}); eerr == nil {
+				for i := range envRows {
+					envByID[envRows[i].ID] = envRows[i]
+				}
+			}
+		}
+
+		type repoTarget struct {
+			repo    model.GitLabRepo
+			repoURL string
+			branch  string
+			appIDs  map[string]struct{}
+		}
+		targets := make(map[string]*repoTarget)
+		for i := range bindings {
+			b := &bindings[i]
+			repoURL := strings.TrimSpace(b.RepoURL)
+			branch := strings.TrimSpace(b.Revision)
+			var matchedRepo *model.GitLabRepo
+			if repoURL != "" {
+				if r, ok := repoByNormURL[service.NormalizeGitURL(repoURL)]; ok {
+					rc := r
+					matchedRepo = &rc
+				}
+			}
+			if env, ok := envByID[b.EnvironmentID]; ok {
+				if matchedRepo == nil && strings.TrimSpace(env.GitOpsRepoID) != "" {
+					if r, rok := repoByID[strings.TrimSpace(env.GitOpsRepoID)]; rok {
+						rc := r
+						matchedRepo = &rc
+						if repoURL == "" {
+							repoURL = r.URL
+						}
+					}
+				}
+				if branch == "" {
+					branch = strings.TrimSpace(env.GitOpsBranch)
+				}
+			}
+			if matchedRepo == nil || repoURL == "" {
+				continue
+			}
+			if branch == "" {
+				branch = "main"
+			}
+			key := service.NormalizeGitURL(repoURL) + "@" + branch
+			tgt, ok := targets[key]
+			if !ok {
+				tgt = &repoTarget{
+					repo:    *matchedRepo,
+					repoURL: repoURL,
+					branch:  branch,
+					appIDs:  make(map[string]struct{}),
+				}
+				targets[key] = tgt
+			}
+			tgt.appIDs[b.ApplicationID] = struct{}{}
+		}
+
+		changedAppIDs := make(map[string]struct{})
+		for key, tgt := range targets {
+			project, perr := gitlab.ParseProjectID(tgt.repoURL)
+			if perr != nil || project == "" {
+				continue
+			}
+			client := gitlab.NewClient(tgt.repo.URL, tgt.repo.Token, gitlab.WithTimeout(5*time.Second), gitlab.WithRetries(1))
+			br, berr := client.GetBranch(ctx, project, tgt.branch)
+			if berr != nil || br == nil || strings.TrimSpace(br.Commit.ID) == "" {
+				continue
+			}
+			headSHA := strings.TrimSpace(br.Commit.ID)
+			mu.Lock()
+			prevSHA := lastHead[key]
+			lastHead[key] = headSHA
+			mu.Unlock()
+
+			if prevSHA != headSHA {
+				for appID := range tgt.appIDs {
+					changedAppIDs[appID] = struct{}{}
+				}
+			}
+		}
+
+		if len(changedAppIDs) > 0 {
+			ids := make([]string, 0, len(changedAppIDs))
+			for id := range changedAppIDs {
+				ids = append(ids, id)
+			}
+			_ = db.WithContext(ctx).
+				Model(&model.Application{}).
+				Where("id IN ?", ids).
+				Update("deployment_config_synced_at", nil).Error
+			if onDriftChanged != nil {
+				onDriftChanged("")
+			}
+		}
+	}
 }

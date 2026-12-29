@@ -2,8 +2,10 @@ package executors
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 	"time"
 
@@ -121,15 +123,55 @@ func configStringList(cfg model.JSONMap, key string) []string {
 	return out
 }
 
+// validateBuildKitNodeOverrides 校验节点级 resource_profile / disable_cache / node_selector 类型合法性
+func validateBuildKitNodeOverrides(cfg model.JSONMap) error {
+	if p := strings.TrimSpace(configStr(cfg, "resource_profile")); p != "" {
+		if _, err := native.ResolveBuildResources(p); err != nil {
+			return err
+		}
+	}
+	if rawDisable, ok := cfg["disable_cache"]; ok && rawDisable != nil {
+		switch v := rawDisable.(type) {
+		case bool:
+		case string:
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				if _, err := strconv.ParseBool(trimmed); err != nil {
+					return fmt.Errorf("disable_cache 取值非法（须为布尔值 true/false）: %s", v)
+				}
+			}
+		default:
+			return fmt.Errorf("disable_cache 类型非法（须为布尔值）")
+		}
+	}
+	if rawSelector, ok := cfg["node_selector"]; ok && rawSelector != nil {
+		switch v := rawSelector.(type) {
+		case string, map[string]string:
+		case map[string]any:
+			for k, val := range v {
+				if strings.TrimSpace(k) == "" {
+					return fmt.Errorf("node_selector 标签键不能为空")
+				}
+				if _, ok := val.(string); !ok {
+					return fmt.Errorf("node_selector[%q] 标签值须为字符串", strings.TrimSpace(k))
+				}
+			}
+		default:
+			return fmt.Errorf("node_selector 类型非法（须为对象或字符串）")
+		}
+	}
+	return nil
+}
+
 // pipelineForBuild 节点级构建配置覆盖流水线级 NativeConfig：
 // DAG 流水线没有引擎配置表单，编译镜像（base_image→BUILD_BASE_IMAGE）、运行镜像
-// （runtime_base_image→RUNTIME_BASE_IMAGE）、构建上下文子目录（context_dir）与
-// 私有依赖凭证（build_credential_ids）均在 buildkit 节点上配置。
+// （runtime_base_image→RUNTIME_BASE_IMAGE）、构建上下文子目录（context_dir）、
+// 私有依赖凭证（build_credential_ids）、资源档位（resource_profile）、远端缓存开关
+// （disable_cache）与构建节点选择器（node_selector）均可在 buildkit 节点上配置。
 // 浅拷贝并克隆 NativeConfig，不污染缓存中的 pipeline 对象；
 // 节点均未配置时原样返回（保留流水线级缺省，格式校验由 Job 渲染层统一把关）
 func pipelineForBuild(pipeline *model.Pipeline, cfg model.JSONMap) *model.Pipeline {
-	overrideKeys := []string{"base_image", "runtime_base_image", "context_dir"}
-	overrides := make(map[string]string, len(overrideKeys)+1)
+	overrideKeys := []string{"base_image", "runtime_base_image", "context_dir", "resource_profile"}
+	overrides := make(map[string]string, len(overrideKeys)+3)
 	for _, key := range overrideKeys {
 		if v := strings.TrimSpace(configStr(cfg, key)); v != "" {
 			overrides[key] = v
@@ -137,6 +179,46 @@ func pipelineForBuild(pipeline *model.Pipeline, cfg model.JSONMap) *model.Pipeli
 	}
 	if credIDs := configStringList(cfg, "build_credential_ids"); len(credIDs) > 0 {
 		overrides["build_credential_ids"] = strings.Join(credIDs, ",")
+	}
+	if rawDisable, ok := cfg["disable_cache"]; ok && rawDisable != nil {
+		switch v := rawDisable.(type) {
+		case bool:
+			overrides["disable_cache"] = strconv.FormatBool(v)
+		case string:
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				if b, err := strconv.ParseBool(trimmed); err == nil {
+					overrides["disable_cache"] = strconv.FormatBool(b)
+				} else {
+					overrides["disable_cache"] = trimmed
+				}
+			}
+		}
+	}
+	if rawSelector, ok := cfg["node_selector"]; ok && rawSelector != nil {
+		switch v := rawSelector.(type) {
+		case string:
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				overrides["node_selector"] = trimmed
+			}
+		case map[string]string:
+			if buf, err := json.Marshal(v); err == nil {
+				overrides["node_selector"] = string(buf)
+			}
+		case map[string]any:
+			sel := make(map[string]string, len(v))
+			for k, val := range v {
+				if ck := strings.TrimSpace(k); ck != "" {
+					if s, ok := val.(string); ok {
+						sel[ck] = strings.TrimSpace(s)
+					} else {
+						sel[ck] = fmt.Sprint(val)
+					}
+				}
+			}
+			if buf, err := json.Marshal(sel); err == nil {
+				overrides["node_selector"] = string(buf)
+			}
+		}
 	}
 	if len(overrides) == 0 {
 		return pipeline
@@ -151,6 +233,9 @@ func pipelineForBuild(pipeline *model.Pipeline, cfg model.JSONMap) *model.Pipeli
 }
 
 func (e *BuildKitExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) error {
+	if err := validateBuildKitNodeOverrides(tc.Node.Config); err != nil {
+		return err
+	}
 	// 源码来源判定先行：upstream 模式的变量/键校验在创建任何集群资源前完成
 	src, err := parseBuildSource(tc.Node.Config, tc.Variables)
 	if err != nil {
@@ -189,7 +274,7 @@ func (e *BuildKitExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 		}
 		return ref, err
 	}
-	result, err := e.provider.TriggerDAGBuild(ctx, pipelineForBuild(run.Pipeline, tc.Node.Config), tc.NodeRunID.String(), params, downloadURL, reserve)
+	result, err := e.provider.TriggerDAGBuildWithLog(ctx, pipelineForBuild(run.Pipeline, tc.Node.Config), tc.NodeRunID.String(), params, downloadURL, reserve, tc.WriteLog)
 	if err != nil {
 		return err
 	}

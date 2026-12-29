@@ -424,11 +424,12 @@ func buildInitContainer(in BuildInput) corev1.Container {
 		})
 	}
 	return corev1.Container{
-		Name:         gitCloneContainer,
-		Image:        image,
-		Command:      []string{"sh", "-c"},
-		Args:         []string{script},
-		WorkingDir:   workspaceMountPath,
+		Name:            gitCloneContainer,
+		Image:           image,
+		ImagePullPolicy: corev1.PullIfNotPresent,
+		Command:         []string{"sh", "-c"},
+		Args:            []string{script},
+		WorkingDir:      workspaceMountPath,
 		Env:          env,
 		EnvFrom:      envFrom,
 		VolumeMounts: []corev1.VolumeMount{{Name: workspaceVolumeName, MountPath: workspaceMountPath}},
@@ -498,13 +499,14 @@ func buildMainContainer(in BuildInput, resources corev1.ResourceRequirements) co
 		addr := strings.TrimSpace(in.BuildkitDaemonAddr)
 		args := append([]string{"--addr", addr}, buildctlArgs(in)...)
 		return corev1.Container{
-			Name:         buildkitContainer,
-			Image:        image,
-			Command:      []string{"buildctl"},
-			Args:         args,
-			Env:          buildkitDaemonEnv(in),
-			Resources:    resources,
-			VolumeMounts: mounts,
+			Name:            buildkitContainer,
+			Image:           image,
+			ImagePullPolicy: corev1.PullIfNotPresent,
+			Command:         []string{"buildctl"},
+			Args:            args,
+			Env:             buildkitDaemonEnv(in),
+			Resources:       resources,
+			VolumeMounts:    mounts,
 			SecurityContext: &corev1.SecurityContext{
 				Privileged:               boolPtr(false),
 				RunAsNonRoot:             boolPtr(true),
@@ -519,13 +521,14 @@ func buildMainContainer(in BuildInput, resources corev1.ResourceRequirements) co
 	}
 
 	return corev1.Container{
-		Name:         buildkitContainer,
-		Image:        image,
-		Command:      buildkitCommand(in),
-		Args:         buildctlArgs(in),
-		Env:          buildkitEnv(in),
-		Resources:    resources,
-		VolumeMounts: mounts,
+		Name:            buildkitContainer,
+		Image:           image,
+		ImagePullPolicy: corev1.PullIfNotPresent,
+		Command:         buildkitCommand(in),
+		Args:            buildctlArgs(in),
+		Env:             buildkitEnv(in),
+		Resources:       resources,
+		VolumeMounts:    mounts,
 		SecurityContext: &corev1.SecurityContext{
 			Privileged: boolPtr(true),
 		},

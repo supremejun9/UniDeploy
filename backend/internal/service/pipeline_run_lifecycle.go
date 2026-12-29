@@ -3,12 +3,15 @@ package service
 import (
 	"context"
 	"errors"
+	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/webhook"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"github.com/unideploy/unideploy/pkg/safego"
 	"go.uber.org/zap"
@@ -188,8 +191,20 @@ func (s *PipelineService) expireRun(ctx context.Context, run *model.PipelineRun,
 // HandleGitPush 由 Git Webhook 调用：按仓库 URL 匹配应用，触发开启 auto_trigger 的流水线。
 // 返回成功创建的运行记录（无匹配时返回空切片）。
 func (s *PipelineService) HandleGitPush(ctx context.Context, repoURLs []string, branch string) ([]*model.PipelineRun, error) {
-	normalized := make([]string, 0, len(repoURLs))
-	for _, u := range repoURLs {
+	return s.HandleGitWebhook(ctx, webhook.GitPushEvent{
+		RepoURLs: repoURLs,
+		Branch:   branch,
+	})
+}
+
+// HandleGitWebhook 处理 GitHub / GitLab 的分支 push 与 tag_push 事件：
+//   - Tag 事件（event.IsTag=true）：匹配 AutoTriggerTag=true 且满足 TagFilter（逗号分隔 glob，空=全部）的流水线，
+//     注入 GIT_REF=<tag> 与 TAG=<tag>；
+//   - 分支事件（event.IsTag=false）：匹配 AutoTrigger=true、分支一致且（当配置了 WatchPaths 且携带变更文件时）
+//     至少一个变更文件命中 WatchPaths 的流水线。
+func (s *PipelineService) HandleGitWebhook(ctx context.Context, event webhook.GitPushEvent) ([]*model.PipelineRun, error) {
+	normalized := make([]string, 0, len(event.RepoURLs))
+	for _, u := range event.RepoURLs {
 		if n := NormalizeGitURL(u); n != "" {
 			normalized = append(normalized, n)
 		}
@@ -214,17 +229,67 @@ func (s *PipelineService) HandleGitPush(ctx context.Context, repoURLs []string, 
 	if len(matchedIDs) == 0 {
 		return []*model.PipelineRun{}, nil
 	}
-	pipelines, err := s.pipelines.FindAutoTriggerByApplicationIDs(ctx, matchedIDs)
+	pipelines, err := s.pipelines.FindWebhookTriggerableByApplicationIDs(ctx, matchedIDs)
 	if err != nil {
 		return nil, err
 	}
 	runs := make([]*model.PipelineRun, 0, len(pipelines))
-	pushedBranch := normalizeGitBranch(branch)
+
+	if event.IsTag {
+		pushedTag := strings.TrimSpace(strings.TrimPrefix(event.Tag, "refs/tags/"))
+		if pushedTag == "" || !branchNamePattern.MatchString(pushedTag) {
+			logger.L.Warn("Git Webhook Tag 名称为空或包含非法字符，跳过触发", zap.String("tag", event.Tag))
+			return []*model.PipelineRun{}, nil
+		}
+		for i := range pipelines {
+			p := &pipelines[i]
+			if !p.AutoTriggerTag {
+				continue
+			}
+			if !MatchesTagFilter(p.TagFilter, pushedTag) {
+				logger.L.Info("Git Webhook Tag 未命中流水线 TagFilter，跳过触发",
+					zap.String("pipeline", p.ID),
+					zap.String("tag", pushedTag),
+					zap.String("tag_filter", p.TagFilter),
+				)
+				continue
+			}
+			params := model.ParamMap{
+				"GIT_REF": pushedTag,
+				"TAG":     pushedTag,
+			}
+			run, err := s.startBuild(ctx, p, params, "webhook")
+			if err != nil {
+				logger.L.Warn("Git Webhook Tag 自动触发构建失败",
+					zap.String("pipeline", p.ID),
+					zap.String("tag", pushedTag),
+					zap.Error(err),
+				)
+				continue
+			}
+			runs = append(runs, run)
+		}
+		return runs, nil
+	}
+
+	pushedBranch := normalizeGitBranch(event.Branch)
 	for i := range pipelines {
-		if pushedBranch != "" && !s.pipelineMatchesBranch(ctx, &pipelines[i], pushedBranch) {
+		p := &pipelines[i]
+		if !p.AutoTrigger {
+			continue
+		}
+		if pushedBranch != "" && !s.pipelineMatchesBranch(ctx, p, pushedBranch) {
 			logger.L.Info("Git Webhook 推送分支与流水线配置分支不匹配，跳过触发",
-				zap.String("pipeline", pipelines[i].ID),
+				zap.String("pipeline", p.ID),
 				zap.String("branch", pushedBranch),
+			)
+			continue
+		}
+		if len(p.WatchPaths) > 0 && len(event.ChangedFiles) > 0 && !MatchesWatchPaths(p.WatchPaths, event.ChangedFiles) {
+			logger.L.Info("Git Webhook 变更文件未命中流水线 WatchPaths，跳过触发",
+				zap.String("pipeline", p.ID),
+				zap.String("branch", pushedBranch),
+				zap.Strings("watch_paths", p.WatchPaths),
 			)
 			continue
 		}
@@ -233,10 +298,10 @@ func (s *PipelineService) HandleGitPush(ctx context.Context, repoURLs []string, 
 			params["GIT_BRANCH"] = pushedBranch
 			params["BRANCH"] = pushedBranch
 		}
-		run, err := s.startBuild(ctx, &pipelines[i], params, "webhook")
+		run, err := s.startBuild(ctx, p, params, "webhook")
 		if err != nil {
 			logger.L.Warn("Git Webhook 自动触发构建失败",
-				zap.String("pipeline", pipelines[i].ID),
+				zap.String("pipeline", p.ID),
 				zap.String("branch", pushedBranch),
 				zap.Error(err),
 			)
@@ -245,6 +310,118 @@ func (s *PipelineService) HandleGitPush(ctx context.Context, repoURLs []string, 
 		runs = append(runs, run)
 	}
 	return runs, nil
+}
+
+// MatchesTagFilter 校验推送 Tag 是否匹配逗号分隔的 glob 过滤表达式（如 "v*,RC_*"；空串匹配任意 Tag）。
+func MatchesTagFilter(tagFilter, tag string) bool {
+	tagFilter = strings.TrimSpace(tagFilter)
+	if tagFilter == "" {
+		return true
+	}
+	parts := strings.Split(tagFilter, ",")
+	hasPattern := false
+	for _, raw := range parts {
+		pat := strings.TrimSpace(raw)
+		if pat == "" {
+			continue
+		}
+		hasPattern = true
+		if matchGlobPath(pat, tag) {
+			return true
+		}
+	}
+	return !hasPattern
+}
+
+// MatchesWatchPaths 校验变更文件集合中是否至少有一个文件命中 Monorepo watch_paths（支持目录前缀 dir/、filepath.Match 与 ** 递归通配）。
+func MatchesWatchPaths(watchPaths []string, changedFiles []string) bool {
+	patterns := make([]string, 0, len(watchPaths))
+	for _, raw := range watchPaths {
+		p := cleanRepoRelPath(raw, true)
+		if p != "" {
+			patterns = append(patterns, p)
+		}
+	}
+	if len(patterns) == 0 || len(changedFiles) == 0 {
+		return true
+	}
+	for _, rawFile := range changedFiles {
+		file := cleanRepoRelPath(rawFile, false)
+		if file == "" {
+			continue
+		}
+		for _, pat := range patterns {
+			if matchWatchPattern(pat, file) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cleanRepoRelPath(p string, preserveTrailingSlash bool) string {
+	s := filepath.ToSlash(strings.TrimSpace(p))
+	for strings.HasPrefix(s, "./") {
+		s = strings.TrimPrefix(s, "./")
+	}
+	s = strings.TrimLeft(s, "/")
+	if !preserveTrailingSlash {
+		s = strings.TrimRight(s, "/")
+	}
+	return s
+}
+
+func matchWatchPattern(pat, file string) bool {
+	if strings.HasSuffix(pat, "/") {
+		dirPrefix := strings.TrimRight(pat, "/")
+		if dirPrefix == "" {
+			return true
+		}
+		return file == dirPrefix || strings.HasPrefix(file, dirPrefix+"/")
+	}
+	if !strings.ContainsAny(pat, "*?[") {
+		return file == pat || strings.HasPrefix(file, pat+"/")
+	}
+	if ok, err := filepath.Match(filepath.FromSlash(pat), filepath.FromSlash(file)); err == nil && ok {
+		return true
+	}
+	return matchGlobPath(pat, file)
+}
+
+func matchGlobPath(pat, target string) bool {
+	if ok, err := path.Match(pat, target); err == nil && ok {
+		return true
+	}
+	patSegs := strings.Split(pat, "/")
+	tgtSegs := strings.Split(target, "/")
+	return matchSegments(patSegs, tgtSegs)
+}
+
+func matchSegments(patSegs, tgtSegs []string) bool {
+	if len(patSegs) == 0 {
+		return len(tgtSegs) == 0
+	}
+	if patSegs[0] == "**" {
+		for len(patSegs) > 1 && patSegs[1] == "**" {
+			patSegs = patSegs[1:]
+		}
+		if len(patSegs) == 1 {
+			return true
+		}
+		for i := 0; i <= len(tgtSegs); i++ {
+			if matchSegments(patSegs[1:], tgtSegs[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(tgtSegs) == 0 {
+		return false
+	}
+	if ok, err := path.Match(patSegs[0], tgtSegs[0]); err != nil || !ok {
+		return false
+	}
+	return matchSegments(patSegs[1:], tgtSegs[1:])
 }
 
 // normalizeGitBranch 归一化 Git 分支名：去掉首尾空白与 refs/heads/ 前缀

@@ -39,15 +39,36 @@ func (r *ReleaseTrainRepository) CreateWithItems(ctx context.Context, train *mod
 		if err := tx.Create(train).Error; err != nil {
 			return err
 		}
-		for i := range items {
-			items[i].TrainID = train.ID
-			if err := tx.Create(&items[i]).Error; err != nil {
+		if len(items) > 0 {
+			for i := range items {
+				items[i].TrainID = train.ID
+			}
+			if err := tx.Create(&items).Error; err != nil {
 				return err
 			}
 		}
 		train.Items = items
 		return nil
 	})
+}
+
+// ListByStatus 查询指定状态的全部组合发版单（供 leader 后台对账与 auto_advance 自动推进使用）。
+func (r *ReleaseTrainRepository) ListByStatus(ctx context.Context, status string) ([]model.ReleaseTrain, error) {
+	var items []model.ReleaseTrain
+	err := r.db.WithContext(ctx).
+		Preload("Environment").
+		Preload("Items", func(db *gorm.DB) *gorm.DB {
+			return db.Order("wave_order ASC, created_at ASC")
+		}).
+		Preload("Items.Application").
+		Preload("Items.Deployment").
+		Where("status = ?", status).
+		Order("created_at ASC").
+		Find(&items).Error
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 func (r *ReleaseTrainRepository) FindByID(ctx context.Context, id string) (*model.ReleaseTrain, error) {

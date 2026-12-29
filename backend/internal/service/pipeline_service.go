@@ -207,8 +207,11 @@ type UpsertPipelineInput struct {
 	JenkinsJob    string
 	JenkinsParams model.ParamMap
 	// NativeConfig native 引擎私有配置（provider=jenkins 时忽略）
-	NativeConfig model.ParamMap
-	AutoTrigger  bool
+	NativeConfig   model.ParamMap
+	AutoTrigger    bool
+	AutoTriggerTag bool
+	TagFilter      string
+	WatchPaths     []string
 	// Variables 流水线全局变量（${VAR} 插值基底，触发参数优先级更高）；
 	// nil 表示本次提交不携带变量（保留存量，向后兼容旧客户端），非 nil 全量覆盖
 	Variables *model.ParamMap
@@ -305,15 +308,41 @@ func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationI
 		}
 		envIDPtr = &envID
 	}
+	tagFilter := strings.TrimSpace(in.TagFilter)
+	if len(tagFilter) > 128 {
+		return nil, false, errx.Validation("tag_filter 长度不能超过 128 个字符")
+	}
+	var watchPaths model.StringList
+	if in.WatchPaths != nil {
+		cleaned := make([]string, 0, len(in.WatchPaths))
+		seenPaths := make(map[string]struct{}, len(in.WatchPaths))
+		for _, wp := range in.WatchPaths {
+			p := strings.TrimSpace(wp)
+			if p == "" {
+				continue
+			}
+			if _, dup := seenPaths[p]; dup {
+				continue
+			}
+			seenPaths[p] = struct{}{}
+			cleaned = append(cleaned, p)
+		}
+		watchPaths = model.StringSliceToList(cleaned)
+	} else {
+		watchPaths = model.StringSliceToList(nil)
+	}
 	pipeline := &model.Pipeline{
-		ApplicationID: app.ID,
-		EnvironmentID: envIDPtr,
-		JenkinsJob:    job,
-		JenkinsParams: params,
-		Provider:      provider,
-		NativeConfig:  nativeConfig,
-		AutoTrigger:   in.AutoTrigger,
-		Variables:     pipelineVariables,
+		ApplicationID:  app.ID,
+		EnvironmentID:  envIDPtr,
+		JenkinsJob:     job,
+		JenkinsParams:  params,
+		Provider:       provider,
+		NativeConfig:   nativeConfig,
+		AutoTrigger:    in.AutoTrigger,
+		AutoTriggerTag: in.AutoTriggerTag,
+		TagFilter:      tagFilter,
+		WatchPaths:     watchPaths,
+		Variables:      pipelineVariables,
 	}
 	created, err := s.pipelines.Upsert(ctx, pipeline)
 	if err != nil {

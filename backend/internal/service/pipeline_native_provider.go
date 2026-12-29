@@ -8,13 +8,17 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/unideploy/unideploy/internal/model"
@@ -28,6 +32,12 @@ import (
 	"go.uber.org/zap"
 )
 
+const (
+	defaultQuotaWaitTimeout  = 4 * time.Minute
+	defaultQuotaPollInterval = 5 * time.Second
+	quotaQueueLogMessage     = "构建池配额已满，排队等待空闲槽位..."
+)
+
 // NativeProviderConfig Native 引擎的可调参数（config.Build 映射，保持 service 与 config 解耦）
 type NativeProviderConfig struct {
 	BuildkitImage string
@@ -35,6 +45,13 @@ type NativeProviderConfig struct {
 	// BuildkitdToml buildkitd 守护进程配置整段注入（registry http/mirror），空则默认
 	BuildkitdToml  string
 	TimeoutMinutes int
+	// ResourceProfile 默认构建资源档位（small / medium / large，空默认 medium）
+	ResourceProfile string
+	// CacheEnabled 默认是否启用远端层缓存（nil 保持默认 true 以兼容零值构造）
+	CacheEnabled *bool
+	// BuildkitMode / BuildkitDaemonAddr 平台级默认 BuildKit 执行模式与常驻守护池地址
+	BuildkitMode       string
+	BuildkitDaemonAddr string
 }
 
 // NativeProvider 内建构建引擎适配器：在平台所在集群的 unideploy-builds
@@ -57,11 +74,17 @@ type NativeProvider struct {
 	buildTemplates *repository.BuildTemplateRepository
 	// buildConfigs 按环境构建配置仓储（可选装配）：镜像仓库/Dockerfile 按 (应用×环境) 解析，
 	// 无行回退应用级初始值；nil 时全部走应用级字段
-	buildConfigs  *repository.ApplicationBuildConfigRepository
-	envs          *repository.EnvironmentRepository
-	buildkitImage string
-	gitCloneImage string
-	buildkitdToml string
+	buildConfigs              *repository.ApplicationBuildConfigRepository
+	envs                      *repository.EnvironmentRepository
+	buildkitImage             string
+	gitCloneImage             string
+	buildkitdToml             string
+	resourceProfile           string
+	cacheEnabled              bool
+	defaultBuildkitMode       string
+	defaultBuildkitDaemonAddr string
+	quotaWaitTimeout          time.Duration
+	quotaPollInterval         time.Duration
 	// timeoutMinutes 构建 Job 超时（分钟）：平台设置可运行期热更新，
 	// 仅影响热更新之后触发的新构建 Job
 	timeoutMinutes atomic.Int32
@@ -83,18 +106,42 @@ func NewNativeProvider(
 	gitlabRepos *repository.GitLabRepoRepository,
 	cfg NativeProviderConfig,
 ) *NativeProvider {
+	cacheEnabled := true
+	if cfg.CacheEnabled != nil {
+		cacheEnabled = *cfg.CacheEnabled
+	}
+	profile := strings.ToLower(strings.TrimSpace(cfg.ResourceProfile))
+	if profile == "" {
+		profile = native.BuildProfileMedium
+	}
 	p := &NativeProvider{
-		client:        client,
-		apps:          apps,
-		creds:         creds,
-		gitlabRepos:   gitlabRepos,
-		buildkitImage: cfg.BuildkitImage,
-		gitCloneImage: cfg.GitCloneImage,
-		buildkitdToml: cfg.BuildkitdToml,
-		schedLines:    make(map[string][]string),
+		client:                    client,
+		apps:                      apps,
+		creds:                     creds,
+		gitlabRepos:               gitlabRepos,
+		buildkitImage:             cfg.BuildkitImage,
+		gitCloneImage:             cfg.GitCloneImage,
+		buildkitdToml:             cfg.BuildkitdToml,
+		resourceProfile:           profile,
+		cacheEnabled:              cacheEnabled,
+		defaultBuildkitMode:       strings.ToLower(strings.TrimSpace(cfg.BuildkitMode)),
+		defaultBuildkitDaemonAddr: strings.TrimSpace(cfg.BuildkitDaemonAddr),
+		quotaWaitTimeout:          defaultQuotaWaitTimeout,
+		quotaPollInterval:         defaultQuotaPollInterval,
+		schedLines:                make(map[string][]string),
 	}
 	p.timeoutMinutes.Store(int32(cfg.TimeoutMinutes))
 	return p
+}
+
+// SetQuotaBackoff 覆盖构建池 ResourceQuota 满额排队窗口与重试间隔（供单测快速验证）。
+func (p *NativeProvider) SetQuotaBackoff(waitTimeout, pollInterval time.Duration) {
+	if waitTimeout >= 0 {
+		p.quotaWaitTimeout = waitTimeout
+	}
+	if pollInterval > 0 {
+		p.quotaPollInterval = pollInterval
+	}
 }
 
 // UpdateTimeoutMinutes 运行期热更新构建超时（平台设置保存路径）：仅影响
@@ -229,10 +276,14 @@ func (p *NativeProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipel
 	if err != nil {
 		return nil, err
 	}
-	return p.submitBuild(ctx, input)
+	return p.submitBuild(ctx, input, nil)
 }
 
 func (p *NativeProvider) TriggerDAGBuild(ctx context.Context, pipeline *model.Pipeline, nodeRunID string, params map[string]string, sourceArchiveURL string, reserve func(string) (string, error)) (*TriggerResult, error) {
+	return p.TriggerDAGBuildWithLog(ctx, pipeline, nodeRunID, params, sourceArchiveURL, reserve, nil)
+}
+
+func (p *NativeProvider) TriggerDAGBuildWithLog(ctx context.Context, pipeline *model.Pipeline, nodeRunID string, params map[string]string, sourceArchiveURL string, reserve func(string) (string, error), onLog func(string)) (*TriggerResult, error) {
 	input, err := p.buildInput(ctx, pipeline, nodeRunID, params, sourceArchiveURL)
 	if err != nil {
 		return nil, err
@@ -241,10 +292,79 @@ func (p *NativeProvider) TriggerDAGBuild(ctx context.Context, pipeline *model.Pi
 	if err != nil {
 		return nil, fmt.Errorf("预留构建镜像引用失败: %w", err)
 	}
-	return p.submitBuild(ctx, input)
+	return p.submitBuild(ctx, input, onLog)
 }
 
-func (p *NativeProvider) submitBuild(ctx context.Context, input *nativeBuild) (*TriggerResult, error) {
+func isQuotaExceededError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "exceeded quota") {
+		return true
+	}
+	if k8serrors.IsForbidden(err) && (strings.Contains(msg, "quota") || strings.Contains(msg, "resourcequota")) {
+		return true
+	}
+	return false
+}
+
+func (p *NativeProvider) createJobWithQuotaBackoff(ctx context.Context, client *native.Client, job *batchv1.Job, onLog func(string)) error {
+	err := client.CreateJob(ctx, job)
+	if err == nil || !isQuotaExceededError(err) {
+		return err
+	}
+	waitWindow := p.quotaWaitTimeout
+	if waitWindow <= 0 {
+		return err
+	}
+	pollEvery := p.quotaPollInterval
+	if pollEvery <= 0 {
+		pollEvery = defaultQuotaPollInterval
+	}
+
+	p.appendScheduleLine(job.Name, "[构建调度] "+quotaQueueLogMessage+"\n")
+	if onLog != nil {
+		onLog(quotaQueueLogMessage)
+	}
+	logger.L.Warn("构建池配额已满，进入排队退避重试",
+		zap.String("job", job.Name),
+		zap.Duration("queue_window", waitWindow),
+		zap.Error(err),
+	)
+
+	deadline := time.Now().Add(waitWindow)
+	ticker := time.NewTicker(pollEvery)
+	defer ticker.Stop()
+	lastErr := err
+	for {
+		if time.Now().After(deadline) {
+			p.forgetScheduleProgress(job.Name)
+			return fmt.Errorf("等待构建池空闲槽位超时（%s）: %w", waitWindow, lastErr)
+		}
+		select {
+		case <-ctx.Done():
+			p.forgetScheduleProgress(job.Name)
+			return ctx.Err()
+		case <-ticker.C:
+			createErr := client.CreateJob(ctx, job)
+			if createErr == nil {
+				return nil
+			}
+			lastErr = createErr
+			if !isQuotaExceededError(createErr) {
+				p.forgetScheduleProgress(job.Name)
+				return createErr
+			}
+			if time.Now().After(deadline) {
+				p.forgetScheduleProgress(job.Name)
+				return fmt.Errorf("等待构建池空闲槽位超时（%s）: %w", waitWindow, lastErr)
+			}
+		}
+	}
+}
+
+func (p *NativeProvider) submitBuild(ctx context.Context, input *nativeBuild, onLog func(string)) (*TriggerResult, error) {
 	client, err := p.clusterClient(ctx, input.envID)
 	if err != nil {
 		return nil, errx.ServiceUnavailable("构建集群凭证未就绪: " + err.Error())
@@ -269,7 +389,7 @@ func (p *NativeProvider) submitBuild(ctx context.Context, input *nativeBuild) (*
 		p.cleanupSecrets(client, input.runID)
 		return nil, errx.ServiceUnavailable("渲染构建 Job 失败: " + err.Error())
 	}
-	if err := client.CreateJob(ctx, job); err != nil {
+	if err := p.createJobWithQuotaBackoff(ctx, client, job, onLog); err != nil {
 		p.cleanupSecrets(client, input.runID)
 		return nil, errx.ServiceUnavailable("创建构建 Job 失败: " + err.Error())
 	}
@@ -471,9 +591,42 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		depSecret = dependencySecret(depSecretName, pipeline, runID, depData)
 	}
 	var buildkitMode, buildkitDaemonAddr string
-	if p.resolver != nil && envID != "" {
+	if p.resolver != nil {
 		buildkitMode, buildkitDaemonAddr = p.resolver.ResolveBuildkitOptions(ctx, envID)
 	}
+	if (buildkitMode == "" || strings.EqualFold(buildkitMode, native.BuildkitModeJob)) && buildkitDaemonAddr == "" {
+		if p.defaultBuildkitMode != "" {
+			buildkitMode = p.defaultBuildkitMode
+		}
+		if p.defaultBuildkitDaemonAddr != "" {
+			buildkitDaemonAddr = p.defaultBuildkitDaemonAddr
+		}
+	} else if strings.EqualFold(buildkitMode, native.BuildkitModeDaemon) && buildkitDaemonAddr == "" && p.defaultBuildkitDaemonAddr != "" {
+		buildkitDaemonAddr = p.defaultBuildkitDaemonAddr
+	}
+
+	resourceProfile := p.resourceProfile
+	if rawProfile := strings.ToLower(strings.TrimSpace(pipeline.NativeConfig["resource_profile"])); rawProfile != "" {
+		resourceProfile = rawProfile
+	}
+	if _, err := native.ResolveBuildResources(resourceProfile); err != nil {
+		return nil, errx.Validation(err.Error())
+	}
+
+	disableCache := !p.cacheEnabled
+	if rawDisable, ok := pipeline.NativeConfig["disable_cache"]; ok && strings.TrimSpace(rawDisable) != "" {
+		parsedDisable, perr := strconv.ParseBool(strings.TrimSpace(rawDisable))
+		if perr != nil {
+			return nil, errx.Validation("disable_cache 配置非法（须为 true 或 false）: " + rawDisable)
+		}
+		disableCache = parsedDisable
+	}
+
+	nodeSelector, err := parseNodeSelectorParam(pipeline.NativeConfig["node_selector"])
+	if err != nil {
+		return nil, err
+	}
+
 	spec := native.BuildInput{
 		JobName:              jobName,
 		RunID:                runID,
@@ -488,6 +641,10 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		BuildkitMode:         buildkitMode,
 		BuildkitDaemonAddr:   buildkitDaemonAddr,
 		ImageRef:             imageReference(registryHost, project, app, sanitizeImageTag(tag)),
+		RegistryType:         strings.TrimSpace(buildCfg.RegistryType),
+		DisableCache:         disableCache,
+		ResourceProfile:      resourceProfile,
+		NodeSelector:         nodeSelector,
 		DockerfilePath:       dockerfilePath,
 		DockerfileInline:     dockerfileInline,
 		BuildArgs:            templateArgs,
@@ -982,7 +1139,7 @@ func (p *NativeProvider) buildLogText(ctx context.Context, locator string) (stri
 		return "", err
 	}
 	if pod == nil {
-		return "", nil
+		return redact.Text(p.recordedScheduleLines(jobName)), nil
 	}
 	// 容器日志读取失败（未启动/回收中）按空串处理，不阻断另一段
 	initLog, _ := client.ContainerLog(ctx, pod.Name, "git-clone")
@@ -990,6 +1147,73 @@ func (p *NativeProvider) buildLogText(ctx context.Context, locator string) (stri
 	// 容器原始日志含脚本误打的凭据，先脱敏再返回：偏移语义基于脱敏后长度，
 	// 同一前缀每次脱敏结果恒定，增量轮询的字节偏移保持一致
 	return redact.Text(p.scheduleProgress(jobName, pod) + initLog + mainLog), nil
+}
+
+func (p *NativeProvider) appendScheduleLine(jobName, line string) {
+	if line == "" {
+		return
+	}
+	p.schedMu.Lock()
+	defer p.schedMu.Unlock()
+	lines := p.schedLines[jobName]
+	if len(lines) == 0 || lines[len(lines)-1] != line {
+		lines = append(lines, line)
+		p.schedLines[jobName] = lines
+	}
+}
+
+func (p *NativeProvider) recordedScheduleLines(jobName string) string {
+	p.schedMu.Lock()
+	defer p.schedMu.Unlock()
+	return strings.Join(p.schedLines[jobName], "")
+}
+
+func parseNodeSelectorParam(raw string) (map[string]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if strings.HasPrefix(raw, "{") {
+		var parsed map[string]string
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+			return nil, errx.Validation("node_selector JSON 格式非法: " + err.Error())
+		}
+		if len(parsed) == 0 {
+			return nil, nil
+		}
+		out := make(map[string]string, len(parsed))
+		keys := make([]string, 0, len(parsed))
+		for k := range parsed {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			ck := strings.TrimSpace(k)
+			if ck == "" {
+				return nil, errx.Validation("node_selector 标签键不能为空")
+			}
+			out[ck] = strings.TrimSpace(parsed[k])
+		}
+		return out, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make(map[string]string, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		k = strings.TrimSpace(k)
+		if !ok || k == "" {
+			return nil, errx.Validation("node_selector 格式非法（应为 JSON 对象或 k1=v1,k2=v2）: " + part)
+		}
+		out[k] = strings.TrimSpace(v)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 // scheduleProgress 由 Pod 状态推导调度进展行并按 job 记忆：状态变化时追加新行，

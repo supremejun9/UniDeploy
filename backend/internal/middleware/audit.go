@@ -164,6 +164,7 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/release-trains":                          {"release_train.create", "release_train"},
 	"DELETE /api/v1/release-trains/:id":                    {"release_train.delete", "release_train"},
 	"POST /api/v1/release-trains/:id/start":                {"release_train.start", "release_train"},
+	"POST /api/v1/release-trains/:id/pause":                {"release_train.pause", "release_train"},
 	"POST /api/v1/release-trains/:id/advance":              {"release_train.advance", "release_train"},
 	"POST /api/v1/release-trains/:id/rollback":             {"release_train.rollback", "release_train"},
 }
@@ -175,6 +176,7 @@ var auditIgnoredWriteRoutes = map[string]struct{}{
 	"POST /api/v1/webhooks/argocd":                {},
 	"POST /api/v1/webhooks/jenkins":               {},
 	"POST /api/v1/webhooks/git":                   {},
+	"POST /api/v1/webhooks/gitops":                {},
 	"POST /api/v1/open/pipelines/callback":        {},
 	"POST /api/v1/settings/ldap/test":             {},
 	"POST /api/v1/settings/jenkins/test":          {},

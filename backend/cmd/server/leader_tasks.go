@@ -58,19 +58,23 @@ func newKubernetesClient() (clientset.Interface, error) {
 
 // leaderTaskDeps leader-only 任务的依赖集中注入（main.go 装配后传入）
 type leaderTaskDeps struct {
-	cfg              *config.Config
-	deploySvc        *service.DeploymentService
-	pipelineSvc      *service.PipelineService
-	approvalSvc      *service.ApprovalService
-	outboxDispatcher *service.OutboxDispatcher
-	auditDispatcher  *service.AuditOutboxDispatcher
-	driftWatcher     *service.DriftAttributionWatcher
-	eventDispatcher  *eventbus.Dispatcher
-	envSvc           *service.EnvironmentService
-	retentionSvc     *service.RetentionService
-	ldapSvc          *service.LDAPService
-	appSvc           *service.ApplicationService
-	takeoverSvc      *service.TakeoverService
+	cfg                       *config.Config
+	deploySvc                 *service.DeploymentService
+	pipelineSvc               *service.PipelineService
+	approvalSvc               *service.ApprovalService
+	outboxDispatcher          *service.OutboxDispatcher
+	auditDispatcher           *service.AuditOutboxDispatcher
+	driftWatcher              *service.DriftAttributionWatcher
+	eventDispatcher           *eventbus.Dispatcher
+	envSvc                    *service.EnvironmentService
+	retentionSvc              *service.RetentionService
+	ldapSvc                   *service.LDAPService
+	appSvc                    *service.ApplicationService
+	takeoverSvc               *service.TakeoverService
+	releaseTrainSvc           *service.ReleaseTrainService
+	credExpiryScanner         *service.CredentialExpiryScanner
+	autoSleepScheduler        *service.EnvAutoSleepScheduler
+	prepareGitOpsSnapshotSync func(ctx context.Context)
 	// artifactUsage 制品用量统计入口（按后端分派：local 目录扫描 / s3 桶聚合；
 	// nil 表示制品存储不可用，跳过用量导出）
 	artifactUsage artifact.UsageReporter
@@ -304,11 +308,38 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 
 	// 8. 应用部署配置快照刷新(每 5 分钟):展示层读库内快照,GitLab 抖动不影响
 	// 列表/详情;编辑入口(template-values)仍实时读 GitLab。
-	// 启动延迟 1 分钟错开启动高峰;快照缺失时 API 读取路径已有同步兜底
+	// 每轮同步前轻量探测配置仓分支 HEAD 变化，一旦外部 Git 有新提交立即刷新对应绑定应用快照与 external_git 记录
 	drainTasks["配置快照刷新"] = startLeaderTicker(ctx, "application.configSnapshotSyncer", time.Minute, 5*time.Minute, 10*time.Minute, func(runCtx context.Context) error {
+		if d.prepareGitOpsSnapshotSync != nil {
+			d.prepareGitOpsSnapshotSync(runCtx)
+		}
 		d.appSvc.SyncDeploymentConfigSnapshots(runCtx)
 		return nil
 	})
+
+	// 8.2 多服务组合发版单周期对账与 auto_advance 自动推进（每 15s）：
+	// 同步 running 发版单子项状态，任一子项失败/驳回自动暂停发版单，当前波次全部成功且开启 auto_advance 时自动推进下一波次
+	if d.releaseTrainSvc != nil {
+		drainTasks["组合发版单对账"] = startLeaderTicker(ctx, "releaseTrain.reconciler", 15*time.Second, 15*time.Second, 30*time.Second, d.releaseTrainSvc.ReconcileRunningTrains)
+	}
+
+	// 8.4 基础设施凭证到期 7 天预警巡检（启动 30s 首轮，此后每 12h）：
+	// 按每日幂等键 cred_expiry:<kind>:<id>:<YYYY-MM-DD> 投递发件箱，由企微/飞书/钉钉卡片提醒管理员每天一次
+	if d.credExpiryScanner != nil {
+		drainTasks["凭证到期巡检"] = startLeaderTicker(ctx, "credential.expiryScanner", 30*time.Second, 12*time.Hour, 2*time.Minute, func(runCtx context.Context) error {
+			n, err := d.credExpiryScanner.ScanOnce(runCtx)
+			if n > 0 {
+				logger.L.Info("基础设施凭证到期预警通知已入箱", zap.Int("enqueued", n))
+			}
+			return err
+		})
+	}
+
+	// 8.6 非生产 GitOps 环境定时自动休眠与唤醒调度器（FinOps，每 60s 巡检）：
+	// 支持 HH:MM 简写与 5 段式 Cron，按环境配置自动执行夜间/周末休眠与工作日唤醒
+	if d.autoSleepScheduler != nil {
+		drainTasks["环境定时休眠调度"] = startLeaderTicker(ctx, "environment.autoSleepScheduler", 30*time.Second, time.Minute, 3*time.Minute, d.autoSleepScheduler.RunOnce)
+	}
 
 	// 9. 超期在途部署清理（每 1 小时）：超过平台设置「在途部署清理阈值」
 	// （引导默认 DEPLOYMENT_STALE_THRESHOLD_DAYS=7 天，0=关闭）仍停留在

@@ -201,9 +201,10 @@ func sshJobSpec(in sshJobInput) *batchv1.Job {
 						},
 					}},
 					Containers: []corev1.Container{{
-						Name:    sshContainerName,
-						Image:   in.image,
-						Command: []string{"/bin/sh", "-c", containerScript(in.cfg)},
+						Name:            sshContainerName,
+						Image:           in.image,
+						ImagePullPolicy: corev1.PullIfNotPresent,
+						Command:         []string{"/bin/sh", "-c", containerScript(in.cfg)},
 						VolumeMounts: []corev1.VolumeMount{{
 							Name:      "ssh-auth",
 							MountPath: "/root/.ssh",

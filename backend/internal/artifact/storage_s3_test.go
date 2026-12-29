@@ -356,3 +356,54 @@ func TestLocalStorageUsageBytes(t *testing.T) {
 		t.Errorf("UsageBytes = %d, want 105", total)
 	}
 }
+
+func TestS3StorageRegionBucketLookupAndSkipMakeBucket(t *testing.T) {
+	f := newFakeS3()
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+
+	if _, err := NewS3Storage(S3Options{
+		Endpoint:     srv.URL,
+		AccessKey:    "ak",
+		SecretKey:    "sk",
+		Bucket:       "cloud-artifacts",
+		BucketLookup: "invalid-style",
+	}); err == nil {
+		t.Fatal("非法 BucketLookup 应拒绝构造")
+	}
+
+	s, err := NewS3Storage(S3Options{
+		Endpoint:       srv.URL,
+		AccessKey:      "ak",
+		SecretKey:      "sk",
+		Bucket:         "cloud-artifacts",
+		Region:         "cn-north-4",
+		BucketLookup:   "path",
+		SkipMakeBucket: true,
+	})
+	if err != nil {
+		t.Fatalf("NewS3Storage 失败: %v", err)
+	}
+	if s.Region() != "cn-north-4" {
+		t.Fatalf("Region = %q, want cn-north-4", s.Region())
+	}
+
+	// SkipMakeBucket=true 且桶不存在时必须报错且不调用 MakeBucket
+	if err := s.EnsureBucket(context.Background()); err == nil {
+		t.Fatal("SkipMakeBucket=true 且桶不存在时 EnsureBucket 应返回错误")
+	}
+	if f.created != 0 {
+		t.Fatalf("SkipMakeBucket=true 不应发起自动建桶, created=%d", f.created)
+	}
+
+	// 预先存在桶时 EnsureBucket 仅做探测并成功通过
+	f.mu.Lock()
+	f.buckets["cloud-artifacts"] = map[string][]byte{}
+	f.mu.Unlock()
+	if err := s.EnsureBucket(context.Background()); err != nil {
+		t.Fatalf("预先建好桶后 SkipMakeBucket=true 的 EnsureBucket 应通过: %v", err)
+	}
+	if f.created != 0 {
+		t.Fatalf("预先建好桶不应触发 MakeBucket, created=%d", f.created)
+	}
+}

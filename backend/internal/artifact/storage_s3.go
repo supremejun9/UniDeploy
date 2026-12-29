@@ -23,10 +23,13 @@ import (
 )
 
 // DefaultBucketArtifacts 制品库桶默认名（S3_BUCKET_ARTIFACTS 缺省值）
-const DefaultBucketArtifacts = "unideploy-artifacts"
+const (
+	DefaultBucketArtifacts = "unideploy-artifacts"
+	defaultS3Region        = "us-east-1"
+)
 
 // S3Options S3 后端构造参数（main.go 从 config.S3Config 填充：
-// 连接信息与工作区桶共用同一 MinIO 集群，桶独立）
+// 连接信息与工作区桶共用同一 MinIO / 外置云对象存储，桶独立）
 type S3Options struct {
 	// Endpoint host[:port]，允许带 http(s):// 前缀（前缀同时决定 TLS，优先于 Secure）
 	Endpoint string
@@ -38,12 +41,20 @@ type S3Options struct {
 	Bucket string
 	// Secure 是否 TLS
 	Secure bool
+	// Region 对象存储区域（S3_REGION，空值默认 us-east-1）
+	Region string
+	// BucketLookup 寻址风格（S3_BUCKET_LOOKUP：auto | dns | path，空值默认 auto）
+	BucketLookup string
+	// SkipMakeBucket 为 true 时 EnsureBucket 仅探测桶存在性而不调用账号级 MakeBucket
+	SkipMakeBucket bool
 }
 
 // S3Storage S3 兼容对象存储后端
 type S3Storage struct {
-	mc     *minio.Client
-	bucket string
+	mc             *minio.Client
+	bucket         string
+	region         string
+	skipMakeBucket bool
 }
 
 // 编译期确认 S3Storage 满足存储接口与用量统计接口
@@ -51,6 +62,19 @@ var (
 	_ Storage       = (*S3Storage)(nil)
 	_ UsageReporter = (*S3Storage)(nil)
 )
+
+func parseBucketLookup(raw string) (minio.BucketLookupType, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return minio.BucketLookupAuto, nil
+	case "dns":
+		return minio.BucketLookupDNS, nil
+	case "path":
+		return minio.BucketLookupPath, nil
+	default:
+		return minio.BucketLookupAuto, fmt.Errorf("不支持的 S3 寻址风格 S3_BUCKET_LOOKUP=%q（仅支持 auto / dns / path）", raw)
+	}
+}
 
 // NewS3Storage 构造制品 S3 后端；minio.New 不发起网络请求，
 // 连通性由 EnsureBucket（启动时调用）与首个操作暴露。
@@ -62,12 +86,20 @@ func NewS3Storage(opt S3Options) (*S3Storage, error) {
 	if opt.AccessKey == "" || opt.SecretKey == "" {
 		return nil, fmt.Errorf("制品 S3 存储配置不完整：S3_ENDPOINT 已配置但缺少 S3_ACCESS_KEY / S3_SECRET_KEY")
 	}
+	lookup, err := parseBucketLookup(opt.BucketLookup)
+	if err != nil {
+		return nil, err
+	}
 	bucket := strings.TrimSpace(opt.Bucket)
 	if bucket == "" {
 		bucket = DefaultBucketArtifacts
 	}
+	region := strings.TrimSpace(opt.Region)
+	if region == "" {
+		region = defaultS3Region
+	}
 	secure := opt.Secure
-	endpoint := opt.Endpoint
+	endpoint := strings.TrimSpace(opt.Endpoint)
 	switch {
 	case strings.HasPrefix(endpoint, "https://"):
 		secure = true
@@ -77,22 +109,29 @@ func NewS3Storage(opt S3Options) (*S3Storage, error) {
 		endpoint = strings.TrimPrefix(endpoint, "http://")
 	}
 	mc, err := minio.New(strings.TrimRight(endpoint, "/"), &minio.Options{
-		Creds:  credentials.NewStaticV4(opt.AccessKey, opt.SecretKey, ""),
-		Secure: secure,
-		// 与 storage.Client 一致：显式 region 避免 Presign/路径操作前的
-		// GetBucketLocation 探测（MinIO 部署默认 us-east-1）
-		Region: "us-east-1",
+		Creds:        credentials.NewStaticV4(opt.AccessKey, opt.SecretKey, ""),
+		Secure:       secure,
+		Region:       region,
+		BucketLookup: lookup,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("初始化制品对象存储客户端失败: %w", err)
 	}
-	return &S3Storage{mc: mc, bucket: bucket}, nil
+	return &S3Storage{
+		mc:             mc,
+		bucket:         bucket,
+		region:         region,
+		skipMakeBucket: opt.SkipMakeBucket,
+	}, nil
 }
 
 // Bucket 制品库桶名（诊断信息用）
 func (s *S3Storage) Bucket() string { return s.bucket }
 
-// EnsureBucket 幂等确保制品桶存在（平台启动时调用；照搬 storage.Client 建桶模式）
+// Region 制品库对象存储区域
+func (s *S3Storage) Region() string { return s.region }
+
+// EnsureBucket 幂等确保制品桶存在（平台启动时调用；SkipMakeBucket=true 时仅探测不调账号级 MakeBucket）
 func (s *S3Storage) EnsureBucket(ctx context.Context) error {
 	exists, err := s.mc.BucketExists(ctx, s.bucket)
 	if err != nil {
@@ -101,7 +140,10 @@ func (s *S3Storage) EnsureBucket(ctx context.Context) error {
 	if exists {
 		return nil
 	}
-	if err := s.mc.MakeBucket(ctx, s.bucket, minio.MakeBucketOptions{}); err != nil {
+	if s.skipMakeBucket {
+		return fmt.Errorf("制品桶 %q 不存在（已启用 S3_SKIP_MAKE_BUCKET 跳过账号级自动建桶，请预先在对象存储中创建该桶）", s.bucket)
+	}
+	if err := s.mc.MakeBucket(ctx, s.bucket, minio.MakeBucketOptions{Region: s.region}); err != nil {
 		return fmt.Errorf("创建制品桶失败: %w", err)
 	}
 	return nil

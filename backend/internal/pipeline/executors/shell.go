@@ -190,9 +190,10 @@ func shellJobSpec(in shellJobInput) *batchv1.Job {
 					// 持 K8s API 凭据等于把权限放大到集群控制面
 					AutomountServiceAccountToken: newBoolPtr(false),
 					Containers: []corev1.Container{{
-						Name:    shellContainerName,
-						Image:   in.image,
-						Command: []string{"/bin/sh", "-c", in.script},
+						Name:            shellContainerName,
+						Image:           in.image,
+						ImagePullPolicy: corev1.PullIfNotPresent,
+						Command:         []string{"/bin/sh", "-c", in.script},
 						Env:     buildEnv(in.variables),
 						Resources: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{

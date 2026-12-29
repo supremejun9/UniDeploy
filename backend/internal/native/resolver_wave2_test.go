@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/unideploy/unideploy/internal/model"
@@ -61,5 +62,61 @@ func TestResolverDoesNotEvictCacheOnContextCancelOrTimeout(t *testing.T) {
 	}
 	if c1 != c2 {
 		t.Fatal("瞬时取消/超时后恢复应继续复用原缓存客户端")
+	}
+}
+
+func TestResolverBuildkitOptionsGlobalFallbackAndOfflinePullPolicy(t *testing.T) {
+	src := &toggleErrEnvSource{
+		env: &model.Environment{
+			ID:           "env-job-default",
+			Name:         "dev",
+			BuildkitMode: "job",
+		},
+	}
+	r := NewResolver(NewClientWithClientset("unideploy-builds", fake.NewSimpleClientset()), src)
+	r.SetDefaultBuildkitOptions("daemon", "tcp://global-buildkitd:1234")
+
+	// 1) 未绑定环境（envID=""）回退全局配置
+	mode, addr := r.ResolveBuildkitOptions(context.Background(), "")
+	if mode != "daemon" || addr != "tcp://global-buildkitd:1234" {
+		t.Fatalf("未绑定环境应回退平台全局配置，实际 mode=%q addr=%q", mode, addr)
+	}
+
+	// 2) 环境为默认 job 且无独立 daemon 地址时回退全局 daemon 池
+	mode, addr = r.ResolveBuildkitOptions(context.Background(), "env-job-default")
+	if mode != "daemon" || addr != "tcp://global-buildkitd:1234" {
+		t.Fatalf("默认 job 环境无独立地址应回退全局 daemon 池，实际 mode=%q addr=%q", mode, addr)
+	}
+
+	// 3) 环境显式配置了独立 daemon 地址时优先采用环境级地址
+	src.env = &model.Environment{
+		ID:                 "env-custom",
+		Name:               "uat",
+		BuildkitMode:       "daemon",
+		BuildkitDaemonAddr: "tcp://uat-buildkitd:1234",
+	}
+	mode, addr = r.ResolveBuildkitOptions(context.Background(), "env-custom")
+	if mode != "daemon" || addr != "tcp://uat-buildkitd:1234" {
+		t.Fatalf("环境显式配置应优先，实际 mode=%q addr=%q", mode, addr)
+	}
+
+	// 4) BuildJobSpec 离线集群防护：Init 与主容器显式声明 PullIfNotPresent
+	job, err := BuildJobSpec(BuildInput{
+		JobName:            "build-offline-1",
+		RunID:              "run-1",
+		PipelineID:         "pipe-1",
+		GitSecretName:      "git-sec",
+		RegistrySecretName: "reg-sec",
+		ImageRef:           "harbor.local/team/app:v1",
+		DockerfilePath:     "/Dockerfile",
+	})
+	if err != nil {
+		t.Fatalf("BuildJobSpec 失败: %v", err)
+	}
+	if job.Spec.Template.Spec.InitContainers[0].ImagePullPolicy != corev1.PullIfNotPresent {
+		t.Fatalf("InitContainer ImagePullPolicy 应为 PullIfNotPresent")
+	}
+	if job.Spec.Template.Spec.Containers[0].ImagePullPolicy != corev1.PullIfNotPresent {
+		t.Fatalf("主容器 ImagePullPolicy 应为 PullIfNotPresent")
 	}
 }
