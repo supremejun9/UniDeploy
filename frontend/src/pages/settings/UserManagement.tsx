@@ -257,7 +257,7 @@ export default function UserManagementPage() {
               setRoleFilter(v)
               setPage(1)
             }}
-            options={roleOptions.map((r) => ({ label: r.label.split('（')[0], value: r.value }))}
+            options={allRoleOptions.map((r) => ({ label: r.shortLabel, value: r.value }))}
           />
           <Button
             icon={<ReloadOutlined />}
@@ -358,9 +358,11 @@ export default function UserManagementPage() {
         title="邀请用户"
         open={inviteOpen}
         onCancel={() => setInviteOpen(false)}
-        onOk={async () => {
-          const values = await inviteForm.validateFields()
-          inviteMutation.mutate(values)
+        onOk={() => {
+          void inviteForm
+            .validateFields()
+            .then((values) => inviteMutation.mutate(values))
+            .catch(() => undefined)
         }}
         confirmLoading={inviteMutation.isPending}
         okText="创建"
@@ -383,7 +385,7 @@ export default function UserManagementPage() {
             <Input placeholder="zhangsan@example.com" />
           </Form.Item>
           <Form.Item name="role" label="初始角色" rules={[{ required: true }]}>
-            <Select options={roleOptions} />
+            <Select options={allRoleOptions} />
           </Form.Item>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             创建成功后将生成一次性初始密码，请立即转交被邀请人

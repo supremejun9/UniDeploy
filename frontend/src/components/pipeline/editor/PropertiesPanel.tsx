@@ -4,7 +4,7 @@ import { SettingOutlined } from '@ant-design/icons'
 import { Button, Form, Input, InputNumber, Select, Spin, Switch, Tag, message } from 'antd'
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
 import { testNotifyWebhook } from '../../../api/pipelines'
-import { listUsers } from '../../../api/users'
+import { listUserOptions } from '../../../api/users'
 import { listRoles } from '../../../api/settings'
 import { listEnvironments } from '../../../api/environments'
 import { extractErrorMessage } from '../../../api/client'
@@ -74,28 +74,45 @@ export default function PropertiesPanel({
 
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
-  const canListUsers = !user || hasPerm(user, permissions, PERM.UsersView)
   const canListRoles = !user || hasPerm(user, permissions, PERM.SettingsView)
 
   const usersQuery = useQuery({
-    queryKey: ['users'],
-    queryFn: () => listUsers(),
-    enabled: selected?.data.nodeType === 'approval' && canListUsers,
+    queryKey: ['user-options', 'approvers'],
+    queryFn: () => listUserOptions(),
+    enabled: selected?.data.nodeType === 'approval',
+    staleTime: 60_000,
     retry: false,
   })
+  const canListUsers = !usersQuery.isError
   const rolesQuery = useQuery({
     queryKey: ['roles'],
     queryFn: listRoles,
     enabled: selected?.data.nodeType === 'approval' && canListRoles,
     retry: false,
   })
-  const roleOptions =
+  const rawRoleOptions =
     rolesQuery.data && rolesQuery.data.length > 0
       ? rolesQuery.data.map((r) => ({
           value: r.name,
           label: r.is_system ? r.name : `${r.name}（自定义）`,
         }))
       : APPROVER_ROLE_OPTIONS.map((r) => ({ value: r, label: r }))
+  const seenApproverValues = new Set<string>()
+  const roleOptions = rawRoleOptions.filter((r) => {
+    if (!r.value || seenApproverValues.has(r.value)) return false
+    seenApproverValues.add(r.value)
+    return true
+  })
+  const userOptions = (usersQuery.data ?? []).flatMap((u) => {
+    if (!u.username || seenApproverValues.has(u.username)) return []
+    seenApproverValues.add(u.username)
+    return [
+      {
+        value: u.username,
+        label: u.email ? `${u.username}（${u.email}）` : u.username,
+      },
+    ]
+  })
 
   const deployEnvsQuery = useQuery({
     queryKey: ['environments-active'],
@@ -314,10 +331,7 @@ export default function PropertiesPanel({
                         {
                           label: '用户',
                           title: '用户',
-                          options: (usersQuery.data ?? []).map((u) => ({
-                            value: u.username,
-                            label: `${u.username}（${u.role}）`,
-                          })),
+                          options: userOptions,
                         },
                       ]
                     : []),

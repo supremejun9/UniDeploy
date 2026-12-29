@@ -596,7 +596,7 @@ describe('应用主列单行展示与冗余列收敛', () => {
 
     const hostRow = screen.getByRole('link', { name: 'demo-host-web' }).closest('tr') as HTMLElement
     expect(within(hostRow).getByText('主机')).toBeInTheDocument()
-    expect(within(hostRow).getByRole('link', { name: /1\.27-alpine/ })).toHaveAttribute('href', '/pipeline-runs/run-1')
+    expect(within(hostRow).getByRole('link', { name: /1\.27-alpine/ })).toHaveAttribute('href', '/pipelines/dag-runs/run-1')
 
     const newRow = screen.getByRole('link', { name: 'brand-new' }).closest('tr') as HTMLElement
     expect(within(newRow).getByText('暂未发布')).toBeInTheDocument()

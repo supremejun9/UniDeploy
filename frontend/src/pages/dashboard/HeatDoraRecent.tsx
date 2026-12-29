@@ -116,10 +116,7 @@ export function HeatPanel({ query }: { query: { data?: HeatmapResult; isLoading:
               const share = total > 0 && v > 0 ? ` (${Math.round((v / total) * 100)}%)` : ''
               return (
                 <Tooltip key={d} title={`${DOW_LABELS[col]} ${meta.label} · ${v} 次${share}`}>
-                  <span
-                    className={`ud-heat-cell is-l${lv}`}
-                    title={`${DOW_LABELS[col]} ${meta.label} · ${v} 次`}
-                  >
+                  <span className={`ud-heat-cell is-l${lv}`}>
                     {v > 0 ? <span className="ud-heat-val">{v}</span> : null}
                   </span>
                 </Tooltip>

@@ -1,6 +1,6 @@
 import { Outlet, useNavigate } from 'react-router-dom'
-import { Button, Result } from 'antd'
-import { usePlatformFeatures } from '../api/features'
+import { Button, Result, Spin } from 'antd'
+import { DEFAULT_PLATFORM_FEATURES, usePlatformFeaturesQuery } from '../api/features'
 import type { PlatformFeatures } from '../api/features'
 import { useAuthStore } from '../stores/authStore'
 
@@ -18,7 +18,17 @@ export default function FeatureRoute({
 }: FeatureRouteProps) {
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
-  const features = usePlatformFeatures(!!user)
+  const featuresQuery = usePlatformFeaturesQuery(!!user)
+
+  if (featuresQuery.isLoading) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', padding: 64 }}>
+        <Spin />
+      </div>
+    )
+  }
+
+  const features = featuresQuery.data ?? DEFAULT_PLATFORM_FEATURES
 
   if (!features[feature]) {
     return (

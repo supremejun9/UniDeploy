@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -36,11 +36,13 @@ import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import type {
   Application,
+  ApplicationEnvPermissions,
   ApplicationGitOpsBinding,
   EnvVarSummary,
   ProbeSpec,
 } from '../../types/application'
 import type { Environment } from '../../types/environment'
+import { resolveEnvActionPermission } from '../../utils/envPermissions'
 import {
   isPlaintextSensitiveEnv,
   type ApplicationEnvironmentBinding,
@@ -53,6 +55,7 @@ interface RuntimeConfigDrawerProps {
   environmentName?: string
   env?: Environment
   binding?: ApplicationEnvironmentBinding
+  envPermissions?: ApplicationEnvPermissions
   onClose: () => void
   onOpenYamlTab?: () => void
 }
@@ -109,6 +112,7 @@ export default function RuntimeConfigDrawer({
   environmentName,
   env,
   binding,
+  envPermissions,
   onClose,
   onOpenYamlTab,
 }: RuntimeConfigDrawerProps) {
@@ -130,6 +134,7 @@ export default function RuntimeConfigDrawer({
   })
   const [description, setDescription] = useState('')
   const [pendingResult, setPendingResult] = useState<ConfigChangeSaveResult | null>(null)
+  const initializedRef = useRef<string | null>(null)
 
   const valuesQuery = useQuery({
     queryKey: ['application-values', user?.id, app.id, environmentId ?? ''],
@@ -150,11 +155,18 @@ export default function RuntimeConfigDrawer({
   const summary = snapshot?.manifest_summary
   const deployCfg = snapshot?.deployment_config
 
-  const permitted =
+  const fallbackCanEdit =
     hasPerm(user, permissions, PERM.ApplicationsEdit) &&
     hasPerm(user, permissions, PERM.DeploymentsCreate) &&
     (isAdminUser(user) ||
       Boolean(membersQuery.data?.some((m) => m.user_id === user?.id && m.role === 'owner')))
+  const editPerm = resolveEnvActionPermission(
+    envPermissions,
+    'edit_config',
+    fallbackCanEdit,
+    '当前账号无编辑运行配置权限，请联系管理员',
+  )
+  const permitted = editPerm.allowed
 
   const bindingMeta = binding as ApplicationGitOpsBinding | undefined
   const hpaManaged = Boolean(
@@ -166,11 +178,15 @@ export default function RuntimeConfigDrawer({
 
   useEffect(() => {
     if (!open) {
+      initializedRef.current = null
       setPendingResult(null)
       setDescription('')
       return
     }
     if (!snapshot || valuesQuery.isFetching) return
+    const initKey = `${app.id}:${environmentId ?? ''}`
+    if (initializedRef.current === initKey) return
+    initializedRef.current = initKey
 
     const initReplicas = summary?.replicas ?? deployCfg?.replicas ?? app.default_replicas ?? 1
     setReplicas(initReplicas)
@@ -228,7 +244,7 @@ export default function RuntimeConfigDrawer({
     } else {
       setProbe({ enabled: false, type: 'http', path: '/healthz', port: 8080 })
     }
-  }, [open, snapshot, valuesQuery.isFetching, summary, deployCfg, app, bindingMeta?.target_container])
+  }, [open, snapshot, valuesQuery.isFetching, summary, deployCfg, app, bindingMeta?.target_container, environmentId])
 
   const sensitiveEnvNames = useMemo(
     () =>
@@ -532,9 +548,9 @@ export default function RuntimeConfigDrawer({
                 >
                   <Space size={6}>
                     <Typography.Text strong>容器：{container.name}</Typography.Text>
-                    {(summary?.target_container === container.name || idx === 0) && (
-                      <Tag color="blue">主容器</Tag>
-                    )}
+                    {(summary?.target_container
+                      ? summary.target_container === container.name
+                      : idx === 0) && <Tag color="blue">主容器</Tag>}
                   </Space>
                   {permitted && (
                     <Space size={[4, 4]} wrap>

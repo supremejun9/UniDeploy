@@ -221,6 +221,7 @@ export default function ApplicationDetailPage() {
           environmentName={detail.activeEnvName}
           env={activeEnv}
           binding={detail.envBinding}
+          envPermissions={detail.envPermissionsQuery.data}
           onClose={() => setRuntimeConfigOpen(false)}
           onOpenYamlTab={detail.onOpenDeploymentConfig}
         />

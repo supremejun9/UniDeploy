@@ -1,4 +1,5 @@
 import { apiGet, apiPost } from './client'
+import type { ConfigChangeSaveResult } from './applications'
 
 import type {
   DashboardActivity,
@@ -89,8 +90,8 @@ export async function commitDriftBackfill(payload: {
   application: string
   target_content: string
   ignore_fields?: string[]
-}): Promise<{ commit_id: string }> {
-  const res = await apiPost<{ commit_id: string }>(
+}): Promise<ConfigChangeSaveResult> {
+  const res = await apiPost<ConfigChangeSaveResult>(
     '/v1/dashboard/drift/backfill',
     payload,
   )

@@ -268,7 +268,7 @@ func TestDORAIncludesTakeoverItems(t *testing.T) {
 	}
 }
 
-// TestDashboardDrift R29：ArgoCD OutOfSync 应用聚合展示
+// TestDashboardDrift R29：ArgoCD OutOfSync 应用聚合展示（v2.0 平台绑定口径，排除未纳管外部应用）
 func TestDashboardDrift(t *testing.T) {
 	if testDB == nil {
 		t.Skip("集成测试未初始化")
@@ -282,6 +282,7 @@ func TestDashboardDrift(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[
 			{"metadata":{"name":"drift-app"},"spec":{"destination":{"server":"` + clusterURL + `"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"OutOfSync"}}},
 			{"metadata":{"name":"synced-app"},"spec":{"destination":{"server":"` + clusterURL + `"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"}}},
+			{"metadata":{"name":"unmanaged-app"},"spec":{"destination":{"server":"` + clusterURL + `"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"OutOfSync"}}},
 			{"metadata":{"name":"other-cluster"},"spec":{"destination":{"server":"https://elsewhere.example.com"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"OutOfSync"}}}
 		]}`))
 	})
@@ -299,6 +300,28 @@ func TestDashboardDrift(t *testing.T) {
 	if err := testDB.Create(env).Error; err != nil {
 		t.Fatalf("创建环境失败: %v", err)
 	}
+	seedBoundApp := func(appName, argoName string, targetEnv *model.Environment) {
+		app := &model.Application{Name: appName, CreatedBy: "admin"}
+		if err := testDB.Create(app).Error; err != nil {
+			t.Fatalf("创建应用 %s 失败: %v", appName, err)
+		}
+		binding := &model.ApplicationGitOpsBinding{
+			ApplicationID:     app.ID,
+			EnvironmentID:     targetEnv.ID,
+			Namespace:         appName,
+			RepoURL:           "https://gitlab.example.com/team/config.git",
+			Revision:          "master",
+			KustomizePath:     "envs/" + targetEnv.Name + "/" + appName,
+			WorkloadKind:      model.WorkloadKindDeployment,
+			WorkloadName:      appName,
+			ArgoCDApplication: argoName,
+		}
+		if err := testDB.Create(binding).Error; err != nil {
+			t.Fatalf("创建绑定 %s 失败: %v", argoName, err)
+		}
+	}
+	seedBoundApp("drift-app", "drift-app", env)
+	seedBoundApp("synced-app", "synced-app", env)
 
 	resp := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/dashboard/drift", adminTok, nil), http.StatusOK, 0)
 	var drift struct {
@@ -313,15 +336,20 @@ func TestDashboardDrift(t *testing.T) {
 	if err := json.Unmarshal(resp.Data, &drift); err != nil {
 		t.Fatalf("解析漂移响应失败: %v", err)
 	}
-	// 只统计指向本集群的应用：other-cluster 被过滤
+	// 只统计平台已绑定纳管的应用：unmanaged-app 与 other-cluster 均被排除
 	if drift.TotalApps != 2 {
-		t.Fatalf("本集群应用总数应 2: %d", drift.TotalApps)
+		t.Fatalf("本集群平台纳管应用总数应 2: %d", drift.TotalApps)
 	}
 	if drift.DriftApps != 1 || len(drift.Items) != 1 {
 		t.Fatalf("漂移应用应 1: %d / %d", drift.DriftApps, len(drift.Items))
 	}
 	if drift.Items[0].Application != "drift-app" || drift.Items[0].Environment != "drift-env" || drift.Items[0].SyncStatus != "OutOfSync" {
 		t.Fatalf("漂移条目不正确: %+v", drift.Items[0])
+	}
+	for _, it := range drift.Items {
+		if it.Application == "unmanaged-app" || it.Application == "other-cluster" {
+			t.Fatalf("未纳管外部 ArgoCD 应用不应出现在漂移列表中: %+v", it)
+		}
 	}
 
 	// 第二环境共享同一 ArgoCD 实例 + 同一集群：漂移汇总不得重复计数
@@ -354,8 +382,8 @@ func TestDashboardDrift(t *testing.T) {
 	}
 }
 
-// 共享同一 ArgoCD 的多个环境：in-cluster 应用按平台命名 -{envName} 归属对应环境，
-// 不再全部算给首个环境；无后缀匹配的归首个环境兜底且不重复计数
+// 共享同一 ArgoCD 的多个环境：按 application_gitops_bindings 精确归属对应环境，
+// 并排除未在平台绑定的外部游离 ArgoCD 应用
 func TestDashboardDriftSharedArgoCDInClusterAttribution(t *testing.T) {
 	if testDB == nil {
 		t.Skip("集成测试未初始化")
@@ -368,8 +396,9 @@ func TestDashboardDriftSharedArgoCDInClusterAttribution(t *testing.T) {
 		{"metadata":{"name":"svc-%s"},"spec":{"destination":{"server":"https://kubernetes.default.svc"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"OutOfSync"}}},
 		{"metadata":{"name":"svc-%s"},"spec":{"destination":{"server":"https://kubernetes.default.svc"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"OutOfSync"}}},
 		{"metadata":{"name":"orphan-%s"},"spec":{"destination":{"server":"https://kubernetes.default.svc"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"OutOfSync"}}},
-		{"metadata":{"name":"synced-%s"},"spec":{"destination":{"server":"https://kubernetes.default.svc"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"}}}
-	]}`, envAName, envBName, stamp, stamp)
+		{"metadata":{"name":"synced-%s"},"spec":{"destination":{"server":"https://kubernetes.default.svc"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"}}},
+		{"metadata":{"name":"unmanaged-%s"},"spec":{"destination":{"server":"https://kubernetes.default.svc"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"OutOfSync"}}}
+	]}`, envAName, envBName, stamp, stamp, stamp)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -388,12 +417,38 @@ func TestDashboardDriftSharedArgoCDInClusterAttribution(t *testing.T) {
 			RegistryURL:   "registry.example.com/team",
 		}
 	}
-	if err := testDB.Create(mkEnv(envAName)).Error; err != nil {
+	envA := mkEnv(envAName)
+	envB := mkEnv(envBName)
+	if err := testDB.Create(envA).Error; err != nil {
 		t.Fatalf("创建环境 A 失败: %v", err)
 	}
-	if err := testDB.Create(mkEnv(envBName)).Error; err != nil {
+	if err := testDB.Create(envB).Error; err != nil {
 		t.Fatalf("创建环境 B 失败: %v", err)
 	}
+	seedBinding := func(appName, argoName string, targetEnv *model.Environment) {
+		app := &model.Application{Name: appName, CreatedBy: "admin"}
+		if err := testDB.Create(app).Error; err != nil {
+			t.Fatalf("创建应用 %s 失败: %v", appName, err)
+		}
+		binding := &model.ApplicationGitOpsBinding{
+			ApplicationID:     app.ID,
+			EnvironmentID:     targetEnv.ID,
+			Namespace:         appName,
+			RepoURL:           "https://gitlab.example.com/team/config.git",
+			Revision:          "master",
+			KustomizePath:     "envs/" + targetEnv.Name + "/" + appName,
+			WorkloadKind:      model.WorkloadKindDeployment,
+			WorkloadName:      appName,
+			ArgoCDApplication: argoName,
+		}
+		if err := testDB.Create(binding).Error; err != nil {
+			t.Fatalf("创建绑定 %s 失败: %v", argoName, err)
+		}
+	}
+	seedBinding("svc-a-"+stamp, "svc-"+envAName, envA)
+	seedBinding("svc-b-"+stamp, "svc-"+envBName, envB)
+	seedBinding("orphan-"+stamp, "orphan-"+stamp, envA)
+	seedBinding("synced-"+stamp, "synced-"+stamp, envA)
 
 	resp := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/dashboard/drift", adminTok, nil), http.StatusOK, 0)
 	var drift struct {
@@ -408,7 +463,7 @@ func TestDashboardDriftSharedArgoCDInClusterAttribution(t *testing.T) {
 		t.Fatalf("解析漂移响应失败: %v", err)
 	}
 	if drift.TotalApps != 4 {
-		t.Fatalf("共享 ArgoCD 组总应用应 4（不重复/不丢失）: %d items=%+v", drift.TotalApps, drift.Items)
+		t.Fatalf("共享 ArgoCD 组平台纳管总应用应 4（排除未纳管 unmanaged，不重复/不丢失）: %d items=%+v", drift.TotalApps, drift.Items)
 	}
 	if drift.DriftApps != 3 {
 		t.Fatalf("共享 ArgoCD 组漂移应 3: %d", drift.DriftApps)
@@ -424,9 +479,12 @@ func TestDashboardDriftSharedArgoCDInClusterAttribution(t *testing.T) {
 		t.Fatalf("svc-%s 应归属 %s（不得算给首个环境），实际 %q", envBName, envBName, gotEnv["svc-"+envBName])
 	}
 	if gotEnv["orphan-"+stamp] != envAName {
-		t.Fatalf("无后缀匹配应用应由首个环境兜底，实际 %q", gotEnv["orphan-"+stamp])
+		t.Fatalf("orphan-%s 应归属绑定环境 %s，实际 %q", stamp, envAName, gotEnv["orphan-"+stamp])
 	}
 	if _, ok := gotEnv["synced-"+stamp]; ok {
 		t.Fatal("Synced 应用不应出现在漂移条目")
+	}
+	if _, ok := gotEnv["unmanaged-"+stamp]; ok {
+		t.Fatal("未绑定纳管的外部 ArgoCD 应用不应出现在漂移条目")
 	}
 }

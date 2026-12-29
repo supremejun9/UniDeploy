@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AxiosError } from 'axios'
-import { apiDelete, apiGet, apiGetBlob, apiPatch, apiPost, apiPut, client, extractErrorMessage } from './client'
+import { apiDelete, apiGet, apiGetBlob, apiPatch, apiPost, apiPut, client, extractErrorMessage, registerOnUnauthorized } from './client'
 import { useAuthStore } from '../stores/authStore'
 
 const developer = {
@@ -71,6 +71,33 @@ describe('client 401 拦截', () => {
     }
   })
 
+  it('登录页与 OAuth 回调页内的 401 不再触发重定向，同时通知未授权监听器', async () => {
+    window.history.pushState({}, '', '/oauth2/callback?code=abc')
+    useAuthStore.getState().setAuth(developer)
+    const onUnauthorized = vi.fn()
+    const unsubscribe = registerOnUnauthorized(onUnauthorized)
+    const { stub, restore } = stubLocation()
+    try {
+      const adapter = vi.fn().mockImplementation((config) =>
+        Promise.reject(
+          new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, {}, {
+            status: 401,
+            statusText: 'Unauthorized',
+            headers: {},
+            config,
+            data: {},
+          } as never),
+        ),
+      )
+      await expect(client.get('/v1/profile', { adapter })).rejects.toBeTruthy()
+      expect(stub.assign).not.toHaveBeenCalled()
+      expect(onUnauthorized).toHaveBeenCalledTimes(1)
+    } finally {
+      unsubscribe()
+      restore()
+    }
+  })
+
   it('登录页内的 401 不再追加 redirect', async () => {
     window.history.pushState({}, '', '/login')
     useAuthStore.getState().setAuth(developer)
@@ -107,12 +134,22 @@ describe('extractErrorMessage', () => {
     expect(extractErrorMessage(err)).toBe('镜像版本不能为空')
   })
 
-  it('超时、断网、未知错误分别兜底', () => {
+  it('超时、断网、本地 Error 与未知错误分别处理', () => {
     const timeout = new AxiosError('timeout', 'ECONNABORTED')
     expect(extractErrorMessage(timeout)).toContain('超时')
     const offline = new AxiosError('Network Error', 'ERR_NETWORK')
     expect(extractErrorMessage(offline)).toContain('网络错误')
-    expect(extractErrorMessage(new Error('boom'))).toBe('请求失败，请稍后重试')
+    const emptyAxios = new AxiosError('Request failed with status code 500', 'ERR_BAD_RESPONSE', {} as never, {}, {
+      status: 500,
+      statusText: 'Internal Server Error',
+      headers: {},
+      config: {} as never,
+      data: {},
+    } as never)
+    expect(extractErrorMessage(emptyAxios)).toBe('请求失败，请稍后重试')
+    expect(extractErrorMessage(new Error('当前环境尚未配置构建流程'))).toBe('当前环境尚未配置构建流程')
+    expect(extractErrorMessage(new Error(''))).toBe('请求失败，请稍后重试')
+    expect(extractErrorMessage('unknown')).toBe('请求失败，请稍后重试')
   })
 })
 

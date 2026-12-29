@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -77,7 +78,24 @@ type wsFrame struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-// NewLogWSUpgrader 构建日志 WS 升级器：跨域白名单仅放行 CORS_ORIGINS 配置的前端源，
+// isAllowedWSOrigin 校验 WebSocket 握手 Origin：
+// 放行无 Origin 头（服务端/非浏览器客户端）、CORS_ORIGINS 白名单以及同源请求（Origin.Host == Request.Host，忽略大小写）。
+func isAllowedWSOrigin(r *http.Request, allowed map[string]struct{}) bool {
+	origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+	if origin == "" {
+		return true
+	}
+	if _, ok := allowed[origin]; ok {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, strings.TrimSpace(r.Host))
+}
+
+// NewLogWSUpgrader 构建日志 WS 升级器：跨域白名单放行 CORS_ORIGINS 配置的前端源及同源请求，
 // 无 Origin 头（同源/服务端客户端）放行
 func NewLogWSUpgrader(allowedOrigins []string) websocket.Upgrader {
 	allowed := make(map[string]struct{}, len(allowedOrigins))
@@ -88,12 +106,7 @@ func NewLogWSUpgrader(allowedOrigins []string) websocket.Upgrader {
 		ReadBufferSize:  8192,
 		WriteBufferSize: 8192,
 		CheckOrigin: func(r *http.Request) bool {
-			origin := strings.TrimRight(r.Header.Get("Origin"), "/")
-			if origin == "" {
-				return true
-			}
-			_, ok := allowed[origin]
-			return ok
+			return isAllowedWSOrigin(r, allowed)
 		},
 	}
 }

@@ -28,10 +28,14 @@ function subscribe(fn: TickFn): () => void {
 export default function RelativeTime({ value, suffix = '' }: { value: string; suffix?: string }) {
   const [, setTick] = useState(0)
   useEffect(() => subscribe(() => setTick((t) => t + 1)), [])
+  const parsed = value ? dayjs(value) : null
+  if (!parsed || !parsed.isValid()) {
+    return <span>-</span>
+  }
   return (
-    <Tooltip title={dayjs(value).format('YYYY-MM-DD HH:mm:ss')}>
+    <Tooltip title={parsed.format('YYYY-MM-DD HH:mm:ss')}>
       <span>
-        {dayjs(value).fromNow()}
+        {parsed.fromNow()}
         {suffix}
       </span>
     </Tooltip>

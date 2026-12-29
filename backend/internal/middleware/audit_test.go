@@ -399,3 +399,78 @@ func TestAuditBodyPassthrough(t *testing.T) {
 		t.Fatalf("JSON 请求体被截断: want %d, got %d", len(notes), got2.NotesLen)
 	}
 }
+
+// TestAuditApplicationSecretDataRedacted P0-1：业务 Secret 创建/更新路由必须整段脱敏 data，
+// 任意键名（如 DATABASE_URL / JWT_SIGNING_KEY）的明文值严禁进入审计记录，仅保留排序键名 data_keys。
+func TestAuditApplicationSecretDataRedacted(t *testing.T) {
+	cases := []struct {
+		name       string
+		method     string
+		tpl        string
+		path       string
+		wantAction string
+	}{
+		{
+			name:       "create secret",
+			method:     http.MethodPost,
+			tpl:        "/api/v1/applications/:id/secrets",
+			path:       "/api/v1/applications/app-1/secrets",
+			wantAction: "application.create_secret",
+		},
+		{
+			name:       "update secret",
+			method:     http.MethodPut,
+			tpl:        "/api/v1/applications/:id/secrets/:secretId",
+			path:       "/api/v1/applications/app-1/secrets/sec-1",
+			wantAction: "application.update_secret",
+		},
+	}
+
+	payload := `{"environment_id":"env-1","secret_name":"app-biz-secret","data":{"JWT_SIGNING_KEY":"eyJhbGciOiJIUzI1NiJ9.super-secret-jwt","DATABASE_URL":"postgres://admin:UltraSecretP@ss@10.0.0.5:5432/prod","STRIPE_LIVE":"sk_live_987654321"}}`
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newFakeAuditRepo()
+			r := newAuditTestRouter(repo, tc.method, tc.tpl)
+			doAuditRequest(t, r, tc.method, tc.path, payload)
+
+			entry := repo.waitEntry(t)
+			if entry.Action != tc.wantAction {
+				t.Fatalf("action = %q, want %q", entry.Action, tc.wantAction)
+			}
+			raw, err := json.Marshal(entry.Detail)
+			if err != nil {
+				t.Fatalf("marshal detail failed: %v", err)
+			}
+			rawStr := string(raw)
+			for _, leaked := range []string{
+				"super-secret-jwt",
+				"UltraSecretP@ss",
+				"postgres://admin",
+				"sk_live_987654321",
+			} {
+				if strings.Contains(rawStr, leaked) {
+					t.Fatalf("审计详情泄露业务 Secret 明文 %q: %s", leaked, rawStr)
+				}
+			}
+			if entry.Detail["data"] != redactedValue {
+				t.Fatalf("entry.Detail[data] = %#v, want %q", entry.Detail["data"], redactedValue)
+			}
+			keys, ok := entry.Detail["data_keys"].([]string)
+			if !ok {
+				t.Fatalf("entry.Detail[data_keys] 类型不符: %#v", entry.Detail["data_keys"])
+			}
+			wantKeys := []string{"DATABASE_URL", "JWT_SIGNING_KEY", "STRIPE_LIVE"}
+			if len(keys) != len(wantKeys) {
+				t.Fatalf("data_keys = %v, want %v", keys, wantKeys)
+			}
+			for i, wk := range wantKeys {
+				if keys[i] != wk {
+					t.Fatalf("data_keys[%d] = %q, want %q (all=%v)", i, keys[i], wk, keys)
+				}
+			}
+			if entry.Detail["environment_id"] != "env-1" {
+				t.Fatalf("非敏感元数据 environment_id 应保留: %#v", entry.Detail["environment_id"])
+			}
+		})
+	}
+}

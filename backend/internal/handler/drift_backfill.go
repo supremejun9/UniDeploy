@@ -135,7 +135,16 @@ func (h *ApplicationHandler) PutGitOpsIgnoreFields(c *gin.Context) {
 		response.Fail(c, errx.Validation("请求参数无效"))
 		return
 	}
-	out, err := h.svc.UpdateGitOpsIgnoreFields(c.Request.Context(), c.Param("id"), in.EnvironmentID, in.Fields, false)
+	envID := strings.TrimSpace(in.EnvironmentID)
+	if envID == "" {
+		envID = strings.TrimSpace(c.Query("environment_id"))
+	}
+	user := middleware.GetUser(c)
+	if err := h.svc.CheckEnvPermission(c.Request.Context(), c.Param("id"), envID, user, service.EnvActionEditConfig); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	out, err := h.svc.UpdateGitOpsIgnoreFields(c.Request.Context(), c.Param("id"), envID, in.Fields, false)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -152,6 +161,10 @@ func (h *ApplicationHandler) AppendDriftIgnoreFields(c *gin.Context) {
 		return
 	}
 	user := middleware.GetUser(c)
+	if err := h.svc.CheckDriftEnvPermission(c.Request.Context(), in.Environment, in.Application, user, service.EnvActionEditConfig); err != nil {
+		response.Fail(c, err)
+		return
+	}
 	out, err := h.svc.AppendDriftIgnoreFields(c.Request.Context(), in, user.ID, user.IsAdmin())
 	if err != nil {
 		response.Fail(c, err)

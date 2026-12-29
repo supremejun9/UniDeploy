@@ -170,3 +170,138 @@ func TestEnvironmentsParallelUnderSlowK8s(t *testing.T) {
 		t.Fatalf("TTL 内重复请求不应穿透: 计数 %d → %d", before, after)
 	}
 }
+
+// TestDashboardVisibilityExcludesSoftDeletedMembersAndIncludesProjectGroups 验证 P1-1：
+// 1) 已软删的直属应用成员不得再看到活动流或出现在 visibleAppNameSet；
+// 2) 活跃项目组成员继承应用可见性；软删项目组成员后立即失去可见性。
+func TestDashboardVisibilityExcludesSoftDeletedMembersAndIncludesProjectGroups(t *testing.T) {
+	db := dashTestDBHandle(t)
+	ctx := context.Background()
+	suffix := model.NewUUID()[:6]
+
+	env := &model.Environment{
+		Name:          "dash-vis-env-" + suffix,
+		K8sClusterURL: "https://k8s.local",
+		ArgoCDURL:     "https://argo.local",
+		RegistryURL:   "https://harbor.local",
+		IsActive:      true,
+	}
+	group := &model.ProjectGroup{Name: "dash-pg-" + suffix, Code: "dashpg" + suffix}
+	directUser := &model.User{Username: "dash-dir-" + suffix, Email: "dash-dir-" + suffix + "@test.local", Role: model.RoleDeveloper}
+	groupUser := &model.User{Username: "dash-grp-" + suffix, Email: "dash-grp-" + suffix + "@test.local", Role: model.RoleDeveloper}
+	for _, row := range []any{env, group, directUser, groupUser} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed row: %v", err)
+		}
+	}
+	appDirect := &model.Application{Name: "dash-direct-app-" + suffix, GitRepo: "https://git.local/d.git", CreatedBy: "admin"}
+	appGroup := &model.Application{Name: "dash-group-app-" + suffix, GitRepo: "https://git.local/g.git", CreatedBy: "admin", ProjectID: &group.ID}
+	for _, app := range []*model.Application{appDirect, appGroup} {
+		if err := db.Create(app).Error; err != nil {
+			t.Fatalf("seed app: %v", err)
+		}
+	}
+	depDirect := &model.DeploymentRecord{ApplicationID: appDirect.ID, EnvironmentID: env.ID, ImageTag: "v1", Status: model.DeploymentStatusSuccess, Operator: "admin"}
+	depGroup := &model.DeploymentRecord{ApplicationID: appGroup.ID, EnvironmentID: env.ID, ImageTag: "v1", Status: model.DeploymentStatusSuccess, Operator: "admin"}
+	pipeDirect := &model.Pipeline{ApplicationID: appDirect.ID, Provider: model.PipelineProviderNative}
+	for _, row := range []any{depDirect, depGroup, pipeDirect} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed deployment/pipeline: %v", err)
+		}
+	}
+	runDirect := &model.PipelineRun{PipelineID: pipeDirect.ID, Provider: model.PipelineProviderNative, Status: model.PipelineRunStatusSuccess, TriggeredBy: "admin"}
+	if err := db.Create(runDirect).Error; err != nil {
+		t.Fatalf("seed pipeline run: %v", err)
+	}
+
+	directMember := &model.ApplicationMember{ApplicationID: appDirect.ID, UserID: directUser.ID, Role: model.AppMemberRoleMember}
+	pgMember := &model.ProjectGroupMember{ProjectGroupID: group.ID, UserID: groupUser.ID, Role: model.AppMemberRoleMember}
+	if err := db.Create(directMember).Error; err != nil {
+		t.Fatalf("seed direct member: %v", err)
+	}
+	if err := db.Create(pgMember).Error; err != nil {
+		t.Fatalf("seed pg member: %v", err)
+	}
+
+	t.Cleanup(func() {
+		db.Unscoped().Delete(&model.PipelineRun{}, "id = ?", runDirect.ID)
+		db.Unscoped().Delete(&model.Pipeline{}, "id = ?", pipeDirect.ID)
+		db.Unscoped().Delete(&model.DeploymentRecord{}, "id IN ?", []string{depDirect.ID, depGroup.ID})
+		db.Unscoped().Delete(&model.ApplicationMember{}, "id = ?", directMember.ID)
+		db.Unscoped().Delete(&model.ProjectGroupMember{}, "id = ?", pgMember.ID)
+		db.Unscoped().Delete(&model.Application{}, "id IN ?", []string{appDirect.ID, appGroup.ID})
+		db.Unscoped().Delete(&model.ProjectGroup{}, "id = ?", group.ID)
+		db.Unscoped().Delete(&model.User{}, "id IN ?", []string{directUser.ID, groupUser.ID})
+		db.Unscoped().Delete(&model.Environment{}, "id = ?", env.ID)
+	})
+
+	svc := NewService(db, repository.NewEnvironmentRepository(db))
+
+	// 1. 活跃直属成员可见部署与构建活动，且 visibleAppNameSet 命中
+	items, err := svc.ActivityForUser(ctx, directUser.ID, false)
+	if err != nil {
+		t.Fatalf("ActivityForUser active direct: %v", err)
+	}
+	if len(items) < 2 {
+		t.Fatalf("活跃直属成员应看到部署+构建活动，实际 %+v", items)
+	}
+	vis, err := svc.visibleAppNameSet(ctx, directUser.ID)
+	if err != nil {
+		t.Fatalf("visibleAppNameSet active direct: %v", err)
+	}
+	if _, ok := vis[appDirect.Name]; !ok {
+		t.Fatalf("活跃直属成员 visibleAppNameSet 应含 %s: %+v", appDirect.Name, vis)
+	}
+
+	// 2. 软删直属成员后立即失去活动与漂移可见性
+	if err := db.Delete(directMember).Error; err != nil {
+		t.Fatalf("soft delete direct member: %v", err)
+	}
+	itemsAfter, err := svc.ActivityForUser(ctx, directUser.ID, false)
+	if err != nil {
+		t.Fatalf("ActivityForUser removed direct: %v", err)
+	}
+	if len(itemsAfter) != 0 {
+		t.Fatalf("已移除成员不应再看到任何活动，实际 %+v", itemsAfter)
+	}
+	visAfter, err := svc.visibleAppNameSet(ctx, directUser.ID)
+	if err != nil {
+		t.Fatalf("visibleAppNameSet removed direct: %v", err)
+	}
+	if _, ok := visAfter[appDirect.Name]; ok {
+		t.Fatalf("已移除成员 visibleAppNameSet 不得再含 %s: %+v", appDirect.Name, visAfter)
+	}
+
+	// 3. 活跃项目组成员继承可见性；软删后失去可见性
+	pgItems, err := svc.ActivityForUser(ctx, groupUser.ID, false)
+	if err != nil {
+		t.Fatalf("ActivityForUser active pg member: %v", err)
+	}
+	if len(pgItems) != 1 || pgItems[0].ApplicationName != appGroup.Name {
+		t.Fatalf("活跃项目组成员应继承看到 %s 活动，实际 %+v", appGroup.Name, pgItems)
+	}
+	pgVis, err := svc.visibleAppNameSet(ctx, groupUser.ID)
+	if err != nil {
+		t.Fatalf("visibleAppNameSet active pg member: %v", err)
+	}
+	if _, ok := pgVis[appGroup.Name]; !ok {
+		t.Fatalf("活跃项目组成员 visibleAppNameSet 应含 %s: %+v", appGroup.Name, pgVis)
+	}
+	if err := db.Delete(pgMember).Error; err != nil {
+		t.Fatalf("soft delete pg member: %v", err)
+	}
+	pgItemsAfter, err := svc.ActivityForUser(ctx, groupUser.ID, false)
+	if err != nil {
+		t.Fatalf("ActivityForUser removed pg member: %v", err)
+	}
+	if len(pgItemsAfter) != 0 {
+		t.Fatalf("已移除项目组成员不应再看到活动，实际 %+v", pgItemsAfter)
+	}
+	pgVisAfter, err := svc.visibleAppNameSet(ctx, groupUser.ID)
+	if err != nil {
+		t.Fatalf("visibleAppNameSet removed pg member: %v", err)
+	}
+	if _, ok := pgVisAfter[appGroup.Name]; ok {
+		t.Fatalf("已移除项目组成员 visibleAppNameSet 不得再含 %s", appGroup.Name)
+	}
+}

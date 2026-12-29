@@ -133,6 +133,14 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     })
   }
   const hasFilters = !!(status || search || createdAfter || createdBefore || applicationId || environmentId)
+  const invalidRange = !!(
+    createdAfter &&
+    createdBefore &&
+    dayjs(createdAfter).isValid() &&
+    dayjs(createdBefore).isValid() &&
+    dayjs(createdAfter).isAfter(dayjs(createdBefore))
+  )
+  const hasClientFilter = Boolean(search?.trim() || createdBefore)
   const { data: apps } = useQuery({
     queryKey: ['applications-for-pipeline'],
     queryFn: listApplicationOptions,
@@ -173,6 +181,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const runs = useQuery({
     queryKey: ['pipeline-runs-all', applicationId, queryParams],
     queryFn: () => listPipelineRuns(queryParams),
+    enabled: !invalidRange,
     refetchInterval: ({ state }) =>
       state.data?.items.some(isActive) ? (isSSEHealthy() ? 15000 : 3000) : false,
   })
@@ -420,7 +429,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   ]
   const retry = () => void runs.refetch()
   const loading = runs.isFetching && !runs.data
-  const canRefresh = true
+  const canRefresh = !invalidRange
   const empty = (
     <EmptyState
       description={
@@ -437,7 +446,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   return (
     <div className="ud-record-panel">
       {!embedded && <PageHeader title="构建记录" subtitle="追踪流水线构建、查看日志与交付产物。" />}
-      {runs.data && (
+      {runs.data && !invalidRange && (
         <div className="ud-statline" style={{ marginBottom: 12 }}>
           <div className="ud-statline-cell">
             <span className="ud-statline-label">构建记录总数</span>
@@ -650,7 +659,13 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
           </div>
         )}
         <div className="ud-record-results">
-          <span role="status">{runs.data ? `${runs.data.total} 条构建` : '构建结果'}</span>
+          <span role="status">
+            {runs.data
+              ? hasClientFilter
+                ? `当前页筛选 ${items.length} 条（共 ${runs.data.total} 条构建）`
+                : `${runs.data.total} 条构建`
+              : '构建结果'}
+          </span>
           {items.some(isActive) && (
             <StatusPill tone="running" pulsing>
               自动刷新
@@ -673,7 +688,9 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
             </Button>
           </div>
         </div>
-        {runs.isError && !runs.data ? (
+        {invalidRange ? (
+          <Alert type="warning" showIcon message="结束时间不能早于开始时间" />
+        ) : runs.isError && !runs.data ? (
           <Alert
             type="error"
             showIcon

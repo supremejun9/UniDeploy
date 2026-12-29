@@ -4,9 +4,14 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import TakeoverPreviewPage from './TakeoverPreviewPage'
+import { listEnvironments } from '../../api/environments'
 import { executeTakeover, previewTakeover } from '../../api/takeover'
+import type { Environment } from '../../types/environment'
 import type { TakeoverPreviewItem } from '../../types/takeover'
 
+vi.mock('../../api/environments', () => ({
+  listEnvironments: vi.fn(),
+}))
 vi.mock('../../api/takeover', () => ({
   previewTakeover: vi.fn(),
   executeTakeover: vi.fn(),
@@ -44,6 +49,10 @@ function renderAt(search: string) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(listEnvironments).mockResolvedValue([
+    { id: 'env-1', name: 'dev', is_production: false, is_active: true } as Environment,
+    { id: 'env-prod', name: 'prod', is_production: true, is_active: true } as Environment,
+  ])
 })
 
 describe('v2.0 原生 Kustomize 清单预览页（去 Helm 化）', () => {
@@ -136,5 +145,22 @@ describe('v2.0 原生 Kustomize 清单预览页（去 Helm 化）', () => {
     const takeButtons = screen.getAllByRole('button', { name: /^接\s?管$/ })
     expect(takeButtons[0]).toBeEnabled()
     expect(takeButtons[1]).toBeDisabled()
+  })
+
+  it('生产环境即使 URL 传入 allow_plaintext_env=1 也不会在环境加载完成前放行明文敏感变量', async () => {
+    vi.mocked(previewTakeover).mockResolvedValue({
+      previews: [
+        item({
+          app: 'prod-leak-app',
+          plaintext_sensitive_env: ['app/DB_PASSWORD'],
+        }),
+      ],
+    })
+    renderAt('?env_id=env-prod&apps=prod-leak-app&allow_plaintext_env=1')
+
+    expect(await screen.findByText('prod-leak-app')).toBeInTheDocument()
+    const allBtn = screen.getByRole('button', { name: '全部接管（0）' })
+    expect(allBtn).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^接\s?管$/ })).toBeDisabled()
   })
 })

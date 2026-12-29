@@ -261,7 +261,7 @@ export default function FailedDeploymentPanel({
               <Spin style={{ display: 'block', margin: '24px auto' }} />
             ) : (
               <Table<PodEvent>
-                rowKey={(e) => `${e.object_name}-${e.reason}-${e.last_seen}`}
+                rowKey={(e, idx) => `${e.object_name}-${e.reason}-${e.last_seen}-${idx}`}
                 size="small"
                 loading={eventsQuery.isFetching}
                 dataSource={events}

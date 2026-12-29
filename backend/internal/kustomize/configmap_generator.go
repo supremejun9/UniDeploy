@@ -36,6 +36,9 @@ type ConfigFileUpsertRequest struct {
 	Content         string
 	MountPath       string
 	AsEnvFrom       bool
+	// ClearMount 为 true 时显式清空既有 volumeMount 与 envFrom 挂载补丁；
+	// 为 false 且 MountPath=="" && !AsEnvFrom 时保留既有挂载配置（纯更新内容不误删挂载）。
+	ClearMount bool
 }
 
 // ConfigFileDeleteRequest 删除受管配置文件请求。
@@ -63,6 +66,31 @@ func ValidateConfigFileName(name string) (string, error) {
 		return "", fmt.Errorf("配置文件名长度不得超过 128 字符")
 	}
 	return trimmed, nil
+}
+
+// ValidateConfigMountPath 校验配置文件挂载路径：为空表示未指定；非空时必须为干净的绝对路径，
+// 禁止反斜杠、空字节、根目录 "/" 以及任何 ".." 路径穿越段。
+func ValidateConfigMountPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, "\\\x00") {
+		return "", fmt.Errorf("挂载路径 %q 包含非法字符", raw)
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		return "", fmt.Errorf("挂载路径 %q 必须为以 / 开头的绝对路径", raw)
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("挂载路径 %q 不允许包含 .. 路径段", raw)
+		}
+	}
+	cleaned := path.Clean(trimmed)
+	if cleaned == "/" {
+		return "", fmt.Errorf("挂载路径不能为容器根目录 /")
+	}
+	return cleaned, nil
 }
 
 // ListConfigFiles 解析目录中的 configs/* 与 kustomization.yaml configMapGenerator 配置。
@@ -188,8 +216,15 @@ func UpsertConfigFile(existingFiles map[string]string, req ConfigFileUpsertReque
 		kust.ConfigMapGenerator[genIdx].Files = filesList
 	}
 
-	mountPath := strings.TrimSpace(req.MountPath)
-	if mountPath != "" || req.AsEnvFrom {
+	mountPath, err := ValidateConfigMountPath(req.MountPath)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if req.ClearMount && mountPath == "" && !req.AsEnvFrom {
+		if err := applyConfigMountPatch(&kust, group, version, kind, apiVersion, workloadName, targetContainer, cmName, "", false, true); err != nil {
+			return nil, nil, "", err
+		}
+	} else if mountPath != "" || req.AsEnvFrom {
 		if err := applyConfigMountPatch(&kust, group, version, kind, apiVersion, workloadName, targetContainer, cmName, mountPath, req.AsEnvFrom, false); err != nil {
 			return nil, nil, "", err
 		}

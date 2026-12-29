@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BellOutlined,
   DingdingOutlined,
@@ -52,6 +52,7 @@ interface FormValues {
 }
 
 export default function NotificationSettingsPage() {
+  const queryClient = useQueryClient()
   const [form] = Form.useForm<FormValues>()
   const [testResult, setTestResult] = useState<NotificationTestResult | null>(null)
   const enabled = Form.useWatch('enabled', form) ?? false
@@ -78,7 +79,10 @@ export default function NotificationSettingsPage() {
   const saveMutation = useMutation({
     mutationKey: ['settings-save'],
     mutationFn: (values: NotificationSettings) => updateNotificationSettings(values),
-    onSuccess: () => message.success('通知配置已保存并即时生效'),
+    onSuccess: () => {
+      message.success('通知配置已保存并即时生效')
+      void queryClient.invalidateQueries({ queryKey: ['notification-settings'] })
+    },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 

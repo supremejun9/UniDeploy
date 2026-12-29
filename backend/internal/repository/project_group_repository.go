@@ -211,7 +211,7 @@ func (r *ProjectGroupRepository) RoleForApp(ctx context.Context, appID, userID s
 		Select("pgm.role").
 		Joins("JOIN project_groups pg ON pg.id = a.project_id AND pg.deleted_at IS NULL").
 		Joins("JOIN project_group_members pgm ON pgm.project_group_id = pg.id AND pgm.user_id = ? AND pgm.deleted_at IS NULL", userID).
-		Where("a.id = ? AND a.project_id IS NOT NULL", appID).
+		Where("a.id = ? AND a.deleted_at IS NULL AND a.project_id IS NOT NULL", appID).
 		Take(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

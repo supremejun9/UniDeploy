@@ -57,12 +57,44 @@ function approvalFormDefaults(env: {
   }
 }
 
+const ROLE_LABEL_MAP: Record<string, string> = {
+  admin: '管理员 (admin)',
+  ops: '运维 (ops)',
+  qa: '测试 (QA)',
+  developer: '开发 (developer)',
+}
+
+const BUILTIN_DEPLOY_ROLE_OPTIONS = [
+  { value: 'admin', label: '管理员 (admin)' },
+  { value: 'ops', label: '运维 (ops)' },
+  { value: 'qa', label: '测试 (QA)' },
+  { value: 'developer', label: '开发 (developer)' },
+]
+
+/** 角色下拉选项：动态拉取 /v1/roles，无权限或接口异常时回退内置角色列表 */
+function useDynamicRoleOptions(enabled = true) {
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canListRoles = hasPerm(user, permissions, PERM.SettingsView)
+  const rolesQuery = useQuery({
+    queryKey: ['roles'],
+    queryFn: listRoles,
+    enabled: enabled && canListRoles,
+    retry: false,
+  })
+  const dynamicOptions = (rolesQuery.data ?? []).map((r) => ({
+    value: r.name,
+    label: `${ROLE_LABEL_MAP[r.name] ?? r.name}${r.is_system ? '' : '（自定义）'}`,
+  }))
+  const roleOptions = dynamicOptions.length > 0 ? dynamicOptions : BUILTIN_DEPLOY_ROLE_OPTIONS
+  return { roleOptions, canListRoles }
+}
+
 /** 审批人/角色下拉选项：调轻量 /v1/users/options 按用户名+邮箱搜索选人、下拉选角色（值仍为用户名/角色名，与后端 JSON 结构兼容）。
  *  接口异常时返回空选项，表单回退为手输 tags。 */
 function useApproverOptions() {
   const user = useAuthStore((s) => s.user)
-  const permissions = useAuthStore((s) => s.permissions)
-  const canListRoles = hasPerm(user, permissions, PERM.SettingsView)
+  const { roleOptions, canListRoles } = useDynamicRoleOptions(true)
   const usersQuery = useQuery({
     queryKey: ['user-options', 'approvers'],
     queryFn: () => listUserOptions(),
@@ -70,26 +102,10 @@ function useApproverOptions() {
     staleTime: 60_000,
     retry: false,
   })
-  const rolesQuery = useQuery({
-    queryKey: ['roles'],
-    queryFn: listRoles,
-    enabled: canListRoles,
-    retry: false,
-  })
   const canListUsers = Boolean(user) && !usersQuery.isError
   const userOptions = (usersQuery.data ?? []).map((u) => ({
     value: u.username,
     label: `${u.username}${u.email ? `（${u.email}）` : ''}`,
-  }))
-  const roleLabelMap: Record<string, string> = {
-    admin: '管理员 (admin)',
-    ops: '运维 (ops)',
-    qa: '测试 (QA)',
-    developer: '开发 (developer)',
-  }
-  const roleOptions = (rolesQuery.data ?? []).map((r) => ({
-    value: r.name,
-    label: `${roleLabelMap[r.name] ?? r.name}${r.is_system ? '' : '（自定义）'}`,
   }))
   return { userOptions, roleOptions, canListUsers, canListRoles }
 }
@@ -629,6 +645,7 @@ function EnvironmentFormBody({
 }) {
   const isCreate = mode === 'create'
   const buildkitMode = Form.useWatch('buildkit_mode') ?? 'job'
+  const { roleOptions: deployRoleOptions } = useDynamicRoleOptions(active)
   return (
     <>
       <Divider plain orientation="left">
@@ -689,12 +706,7 @@ function EnvironmentFormBody({
             mode="multiple"
             allowClear
             placeholder="不限制角色（默认开放）"
-            options={[
-              { value: 'admin', label: '管理员 (admin)' },
-              { value: 'ops', label: '运维 (ops)' },
-              { value: 'qa', label: '测试 (QA)' },
-              { value: 'developer', label: '开发 (developer)' },
-            ]}
+            options={deployRoleOptions}
           />
         </Form.Item>
         <Form.Item

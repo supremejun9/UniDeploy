@@ -274,6 +274,9 @@ func (s *ApplicationService) ScaleApplication(ctx context.Context, appID string,
 	if t.binding.HPAManaged {
 		return nil, errx.Validation("该工作负载副本数由 HPA 托管，不能通过平台执行休眠/恢复")
 	}
+	if t.binding.EffectiveWorkloadKind() == model.WorkloadKindCronJob {
+		return nil, errx.Validation("CronJob 类型工作负载不支持扩缩容或休眠/恢复操作")
+	}
 	if action == "sleep" && t.env.IsProduction {
 		return nil, errx.Forbidden("生产环境禁止停机休眠")
 	}
@@ -288,12 +291,10 @@ func (s *ApplicationService) ScaleApplication(ctx context.Context, appID string,
 
 	var targetReplicas int32
 	var summary string
+	persistLastNonzeroReplicas := 0
 	if action == "sleep" {
 		if sum.Replicas > 0 {
-			if err := s.gitopsBindings.UpdateLastNonzeroReplicas(ctx, t.binding.ID, int(sum.Replicas)); err != nil {
-				return nil, err
-			}
-			t.binding.LastNonzeroReplicas = int(sum.Replicas)
+			persistLastNonzeroReplicas = int(sum.Replicas)
 		}
 		targetReplicas = 0
 		summary = "scale to 0 (sleep)"
@@ -309,10 +310,7 @@ func (s *ApplicationService) ScaleApplication(ctx context.Context, appID string,
 			desired = 1
 		}
 		targetReplicas = int32(desired)
-		if err := s.gitopsBindings.UpdateLastNonzeroReplicas(ctx, t.binding.ID, desired); err != nil {
-			return nil, err
-		}
-		t.binding.LastNonzeroReplicas = desired
+		persistLastNonzeroReplicas = desired
 		summary = fmt.Sprintf("wake to %d replicas", desired)
 		if r := strings.TrimSpace(in.Reason); r != "" {
 			summary = fmt.Sprintf("wake to %d replicas: %s", desired, r)
@@ -339,6 +337,12 @@ func (s *ApplicationService) ScaleApplication(ctx context.Context, appID string,
 	res, err := s.submitConfigChange(ctx, t, snap, next, snap.token, model.DeploymentChangeTypeScale, summary, user.Username)
 	if err != nil {
 		return nil, err
+	}
+	if persistLastNonzeroReplicas > 0 {
+		if uerr := s.gitopsBindings.UpdateLastNonzeroReplicas(ctx, t.binding.ID, persistLastNonzeroReplicas); uerr != nil {
+			return nil, uerr
+		}
+		t.binding.LastNonzeroReplicas = persistLastNonzeroReplicas
 	}
 	// 失效该位置的运行态缓存，使列表页尽快展示休眠/恢复后的真实副本态
 	if s.runtimeCache != nil {
@@ -468,32 +472,24 @@ func (s *ApplicationService) UnbindEnvironment(ctx context.Context, appID, envID
 			gitCtx, gitCancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
 			defer gitCancel()
 
-			entries, terr := gitClient.ListTreeEntries(gitCtx, projectID, dir, binding.Revision)
+			blobPaths, terr := listEnvAppDirBlobs(gitCtx, gitClient, projectID, dir, binding.Revision)
 			if terr != nil && !errors.Is(terr, gitlab.ErrNotFound) {
 				return nil, errx.Conflict("读取 GitOps 环境目录失败，解绑已中止: " + terr.Error())
 			}
-			if terr == nil {
-				actions := make([]gitlab.CommitAction, 0, len(entries))
-				for _, e := range entries {
-					if e.Type == "blob" {
-						actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: e.Path})
-					}
+			if terr == nil && len(blobPaths) > 0 {
+				actions := make([]gitlab.CommitAction, 0, len(blobPaths))
+				for _, p := range blobPaths {
+					actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: p})
 				}
-				if len(actions) > 0 {
-					summary := "unbind environment " + env.Name
-					if r := strings.TrimSpace(in.Reason); r != "" {
-						summary = "unbind environment: " + r
-					}
-					msg := kustomize.FormatCommitMessage("unbind", env.Name, app.Name, summary, user.Username)
-					if _, werr := gitClient.CommitFiles(gitCtx, projectID, binding.Revision, msg, actions); werr != nil {
-						return nil, errx.Conflict("清理 GitOps 环境目录失败，解绑已中止: " + werr.Error())
-					}
-					for _, e := range entries {
-						if e.Type == "blob" {
-							res.GitFilesDeleted = append(res.GitFilesDeleted, e.Path)
-						}
-					}
+				summary := "unbind environment " + env.Name
+				if r := strings.TrimSpace(in.Reason); r != "" {
+					summary = "unbind environment: " + r
 				}
+				msg := kustomize.FormatCommitMessage("unbind", env.Name, app.Name, summary, user.Username)
+				if _, werr := gitClient.CommitFiles(gitCtx, projectID, binding.Revision, msg, actions); werr != nil {
+					return nil, errx.Conflict("清理 GitOps 环境目录失败，解绑已中止: " + werr.Error())
+				}
+				res.GitFilesDeleted = append(res.GitFilesDeleted, blobPaths...)
 			}
 		}
 	}
@@ -508,4 +504,43 @@ func (s *ApplicationService) UnbindEnvironment(ctx context.Context, appID, envID
 		s.runtimeCache.clear()
 	}
 	return res, nil
+}
+
+// listEnvAppDirBlobs 递归列出受管环境目录（含 configs/ 等子目录）下的全部 blob 文件路径，
+// 防止解绑或删除应用时遗留孤儿 configs/* 文件。
+func listEnvAppDirBlobs(ctx context.Context, client *gitlab.Client, projectID, dir, ref string) ([]string, error) {
+	var blobs []string
+	queue := []string{dir}
+	visited := map[string]struct{}{dir: {}}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		entries, err := client.ListTreeEntries(ctx, projectID, cur, ref)
+		if err != nil {
+			if errors.Is(err, gitlab.ErrNotFound) && cur == dir {
+				return nil, gitlab.ErrNotFound
+			}
+			if errors.Is(err, gitlab.ErrNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		for _, e := range entries {
+			switch e.Type {
+			case "blob":
+				if e.Path != "" {
+					blobs = append(blobs, e.Path)
+				}
+			case "tree":
+				if e.Path != "" {
+					if _, seen := visited[e.Path]; !seen {
+						visited[e.Path] = struct{}{}
+						queue = append(queue, e.Path)
+					}
+				}
+			}
+		}
+	}
+	sort.Strings(blobs)
+	return blobs, nil
 }

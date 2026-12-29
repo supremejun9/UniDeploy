@@ -118,8 +118,8 @@ describe('接管页', () => {
   it('扫描失败时显示错误信息', async () => {
     vi.mocked(scanTakeoverDeployments).mockRejectedValue(new Error('集群连接失败'))
     renderPage()
-    // Alert 描述 + message.error toast 均展示兜底错误文案
-    const hints = await screen.findAllByText(/请求失败，请稍后重试/)
+    // Alert 描述 + message.error toast 均透出本地 Error 消息
+    const hints = await screen.findAllByText(/集群连接失败/)
     expect(hints.length).toBeGreaterThan(0)
   })
 
@@ -426,5 +426,16 @@ describe('接管页', () => {
     await waitFor(() => expect(scanTakeoverDeployments).toHaveBeenCalledWith('env-dev'))
     expect(await screen.findByText('office-bpm')).toBeInTheDocument()
     expect(screen.queryByText('already-managed-app')).not.toBeInTheDocument()
+  })
+
+  it('K8s 存量纳管环境选择器自动过滤掉 Docker 主机环境（env_type=host）', async () => {
+    const hostEnv: Environment = { ...env, id: 'env-host', name: 'docker-vm-1', env_type: 'host' }
+    vi.mocked(listEnvironments).mockResolvedValue([env, hostEnv])
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows })
+    renderPage()
+
+    // 过滤后仅剩 1 个 K8s 环境 env-1，应自动选中并扫描 env-1 而非 env-host
+    await waitFor(() => expect(scanTakeoverDeployments).toHaveBeenCalledWith('env-1'))
+    expect(scanTakeoverDeployments).not.toHaveBeenCalledWith('env-host')
   })
 })

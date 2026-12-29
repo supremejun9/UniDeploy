@@ -30,6 +30,7 @@ func CoveredColumns() map[string][]string {
 		"build_credentials":    {"secret"},
 		"deploy_hosts":         {"password", "private_key"},
 		"gitlab_repos":         {"token"},
+		"application_secrets":  {"data_encrypted"},
 		"system_settings":      {"value(JSONB 树内 enc:v1 字段)"},
 		"pipeline_nodes":       {"config(password/private_key/webhook_url)"},
 		"pipeline_run_nodes":   {"config_snapshot(password/private_key/webhook_url)"},
@@ -156,6 +157,22 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 			return 0, fmt.Errorf("gitlab_repo %s 字段 token 解密失败: %w", r.ID, err)
 		}
 		rows = append(rows, pendingRow{table: "gitlab_repos", id: r.ID, column: "token", plain: plain, idColumn: "id"})
+	}
+
+	var appSecrets []struct {
+		ID            string
+		DataEncrypted string `gorm:"column:data_encrypted"`
+	}
+	if err := db.Table("application_secrets").Select("id", "data_encrypted").Scan(&appSecrets).Error; err != nil {
+		return 0, fmt.Errorf("读取 application_secrets 失败: %w", err)
+	}
+	processed += len(appSecrets)
+	for _, s := range appSecrets {
+		plain, err := decryptField(s.DataEncrypted)
+		if err != nil {
+			return 0, fmt.Errorf("application_secret %s 字段 data_encrypted 解密失败: %w", s.ID, err)
+		}
+		rows = append(rows, pendingRow{table: "application_secrets", id: s.ID, column: "data_encrypted", plain: plain, idColumn: "id"})
 	}
 
 	var settings []struct {

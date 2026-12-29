@@ -12,6 +12,15 @@ export const client = axios.create({
   withCredentials: true,
 })
 
+const unauthorizedListeners = new Set<() => void>()
+
+export function registerOnUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener)
+  return () => {
+    unauthorizedListeners.delete(listener)
+  }
+}
+
 export function extractErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
     const axiosError = error as AxiosError<ApiErrorEnvelope>
@@ -24,6 +33,10 @@ export function extractErrorMessage(error: unknown): string {
     if (!axiosError.response) {
       return '网络错误，请检查服务是否可用'
     }
+    return '请求失败，请稍后重试'
+  }
+  if (error instanceof Error && error.message) {
+    return error.message
   }
   return '请求失败，请稍后重试'
 }
@@ -33,10 +46,12 @@ client.interceptors.response.use(
   (error) => {
     if (axios.isAxiosError(error) && error.response?.status === 401) {
       useAuthStore.getState().logout()
-      if (!window.location.pathname.startsWith('/login')) {
+      unauthorizedListeners.forEach((fn) => fn())
+      const pathname = window.location.pathname
+      if (!pathname.startsWith('/login') && !pathname.startsWith('/oauth2/callback')) {
         // 携带当前地址，重新登录后回到原页面（避免硬跳转丢失上下文）
         const redirect = encodeURIComponent(
-          window.location.pathname + window.location.search,
+          pathname + window.location.search,
         )
         window.location.assign(`/login?redirect=${redirect}&expired=1`)
       }

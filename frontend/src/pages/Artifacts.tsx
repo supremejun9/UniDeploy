@@ -699,9 +699,11 @@ export default function ArtifactsPage() {
         title="新建制品仓库"
         open={repoModalOpen}
         onCancel={() => setRepoModalOpen(false)}
-        onOk={async () => {
-          const values = await repoForm.validateFields()
-          createRepoMutation.mutate(values)
+        onOk={() => {
+          void repoForm
+            .validateFields()
+            .then((values) => createRepoMutation.mutate(values))
+            .catch(() => undefined)
         }}
         confirmLoading={createRepoMutation.isPending}
         okText="创建"
@@ -732,9 +734,11 @@ export default function ArtifactsPage() {
         title={uploadRepo ? `上传制品：${uploadRepo.name}` : '上传制品'}
         open={!!uploadRepo}
         onCancel={() => setUploadRepo(null)}
-        onOk={async () => {
-          const values = await uploadForm.validateFields()
-          uploadMutation.mutate(values)
+        onOk={() => {
+          void uploadForm
+            .validateFields()
+            .then((values) => uploadMutation.mutate(values))
+            .catch(() => undefined)
         }}
         confirmLoading={uploadMutation.isPending}
         okText="上传"

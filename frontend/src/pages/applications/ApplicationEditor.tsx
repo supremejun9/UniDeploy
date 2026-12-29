@@ -80,6 +80,9 @@ export default function ApplicationEditor({
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ['application', app.id] }),
       queryClient.invalidateQueries({ queryKey: ['applications'] }),
+      queryClient.invalidateQueries({ queryKey: ['application-build-config'] }),
+      queryClient.invalidateQueries({ queryKey: ['palette-applications'] }),
+      queryClient.invalidateQueries({ queryKey: ['workspace-my-apps'] }),
     ])
 
   const mutation = useMutation({

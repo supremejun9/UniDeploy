@@ -113,7 +113,10 @@ type ExecuteOptions struct {
 	// Overwrite 模板文件已存在且内容不同时允许覆盖（默认 false：该项 failed 并提示需 overwrite）
 	Overwrite bool `json:"overwrite"`
 	// AllowPlaintextSensitiveEnv 仅非生产环境允许显式确认后放行明文敏感环境变量护栏（生产环境强制拒绝）
-	AllowPlaintextSensitiveEnv bool `json:"allow_plaintext_sensitive_env,omitempty"`
+	AllowPlaintextSensitiveEnv bool              `json:"allow_plaintext_sensitive_env,omitempty"`
+	TargetContainers           map[string]string `json:"target_containers,omitempty"`
+	IncludeServices            *bool             `json:"include_services,omitempty"`
+	IncludeIngresses           *bool             `json:"include_ingresses,omitempty"`
 }
 
 // ExecuteRequest 执行接管请求
@@ -262,13 +265,8 @@ func (s *TakeoverService) runTask(taskID string) {
 			logger.L.Error("接管任务 goroutine panic", zap.String("task_id", taskID), zap.Any("panic", r), zap.Stack("stack"))
 			persistCtx, persistCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer persistCancel()
-			if task, err := s.takeoverRepo.FindTaskByID(persistCtx, taskID); err == nil && task.Status == model.TakeoverStatusRunning {
-				now := time.Now()
-				task.Status = model.TakeoverStatusFailed
-				task.FinishedAt = &now
-				if err := s.takeoverRepo.SaveTask(persistCtx, task); err != nil {
-					logger.L.Error("接管任务收尾更新失败", zap.String("task_id", taskID), zap.Error(err))
-				}
+			if err := s.takeoverRepo.FailTaskAndInFlightItems(persistCtx, taskID, fmt.Sprintf("接管执行异常终止: %v", r)); err != nil {
+				logger.L.Error("接管任务收尾更新失败", zap.String("task_id", taskID), zap.Error(err))
 			}
 		}
 	}()
@@ -394,11 +392,30 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	if createdAt.IsZero() {
 		createdAt = time.Now()
 	}
+	targetContainer := ""
+	if len(options.TargetContainers) > 0 {
+		if c := strings.TrimSpace(options.TargetContainers[item.Namespace+"/"+item.AppName]); c != "" {
+			targetContainer = c
+		} else if c := strings.TrimSpace(options.TargetContainers[item.AppName]); c != "" {
+			targetContainer = c
+		}
+	}
+	includeServices := false
+	if options.IncludeServices != nil {
+		includeServices = *options.IncludeServices
+	}
+	includeIngresses := false
+	if options.IncludeIngresses != nil {
+		includeIngresses = *options.IncludeIngresses
+	}
 	files, err := takeover.GenerateFilesWithOptions(target, takeover.BrownfieldFileOptions{
-		AppName:     item.AppName,
-		EnvName:     env.Name,
-		Operator:    operator,
-		GeneratedAt: createdAt,
+		AppName:          item.AppName,
+		EnvName:          env.Name,
+		Operator:         operator,
+		GeneratedAt:      createdAt,
+		TargetContainer:  targetContainer,
+		IncludeServices:  includeServices,
+		IncludeIngresses: includeIngresses,
 	})
 	if err != nil {
 		finish(model.TakeoverStatusFailed, "生成 Kustomize 清单失败: "+err.Error())

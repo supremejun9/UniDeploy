@@ -28,13 +28,14 @@ import {
 } from '@ant-design/icons'
 import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Space, Tag, Typography } from 'antd'
 import type { MenuProps } from 'antd'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useIsMobile } from '../theme/hooks'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import type { ThemeMode } from '../stores/themeStore'
 import { PERM, hasPerm, isOpsOrAdminUser } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
+import { registerOnUnauthorized } from '../api/client'
 import { listDeployments } from '../api/deployments'
 import { listPipelineApprovals } from '../api/pipelines'
 import { getDashboardResources } from '../api/dashboard'
@@ -53,6 +54,7 @@ const roleLabels: Record<string, string> = {
   admin: '管理员',
   developer: '开发人员',
   ops: '运维人员',
+  qa: '测试人员',
 }
 
 interface MenuContext {
@@ -310,6 +312,7 @@ function ControlPlaneStatus() {
 const ROUTE_TITLES: ReadonlyArray<readonly [string, string]> = [
   ['/deployments/pending-approvals', '待审批'],
   ['/dashboard', '仪表盘'],
+  ['/release-trains', '组合发版单'],
   ['/applications', '应用管理'],
   ['/deployments', '部署控制台'],
   ['/records', '发布记录'],
@@ -331,9 +334,12 @@ function routeTitle(pathname: string): string {
 export default function MainLayout() {
   const navigate = useNavigate()
   const location = useLocation()
+  const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const logout = useAuthStore((s) => s.logout)
+
+  useEffect(() => registerOnUnauthorized(() => queryClient.clear()), [queryClient])
   const themeMode = useThemeStore((s) => s.mode)
   const setThemeMode = useThemeStore((s) => s.setMode)
   const density = useThemeStore((s) => s.density)
@@ -791,6 +797,7 @@ export default function MainLayout() {
                     // 先清服务端会话 Cookie（失败不阻塞本地登出）
                     void apiLogout().catch(() => undefined)
                     logout()
+                    queryClient.clear()
                     navigate('/login', { replace: true })
                   }
                   if (key === 'change-password') {

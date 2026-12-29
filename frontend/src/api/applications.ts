@@ -23,7 +23,6 @@ import type {
   ScaleApplicationResult,
   UnbindEnvironmentPayload,
   UpdateApplicationPayload,
-  TakeoverBinding,
 } from '../types/application'
 import type { DeploymentRecord } from '../types/deployment'
 
@@ -120,8 +119,8 @@ export async function deleteApplication(
 export async function updateTakeoverIgnoreFields(
   id: string,
   fields: string[],
-): Promise<TakeoverBinding> {
-  const res = await apiPut<TakeoverBinding>(
+): Promise<GitOpsIgnoreFieldsResult> {
+  const res = await apiPut<GitOpsIgnoreFieldsResult>(
     `/v1/applications/${id}/takeover/ignore-fields`,
     { fields },
     { timeout: 40_000 },

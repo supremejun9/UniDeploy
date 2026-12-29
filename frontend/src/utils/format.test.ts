@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import dayjs from 'dayjs'
-import { formatDuration, localizeLogTimestamp } from './format'
+import { dayLabel, formatDuration, localizeLogTimestamp } from './format'
 
 describe('formatDuration', () => {
   it('分钟级保持 m/s', () => {
@@ -16,6 +16,23 @@ describe('formatDuration', () => {
     // 审查中的 3476m41s / 1245m35s 应为 57h 56m / 20h 45m
     expect(formatDuration(3476 * 60 + 41)).toBe('57h 56m')
     expect(formatDuration(1245 * 60 + 35)).toBe('20h 45m')
+  })
+
+  it('浮点秒数先四舍五入取整，避免出现长小数撑破卡片', () => {
+    expect(formatDuration(766.74204499999996)).toBe('12m 47s')
+    expect(formatDuration(27.4)).toBe('27s')
+    expect(formatDuration(59.8)).toBe('1m')
+    expect(formatDuration(-5)).toBe('0s')
+    expect(formatDuration(Number.NaN)).toBe('-')
+    expect(formatDuration(Number.POSITIVE_INFINITY)).toBe('-')
+  })
+})
+
+describe('dayLabel', () => {
+  it('非法或空日期字符串安全降级为 -，不渲染 Invalid Date', () => {
+    expect(dayLabel('')).toBe('-')
+    expect(dayLabel('not-a-date')).toBe('-')
+    expect(dayLabel(dayjs().toISOString())).toMatch(/^今天 · /)
   })
 })
 

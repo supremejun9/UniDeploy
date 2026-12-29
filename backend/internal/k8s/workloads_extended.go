@@ -278,6 +278,54 @@ func snapshotContainerStatus(podName string, cs corev1.ContainerStatus) PodResta
 	}
 }
 
+// listWorkloadRawPods 按 Deployment / StatefulSet / CronJob 解析对应的 Pod 列表。
+func listWorkloadRawPods(ctx context.Context, clientset kubernetes.Interface, namespace, workloadKind, workloadName string) ([]corev1.Pod, error) {
+	kind := strings.ToLower(strings.TrimSpace(workloadKind))
+	if kind == "cronjob" || kind == "cj" {
+		cj, err := clientset.BatchV1().CronJobs(namespace).Get(ctx, workloadName, metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("读取 CronJob 失败: %w", err)
+		}
+		jobs, err := clientset.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("查询 CronJob 关联 Job 失败: %w", err)
+		}
+		ownedJobs := make(map[string]struct{})
+		for _, job := range jobs.Items {
+			owner := metav1.GetControllerOf(&job)
+			if owner != nil && owner.Kind == "CronJob" && owner.Name == cj.Name && (cj.UID == "" || owner.UID == cj.UID) && job.UID != "" {
+				ownedJobs[string(job.UID)] = struct{}{}
+			}
+		}
+		if len(ownedJobs) == 0 {
+			return nil, nil
+		}
+		pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("查询工作负载 Pod 失败: %w", err)
+		}
+		items := make([]corev1.Pod, 0, len(pods.Items))
+		for _, pod := range pods.Items {
+			owner := metav1.GetControllerOf(&pod)
+			if owner != nil && owner.Kind == "Job" {
+				if _, ok := ownedJobs[string(owner.UID)]; ok {
+					items = append(items, pod)
+				}
+			}
+		}
+		return items, nil
+	}
+	selector := resolveWorkloadLabelSelector(ctx, clientset, namespace, workloadKind, workloadName)
+	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, fmt.Errorf("查询工作负载 Pod 失败: %w", err)
+	}
+	return pods.Items, nil
+}
+
 // CollectWorkloadPodHealth 采集目标工作负载下所有匹配 Pod 的逐容器重启、OOM 与异常等待状态。
 func CollectWorkloadPodHealth(ctx context.Context, kubeconfig []byte, namespace, workloadKind, workloadName string) ([]PodRestartSnapshot, error) {
 	namespace = strings.TrimSpace(namespace)
@@ -289,14 +337,13 @@ func CollectWorkloadPodHealth(ctx context.Context, kubeconfig []byte, namespace,
 	if err != nil {
 		return nil, err
 	}
-	selector := resolveWorkloadLabelSelector(ctx, clientset, namespace, workloadKind, workloadName)
-	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	podItems, err := listWorkloadRawPods(ctx, clientset, namespace, workloadKind, workloadName)
 	if err != nil {
-		return nil, fmt.Errorf("查询工作负载 Pod 失败: %w", err)
+		return nil, err
 	}
 
-	out := make([]PodRestartSnapshot, 0, len(pods.Items))
-	for _, pod := range pods.Items {
+	out := make([]PodRestartSnapshot, 0, len(podItems))
+	for _, pod := range podItems {
 		for _, cs := range pod.Status.InitContainerStatuses {
 			out = append(out, snapshotContainerStatus(pod.Name, cs))
 		}
@@ -320,11 +367,11 @@ func DiagnoseDeploymentFailure(ctx context.Context, kubeconfig []byte, namespace
 		return nil, err
 	}
 
-	selector := resolveWorkloadLabelSelector(ctx, clientset, namespace, workloadKind, workloadName)
-	podList, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	rawPods, err := listWorkloadRawPods(ctx, clientset, namespace, workloadKind, workloadName)
 	if err != nil {
 		return nil, fmt.Errorf("诊断读取 Pod 列表失败: %w", err)
 	}
+	podList := &corev1.PodList{Items: rawPods}
 
 	podNames := make(map[string]struct{}, len(podList.Items))
 	for _, p := range podList.Items {
@@ -534,7 +581,7 @@ func DiagnoseDeploymentFailure(ctx context.Context, kubeconfig []byte, namespace
 		ev := warningEvents[0]
 		evidence = truncateDiagnosisEvidence(fmt.Sprintf("[%s] %s", ev.Reason, strings.TrimSpace(ev.Message)))
 	} else if len(podList.Items) == 0 {
-		evidence = fmt.Sprintf("未在命名空间 %s 中找到匹配选择器 %s 的 Pod", namespace, selector)
+		evidence = fmt.Sprintf("未在命名空间 %s 中找到工作负载 %s 关联的 Pod", namespace, workloadName)
 	}
 	return &model.DeploymentDiagnosis{
 		Category:    "unknown",

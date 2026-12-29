@@ -7,6 +7,7 @@ import type {
   InviteUserPayload,
   InviteUserResult,
 } from '../types/user'
+import type { Role } from '../types/role'
 
 export async function listUserOptions(q?: string): Promise<UserOption[]> {
   const res = await apiGet<UserOption[]>('/v1/users/options', {
@@ -28,8 +29,8 @@ export async function inviteUser(payload: InviteUserPayload): Promise<InviteUser
   return res.data
 }
 
-export async function setUserRoles(id: string, roles: string[]): Promise<string[]> {
-  const res = await apiPut<string[]>(
+export async function setUserRoles(id: string, roles: string[]): Promise<Role[]> {
+  const res = await apiPut<Role[]>(
     `/v1/users/${id}/roles`,
     { roles },
   )

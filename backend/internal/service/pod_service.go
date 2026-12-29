@@ -57,6 +57,16 @@ func (s *PodService) workloadNameForEnv(ctx context.Context, app *model.Applicat
 	return effectiveWorkloadName(s.envGitOpsBinding(ctx, app, envID), app.Name)
 }
 
+func (s *PodService) workloadKindForEnv(ctx context.Context, app *model.Application, envID string) string {
+	if b := s.envGitOpsBinding(ctx, app, envID); b != nil && strings.TrimSpace(b.WorkloadKind) != "" {
+		return b.WorkloadKind
+	}
+	if app != nil && app.GitOps != nil && strings.TrimSpace(app.GitOps.WorkloadKind) != "" {
+		return app.GitOps.WorkloadKind
+	}
+	return model.WorkloadKindDeployment
+}
+
 // guardProdExec 生产环境交互式 Pod 运维（终端/网络探测）开关拦截：
 // 要求环境开启 allow_pod_exec 或全局开启 POD_PROD_OPERATIONS_ENABLED。
 // 只读日志与事件已与该开关解绑，仅校验成员可见性与 PermPodsLogs。
@@ -139,7 +149,7 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 			return s.podsForLocations(ctx, app, environment, status, "")
 		}
 		// 接管环境：读取失败保持响亮报错（集群不可达不能呈现为空成功）
-		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), app.Takeover.Namespace, s.workloadNameForEnv(ctx, app, env.ID))
+		pods, err := k8s.ListWorkloadPods(ctx, []byte(env.K8sKubeconfig), app.Takeover.Namespace, s.workloadKindForEnv(ctx, app, env.ID), s.workloadNameForEnv(ctx, app, env.ID))
 		if err != nil {
 			return nil, errx.ServiceUnavailable("读取接管应用 Pod 失败，请检查绑定环境的 K8s 连接和工作负载读取权限")
 		}
@@ -278,7 +288,7 @@ func (s *PodService) podsForLocations(ctx context.Context, app *model.Applicatio
 				failures[i] = ctx.Err()
 				return
 			}
-			pods, err := k8s.ListDeploymentPods(ctx, []byte(tg.env.K8sKubeconfig), tg.namespace, s.workloadNameForEnv(ctx, app, tg.env.ID))
+			pods, err := k8s.ListWorkloadPods(ctx, []byte(tg.env.K8sKubeconfig), tg.namespace, s.workloadKindForEnv(ctx, app, tg.env.ID), s.workloadNameForEnv(ctx, app, tg.env.ID))
 			if err != nil {
 				failures[i] = fmt.Errorf("%s/%s: %w", tg.env.Name, tg.namespace, err)
 				return
@@ -336,7 +346,7 @@ func (s *PodService) podsForEnv(ctx context.Context, app *model.Application, env
 		}
 	}
 	if bound {
-		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), namespace, s.workloadNameForEnv(ctx, app, env.ID))
+		pods, err := k8s.ListWorkloadPods(ctx, []byte(env.K8sKubeconfig), namespace, s.workloadKindForEnv(ctx, app, env.ID), s.workloadNameForEnv(ctx, app, env.ID))
 		if err != nil {
 			return nil
 		}
@@ -481,10 +491,11 @@ func (s *PodService) DeletePod(ctx context.Context, appID, envParam, namespace, 
 	if err != nil {
 		return err
 	}
+	workloadKind := s.workloadKindForEnv(ctx, app, env.ID)
 	workloadName := s.workloadNameForEnv(ctx, app, env.ID)
-	if err := k8s.DeleteDeploymentPod(ctx, []byte(env.K8sKubeconfig), namespace, workloadName, podName); err != nil {
+	if err := k8s.DeleteWorkloadPod(ctx, []byte(env.K8sKubeconfig), namespace, workloadKind, workloadName, podName); err != nil {
 		if errors.Is(err, k8s.ErrPodNotOwnedByDeployment) {
-			return errx.Forbidden("目标 Pod 不属于该应用的 Deployment 工作负载，禁止越权删除")
+			return errx.Forbidden("目标 Pod 不属于该应用的工作负载，禁止越权删除")
 		}
 		if apierrors.IsNotFound(err) {
 			return errx.NotFound("Pod 不存在: " + podName)
@@ -551,7 +562,8 @@ func (s *PodService) requireApplicationPod(ctx context.Context, appID string, en
 		_, err := s.resolveForPod(ctx, namespace, pod, env.Name)
 		return err
 	}
-	pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), namespace, effectiveWorkloadName(b, app.Name))
+	workloadKind := s.workloadKindForEnv(ctx, app, env.ID)
+	pods, err := k8s.ListWorkloadPods(ctx, []byte(env.K8sKubeconfig), namespace, workloadKind, effectiveWorkloadName(b, app.Name))
 	if err != nil {
 		return err
 	}
@@ -560,7 +572,7 @@ func (s *PodService) requireApplicationPod(ctx context.Context, appID string, en
 			return nil
 		}
 	}
-	return errx.NotFound("Pod 不属于该应用的 Deployment")
+	return errx.NotFound("Pod 不属于该应用的工作负载")
 }
 
 // AppPodEnv 校验应用与 namespace 归属并返回环境对象（供 handler 做生产环境与 allow_pod_exec 条件授权）

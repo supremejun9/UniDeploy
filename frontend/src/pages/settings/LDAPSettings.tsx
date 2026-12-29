@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ApiOutlined,
   ReloadOutlined,
@@ -73,6 +73,7 @@ const userColumns: ColumnsType<LDAPUser> = [
 ]
 
 export default function LDAPSettingsPage() {
+  const queryClient = useQueryClient()
   const [form] = Form.useForm<FormValues>()
   const [userSearchOpen, setUserSearchOpen] = useState(false)
   const enabled = Form.useWatch('enabled', form) ?? false
@@ -97,7 +98,10 @@ export default function LDAPSettingsPage() {
   const saveMutation = useMutation({
     mutationKey: ['settings-save'],
     mutationFn: (values: LDAPConfig) => updateLDAPConfig(values),
-    onSuccess: () => message.success('LDAP 配置已保存'),
+    onSuccess: () => {
+      message.success('LDAP 配置已保存')
+      void queryClient.invalidateQueries({ queryKey: ['ldap-config'] })
+    },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 

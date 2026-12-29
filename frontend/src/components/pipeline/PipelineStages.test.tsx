@@ -32,6 +32,6 @@ it('does not fetch stages before a build exists', async () => {
 it('shows request errors instead of pretending the stage list is empty', async () => {
   vi.mocked(getPipelineRunStages).mockRejectedValue(new Error('offline'))
   show()
-  expect(await screen.findByText('请求失败，请稍后重试')).toBeInTheDocument()
+  expect(await screen.findByText('offline')).toBeInTheDocument()
   expect(screen.queryByText(/Jenkins 尚未返回阶段/)).not.toBeInTheDocument()
 })

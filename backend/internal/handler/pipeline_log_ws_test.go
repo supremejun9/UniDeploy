@@ -258,3 +258,52 @@ func TestStreamRunLogsWSRejectsWithoutAuth(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+// TestWSCheckOriginSameOriginAndCORS 验证 Contract P0-2：
+// 构建日志 WS 与 Pod 终端 WS 的 CheckOrigin 均同时放行 CORS_ORIGINS 白名单与同源请求（Origin.Host == Request.Host），
+// 并拒绝跨域恶意源。
+func TestWSCheckOriginSameOriginAndCORS(t *testing.T) {
+	allowed := []string{"https://unideploy.uat.bitv-ex.com"}
+	logUpgrader := NewLogWSUpgrader(allowed)
+	podHandler := NewPodHandler(nil, nil, nil, allowed, false)
+
+	checkers := []struct {
+		name string
+		fn   func(*http.Request) bool
+	}{
+		{name: "pipeline_log_ws", fn: logUpgrader.CheckOrigin},
+		{name: "pod_handler_ws", fn: podHandler.wsUpgrader.CheckOrigin},
+	}
+
+	cases := []struct {
+		name   string
+		host   string
+		origin string
+		want   bool
+	}{
+		{name: "empty origin allowed", host: "10.0.0.5:8080", origin: "", want: true},
+		{name: "CORS allowlist allowed", host: "api.internal:8080", origin: "https://unideploy.uat.bitv-ex.com", want: true},
+		{name: "same-origin HTTP compose IP allowed", host: "10.10.1.25:8080", origin: "http://10.10.1.25:8080", want: true},
+		{name: "same-origin case-insensitive host allowed", host: "unideploy.local", origin: "http://UniDeploy.Local/", want: true},
+		{name: "cross-origin evil rejected", host: "10.10.1.25:8080", origin: "https://evil.attacker.com", want: false},
+		{name: "different port rejected", host: "10.10.1.25:8080", origin: "http://10.10.1.25:9999", want: false},
+		{name: "malformed origin rejected", host: "10.10.1.25:8080", origin: "://bad-url", want: false},
+	}
+
+	for _, chk := range checkers {
+		t.Run(chk.name, func(t *testing.T) {
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					req := httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/ws", nil)
+					req.Host = tc.host
+					if tc.origin != "" {
+						req.Header.Set("Origin", tc.origin)
+					}
+					if got := chk.fn(req); got != tc.want {
+						t.Fatalf("%s CheckOrigin(host=%q, origin=%q) = %v, want %v", chk.name, tc.host, tc.origin, got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}

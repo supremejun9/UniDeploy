@@ -115,7 +115,7 @@ describe('用户角色变更', () => {
     vi.mocked(usersApi.setUserRoles).mockRejectedValueOnce(new Error('denied'))
     fireEvent.click(screen.getByRole('button', { name: '确认变更' }))
     // 失败后错误提示出现，弹窗保持打开（上下文不丢）
-    await waitFor(() => expect(message.error).toHaveBeenCalledWith('请求失败，请稍后重试'))
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith('denied'))
     expect(screen.getByText('确认变更角色？')).toBeInTheDocument()
     // loading 复位后可重试：再次确认以成功 mock 提交
     await waitFor(() => {

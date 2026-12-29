@@ -86,10 +86,7 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 		return terminal, nil
 	}
 	if isConfigChangeDeployment(record) {
-		if terminal == model.DeploymentStatusSuccess && record.GitCommitSHA != "" &&
-			status.SyncRevision != "" && status.SyncRevision != record.GitCommitSHA &&
-			!status.ReconciledAt.IsZero() && record.AppliedAt != nil &&
-			status.ReconciledAt.Before(record.AppliedAt.Add(2*time.Second)) {
+		if terminal == model.DeploymentStatusSuccess && !gitCommitSyncedOrSuperseded(status, record) {
 			return "", nil
 		}
 		return terminal, nil
@@ -105,10 +102,7 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 		if paramTag != "" && paramTag != record.ImageTag && paramTag != wantTag {
 			return "", nil
 		}
-		if terminal == model.DeploymentStatusSuccess && record.GitCommitSHA != "" &&
-			status.SyncRevision != "" && status.SyncRevision != record.GitCommitSHA &&
-			!status.ReconciledAt.IsZero() && record.AppliedAt != nil &&
-			status.ReconciledAt.Before(record.AppliedAt.Add(2*time.Second)) {
+		if terminal == model.DeploymentStatusSuccess && !gitCommitSyncedOrSuperseded(status, record) {
 			return "", nil
 		}
 	} else if paramTag != record.ImageTag && paramTag != wantTag {
@@ -146,6 +140,26 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 		}
 	}
 	return "", nil
+}
+
+// gitCommitSyncedOrSuperseded 判断 ArgoCD 是否已同步到本次部署对应的 Git 提交（或已在 AppliedAt 之后同步过该提交并被更新提交覆盖）。
+// 当 status.SyncRevision 仍停留在旧提交时，绝不能仅凭 ReconciledAt >= AppliedAt + 2s 提前误判成功。
+func gitCommitSyncedOrSuperseded(status *argocd.ApplicationStatus, record *model.DeploymentRecord) bool {
+	if record == nil || record.GitCommitSHA == "" || status == nil || status.SyncRevision == "" {
+		return true
+	}
+	if status.SyncRevision == record.GitCommitSHA {
+		return true
+	}
+	for _, h := range status.History {
+		if h.Revision != record.GitCommitSHA {
+			continue
+		}
+		if record.AppliedAt == nil || h.DeployedAt.IsZero() || !h.DeployedAt.Before(record.AppliedAt.Add(-5*time.Second)) {
+			return true
+		}
+	}
+	return false
 }
 
 // observedDeploymentFailureReason 按观测到的终态失败派生失败原因（成功不写原因）

@@ -72,9 +72,13 @@ export default function ApiTokenCard() {
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
-  const handleCreate = async () => {
-    const values = await form.validateFields()
-    createMutation.mutate({ name: values.name.trim(), scopes: values.scopes })
+  const handleCreate = () => {
+    void form
+      .validateFields()
+      .then((values) =>
+        createMutation.mutate({ name: values.name.trim(), scopes: values.scopes }),
+      )
+      .catch(() => undefined)
   }
 
   const copySecret = async () => {

@@ -119,12 +119,14 @@ func GenerateFilesWithOptions(d *DiscoveredDeployment, opts BrownfieldFileOption
 
 // PreviewItem 预览接口响应条目（v2.0 Kustomize 清单 + 向后兼容字段）
 type PreviewItem struct {
-	App               string            `json:"app"`
-	WorkloadName      string            `json:"workload_name"`
-	Namespace         string            `json:"namespace"`
-	KustomizePath     string            `json:"kustomize_path"`
-	TargetContainer   string            `json:"target_container"`
-	HPAManaged        bool              `json:"hpa_managed"`
+	App                   string            `json:"app"`
+	WorkloadName          string            `json:"workload_name"`
+	Namespace             string            `json:"namespace"`
+	KustomizePath         string            `json:"kustomize_path"`
+	TargetContainer       string            `json:"target_container"`
+	Containers            []string          `json:"containers,omitempty"`
+	PlaintextSensitiveEnv []string          `json:"plaintext_sensitive_env,omitempty"`
+	HPAManaged            bool              `json:"hpa_managed"`
 	DeploymentYAML    string            `json:"deployment_yaml"`
 	KustomizationYAML string            `json:"kustomization_yaml"`
 	Files             map[string]string `json:"files"`

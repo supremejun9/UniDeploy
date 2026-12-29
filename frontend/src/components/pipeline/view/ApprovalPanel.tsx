@@ -52,8 +52,11 @@ export default function ApprovalPanel({ runId, nodeRunId, awaiting, triggeredBy,
   const tag = APPROVAL_STATUS_TAG[approval.status] ?? APPROVAL_STATUS_TAG.pending
   const pending = approval.status === 'pending'
   const validAttempt = Number.isInteger(approval.attempt) && approval.attempt >= 0
+  const userRoles = user?.roles?.length ? user.roles : user?.role ? [user.role] : []
   const isApprover =
-    !!user && (approval.approvers.includes(user.username) || approval.approvers.includes(user.role))
+    !!user &&
+    (approval.approvers.includes(user.username) ||
+      userRoles.some((r) => approval.approvers.includes(r)))
   const isSelfInitiated = !!user?.username && !!triggeredBy && triggeredBy === user.username
   const canApprove = isApprover && hasPerm(user, permissions, PERM.ApprovalsApprove) && !isSelfInitiated
   const canReject = isApprover && hasPerm(user, permissions, PERM.ApprovalsReject)

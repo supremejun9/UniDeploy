@@ -523,7 +523,7 @@ export default function ApplicationListPage() {
         ].filter(Boolean)
         const targetHref =
           ld.source === 'pipeline'
-            ? `/pipeline-runs/${ld.id}`
+            ? `/pipelines/dag-runs/${ld.id}`
             : `/deployments/${ld.id}`
         return (
           <Tooltip title={tipParts.join(' · ')}>

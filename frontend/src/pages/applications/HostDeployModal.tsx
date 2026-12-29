@@ -194,7 +194,10 @@ export default function HostDeployModal({
         disabled: loading || targetHosts.length === 0,
       }}
       onOk={() => {
-        void form.validateFields().then((vals) => deployMutation.mutate(vals))
+        void form
+          .validateFields()
+          .then((vals) => deployMutation.mutate(vals))
+          .catch(() => undefined)
       }}
       width={560}
       destroyOnHidden

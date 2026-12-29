@@ -737,3 +737,22 @@ func TestExternalMiddlewareConfigFields(t *testing.T) {
 		t.Fatal("外置数据库放行非 TLS 时仍须拦截弱默认密码")
 	}
 }
+
+func TestCookieSecureConfig(t *testing.T) {
+	t.Setenv("APP_MODE", "debug")
+
+	t.Setenv("COOKIE_SECURE", "")
+	if cfg := Load(); cfg.Server.CookieSecure != nil {
+		t.Fatalf("未设置 COOKIE_SECURE 时应为 nil（交由请求动态判定），实际 %v", *cfg.Server.CookieSecure)
+	}
+
+	t.Setenv("COOKIE_SECURE", "true")
+	if cfg := Load(); cfg.Server.CookieSecure == nil || !*cfg.Server.CookieSecure {
+		t.Fatalf("COOKIE_SECURE=true 应解析为 true，实际 %v", cfg.Server.CookieSecure)
+	}
+
+	t.Setenv("COOKIE_SECURE", "false")
+	if cfg := Load(); cfg.Server.CookieSecure == nil || *cfg.Server.CookieSecure {
+		t.Fatalf("COOKIE_SECURE=false 应解析为 false，实际 %v", cfg.Server.CookieSecure)
+	}
+}

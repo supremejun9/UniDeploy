@@ -31,7 +31,11 @@ export default function RollbackPreviewPanel({
     : (preview?.changed_files ?? []).map((f) =>
         typeof f === 'string' ? f : f.action ? `${f.action}: ${f.path}` : f.path,
       )
-  const warnings = preview?.warnings ?? []
+  const warnings = preview?.warnings?.length
+    ? preview.warnings
+    : preview?.warning
+      ? [preview.warning]
+      : []
 
   return (
     <Space direction="vertical" size={10} style={{ width: '100%' }}>

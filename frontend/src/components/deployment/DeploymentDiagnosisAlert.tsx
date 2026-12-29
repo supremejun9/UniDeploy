@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import {
   BulbOutlined,
@@ -97,6 +97,9 @@ export default function DeploymentDiagnosisAlert({
   style,
 }: DeploymentDiagnosisAlertProps) {
   const [fetchedDiagnosis, setFetchedDiagnosis] = useState<DeploymentDiagnosis | null>(null)
+  useEffect(() => {
+    setFetchedDiagnosis(null)
+  }, [deploymentId])
   const activeDiagnosis = fetchedDiagnosis ?? initialDiagnosis ?? null
 
   const refreshMutation = useMutation({

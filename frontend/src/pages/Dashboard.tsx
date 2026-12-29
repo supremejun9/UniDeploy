@@ -226,8 +226,20 @@ export default function DashboardPage() {
         target_content: backfillPreview.target_content,
         ignore_fields: ignoreFields && ignoreFields.length > 0 ? ignoreFields : undefined,
       })
+      if (res.pending_approval || (!res.commit_id && res.deployment_id)) {
+        message.success('漂移回填已提交审批，批准后将自动写入 Git 并触发 ArgoCD 收敛')
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['approvals'] }),
+          queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] }),
+          queryClient.invalidateQueries({ queryKey: ['pending-approvals-list'] }),
+        ])
+        closeBackfillDrawer()
+        if (driftEnabled) void driftQuery.refetch()
+        return
+      }
       const extraNote = ignoreFields && ignoreFields.length > 0 ? `，并同步免管 ${ignoreFields.length} 个元数据字段` : ''
-      message.success(`已提交回填 commit ${res.commit_id}${extraNote}，已触发 ArgoCD 刷新收敛`)
+      const commitPart = res.commit_id ? ` commit ${res.commit_id}` : ''
+      message.success(`已提交回填${commitPart}${extraNote}，已触发 ArgoCD 刷新收敛`)
       closeBackfillDrawer()
       // 保持漂移列表抽屉打开并立即刷新，便于连续处置多项漂移
       if (driftEnabled) void driftQuery.refetch()

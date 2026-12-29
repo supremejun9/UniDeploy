@@ -208,4 +208,11 @@ describe('PipelineConsolePage', () => {
     await waitFor(() => expect(mockedPipeline).toHaveBeenCalledWith('a1', 'env-prod'))
     expect((await screen.findAllByText('prod')).length).toBeGreaterThanOrEqual(1)
   })
+
+  it('反向时间范围（created_after > created_before）提示校验错误且不发列表请求', async () => {
+    mockedRuns.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+    renderPage('/pipelines?created_after=2026-11-20T08:00:00Z&created_before=2026-11-19T08:00:00Z')
+    expect(await screen.findByRole('alert')).toHaveTextContent('结束时间不能早于开始时间')
+    expect(mockedRuns).not.toHaveBeenCalled()
+  })
 })

@@ -170,7 +170,8 @@ func (s *DeploymentService) createCanaryDeployment(
 }
 
 // PromoteCanary 将验证中的 1-Pod 金丝雀转为全量发布：
-// 1. 删除临时金丝雀 Deployment；2. 标记原记录 canary_status="promoted"；3. 以相同 ImageTag 发起正常全量发布（Canary=false）。
+// 1. 先以相同 ImageTag/ImageRepository 发起正常全量发布（Canary=false）；
+// 2. 全量发布受理成功后再删除临时金丝雀 Deployment；3. 标记原记录 canary_status="promoted"。
 func (s *DeploymentService) PromoteCanary(ctx context.Context, deploymentID string, user middleware.CurrentUser) (*CanaryPromoteResult, error) {
 	record, err := s.deploys.FindByID(ctx, deploymentID)
 	if err != nil {
@@ -202,27 +203,35 @@ func (s *DeploymentService) PromoteCanary(ctx context.Context, deploymentID stri
 	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(record.CanaryWorkloadName) != "" && s.DeleteCanaryFn == nil && strings.TrimSpace(env.K8sKubeconfig) == "" {
+		return nil, errx.Validation("目标环境未配置 kubeconfig，无法清理金丝雀工作负载")
+	}
+
+	imageRepo := ""
+	if record.Target != nil {
+		imageRepo = record.Target.ImageRepository
+	}
+	rollout, err := s.CreateDeployment(ctx, CreateDeploymentInput{
+		ApplicationID:   record.ApplicationID,
+		EnvironmentID:   record.EnvironmentID,
+		ImageTag:        record.ImageTag,
+		ImageDigest:     record.ImageDigest,
+		ImageRepository: imageRepo,
+		Description:     "金丝雀验证通过转全量发布: " + record.ImageTag,
+		Canary:          false,
+	}, user)
+	if err != nil {
+		return nil, err
+	}
 
 	ns := deploymentNamespace(record, app)
 	if err := s.deleteCanaryWorkload(ctx, env, ns, record.CanaryWorkloadName); err != nil {
-		return nil, errx.ServiceUnavailableDetail("清理金丝雀工作负载失败: ", err)
+		return nil, errx.ServiceUnavailableDetail("全量发布已受理，但清理金丝雀工作负载失败: ", err)
 	}
 	if err := s.deploys.UpdateCanaryStatus(ctx, record.ID, model.CanaryStatusPromoted); err != nil {
 		return nil, err
 	}
 	record.CanaryStatus = model.CanaryStatusPromoted
-
-	rollout, err := s.CreateDeployment(ctx, CreateDeploymentInput{
-		ApplicationID: record.ApplicationID,
-		EnvironmentID: record.EnvironmentID,
-		ImageTag:      record.ImageTag,
-		ImageDigest:   record.ImageDigest,
-		Description:   "金丝雀验证通过转全量发布: " + record.ImageTag,
-		Canary:        false,
-	}, user)
-	if err != nil {
-		return nil, err
-	}
 	return &CanaryPromoteResult{
 		CanaryRecord:      record,
 		RolloutDeployment: rollout,

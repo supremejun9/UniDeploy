@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   CloseOutlined,
   CopyOutlined,
@@ -103,6 +103,13 @@ export default function BuildLogModal({
   const [matchCount, setMatchCount] = useState(0)
   const [errorsOnly, setErrorsOnly] = useState(false)
   const [wrap, setWrap] = useState(false)
+  useEffect(() => {
+    if (!isOpen) {
+      setKeyword('')
+      setMatchCount(0)
+      setErrorsOnly(false)
+    }
+  }, [isOpen])
   const handleMatchCount = useCallback((count: number) => setMatchCount(count), [])
   const errorKeys = useMemo(
     () => (errorKeywords ?? []).map((k) => k.toLowerCase()).filter(Boolean),
@@ -196,7 +203,7 @@ export default function BuildLogModal({
               size="small"
               icon={<FilterOutlined />}
               type={errorsOnly ? 'primary' : 'default'}
-              disabled={errorIndices.length === 0}
+              disabled={!errorsOnly && errorIndices.length === 0}
               onClick={() => setErrorsOnly((v) => !v)}
               title="只显示命中错误关键词的行"
             >

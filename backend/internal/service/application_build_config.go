@@ -55,19 +55,59 @@ func (s *ApplicationService) SetBuildConfigRepo(r *repository.ApplicationBuildCo
 }
 
 // effectiveBuildConfig 构建/部署链路的环境化配置解析：优先按环境行，
-// 无行回退应用级初始值。不校验环境存在性（调用方自带环境上下文）。
+// 无行回退应用级初始值；若镜像凭证/项目仍为空，回退目标环境的默认镜像仓库配置。
 func (s *ApplicationService) effectiveBuildConfig(ctx context.Context, app *model.Application, envID string) (*model.ApplicationBuildConfig, error) {
 	envID = strings.TrimSpace(envID)
+	var cfg *model.ApplicationBuildConfig
 	if envID != "" && s.buildConfigs != nil {
 		row, err := s.buildConfigs.Find(ctx, app.ID, envID)
 		if err != nil {
 			return nil, err
 		}
 		if row != nil {
-			return row, nil
+			cfg = row
 		}
 	}
-	return appLevelBuildConfig(app), nil
+	if cfg == nil {
+		cfg = appLevelBuildConfig(app)
+	}
+	s.applyEnvDefaultRegistryFallback(ctx, envID, cfg)
+	return cfg, nil
+}
+
+// applyEnvDefaultRegistryFallback 当应用/环境行未显式配置镜像凭证或项目时，
+// 回退使用环境的 DefaultRegistryCredentialID / DefaultRegistryProject 及对应凭证的 RegistryURL/Type。
+func (s *ApplicationService) applyEnvDefaultRegistryFallback(ctx context.Context, envID string, cfg *model.ApplicationBuildConfig) {
+	if cfg == nil || envID == "" || s.envs == nil {
+		return
+	}
+	if strings.TrimSpace(cfg.RegistryCredentialID) != "" &&
+		strings.TrimSpace(cfg.RegistryProject) != "" &&
+		strings.TrimSpace(cfg.RegistryURL) != "" {
+		return
+	}
+	env, err := s.envs.FindByID(ctx, envID)
+	if err != nil || env == nil {
+		return
+	}
+	if strings.TrimSpace(cfg.RegistryCredentialID) == "" && strings.TrimSpace(env.DefaultRegistryCredentialID) != "" {
+		cfg.RegistryCredentialID = strings.TrimSpace(env.DefaultRegistryCredentialID)
+	}
+	if strings.TrimSpace(cfg.RegistryProject) == "" && strings.TrimSpace(env.DefaultRegistryProject) != "" {
+		cfg.RegistryProject = strings.TrimSpace(env.DefaultRegistryProject)
+	}
+	if strings.TrimSpace(cfg.RegistryCredentialID) != "" &&
+		(strings.TrimSpace(cfg.RegistryURL) == "" || strings.TrimSpace(cfg.RegistryType) == "") &&
+		s.creds != nil {
+		if cred, cerr := s.creds.FindByID(ctx, cfg.RegistryCredentialID); cerr == nil && cred != nil {
+			if strings.TrimSpace(cfg.RegistryURL) == "" {
+				cfg.RegistryURL = strings.TrimSpace(cred.RegistryURL)
+			}
+			if strings.TrimSpace(cfg.RegistryType) == "" {
+				cfg.RegistryType = strings.TrimSpace(cred.Type)
+			}
+		}
+	}
 }
 
 // appLevelBuildConfig 应用级初始值（创建表单字段）派生的构建配置
@@ -142,6 +182,7 @@ func (s *ApplicationService) buildConfigDTO(ctx context.Context, app *model.Appl
 	if cfg == nil {
 		cfg = appLevelBuildConfig(app)
 	}
+	s.applyEnvDefaultRegistryFallback(ctx, envID, cfg)
 	return &ApplicationBuildConfig{
 		EnvironmentID:        envID,
 		GitRepo:              app.GitRepo,

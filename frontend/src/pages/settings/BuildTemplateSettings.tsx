@@ -90,6 +90,7 @@ export default function BuildTemplateSettingsPage() {
   }, [editing, form, modalOpen])
 
   useEffect(() => {
+    previewForm.resetFields()
     if (previewing) {
       const defaults: Record<string, string> = {}
       for (const p of previewing.params_schema ?? []) {
@@ -502,6 +503,7 @@ export default function BuildTemplateSettingsPage() {
         okText="试渲染"
         cancelText="关闭"
         width={720}
+        destroyOnHidden
         styles={{ body: { maxHeight: '65vh', overflowY: 'auto' } }}
       >
         <Form form={previewForm} layout="vertical">

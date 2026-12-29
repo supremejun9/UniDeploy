@@ -274,13 +274,29 @@ export function TrendCard({
   const chartIns = useRef<ReturnType<typeof echarts.init> | null>(null)
 
   const data = trendsQuery.data
+  // 将 30 天 DORA 失败明细裁剪到当前趋势图的日期窗口（14 天），
+  // 防止 30 天前的失败点撑开 14 天 X 轴或与上方构建/部署汇总口径不一致
+  const filteredDoraDaily = useMemo(() => {
+    const trendDates = [
+      ...(data?.deployments ?? []).map((p) => p.date),
+      ...(data?.builds ?? []).map((p) => p.date),
+    ].sort()
+    if (trendDates.length === 0) return []
+    const dateSet = new Set(trendDates)
+    const minDate = trendDates[0]
+    const maxDate = trendDates[trendDates.length - 1]
+    return (dora?.daily ?? []).filter(
+      (d) => dateSet.has(d.date) || (d.date >= minDate && d.date <= maxDate),
+    )
+  }, [data, dora])
+
   // 失败红点与柱状图共用同一套日期轴：周视图下失败也按周聚合，
   // 否则按日键查询周起始日恒为空，红点全部丢失
   const failuresByDate = useMemo(() => {
-    const daily = (dora?.daily ?? []).map((d) => ({ date: d.date, count: d.failures }))
+    const daily = filteredDoraDaily.map((d) => ({ date: d.date, count: d.failures }))
     const points = grain === 'weekly' ? aggregateWeekly(daily) : daily
     return new Map(points.map((p) => [p.date, p.count]))
-  }, [dora, grain])
+  }, [filteredDoraDaily, grain])
 
   useEffect(() => {
     const el = chartRef.current
@@ -462,7 +478,7 @@ export function TrendCard({
   const empty = !data || (data.deployments.length === 0 && data.builds.length === 0)
   const sumB = (data?.builds ?? []).reduce((a, p) => a + p.count, 0)
   const sumD = (data?.deployments ?? []).reduce((a, p) => a + p.count, 0)
-  const sumF = (dora?.daily ?? []).reduce((a, d) => a + d.failures, 0)
+  const sumF = filteredDoraDaily.reduce((a, d) => a + d.failures, 0)
   return (
     <div className="ud-trend-chart">
       <div className="ud-trend-toolbar">

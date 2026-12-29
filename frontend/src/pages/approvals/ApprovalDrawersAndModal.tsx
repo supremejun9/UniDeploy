@@ -429,6 +429,10 @@ export function DecisionModal({
         queryClient.invalidateQueries({ queryKey: ['approvals'] }),
         queryClient.invalidateQueries({ queryKey: ['pipeline-approvals'] }),
         queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] }),
+        queryClient.invalidateQueries({ queryKey: ['deployments'] }),
+        queryClient.invalidateQueries({ queryKey: ['pending-approvals-list'] }),
+        queryClient.invalidateQueries({ queryKey: ['pending-pipeline-approvals-list'] }),
+        queryClient.invalidateQueries({ queryKey: ['pipeline-node-approval'] }),
         target.kind === 'deployment'
           ? queryClient.invalidateQueries({ queryKey: ['approval-detail', target.record.id] })
           : queryClient.invalidateQueries({ queryKey: ['pipeline-run-nodes', target.item.run_id] }),

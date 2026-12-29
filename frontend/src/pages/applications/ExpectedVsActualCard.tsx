@@ -106,6 +106,7 @@ export default function ExpectedVsActualCard({
       summaryContainer ??
       expectedConfig?.containers?.[0] ??
       app.deployment_config?.containers?.[0]
+    const targetName = manifestSummary?.target_container || expectedContainer?.name
     // values 读取失败时期望列不可用：展示读取失败占位而非比对回退快照，
     // 避免把其他环境的配置当成期望值误标「不一致」；
     // 未绑定模板/values 未生成属业务性缺失，用中性「未初始化」而非警示「读取失败」
@@ -120,8 +121,14 @@ export default function ExpectedVsActualCard({
       const rowPrefix = `${r.environment_id}-${r.namespace}`
       const envSuffix = multi ? `（${r.environment_name}）` : ''
       const envPods = pods?.filter((p) => p.environment === r.environment_name) ?? []
-      const actualImage = envPods[0]?.containers?.[0]?.image
-      const actualContainer = r.containers?.[0]
+      const actualPodContainers = envPods[0]?.containers ?? []
+      const actualPodContainer =
+        (targetName ? actualPodContainers.find((c) => c.name === targetName) : undefined) ??
+        actualPodContainers[0]
+      const actualImage = actualPodContainer?.image
+      const actualContainer =
+        (targetName ? r.containers?.find((c) => c.name === targetName) : undefined) ??
+        r.containers?.[0]
 
       const rowsOut: CompareRow[] = []
 

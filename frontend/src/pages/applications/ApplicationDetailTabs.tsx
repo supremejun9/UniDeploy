@@ -213,6 +213,7 @@ export default function ApplicationDetailTabs({
               environmentId={activeEnvId}
               environmentName={activeEnvName}
               env={activeEnv}
+              envPermissions={envPermissions}
               onDirtyChange={onDeployDraftDirtyChange}
               onOpenRuntimeConfig={onOpenRuntimeConfig}
             />

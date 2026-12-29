@@ -148,18 +148,39 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	})
 }
 
+// cookieSecure 计算当前请求下发 Cookie 的 Secure 属性：
+// 若显式配置 COOKIE_SECURE 则以配置为准；否则按请求是否经由 HTTPS 传输
+// （直连 TLS / X-Forwarded-Proto=https / FRONTEND_URL 为 https://）动态判定。
+func (h *AuthHandler) cookieSecure(c *gin.Context) bool {
+	if h.cfg != nil && h.cfg.Server.CookieSecure != nil {
+		return *h.cfg.Server.CookieSecure
+	}
+	if c != nil && c.Request != nil {
+		if c.Request.TLS != nil {
+			return true
+		}
+		if proto := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0]); strings.EqualFold(proto, "https") {
+			return true
+		}
+	}
+	if h.cfg != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(h.cfg.OAuth2.FrontendURL)), "https://") {
+		return true
+	}
+	return false
+}
+
 // setSessionCookie 下发会话 Cookie：HttpOnly + SameSite=Strict（防 CSRF），
-// release 模式追加 Secure；有效期与 JWT TTL 一致
+// HTTPS 场景或显式 COOKIE_SECURE=true 时追加 Secure；有效期与 JWT TTL 一致
 func (h *AuthHandler) setSessionCookie(c *gin.Context, token string) {
 	c.SetSameSite(http.SameSiteStrictMode)
 	c.SetCookie(SessionCookieName, token, int(h.cfg.JWT.TTL/time.Second), "/",
-		"", h.cfg.IsRelease(), true)
+		"", h.cookieSecure(c), true)
 }
 
 // clearSessionCookie 清除会话 Cookie（登出）
 func (h *AuthHandler) clearSessionCookie(c *gin.Context) {
 	c.SetSameSite(http.SameSiteStrictMode)
-	c.SetCookie(SessionCookieName, "", -1, "/", "", h.cfg.IsRelease(), true)
+	c.SetCookie(SessionCookieName, "", -1, "/", "", h.cookieSecure(c), true)
 }
 
 // sessionToken 取当前请求的原始会话凭据（Authorization 头优先，其次 Cookie），
@@ -336,7 +357,7 @@ func (h *AuthHandler) OAuth2Login(c *gin.Context) {
 	}
 	state := randomState()
 	c.SetCookie(oauthStateCookie, state, int(10*time.Minute/time.Second), "/",
-		"", h.cfg.IsRelease(), true)
+		"", h.cookieSecure(c), true)
 	c.Redirect(http.StatusFound, h.svc.OAuth2AuthCodeURL(state))
 }
 
@@ -363,7 +384,7 @@ func (h *AuthHandler) OAuth2Callback(c *gin.Context) {
 		}))
 		return
 	}
-	c.SetCookie(oauthStateCookie, "", -1, "/", "", h.cfg.IsRelease(), true)
+	c.SetCookie(oauthStateCookie, "", -1, "/", "", h.cookieSecure(c), true)
 	code := c.Query("code")
 	if code == "" {
 		c.Redirect(http.StatusFound, frontend+"/oauth2/callback#"+encodeFragment(map[string]string{

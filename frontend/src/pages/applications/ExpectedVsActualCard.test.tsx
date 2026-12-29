@@ -264,4 +264,69 @@ describe('ExpectedVsActualCard', () => {
     expect(screen.getByText('home_5-26')).toBeInTheDocument()
     expect(screen.queryByText('latest-5')).not.toBeInTheDocument()
   })
+
+  it('多容器场景按 target_container 精确匹配目标容器而非硬编码 containers[0]', () => {
+    const app = { default_replicas: 1 } as Application
+    const rows: ApplicationRuntimeConfig[] = [
+      {
+        environment_id: 'env-dev',
+        environment_name: 'dev',
+        namespace: 'demo',
+        desired_replicas: 2,
+        ready_replicas: 2,
+        containers: [
+          { name: 'envoy-sidecar', cpu_request: '50m', cpu_limit: '100m', memory_request: '64Mi', memory_limit: '128Mi' },
+          { name: 'app-core', cpu_request: '250m', cpu_limit: '1000m', memory_request: '512Mi', memory_limit: '1Gi' },
+        ],
+        not_found: false,
+      },
+    ]
+    render(
+      <ExpectedVsActualCard
+        app={app}
+        rows={rows}
+        latestDeployment={null}
+        pods={[
+          {
+            name: 'app-core-0',
+            namespace: 'demo',
+            environment: 'dev',
+            status: 'Running',
+            node: 'n1',
+            restarts: 0,
+            created_at: '',
+            containers: [
+              { name: 'envoy-sidecar', image: 'envoyproxy/envoy:v1.29', ready: true, restarts: 0, state: 'Running' },
+              { name: 'app-core', image: 'harbor/team/app-core:v2.1.0', ready: true, restarts: 0, state: 'Running' },
+            ],
+          },
+        ]}
+        manifestSummary={{
+          workload_kind: 'Deployment',
+          workload_name: 'app-core',
+          namespace: 'demo',
+          target_container: 'app-core',
+          image: 'harbor/team/app-core:v2.1.0',
+          replicas: 2,
+          hpa_managed: false,
+          containers: [
+            { name: 'envoy-sidecar', image: 'envoyproxy/envoy:v1.29', is_target: false, cpu_request: '50m', cpu_limit: '100m', memory_request: '64Mi', memory_limit: '128Mi' },
+            { name: 'app-core', image: 'harbor/team/app-core:v2.1.0', is_target: true, cpu_request: '250m', cpu_limit: '1000m', memory_request: '512Mi', memory_limit: '1Gi' },
+          ],
+          services: [],
+          ingresses: [],
+          rendered_yaml: '',
+        }}
+        expectedImageTag="v2.1.0"
+        loading={false}
+        updatedAt={0}
+      />,
+    )
+
+    expect(screen.getByText('harbor/team/app-core:v2.1.0')).toBeInTheDocument()
+    expect(screen.queryByText('envoyproxy/envoy:v1.29')).not.toBeInTheDocument()
+    expect(screen.getAllByText('250m / 1000m')).toHaveLength(2)
+    expect(screen.queryByText('50m / 100m')).not.toBeInTheDocument()
+    expect(screen.queryByText('不一致', { exact: false })).not.toBeInTheDocument()
+  })
 })

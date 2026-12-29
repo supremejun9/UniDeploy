@@ -285,6 +285,21 @@ func (s *ApplicationConfigSecretService) ListSecrets(ctx context.Context, appID,
 	return s.secrets.ListByAppAndEnv(ctx, appID, strings.TrimSpace(envID))
 }
 
+// GetSecret 查询属于指定应用的业务 Secret 元数据（供写路径前置解析 EnvironmentID 校验环境权限）。
+func (s *ApplicationConfigSecretService) GetSecret(ctx context.Context, appID, secretID string) (*model.ApplicationSecret, error) {
+	if s.secrets == nil {
+		return nil, errx.ServiceUnavailable("密钥仓储未装配")
+	}
+	secret, err := s.secrets.FindByID(ctx, secretID)
+	if err != nil {
+		return nil, err
+	}
+	if secret == nil || secret.ApplicationID != appID {
+		return nil, errx.NotFound("业务 Secret 不存在")
+	}
+	return secret, nil
+}
+
 func (s *ApplicationConfigSecretService) CreateSecret(ctx context.Context, appID string, in CreateApplicationSecretInput, operator string) (*model.ApplicationSecret, error) {
 	if s.secrets == nil {
 		return nil, errx.ServiceUnavailable("密钥仓储未装配")

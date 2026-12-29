@@ -181,22 +181,7 @@ func (s *TakeoverService) runItems(spec runSpec) {
 			logger.L.Error("接管执行 goroutine panic", zap.String("task_id", task.ID), zap.Any("panic", r), zap.Stack("stack"))
 			persistCtx, persistCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer persistCancel()
-			now := time.Now()
-			for i := range items {
-				item := &items[i]
-				if item.Status != model.TakeoverStatusRunning {
-					continue
-				}
-				item.Status = model.TakeoverStatusFailed
-				item.Error = fmt.Sprintf("接管执行异常终止: %v", r)
-				item.FinishedAt = &now
-				if err := s.takeoverRepo.SaveExecutionItem(persistCtx, item, model.TakeoverStatusRunning); err != nil {
-					logger.L.Error("接管明细收尾更新失败", zap.String("item_id", item.ID), zap.Error(err))
-				}
-			}
-			task.Status = model.TakeoverStatusFailed
-			task.FinishedAt = &now
-			if err := s.takeoverRepo.SaveTask(persistCtx, task); err != nil {
+			if err := s.takeoverRepo.FailTaskAndInFlightItems(persistCtx, task.ID, fmt.Sprintf("接管执行异常终止: %v", r)); err != nil {
 				logger.L.Error("接管任务收尾更新失败", zap.String("task_id", task.ID), zap.Error(err))
 			}
 		}

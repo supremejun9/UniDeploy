@@ -57,11 +57,11 @@ func reencryptTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("连接临时库失败: %v", err)
 	}
-	// Run 全量扫八表：任一表缺失即读取失败，AutoMigrate 全部覆盖模型
+	// Run 全量扫九表：任一表缺失即读取失败，AutoMigrate 全部覆盖模型
 	if err := db.AutoMigrate(
 		&model.Environment{}, &model.RegistryCredential{}, &model.SystemSetting{},
 		&model.PipelineNode{}, &model.PipelineRunNode{}, &model.BuildCredential{},
-		&model.DeployHost{}, &model.GitLabRepo{},
+		&model.DeployHost{}, &model.GitLabRepo{}, &model.ApplicationSecret{},
 	); err != nil {
 		t.Fatalf("迁移轮换覆盖表失败: %v", err)
 	}
@@ -563,5 +563,93 @@ func TestRunRotatesNodeConfigTopLevelSecretsOnly(t *testing.T) {
 	}
 	if got, err := crypto.Decrypt(rawRun.ConfigSnapshot["webhook_url"].(string)); err != nil || got != "https://hook.example/send?key=run-hook" {
 		t.Errorf("快照 webhook_url 应可用新密钥解密: got %q err=%v", got, err)
+	}
+}
+
+// 轮换覆盖自检：CoveredColumns 必须登记 application_secrets.data_encrypted（P0-2）
+func TestCoveredColumnsIncludeApplicationSecrets(t *testing.T) {
+	covered := CoveredColumns()
+	cols, ok := covered["application_secrets"]
+	if !ok {
+		t.Fatal("CoveredColumns 未登记 application_secrets（轮换盲区）")
+	}
+	found := false
+	for _, c := range cols {
+		if c == "data_encrypted" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("application_secrets 覆盖列 = %v, want 含 data_encrypted", cols)
+	}
+}
+
+// 场景：application_secrets.data_encrypted 用旧密钥密文落库，轮换后必须可用新密钥解密且旧密钥不可解
+func TestRunRotatesApplicationSecrets(t *testing.T) {
+	db := reencryptTestDB(t)
+	if err := crypto.Init(reencryptOldKey); err != nil {
+		t.Fatalf("旧密钥非法: %v", err)
+	}
+	sec := &model.ApplicationSecret{
+		ApplicationID: uuid.NewString(),
+		EnvironmentID: uuid.NewString(),
+		SecretName:    "biz-secret-rot",
+		Description:   "db creds",
+		CreatedBy:     "admin",
+		UpdatedBy:     "admin",
+	}
+	wantData := map[string]string{
+		"DATABASE_URL":    "postgres://app:s3cr3t@db.local:5432/app",
+		"JWT_SIGNING_KEY": "jwt-signing-key-value-12345",
+	}
+	if err := sec.SetPlainData(wantData); err != nil {
+		t.Fatalf("SetPlainData 失败: %v", err)
+	}
+	if err := db.Create(sec).Error; err != nil {
+		t.Fatalf("写入 application_secret 失败: %v", err)
+	}
+
+	n, err := Run(db, reencryptOldKey, reencryptNewKey, false)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if n < 1 {
+		t.Fatalf("processed = %d, want >= 1", n)
+	}
+
+	var raw struct {
+		DataEncrypted string `gorm:"column:data_encrypted"`
+	}
+	if err := db.Table("application_secrets").Select("data_encrypted").Where("id = ?", sec.ID).Scan(&raw).Error; err != nil {
+		t.Fatalf("读回 application_secrets.data_encrypted 失败: %v", err)
+	}
+	if !crypto.IsEncrypted(raw.DataEncrypted) {
+		t.Fatalf("轮换后 data_encrypted 非密文形态: %q", raw.DataEncrypted)
+	}
+
+	// 旧密钥应无法解密新密文
+	if err := crypto.Init(reencryptOldKey); err != nil {
+		t.Fatalf("旧密钥非法: %v", err)
+	}
+	if _, err := crypto.Decrypt(raw.DataEncrypted); err == nil {
+		t.Fatal("轮换后密文不应仍能用旧密钥解密")
+	}
+
+	// 新密钥应完整解密并还原原始键值
+	if err := crypto.Init(reencryptNewKey); err != nil {
+		t.Fatalf("新密钥非法: %v", err)
+	}
+	var reloaded model.ApplicationSecret
+	if err := db.First(&reloaded, "id = ?", sec.ID).Error; err != nil {
+		t.Fatalf("新密钥下加载 application_secret 失败: %v", err)
+	}
+	gotData, err := reloaded.GetPlainData()
+	if err != nil {
+		t.Fatalf("GetPlainData 失败: %v", err)
+	}
+	for k, wv := range wantData {
+		if gotData[k] != wv {
+			t.Fatalf("key %s = %q, want %q", k, gotData[k], wv)
+		}
 	}
 }

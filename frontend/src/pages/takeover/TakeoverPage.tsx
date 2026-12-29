@@ -153,9 +153,15 @@ function Workbench({ userID }: { userID: string }) {
     queryFn: () => listEnvironments({ is_active: true }),
   })
 
+  // 存量纳管仅面向 K8s 集群环境，过滤掉 Docker 主机环境（env_type === 'host'）
+  const k8sEnvironments = useMemo(
+    () => (environments ?? []).filter((e) => e.env_type !== 'host'),
+    [environments],
+  )
+
   const currentEnv = useMemo(
-    () => environments?.find((e) => e.id === envId),
-    [environments, envId],
+    () => k8sEnvironments.find((e) => e.id === envId),
+    [k8sEnvironments, envId],
   )
   const isProdEnv = Boolean(currentEnv?.is_production)
   const effectiveAllowPlaintextEnv = !isProdEnv && allowPlaintextEnv
@@ -166,18 +172,18 @@ function Workbench({ userID }: { userID: string }) {
 
   useEffect(() => {
     if (!environments) return
-    if (!environments.some((e) => e.id === envId)) {
+    if (!k8sEnvironments.some((e) => e.id === envId)) {
       setPrefs((p) => ({
         ...p,
-        env: environments.length === 1 ? environments[0].id : undefined,
+        env: k8sEnvironments.length === 1 ? k8sEnvironments[0].id : undefined,
         namespace: '',
         page: 1,
       }))
       setSelectedNames([])
     }
-  }, [environments, envId])
+  }, [environments, k8sEnvironments, envId])
 
-  const validEnv = !!environments?.some((e) => e.id === envId)
+  const validEnv = k8sEnvironments.some((e) => e.id === envId)
   const scanQuery = useQuery({
     queryKey: ['takeover-scan', userID, envId],
     queryFn: () => scanTakeoverDeployments(envId!),
@@ -528,7 +534,7 @@ function Workbench({ userID }: { userID: string }) {
                           setSelectedNames([])
                           setExecuteTarget(undefined)
                         }}
-                        options={(environments ?? []).map((e) => ({ label: e.name, value: e.id }))}
+                        options={k8sEnvironments.map((e) => ({ label: e.name, value: e.id }))}
                       />
                       <Button
                         type="primary"

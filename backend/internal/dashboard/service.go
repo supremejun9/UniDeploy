@@ -288,7 +288,15 @@ func (s *Service) Activity(ctx context.Context) ([]ActivityItem, error) {
 	return s.ActivityForUser(ctx, "", true)
 }
 
-// ActivityForUser 返回最近活动：admin 视角全量，非 admin 仅返回用户为成员的应用活动（R01 隔离）
+func (s *Service) hasProjectGroupTables(ctx context.Context) bool {
+	if s.db == nil {
+		return false
+	}
+	m := s.db.WithContext(ctx).Migrator()
+	return m.HasTable(&model.ProjectGroup{}) && m.HasTable(&model.ProjectGroupMember{})
+}
+
+// ActivityForUser 返回最近活动：admin 视角全量，非 admin 仅返回用户为有效成员（直属或活跃项目组继承）的应用活动（R01 隔离）
 func (s *Service) ActivityForUser(ctx context.Context, userID string, isAdmin bool) ([]ActivityItem, error) {
 	var items []ActivityItem
 	// 分支内先按 created_at DESC 取各自前 20 再合并（LIMIT 下推）：
@@ -323,6 +331,49 @@ SELECT * FROM (
 ) builds
 ORDER BY created_at DESC
 LIMIT 20`).Scan(&items).Error
+	} else if s.hasProjectGroupTables(ctx) {
+		err = s.db.WithContext(ctx).Raw(`
+SELECT * FROM (
+	SELECT d.id, 'deployment' AS type, a.name AS application_name, e.name AS environment,
+	       d.image_tag, d.status, d.operator, d.duration_seconds, NULL::int AS build_number, d.created_at,
+	       CASE WHEN d.status IN ('failed','aborted') THEN NULLIF(TRIM(d.error_message), '') END AS error_summary,
+	       CASE WHEN d.idempotency_key LIKE 'dag:%' THEN '#' || substr(split_part(d.idempotency_key, ':', 2), 1, 8) END AS pipeline_name
+	FROM deployment_records d
+	JOIN applications a ON a.id = d.application_id AND a.deleted_at IS NULL
+	LEFT JOIN environments e ON e.id = d.environment_id
+	WHERE (
+		EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = a.id AND m.user_id = ? AND m.deleted_at IS NULL)
+		OR (a.project_id IS NOT NULL AND EXISTS (
+			SELECT 1 FROM project_group_members pgm
+			JOIN project_groups pg ON pg.id = pgm.project_group_id AND pg.deleted_at IS NULL
+			WHERE pgm.project_group_id = a.project_id AND pgm.user_id = ? AND pgm.deleted_at IS NULL
+		))
+	)
+	ORDER BY d.created_at DESC
+	LIMIT 20
+) dep
+UNION ALL
+SELECT * FROM (
+	SELECT r.id, 'build', a.name, NULL::varchar, NULL::varchar, r.status, r.triggered_by,
+	       r.duration_seconds, r.jenkins_build_id, r.created_at,
+	       CASE WHEN r.status = 'failed' THEN r.failure_detail->>'summary' END AS error_summary,
+	       NULL::varchar AS pipeline_name
+	FROM pipeline_runs r
+	JOIN pipelines p ON p.id = r.pipeline_id AND p.deleted_at IS NULL
+	JOIN applications a ON a.id = p.application_id AND a.deleted_at IS NULL
+	WHERE (
+		EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = a.id AND m.user_id = ? AND m.deleted_at IS NULL)
+		OR (a.project_id IS NOT NULL AND EXISTS (
+			SELECT 1 FROM project_group_members pgm
+			JOIN project_groups pg ON pg.id = pgm.project_group_id AND pg.deleted_at IS NULL
+			WHERE pgm.project_group_id = a.project_id AND pgm.user_id = ? AND pgm.deleted_at IS NULL
+		))
+	)
+	ORDER BY r.created_at DESC
+	LIMIT 20
+) builds
+ORDER BY created_at DESC
+LIMIT 20`, userID, userID, userID, userID).Scan(&items).Error
 	} else {
 		err = s.db.WithContext(ctx).Raw(`
 SELECT * FROM (
@@ -332,7 +383,7 @@ SELECT * FROM (
 	       CASE WHEN d.idempotency_key LIKE 'dag:%' THEN '#' || substr(split_part(d.idempotency_key, ':', 2), 1, 8) END AS pipeline_name
 	FROM deployment_records d
 	JOIN applications a ON a.id = d.application_id AND a.deleted_at IS NULL
-	JOIN application_members m ON m.application_id = a.id AND m.user_id = ?
+	JOIN application_members m ON m.application_id = a.id AND m.user_id = ? AND m.deleted_at IS NULL
 	LEFT JOIN environments e ON e.id = d.environment_id
 	ORDER BY d.created_at DESC
 	LIMIT 20
@@ -346,7 +397,7 @@ SELECT * FROM (
 	FROM pipeline_runs r
 	JOIN pipelines p ON p.id = r.pipeline_id AND p.deleted_at IS NULL
 	JOIN applications a ON a.id = p.application_id AND a.deleted_at IS NULL
-	JOIN application_members m ON m.application_id = a.id AND m.user_id = ?
+	JOIN application_members m ON m.application_id = a.id AND m.user_id = ? AND m.deleted_at IS NULL
 	ORDER BY r.created_at DESC
 	LIMIT 20
 ) builds
@@ -369,7 +420,7 @@ LIMIT 20`, userID, userID).Scan(&items).Error
 	return items, nil
 }
 
-// visibleAppNameSet 加载非 admin 用户可见的应用名与关联 ArgoCD 应用名集合（R01 隔离用）
+// visibleAppNameSet 加载非 admin 用户可见的应用名与关联 ArgoCD 应用名集合（R01 隔离用，含直属活跃成员与活跃项目组继承）
 func (s *Service) visibleAppNameSet(ctx context.Context, userID string) (map[string]struct{}, error) {
 	if s.db == nil || strings.TrimSpace(userID) == "" {
 		return map[string]struct{}{}, nil
@@ -378,12 +429,30 @@ func (s *Service) visibleAppNameSet(ctx context.Context, userID string) (map[str
 		Name    string
 		ArgoApp string
 	}
-	if err := s.db.WithContext(ctx).Raw(`
-SELECT a.name, COALESCE(b.argocd_application, '') AS argo_app
+	var err error
+	if s.hasProjectGroupTables(ctx) {
+		err = s.db.WithContext(ctx).Raw(`
+SELECT DISTINCT a.name, COALESCE(b.argocd_application, '') AS argo_app
 FROM applications a
-JOIN application_members m ON m.application_id = a.id
 LEFT JOIN application_gitops_bindings b ON b.application_id = a.id AND b.deleted_at IS NULL
-WHERE m.user_id = ? AND a.deleted_at IS NULL`, userID).Scan(&apps).Error; err != nil {
+WHERE a.deleted_at IS NULL
+  AND (
+	EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = a.id AND m.user_id = ? AND m.deleted_at IS NULL)
+	OR (a.project_id IS NOT NULL AND EXISTS (
+		SELECT 1 FROM project_group_members pgm
+		JOIN project_groups pg ON pg.id = pgm.project_group_id AND pg.deleted_at IS NULL
+		WHERE pgm.project_group_id = a.project_id AND pgm.user_id = ? AND pgm.deleted_at IS NULL
+	))
+  )`, userID, userID).Scan(&apps).Error
+	} else {
+		err = s.db.WithContext(ctx).Raw(`
+SELECT DISTINCT a.name, COALESCE(b.argocd_application, '') AS argo_app
+FROM applications a
+JOIN application_members m ON m.application_id = a.id AND m.deleted_at IS NULL
+LEFT JOIN application_gitops_bindings b ON b.application_id = a.id AND b.deleted_at IS NULL
+WHERE m.user_id = ? AND a.deleted_at IS NULL`, userID).Scan(&apps).Error
+	}
+	if err != nil {
 		return nil, err
 	}
 	allowed := make(map[string]struct{}, len(apps)*2)

@@ -28,6 +28,7 @@ import (
 type PodHandler struct {
 	svc        *service.PodService
 	guard      *middleware.PermissionGuard
+	perms      *service.PermissionService
 	members    *service.ApplicationMemberService
 	wsUpgrader websocket.Upgrader
 	// auditRepo 审计库写入器（R06：WS 终端会话元数据落审计库）；
@@ -39,6 +40,23 @@ type PodHandler struct {
 	// 默认关闭，交付平台不应把生产 Pod shell/日志暴露给任何登录用户，
 	// 需要时以 POD_PROD_OPERATIONS_ENABLED=true 显式开启
 	prodOpsEnabled bool
+}
+
+// SetPermissionService 注入权限服务（可选；未注入时通过 guard 适配器执行细粒度权限校验）。
+func (h *PodHandler) SetPermissionService(perms *service.PermissionService) {
+	h.perms = perms
+}
+
+type ginGuardPermChecker struct {
+	c     *gin.Context
+	guard *middleware.PermissionGuard
+}
+
+func (g ginGuardPermChecker) HasPermission(_ context.Context, _ string, perm string) (bool, error) {
+	if g.guard == nil {
+		return false, nil
+	}
+	return g.guard.Has(g.c, perm), nil
 }
 
 // SetAuditRepo 注入审计库写入器（main 装配；nil 时 exec 会话只记应用日志）
@@ -103,15 +121,10 @@ func NewPodHandler(svc *service.PodService, guard *middleware.PermissionGuard, m
 		wsUpgrader: websocket.Upgrader{
 			ReadBufferSize:  8192,
 			WriteBufferSize: 8192,
-			// 跨域白名单：仅放行 CORS_ORIGINS 配置的前端源；
+			// 跨域白名单：放行 CORS_ORIGINS 配置的前端源与同源请求（Origin Host == Request Host），
 			// 无 Origin 头（同源/服务端客户端）放行，其余浏览器跨域一律拒绝
 			CheckOrigin: func(r *http.Request) bool {
-				origin := strings.TrimRight(r.Header.Get("Origin"), "/")
-				if origin == "" {
-					return true
-				}
-				_, ok := allowed[origin]
-				return ok
+				return isAllowedWSOrigin(r, allowed)
 			},
 		},
 	}
@@ -266,17 +279,17 @@ func (h *PodHandler) DeleteAppPod(c *gin.Context) {
 		return
 	}
 	user := middleware.GetUser(c)
-	if len(env.AllowedDeployRoles) > 0 && !user.IsAdmin() {
-		if allowed, reason, perr := service.CanOperateAppInEnv(c.Request.Context(), h.members, nil, user, &model.Application{ID: c.Param("id")}, env, service.EnvActionDeletePod); perr != nil {
-			response.Fail(c, perr)
-			return
-		} else if !allowed {
-			response.Fail(c, errx.Forbidden(reason))
-			return
-		}
+	var permChecker middleware.PermissionChecker
+	if h.perms != nil {
+		permChecker = h.perms
+	} else if h.guard != nil {
+		permChecker = ginGuardPermChecker{c: c, guard: h.guard}
 	}
-	if env.IsProduction && !h.hasProdPerm(c, model.PermPodsExec) {
-		response.Fail(c, errx.Forbidden("生产环境重建 Pod 需要运维/管理员或 pods:exec 权限"))
+	if allowed, reason, perr := service.CanOperateAppInEnv(c.Request.Context(), h.members, permChecker, user, &model.Application{ID: c.Param("id")}, env, service.EnvActionDeletePod); perr != nil {
+		response.Fail(c, perr)
+		return
+	} else if !allowed {
+		response.Fail(c, errx.Forbidden(reason))
 		return
 	}
 	c.Set(middleware.CtxAuditDetail, map[string]any{

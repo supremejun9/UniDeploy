@@ -443,10 +443,31 @@ export interface ActionPermission {
 export interface ApplicationEnvPermissions {
   application_id?: string
   environment_id?: string
+  effective_role?: string
   member_role?: string
   is_admin?: boolean
   is_frozen?: boolean
   freeze_reason?: string
+  // 后端扁平权限矩阵字段（GET /v1/applications/:id/permissions）
+  can_deploy?: boolean
+  deploy_reason?: string
+  can_edit_config?: boolean
+  edit_config_reason?: string
+  can_restart?: boolean
+  restart_reason?: string
+  can_scale?: boolean
+  scale_reason?: string
+  can_rollback?: boolean
+  rollback_reason?: string
+  can_unbind?: boolean
+  unbind_reason?: string
+  can_delete_pod?: boolean
+  delete_pod_reason?: string
+  can_pod_logs?: boolean
+  pod_logs_reason?: string
+  can_pod_exec?: boolean
+  pod_exec_reason?: string
+  // 兼容历史嵌套形态及既有单测 mock
   deploy?: ActionPermission
   rollback?: ActionPermission
   edit_config?: ActionPermission
@@ -470,14 +491,11 @@ export interface ScaleApplicationResult {
   commit_id?: string
   pending_approval?: boolean
   deployment_id?: string
-  replicas?: number
-  last_nonzero_replicas?: number
   record?: { id: string; status: string }
 }
 
 export interface UnbindEnvironmentPayload {
-  cleanup_git?: boolean
-  delete_workload?: boolean
-  confirmation?: string
+  destroy_workload?: boolean
+  confirm_name?: string
   reason?: string
 }

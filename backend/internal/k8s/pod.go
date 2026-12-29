@@ -69,6 +69,107 @@ func ListPodsWithClient(ctx context.Context, clientset kubernetes.Interface, nam
 	return podInfosWithMetrics(pods.Items, metrics), nil
 }
 
+// ListWorkloadPods 按工作负载类型（Deployment / StatefulSet / CronJob）严格沿控制器归属链列出 Pod。
+func ListWorkloadPods(ctx context.Context, kubeconfig []byte, namespace, workloadKind, workloadName string) ([]PodInfo, error) {
+	if namespace == "" || workloadName == "" {
+		return nil, fmt.Errorf("工作负载命名空间和名称不能为空")
+	}
+	clientset, err := newClientset(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	return ListWorkloadPodsWithClient(ctx, clientset, namespace, workloadKind, workloadName)
+}
+
+// ListWorkloadPodsWithClient 使用指定 kubernetes.Interface 按工作负载类型（Deployment / StatefulSet / CronJob）
+// 沿控制器 OwnerReference 归属链列出 Pod，禁止跨应用串显。
+func ListWorkloadPodsWithClient(ctx context.Context, clientset kubernetes.Interface, namespace, workloadKind, workloadName string) ([]PodInfo, error) {
+	if namespace == "" || workloadName == "" {
+		return nil, fmt.Errorf("工作负载命名空间和名称不能为空")
+	}
+	switch strings.ToLower(strings.TrimSpace(workloadKind)) {
+	case "statefulset", "sts":
+		return listStatefulSetPodsWithClient(ctx, clientset, namespace, workloadName)
+	case "cronjob", "cj":
+		return listCronJobPodsWithClient(ctx, clientset, namespace, workloadName)
+	default:
+		return ListDeploymentPodsWithClient(ctx, clientset, namespace, workloadName)
+	}
+}
+
+func listStatefulSetPodsWithClient(ctx context.Context, clientset kubernetes.Interface, namespace, name string) ([]PodInfo, error) {
+	sts, err := clientset.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return []PodInfo{}, nil
+		}
+		return nil, fmt.Errorf("读取应用 StatefulSet 失败: %w", err)
+	}
+	if sts.UID == "" || sts.Spec.Selector == nil {
+		return nil, fmt.Errorf("应用 StatefulSet 缺少 UID 或 Pod 选择器")
+	}
+	selector, err := metav1.LabelSelectorAsSelector(sts.Spec.Selector)
+	if err != nil || selector.Empty() {
+		return nil, fmt.Errorf("应用 StatefulSet 的 Pod 选择器无效")
+	}
+	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+	if err != nil {
+		return nil, fmt.Errorf("读取应用 Pod 失败: %w", err)
+	}
+	items := make([]corev1.Pod, 0, len(pods.Items))
+	for _, pod := range pods.Items {
+		owner := metav1.GetControllerOf(&pod)
+		if owner != nil && owner.Kind == "StatefulSet" && owner.UID == sts.UID && selector.Matches(labels.Set(pod.Labels)) {
+			items = append(items, pod)
+		}
+	}
+	var metrics map[string]PodUsageMetrics
+	if len(items) > 0 {
+		metrics, _ = FetchNamespacePodMetrics(ctx, clientset, namespace)
+	}
+	return podInfosWithMetrics(items, metrics), nil
+}
+
+func listCronJobPodsWithClient(ctx context.Context, clientset kubernetes.Interface, namespace, name string) ([]PodInfo, error) {
+	cj, err := clientset.BatchV1().CronJobs(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return []PodInfo{}, nil
+		}
+		return nil, fmt.Errorf("读取应用 CronJob 失败: %w", err)
+	}
+	jobs, err := clientset.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("读取应用 CronJob 关联 Job 失败: %w", err)
+	}
+	ownedJobs := make(map[types.UID]bool)
+	for _, job := range jobs.Items {
+		owner := metav1.GetControllerOf(&job)
+		if owner != nil && owner.Kind == "CronJob" && owner.Name == cj.Name && (cj.UID == "" || owner.UID == cj.UID) && job.UID != "" {
+			ownedJobs[job.UID] = true
+		}
+	}
+	if len(ownedJobs) == 0 {
+		return []PodInfo{}, nil
+	}
+	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("读取应用 Pod 失败: %w", err)
+	}
+	items := make([]corev1.Pod, 0, len(pods.Items))
+	for _, pod := range pods.Items {
+		owner := metav1.GetControllerOf(&pod)
+		if owner != nil && owner.Kind == "Job" && ownedJobs[owner.UID] {
+			items = append(items, pod)
+		}
+	}
+	var metrics map[string]PodUsageMetrics
+	if len(items) > 0 {
+		metrics, _ = FetchNamespacePodMetrics(ctx, clientset, namespace)
+	}
+	return podInfosWithMetrics(items, metrics), nil
+}
+
 // ListDeploymentPods follows Deployment → ReplicaSet → Pod controller ownership.
 // Shared namespaces must never fall back to listing another application's Pods.
 func ListDeploymentPods(ctx context.Context, kubeconfig []byte, namespace, deployment string) ([]PodInfo, error) {
@@ -249,6 +350,98 @@ func GetPodLogWithOptions(ctx context.Context, kubeconfig []byte, namespace stri
 		return "", fmt.Errorf("读取 Pod 日志失败: %w", err)
 	}
 	return string(data), nil
+}
+
+// DeleteWorkloadPod 按工作负载类型（Deployment / StatefulSet / CronJob）严格校验控制器归属链后驱逐单实例 Pod。
+func DeleteWorkloadPod(ctx context.Context, kubeconfig []byte, namespace, workloadKind, workloadName, podName string) error {
+	clientset, err := newClientset(kubeconfig)
+	if err != nil {
+		return err
+	}
+	return DeleteWorkloadPodWithClient(ctx, clientset, namespace, workloadKind, workloadName, podName)
+}
+
+// DeleteWorkloadPodWithClient 使用给定的 kubernetes.Interface 按工作负载类型校验归属并驱逐单实例 Pod。
+func DeleteWorkloadPodWithClient(ctx context.Context, clientset kubernetes.Interface, namespace, workloadKind, workloadName, podName string) error {
+	switch strings.ToLower(strings.TrimSpace(workloadKind)) {
+	case "statefulset", "sts":
+		return deleteStatefulSetPodWithClient(ctx, clientset, namespace, workloadName, podName)
+	case "cronjob", "cj":
+		return deleteCronJobPodWithClient(ctx, clientset, namespace, workloadName, podName)
+	default:
+		return DeleteDeploymentPodWithClient(ctx, clientset, namespace, workloadName, podName)
+	}
+}
+
+func deleteStatefulSetPodWithClient(ctx context.Context, clientset kubernetes.Interface, namespace, name, podName string) error {
+	namespace = strings.TrimSpace(namespace)
+	name = strings.TrimSpace(name)
+	podName = strings.TrimSpace(podName)
+	if namespace == "" || name == "" || podName == "" {
+		return fmt.Errorf("命名空间、工作负载名与 Pod 名称均不能为空")
+	}
+	sts, err := clientset.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ErrPodNotOwnedByDeployment
+		}
+		return fmt.Errorf("读取应用 StatefulSet 失败: %w", err)
+	}
+	if sts.Spec.Selector == nil {
+		return ErrPodNotOwnedByDeployment
+	}
+	selector, err := metav1.LabelSelectorAsSelector(sts.Spec.Selector)
+	if err != nil || selector.Empty() {
+		return ErrPodNotOwnedByDeployment
+	}
+	pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if !selector.Matches(labels.Set(pod.Labels)) {
+		return ErrPodNotOwnedByDeployment
+	}
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil || owner.Kind != "StatefulSet" || owner.Name != sts.Name || (sts.UID != "" && owner.UID != sts.UID) {
+		return ErrPodNotOwnedByDeployment
+	}
+	return clientset.CoreV1().Pods(namespace).Delete(ctx, podName, metav1.DeleteOptions{})
+}
+
+func deleteCronJobPodWithClient(ctx context.Context, clientset kubernetes.Interface, namespace, name, podName string) error {
+	namespace = strings.TrimSpace(namespace)
+	name = strings.TrimSpace(name)
+	podName = strings.TrimSpace(podName)
+	if namespace == "" || name == "" || podName == "" {
+		return fmt.Errorf("命名空间、工作负载名与 Pod 名称均不能为空")
+	}
+	cj, err := clientset.BatchV1().CronJobs(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ErrPodNotOwnedByDeployment
+		}
+		return fmt.Errorf("读取应用 CronJob 失败: %w", err)
+	}
+	pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil || owner.Kind != "Job" {
+		return ErrPodNotOwnedByDeployment
+	}
+	job, err := clientset.BatchV1().Jobs(namespace).Get(ctx, owner.Name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ErrPodNotOwnedByDeployment
+		}
+		return fmt.Errorf("读取应用 Job 失败: %w", err)
+	}
+	jobOwner := metav1.GetControllerOf(job)
+	if jobOwner == nil || jobOwner.Kind != "CronJob" || jobOwner.Name != cj.Name || (cj.UID != "" && jobOwner.UID != cj.UID) {
+		return ErrPodNotOwnedByDeployment
+	}
+	return clientset.CoreV1().Pods(namespace).Delete(ctx, podName, metav1.DeleteOptions{})
 }
 
 // DeleteDeploymentPod 安全驱逐重建指定应用 Deployment 所属的单实例 Pod：

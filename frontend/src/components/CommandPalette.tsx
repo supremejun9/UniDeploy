@@ -79,7 +79,7 @@ const PAGE_ITEMS: CommandItem[] = [
   { key: 'set-base-images', group: '设置', icon: <BlockOutlined />, label: '基础镜像', path: '/settings?tab=base-images', permAny: [PERM.SettingsManage] },
   { key: 'set-build-templates', group: '设置', icon: <CaretRightOutlined />, label: '构建模板', path: '/settings?tab=build-templates', permAny: [PERM.SettingsManage] },
   { key: 'set-pipeline-templates', group: '设置', icon: <DeploymentUnitOutlined />, label: '流水线模板', path: '/settings?tab=pipeline-templates', permAny: [PERM.SettingsManage] },
-  { key: 'set-alerts', group: '设置', icon: <AlertOutlined />, label: '告警事件', path: '/settings?tab=alerts', permAny: [PERM.SettingsView, PERM.SettingsManage] },
+  { key: 'set-alerts', group: '设置', icon: <AlertOutlined />, label: '告警事件', path: '/settings?tab=notifications', permAny: [PERM.SettingsView, PERM.SettingsManage] },
   { key: 'set-audit-logs', group: '设置', icon: <AuditOutlined />, label: '审计日志', path: '/settings?tab=audit-logs', permAny: [PERM.SettingsView] },
 ]
 

@@ -191,4 +191,27 @@ describe('ReleaseTrainsPage', () => {
       }),
     )
   })
+
+  it('非连续波次（如 Wave 1 → Wave 3）推进确认提示实际下一波次号', async () => {
+    const user = userEvent.setup()
+    const gappedTrain: ReleaseTrain = {
+      ...draftTrain,
+      status: 'running',
+      current_wave: 1,
+      items: [
+        { ...draftTrain.items![0], wave_order: 1, status: 'success' },
+        { ...draftTrain.items![1], wave_order: 3, status: 'pending' },
+      ],
+    }
+    vi.mocked(listReleaseTrains).mockResolvedValue({ items: [gappedTrain], total: 1 })
+    vi.mocked(getReleaseTrain).mockResolvedValue(gappedTrain)
+
+    renderPage()
+    await screen.findByText('2026-12 订单链路升级')
+    await user.click(screen.getByRole('button', { name: /查看详情/ }))
+
+    const advanceBtn = await screen.findByRole('button', { name: /推进下一批/ })
+    await user.click(advanceBtn)
+    expect(await screen.findByText('确认推进至第 3 批？')).toBeInTheDocument()
+  })
 })
