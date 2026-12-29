@@ -92,34 +92,34 @@ describe('PodsPanel 操作按钮权限与环境显隐', () => {
     const prodRow = rowOf('web-prod')
     const devRow = rowOf('web-dev')
 
-    // prod 行：日志/Shell/网络测试全部禁用，hover 出现权限提示
+    // prod 行：日志/Shell 禁用，··· 菜单内网络测试禁用并附带权限原因
     const prodLogs = within(prodRow).getByRole('button', { name: /日\s*志/ })
     const prodShell = within(prodRow).getByRole('button', { name: /Shell/ })
-    const prodNettest = within(prodRow).getByRole('button', { name: /网络测试/ })
     expect(prodLogs).toBeDisabled()
     expect(prodShell).toBeDisabled()
-    expect(prodNettest).toBeDisabled()
     await user.hover(prodLogs.parentElement as HTMLElement)
     expect(await screen.findByText(/pods:logs/)).toBeInTheDocument()
     await user.unhover(prodLogs.parentElement as HTMLElement)
     await user.hover(prodShell.parentElement as HTMLElement)
     expect(await screen.findByText(/pods:exec/)).toBeInTheDocument()
     await user.unhover(prodShell.parentElement as HTMLElement)
-    await user.hover(prodNettest.parentElement as HTMLElement)
+    await user.click(within(prodRow).getByRole('button', { name: /更多 Pod 操作 web-prod/ }))
     expect(await screen.findByText(/生产环境 Pod 网络测试需要 pods:exec/)).toBeInTheDocument()
+    await user.keyboard('{Escape}')
 
-    // dev 非生产行：应用成员全部可点，且打开网络测试弹窗透传 applicationId
+    // dev 非生产行：应用成员全部可点，··· 菜单打开网络测试弹窗透传 applicationId
     expect(within(devRow).getByRole('button', { name: /日\s*志/ })).not.toBeDisabled()
     expect(within(devRow).getByRole('button', { name: /Shell/ })).not.toBeDisabled()
-    const devNettest = within(devRow).getByRole('button', { name: /网络测试/ })
-    expect(devNettest).not.toBeDisabled()
-    await user.click(devNettest)
+    await user.click(within(devRow).getByRole('button', { name: /更多 Pod 操作 web-dev/ }))
+    const nettestItems = await screen.findAllByText('网络测试')
+    await user.click(nettestItems[nettestItems.length - 1])
     expect(await screen.findByText('网络测试目标 a1/dev/web-dev/dev')).toBeInTheDocument()
   })
 
-  it('持有 pods:logs/pods:exec 时三按钮全部可点', async () => {
+  it('持有 pods:logs/pods:exec 时日志、Shell 与网络测试全部可用', async () => {
     useAuthStore.getState().setAuth(developerUser)
     useAuthStore.getState().setPermissions(['applications:view', 'pods:logs', 'pods:exec'])
+    const user = userEvent.setup()
     renderPanel()
     await waitFor(() => expect(screen.getByText('web-prod')).toBeInTheDocument())
 
@@ -127,8 +127,10 @@ describe('PodsPanel 操作按钮权限与环境显隐', () => {
       const row = rowOf(podName)
       expect(within(row).getByRole('button', { name: /日\s*志/ })).not.toBeDisabled()
       expect(within(row).getByRole('button', { name: /Shell/ })).not.toBeDisabled()
-      expect(within(row).getByRole('button', { name: /网络测试/ })).not.toBeDisabled()
     }
+    await user.click(within(rowOf('web-prod')).getByRole('button', { name: /更多 Pod 操作 web-prod/ }))
+    const nettestItem = (await screen.findByText('网络测试')).closest('li')
+    expect(nettestItem).not.toHaveClass('ant-dropdown-menu-item-disabled')
   })
 })
 
@@ -154,8 +156,7 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
 
   it('显示接管应用的实际命名空间与 Pod，并将运行位置传给日志入口', async () => {
     show('bound-env')
-    expect(await screen.findByText('kr-local')).toBeInTheDocument()
-    expect(screen.getByText('office-bpm-pod')).toBeInTheDocument()
+    expect(await screen.findByText('office-bpm-pod')).toBeInTheDocument()
     // 环境选项卡传入 environmentId 时锁定该环境：按环境名查询，不再用 all 聚合
     expect(listApplicationPods).toHaveBeenCalledWith('app-1', { environment: 'zh', status: undefined })
     await userEvent.click(screen.getByRole('button', { name: /日志/ }))
@@ -168,7 +169,7 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
 
   it('普通应用保留全部环境筛选', async () => {
     show()
-    await screen.findByText('kr-local')
+    await screen.findByText('ns: kr-local')
     await userEvent.click(screen.getAllByRole('combobox')[0])
     expect(await screen.findByText('other', { exact: true })).toBeInTheDocument()
   })
@@ -204,12 +205,13 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
     expect(colsWithWidth).toHaveLength(0)
   })
 
-  it('单 Pod 重建：点击「重建 Pod」弹出二次确认并调用 deleteApplicationPod 驱逐重建', async () => {
+  it('单 Pod 重建：在「···」菜单点击「重建 Pod」弹出二次确认并调用 deleteApplicationPod 驱逐重建', async () => {
     vi.mocked(deleteApplicationPod).mockResolvedValue(undefined)
     show('bound-env')
     expect(await screen.findByText('office-bpm-pod')).toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: /重建 Pod/ }))
+    await userEvent.click(screen.getByRole('button', { name: /更多 Pod 操作 office-bpm-pod/ }))
+    await userEvent.click(await screen.findByText('重建 Pod'))
     expect(
       await screen.findByText('将安全驱逐该异常实例，由 Deployment 自动拉起新 Pod'),
     ).toBeInTheDocument()
@@ -264,9 +266,9 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
     expect(metricsCell).toHaveTextContent('120m / 500m')
     expect(metricsCell).toHaveTextContent('340Mi / 1Gi')
 
-    const recreateBtn = screen.getByRole('button', { name: /重建 Pod/ })
-    expect(recreateBtn).toBeDisabled()
-    await user.hover(recreateBtn.parentElement as HTMLElement)
-    expect(await screen.findByText('当前环境已封网，暂不允许重建 Pod')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /更多 Pod 操作 office-bpm-pod/ }))
+    expect(await screen.findByText(/当前环境已封网，暂不允许重建 Pod/)).toBeInTheDocument()
+    const recreateItem = (await screen.findByText('重建 Pod')).closest('li')
+    expect(recreateItem).toHaveClass('ant-dropdown-menu-item-disabled')
   })
 })

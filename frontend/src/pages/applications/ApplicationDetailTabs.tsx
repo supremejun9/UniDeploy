@@ -324,6 +324,7 @@ export default function ApplicationDetailTabs({
                   key={`${app.id}-${activeEnvId ?? 'all'}`}
                   applicationId={app.id}
                   environmentId={activeEnvId}
+                  namespace={manifestSummary?.namespace || envBinding?.namespace}
                   environments={environments}
                   envPermissions={envPermissions}
                   headerTitle="运行实例（Pods）"

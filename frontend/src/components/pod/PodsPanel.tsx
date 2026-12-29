@@ -1,11 +1,11 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CodeOutlined, FileTextOutlined, GlobalOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons'
+import { CodeOutlined, EllipsisOutlined, FileTextOutlined, GlobalOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons'
 import {
   Button,
+  Dropdown,
   Form,
   Modal,
-  Popconfirm,
   Progress,
   Select,
   Skeleton,
@@ -28,7 +28,7 @@ import EmptyState from '../EmptyState'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
 import PodLogsModal from './PodLogsModal'
 import NetworkTestModal from './NetworkTestModal'
-import { colors } from '../../theme/tokens'
+import { colors, ui } from '../../theme/tokens'
 import type { ApplicationEnvPermissions } from '../../types/application'
 import type { Environment } from '../../types/environment'
 import type { PodSummary } from '../../types/pod'
@@ -38,6 +38,7 @@ import './pods-panel.css'
 interface PodsPanelProps {
   applicationId: string
   environmentId?: string
+  namespace?: string
   environments?: Environment[]
   envPermissions?: ApplicationEnvPermissions
   /** 嵌入概览卡片时传入标题：将标题与状态筛选/刷新合并为单行顶栏，节省垂直空间 */
@@ -94,7 +95,7 @@ function imageTag(image: string): string {
   return idx >= 0 ? lastSegment.slice(idx + 1) : lastSegment
 }
 
-export default function PodsPanel({ applicationId, environmentId, environments: environmentsProp, envPermissions, headerTitle }: PodsPanelProps) {
+export default function PodsPanel({ applicationId, environmentId, namespace: namespaceProp, environments: environmentsProp, envPermissions, headerTitle }: PodsPanelProps) {
   const queryClient = useQueryClient()
   const [environment, setEnvironment] = useState<string>('all')
   const [status, setStatus] = useState<string | undefined>()
@@ -125,6 +126,7 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
   })
 
   const pods = podsQuery.data ?? []
+  const displayNamespace = namespaceProp || pods[0]?.namespace || ''
   const hasLiveMetrics = pods.some(
     (p) => p.cpu_usage_milli != null || p.memory_usage_bytes != null,
   )
@@ -182,66 +184,96 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
 
   const columns: ColumnsType<PodSummary> = [
     {
-      title: 'Pod 名称',
+      title: 'Pod 实例 / IP / 节点',
       dataIndex: 'name',
-      width: 200,
-      ellipsis: true,
-      render: (name: string, record) => (
-        <div style={{ minWidth: 0 }}>
-          <Tooltip title={name}>
-            <Typography.Text className="pods-panel__name">{name}</Typography.Text>
-          </Tooltip>
-          {record.reason && record.reason !== record.status && (
-            <Tooltip title={record.reason}>
-              <Tag color="orange" className="pods-panel__reason">{record.reason}</Tag>
-            </Tooltip>
-          )}
-        </div>
-      ),
+      render: (name: string, record) => {
+        const createdFull = record.created_at ? dayjs(record.created_at).format('YYYY-MM-DD HH:mm:ss') : ''
+        const createdShort = record.created_at ? dayjs(record.created_at).format('MM-DD HH:mm:ss') : ''
+        return (
+          <div className="pods-panel__instance-cell">
+            <div className="pods-panel__instance-top">
+              <Tooltip title={name}>
+                <Typography.Text className="pods-panel__name">{name}</Typography.Text>
+              </Tooltip>
+              {record.reason && record.reason !== record.status && (
+                <Tooltip title={record.reason}>
+                  <Tag color="orange" className="pods-panel__reason">{record.reason}</Tag>
+                </Tooltip>
+              )}
+            </div>
+            <div className="pods-panel__instance-meta">
+              {record.ip ? (
+                <Typography.Text
+                  type="secondary"
+                  copyable={{ text: record.ip, tooltips: ['复制 IP', '已复制'] }}
+                  className="pods-panel__meta-ip"
+                >
+                  {record.ip}
+                </Typography.Text>
+              ) : (
+                <span>IP 待分配</span>
+              )}
+              {!environmentId && record.namespace ? (
+                <>
+                  <span className="pods-panel__meta-sep">·</span>
+                  <span>ns: {record.namespace}</span>
+                </>
+              ) : null}
+              {record.node ? (
+                <>
+                  <span className="pods-panel__meta-sep">·</span>
+                  <Tooltip title={`节点：${record.node}`}>
+                    <span className="pods-panel__meta-node">{record.node}</span>
+                  </Tooltip>
+                </>
+              ) : null}
+              {createdShort ? (
+                <>
+                  <span className="pods-panel__meta-sep">·</span>
+                  <Tooltip title={`创建时间：${createdFull}`}>
+                    <span className="pods-panel__timestamp">{createdShort}</span>
+                  </Tooltip>
+                </>
+              ) : null}
+            </div>
+          </div>
+        )
+      },
     },
     ...(!environmentId
       ? [
           {
             title: '环境',
             dataIndex: 'environment',
-            width: 72,
-            ellipsis: true,
-            render: (env: string) => <Tag color="geekblue">{env}</Tag>,
+            width: 80,
+            render: (env: string) => <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>{env}</Tag>,
           },
         ]
       : []),
     {
-      title: '命名空间',
-      dataIndex: 'namespace',
-      width: 78,
-      ellipsis: true,
-    },
-    {
       title: '状态',
       dataIndex: 'status',
-      width: 90,
-      render: (s: string) => <StatusTag {...k8sStatusToTag(s)} />,
-    },
-    {
-      title: 'Pod IP',
-      dataIndex: 'ip',
-      width: 146,
-      render: (ip?: string) =>
-        ip ? (
-          <Typography.Text copyable={{ text: ip, tooltips: ['复制 IP', '已复制'] }} className="pods-panel__ip">
-            {ip}
-          </Typography.Text>
-        ) : (
-          <Typography.Text type="secondary">-</Typography.Text>
-        ),
+      width: 156,
+      render: (s: string, record) => (
+        <Space size={6} wrap>
+          <StatusTag {...k8sStatusToTag(s)} />
+          {record.restarts > 0 ? (
+            <Tooltip title={`容器累计重启 ${record.restarts} 次`}>
+              <Tag color="warning" style={{ marginInlineEnd: 0, fontVariantNumeric: 'tabular-nums' }}>
+                重启 {record.restarts}
+              </Tag>
+            </Tooltip>
+          ) : null}
+        </Space>
+      ),
     },
     {
       title: '镜像版本',
       key: 'image-version',
-      width: 146,
+      width: 176,
       render: (_, record) => {
         const containers = record.containers ?? []
-        if (containers.length === 0) return '-'
+        if (containers.length === 0) return <Typography.Text type="secondary">-</Typography.Text>
         return (
           <Space direction="vertical" size={2} style={{ maxWidth: '100%' }}>
             {containers.map((c) => (
@@ -260,7 +292,7 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
           {
             title: '实时资源水位',
             key: 'live-metrics',
-            width: 168,
+            width: 196,
             render: (_: unknown, record: PodSummary) => {
               const hasCpu = record.cpu_usage_milli != null
               const hasMem = record.memory_usage_bytes != null
@@ -330,38 +362,9 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
         ]
       : []),
     {
-      title: '节点',
-      dataIndex: 'node',
-      width: 110,
-      responsive: ['xxl'],
-      ellipsis: true,
-      render: (n: string) => <Typography.Text type="secondary">{n || '-'}</Typography.Text>,
-    },
-    {
-      title: '重启',
-      dataIndex: 'restarts',
-      width: 54,
-      align: 'right',
-      render: (n: number) =>
-        n > 0 ? (
-          <Typography.Text type="warning" style={{ fontVariantNumeric: 'tabular-nums' }}>
-            {n}
-          </Typography.Text>
-        ) : (
-          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{n}</span>
-        ),
-    },
-    {
-      title: '创建时间',
-      dataIndex: 'created_at',
-      width: 156,
-      responsive: ['xxl'],
-      render: (v: string) => <span className="pods-panel__timestamp">{dayjs(v).format('YYYY-MM-DD HH:mm:ss')}</span>,
-    },
-    {
       title: '操作',
       key: 'actions',
-      width: 266,
+      width: 184,
       align: 'right',
       render: (_, record) => {
         const isProd = prodEnvs.has(record.environment)
@@ -395,8 +398,48 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
         const recreateBlocked = !recreatePerm.allowed
         const podKey = `${record.environment}/${record.namespace}/${record.name}`
         const small = { size: 'small' as const, className: 'pods-panel__action-btn' }
+        const moreMenuItems = [
+          {
+            key: 'nettest',
+            icon: <GlobalOutlined />,
+            disabled: nettestBlocked,
+            label: (
+              <span>
+                网络测试
+                {nettestBlocked && nettestPerm.reason ? (
+                  <span style={{ color: ui.textTertiary, fontSize: 12 }}>（{nettestPerm.reason}）</span>
+                ) : null}
+              </span>
+            ),
+            onClick: () => setTarget({ kind: 'nettest', pod: record }),
+          },
+          { type: 'divider' as const, key: 'divider' },
+          {
+            key: 'recreate',
+            danger: true,
+            icon: <SyncOutlined spin={recreatingPodKey === podKey} />,
+            disabled: recreateBlocked || recreatingPodKey === podKey,
+            label: (
+              <span>
+                重建 Pod
+                {recreateBlocked && recreatePerm.reason ? (
+                  <span style={{ color: ui.textTertiary, fontSize: 12 }}>（{recreatePerm.reason}）</span>
+                ) : null}
+              </span>
+            ),
+            onClick: () =>
+              Modal.confirm({
+                title: `确认重建 Pod「${record.name}」？`,
+                content: '将安全驱逐该异常实例，由 Deployment 自动拉起新 Pod',
+                okText: '确认重建',
+                okButtonProps: { danger: true },
+                cancelText: '取消',
+                onOk: () => recreatePodMutation.mutateAsync(record),
+              }),
+          },
+        ]
         return (
-          <Space size={4} wrap={false}>
+          <Space size={6} wrap={false}>
             {logsBlocked ? (
               <DisabledWithReason reason={logsPerm.reason}>
                 <Button {...small} icon={<FileTextOutlined />} disabled>
@@ -419,50 +462,21 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
                 Shell
               </Button>
             )}
-            {nettestBlocked ? (
-              <DisabledWithReason reason={nettestPerm.reason}>
-                <Button {...small} icon={<GlobalOutlined />} disabled>
-                  网络测试
-                </Button>
-              </DisabledWithReason>
-            ) : (
-              <Button {...small} icon={<GlobalOutlined />} onClick={() => setTarget({ kind: 'nettest', pod: record })}>
-                网络测试
-              </Button>
-            )}
-            {recreateBlocked ? (
-              <DisabledWithReason reason={recreatePerm.reason}>
-                <Button {...small} danger icon={<SyncOutlined />} disabled>
-                  重建 Pod
-                </Button>
-              </DisabledWithReason>
-            ) : (
-              <Popconfirm
-                title={`确认重建 Pod「${record.name}」？`}
-                description="将安全驱逐该异常实例，由 Deployment 自动拉起新 Pod"
-                okText="确认重建"
-                okButtonProps={{ danger: true }}
-                cancelText="取消"
-                onConfirm={() => recreatePodMutation.mutateAsync(record)}
-              >
-                <Button
-                  {...small}
-                  danger
-                  icon={<SyncOutlined />}
-                  loading={recreatingPodKey === podKey}
-                >
-                  重建 Pod
-                </Button>
-              </Popconfirm>
-            )}
+            <Dropdown menu={{ items: moreMenuItems }} trigger={['click']} placement="bottomRight">
+              <Button
+                {...small}
+                icon={<EllipsisOutlined />}
+                aria-label={`更多 Pod 操作 ${record.name}`}
+                loading={recreatingPodKey === podKey}
+              />
+            </Dropdown>
           </Space>
         )
       },
     },
   ]
 
-  // 空态时去掉列固定宽与 fixed 粘性列：8 列固定宽总和约 1255px，仅取消 scroll.x
-  // 仍会把空表撑破 1440px 容器（1094px）并在底部出现多余横向滚动条
+  // 空态时去掉列固定宽，避免空表撑出横向滚动条
   const hasPods = pods.length > 0
   const tableColumns: ColumnsType<PodSummary> = hasPods
     ? columns
@@ -485,6 +499,16 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
               <Tag style={{ marginInlineEnd: 0 }}>
                 {envQuery.isLoading ? '加载环境…' : envName || (envQuery.isError ? '环境加载失败' : '环境已停用')}
               </Tag>
+            ) : null}
+            {displayNamespace ? (
+              <Tag className="ud-mono" style={{ marginInlineEnd: 0, fontSize: 12 }}>
+                ns: {displayNamespace}
+              </Tag>
+            ) : null}
+            {hasPods ? (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                共 {pods.length} 个实例
+              </Typography.Text>
             ) : null}
             {envQuery.isError ? (
               <Button size="small" icon={<ReloadOutlined />} onClick={() => void envQuery.refetch()}>
@@ -565,8 +589,7 @@ export default function PodsPanel({ applicationId, environmentId, environments: 
         columns={tableColumns}
         dataSource={pods}
         loading={podsQuery.isLoading}
-        tableLayout="fixed"
-        scroll={hasPods ? { x: 'max-content' } : undefined}
+        scroll={hasPods ? { x: 860 } : undefined}
         pagination={{ pageSize: 20, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个 Pod` }}
         locale={{
           emptyText: (
