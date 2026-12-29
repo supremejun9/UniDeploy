@@ -4,17 +4,17 @@
 
 ## 1. 开发环境
 
-- Go 1.25+ / Node 20+ / PostgreSQL 15（本机 5432）。
-- 后端：`cd backend && cp .env.example .env && go run ./cmd/server`（默认 :8080，dev 模式自动建管理员）。
-- 前端：`cd frontend && npm install && npm run dev`（:5173，/api 代理到 8080）。
-- 一键演示：`./deploy/start-local.sh`。
+- Go 1.26+ / Node 20+ / PostgreSQL 15（本机 5432）。
+- 后端：`cd backend && cp .env.example .env`（本地与 Vite 联调时将 `.env` 中 `SERVER_PORT` 设为 `8081`）`&& go run ./cmd/server`（dev 模式自动应用内嵌 SQL 迁移并创建初始管理员）。
+- 前端：`cd frontend && npm install && npm run dev`（`:5173`，`/api` 经 `frontend/vite.config.ts` 代理到 `http://localhost:8081`）。
+- 一键生产级装机：`cp deploy/unideploy.yaml.example deploy/unideploy.yaml && ./deploy/unideployctl.sh install`（macOS 本地快速演示亦可用 `./deploy/start-local.sh`）。
 
 ## 2. 测试约定（重要）
 
 - **测试库隔离**：`backend/internal/testdb` 为每测试包分配独立 schema（`ut_<pkg>`），进程首次 Open 时持 advisory lock 执行 `DROP/CREATE SCHEMA` 后迁移。新测试包直接 `testdb.Open("ut_<pkg>", database.AutoMigrate)`——**不要**自建共享 `test_db` 数据或 TRUNCATE 清场。
 - 迁移失败（`testdb.MigrateError`）判致命；库不可达才 skip（防止「假绿」）。
 - 默认并行跑：`go test ./...`（不需要 `-p 1`）；引擎/租约相关改动跑 `go test -race ./...`。
-- e2e：`go test -tags=e2e ./tests/e2e`；前端 `npm test`（Vitest，551 例 + 覆盖率门禁）；前端 e2e Playwright `npm run test:e2e`。
+- e2e：`go test -tags=e2e ./tests/e2e`；前端 `npm test`（Vitest + 覆盖率门禁）；前端 e2e Playwright `npm run test:e2e`。
 - 偶发 flaky：先隔离复跑定位，再修根因；不得通过加 sleep 掩盖。
 
 ## 3. 数据库迁移规范
@@ -29,7 +29,7 @@
 - 后端：`gofmt` / `golangci-lint` / `go vet` / `govulncheck` 全过；错误处理遵循 `pkg/errx`；出站外呼一律走 `netguard`（禁止裸 http.Client 外发）。
 - 前端：`eslint` 0 错误；样式值引用 `theme/tokens.ts`，禁止散落硬编码色值（见 [frontend/DESIGN.md](frontend/DESIGN.md)）。
 - 多副本安全：任何写路径假设双副本并发——状态迁移用 CAS、跨副本资源用租约/fencing、事件投递按 id 幂等。
-- 密钥与凭证：敏感字段 AES-256-GCM 加密落库（`crypto`），接口不回显；日志/审计不落明文。
+- 密钥与凭证：敏感字段 AES-256-GCM 加密落库（`crypto`），新增加密列必须同步登记 `internal/reencrypt`（`CoveredColumns()` 9 表门禁），接口不回显；日志/审计不落明文。
 
 ## 5. 提交规范
 
@@ -41,12 +41,12 @@
 
 ## 6. 文档规范
 
-- 改行为必须同步对应文档（README / DEPLOYMENT / ARCHITECTURE / USER_GUIDE 之一），CHANGELOG 的 Unreleased 补一条。
-- 新增/修改 mermaid 图必须过语法门禁：`node validate_mermaid.cjs <file.md>`（mermaid@8.8.3 + jsdom）。
+- 改行为必须同步对应文档（README / DEPLOYMENT / ARCHITECTURE / USER_GUIDE 之一），并在 CHANGELOG 补充变更说明。
+- 新增/修改 mermaid 图需遵循标准 GitHub Mermaid 语法（含括号/斜杠的节点标签务必加英文双引号 `"..."`），并校验 Markdown 文件链接无死链、无内部私有域名泄露。
 - 做完的演练/计划记录移入 `docs/archive/` 并更新其索引；活跃文档不堆历史过程。
 
 ## 7. CI 门禁（.github/workflows/ci.yml）
 
-backend（fmt/lint/vet/vulncheck/trivy/`-race` 并行测试/漂移比对）→ frontend（lint/tsc/vitest+coverage/build）→ e2e（发布门禁）→ config-scan（kubeconform -strict 全 overlay + 负向样例 / promtool / 备份脚本回归）→ build-images（`main` 且 e2e 通过才构建推送 GHCR）。
+backend（fmt/lint/vet/vulncheck/trivy/`-race` 并行测试/迁移漂移比对/分包覆盖率红线）→ frontend（npm audit/lint/tsc/vitest+coverage/build）→ e2e（Playwright 冒烟发布门禁）→ config-scan（`kubeconform -strict` 覆盖 base + overlays + 5 份独立 K8s 清单 + `unideployctl.sh --render-only` 渲染校验 + 负向样例 / promtool / 备份脚本 32 项回归）→ build-images（`main` 且全部门禁通过才构建推送 GHCR）。
 
 PR 与非 `main` 分支只跑检查不发布。

@@ -44,13 +44,13 @@
 - **改模板上传后必须重启 `unideploy-backend`**：`takeover_service.go` 的 `chartSourceFor` 进程内缓存 chart，缓存 key 只含仓库配置（ID/URL/Token/DefaultBranch），不含模板内容版本。不重启则 preview 一直用旧模板。
 - 登录接口是 `POST /api/v1/login`（非 `/api/v1/auth/login`）。
 - **Harbor v2 嵌套仓库名需双重编码**：`registry/harbor.go` ListTags 已修（`%252F`），否则报「镜像仓库不存在: dist/custody/...」。
-- **dev 环境 ArgoCD 入口已更换**（2026-10-16）：原 `https://zh-argocd.dev.bitv-ex.com/`（30.100.0.5 LB）后端故障稳定 502（基础设施待修），现改 `https://argocd.k8s-dev.bitv-ex.com`（同一 ArgoCD，走集群 ingress-nginx）。LB 修复后可改回。
+- **dev 环境 ArgoCD 入口已更换**（2026-10-16）：原 `https://argocd-lb.dev.example.com/`（30.100.0.5 LB）后端故障稳定 502（基础设施待修），现改 `https://argocd.k8s-dev.example.com`（同一 ArgoCD，走集群 ingress-nginx）。LB 修复后可改回。
 - **ArgoCD repo 凭据按 project 锁定**：新增环境需同时建 AppProject（参照 dev/zh 规格）+ 对应 project 的 repo secret（参照 repo-gitops-configs-dev）。
 - **镜像升级结构约束（2026-10-16 修复）**：镜像升级靠 ArgoCD helm 参数 `image.tag` 覆盖，接管 values 的主容器**不能自带整串 image**（会遮蔽顶层参数）。已改 `reverse.go`（主容器不输出 image，回退顶层拼装）+ 迁移存量 values（capol@`1fc10a93`、aml@`a1c84877`）+ `validate.go` 忽略清单补 `argocd.argoproj.io/` 前缀（sync 注入的 tracking-id）。两应用渲染一致性已复验通过。
 
 ## 遗留风险
 
-- **容器 DNS 间歇解析 `gitlab.bitv-ex.com` 失败**（`dial tcp: lookup ... server misbehaving`，Docker 内嵌 DNS 抖动；宿主机正常 → 30.100.0.4）。会导致 GitLab 写入/快照刷新偶发失败。备选修法：compose 的 `unideploy-backend.extra_hosts` 加 `gitlab.bitv-ex.com:30.100.0.4`（改前与用户确认）。
+- **容器 DNS 间歇解析 `gitlab.example.com` 失败**（`dial tcp: lookup ... server misbehaving`，Docker 内嵌 DNS 抖动；宿主机正常 → 30.100.0.4）。会导致 GitLab 写入/快照刷新偶发失败。备选修法：compose 的 `unideploy-backend.extra_hosts` 加 `gitlab.example.com:30.100.0.4`（改前与用户确认）。
 - service 包有 6 个**既有失败**（DeploymentConfigSnapshot 相关），源自他人未提交改动，与本任务无关（已用 stash 对比确认）。
 - takeover_service_test.go 是本会话新建文件（untracked）；工作区还有他人多处未提交改动，**不要 git stash/checkout 整个工作区**。
 

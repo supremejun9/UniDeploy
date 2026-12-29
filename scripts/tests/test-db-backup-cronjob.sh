@@ -6,7 +6,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-SCRIPT="$ROOT/deploy/k8s/db-backup-cronjob.sh"
+SCRIPT="$ROOT/deploy/components/postgres/db-backup-cronjob.sh"
+LEGACY_SCRIPT="$ROOT/deploy/k8s/db-backup-cronjob.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -31,7 +32,7 @@ esac
 STUB
 cat > "$TMP/bin/rclone" <<'STUB'
 #!/bin/sh
-echo "$*" >> "${RCLONE_LOG:?}"
+echo "FORCE_PATH_STYLE=${RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE:-unset} $*" >> "${RCLONE_LOG:?}"
 case "$1" in
   copyto) [ "${RCLONE_MODE:-ok}" = upload-fail ] && exit 9; exit 0 ;;
   delete) [ "${RCLONE_MODE:-ok}" = cleanup-fail ] && exit 8; exit 0 ;;
@@ -44,7 +45,7 @@ chmod +x "$TMP/bin/pg_dump" "$TMP/bin/rclone"
 run() {
   local dir="$1"
   shift
-  env -u S3_BUCKET -u S3_ENDPOINT -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY \
+  env -u S3_BUCKET -u S3_ENDPOINT -u S3_BUCKET_LOOKUP -u S3_REGION -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY \
     PATH="$TMP/bin:$PATH" BACKUP_DIR="$dir" RCLONE_BIN="$TMP/bin/rclone" \
     RCLONE_LOG="$dir/rclone.log" "$@" \
     sh "$SCRIPT" >"$dir/out.log" 2>&1
@@ -95,7 +96,7 @@ d=$(new_case); run_rc "$d" S3_BUCKET=bkt S3_ENDPOINT=http://minio:9000 AWS_ACCES
 assert_eq "$RC" "1" "上传失败退出码 1"
 [ -f "$d/last_local_success" ] && ok "上传失败保留本地成功记录" || bad "上传失败缺本地记录"
 [ ! -f "$d/last_remote_success" ] && ok "上传失败不写远端成功记录" || bad "上传失败仍写远端记录"
-grep -q '^delete' "$d/rclone.log" && bad "上传失败后仍执行远程清理" || ok "上传失败不执行远程清理"
+grep -q ' delete ' "$d/rclone.log" && bad "上传失败后仍执行远程清理" || ok "上传失败不执行远程清理"
 
 # 7. 上传成功 + 清理失败：备份有效，退出 0，两类记录齐全
 d=$(new_case); run_rc "$d" S3_BUCKET=bkt S3_ENDPOINT=http://minio:9000 AWS_ACCESS_KEY_ID=ak AWS_SECRET_ACCESS_KEY=sk RCLONE_MODE=cleanup-fail
@@ -116,6 +117,19 @@ assert_eq "$(ls -1 "$d"/unideploy_*.dump | wc -l | tr -d ' ')" "7" "本地仅保
 
 # 9. 清理失败提示写到 stderr（不吞掉告警）
 grep -q '清理过期远程备份失败' "$TMP"/case.*/out.log && ok "清理失败留下告警日志" || bad "清理失败无告警日志"
+
+# 10. S3_BUCKET_LOOKUP=dns 时关闭 FORCE_PATH_STYLE（适配阿里云 OSS / 腾讯云 COS Virtual-Hosted 寻址），默认/path 保持 true
+grep -q '^FORCE_PATH_STYLE=true copyto' "$d/rclone.log" 2>/dev/null || true
+d_path=$(new_case); run_rc "$d_path" S3_BUCKET=bkt S3_ENDPOINT=http://minio:9000 AWS_ACCESS_KEY_ID=ak AWS_SECRET_ACCESS_KEY=sk
+assert_eq "$RC" "0" "默认 S3_BUCKET_LOOKUP 上传退出码 0"
+grep -q '^FORCE_PATH_STYLE=true copyto' "$d_path/rclone.log" && ok "默认 S3_BUCKET_LOOKUP 启用 FORCE_PATH_STYLE=true" || bad "默认 S3_BUCKET_LOOKUP 未设 FORCE_PATH_STYLE=true"
+
+d_dns=$(new_case); run_rc "$d_dns" S3_BUCKET=bkt S3_ENDPOINT=https://oss-cn-hangzhou.aliyuncs.com S3_BUCKET_LOOKUP=dns AWS_ACCESS_KEY_ID=ak AWS_SECRET_ACCESS_KEY=sk
+assert_eq "$RC" "0" "S3_BUCKET_LOOKUP=dns 上传退出码 0"
+grep -q '^FORCE_PATH_STYLE=false copyto' "$d_dns/rclone.log" && ok "S3_BUCKET_LOOKUP=dns 自动切换 FORCE_PATH_STYLE=false" || bad "S3_BUCKET_LOOKUP=dns 未切换 FORCE_PATH_STYLE=false"
+
+# 11. 同源去重校验：已彻底移除旧重复副本 deploy/k8s/db-backup-cronjob.sh，仅保留唯一同源脚本
+[ ! -e "$LEGACY_SCRIPT" ] && ok "db-backup-cronjob.sh 唯一同源无冗余副本" || bad "仍存在旧重复副本 $LEGACY_SCRIPT"
 
 echo
 echo "通过 ${PASS} 项，失败 ${FAIL} 项"

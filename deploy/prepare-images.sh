@@ -4,13 +4,12 @@
 #       MIRROR_PREFIX=docker.1ms.run bash prepare-images.sh   （强制走指定镜像源）
 # 说明：
 #   - unideploy/* 私有名被 compose 与 deploy/k8s 双形态引用，刻意不改名；
-#     本脚本保证任何机器都能从官方源制备出同名镜像
-#   - postgres/redis 等官方名镜像由 compose 自行拉取，无需制备
-#   - grafana/prometheus 为 digest 锁定，若目标机直连 Docker Hub 不通且
-#     本脚本制备后 compose 仍拉取失败，需配置 daemon.json registry-mirrors
-#     （透传代理保留 manifest digest，与 compose 锁定指纹一致）
+#     本脚本保证任何机器都能从官方源制备出同名镜像（minio / git-curl / alpine-ssh / alertgw）
+#   - postgres/redis/prometheus/alertmanager/grafana 等官方版本化 tag 镜像由 compose
+#     或 unideployctl.sh offline-bundle 按锁定版本号拉取/打包
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MIRROR_PREFIX="${MIRROR_PREFIX:-}"
 # 直连失败时的镜像源回退链（按序尝试；MIRROR_PREFIX 设置后只用指定源）
 MIRRORS_DEFAULT="dockerproxy.net docker.m.daocloud.io docker.1ms.run docker.1panel.live"
@@ -113,4 +112,33 @@ EOF
   echo "[ok] 构建: unideploy/git-curl:v1"
 fi
 
-echo "镜像制备完成。backend/frontend 由 docker compose up -d --build 现场构建。"
+# 3) alpine-ssh 执行器镜像（SSH 部署与主机探测任务需要：openssh-client + sshpass）
+if docker image inspect "unideploy/alpine-ssh:v1" >/dev/null 2>&1; then
+  echo "[ok] 已存在: unideploy/alpine-ssh:v1"
+else
+  get_image "alpine:3.20"
+  docker build -t unideploy/alpine-ssh:v1 \
+    --build-arg ALPINE_IMAGE="alpine:3.20" \
+    -f "${SCRIPT_DIR}/docker/alpine-ssh.Dockerfile" "${SCRIPT_DIR}/docker"
+  echo "[ok] 构建: unideploy/alpine-ssh:v1"
+fi
+
+# 4) alertgw 告警网关镜像（内置监控栈 Alertmanager -> 企业微信/钉钉/飞书适配层）
+if docker image inspect "unideploy/alertgw:local" >/dev/null 2>&1; then
+  echo "[ok] 已存在: unideploy/alertgw:local"
+else
+  get_image "alpine:3.20"
+  ALERTGW_GO_IMAGE="${GO_IMAGE:-golang:1.26-alpine}"
+  if ! get_image "$ALERTGW_GO_IMAGE"; then
+    echo "[info] 回退尝试 golang:1.25-alpine (GOTOOLCHAIN=auto)..."
+    ALERTGW_GO_IMAGE="golang:1.25-alpine"
+    get_image "$ALERTGW_GO_IMAGE"
+  fi
+  docker build -t unideploy/alertgw:local \
+    --build-arg GO_IMAGE="$ALERTGW_GO_IMAGE" \
+    --build-arg ALPINE_IMAGE="alpine:3.20" \
+    "${SCRIPT_DIR}/docker/alertgw"
+  echo "[ok] 构建: unideploy/alertgw:local"
+fi
+
+echo "镜像制备完成（unideploy/minio、git-curl:v1、alpine-ssh:v1、alertgw:local）。"

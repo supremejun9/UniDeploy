@@ -2,7 +2,9 @@
 
 日期：2026-11-12（2026-11-16 更新第 9～25 项落地状态；2026-11-27 校正合并/部署状态行；2026-12-03 再次校正合并/部署状态行）。状态：批次 A（第 1～8 项）代码完成、已提交并推送 `origin/xueyanjun`；第 9～24 项实现、回归与文档提交及第 25 项校正均已推送至同一分支（截至 `5ecb978f`）。~~尚未合入 master，所有实现均未部署生产~~（2026-11-27 校正：批次 A/后续实现已经 MR !19/!21 合入 master，UAT 已随 v1.3.0-rc.9（`11c7a278`）部署；2026-12-03 校正：多绑定模型等后续实现已经 MR !23/!24 合入 master，master 与 `origin/xueyanjun` 同步于 `886c42f3`（v1.3.0-rc.10），UAT 已随同一提交部署；**生产仍未部署**）；kind/compose 仅作演练——E1 已勾选，E2/E3 保持未勾（E2 仅证书来源待企业 CA；E3「真异地」未达成），E5 六阶段已执行（记录见 `E5_DRILL_RECORD.md`），E4/E6/E7 未执行。第 2 项目标镜像启动与 E1 已在 kind 真实集群演练通过（变形覆盖，见第 9 节）；E3「存量制品可下载」经用户裁定接受新上传等效变形覆盖。本文件仍不是已完成声明。2026-11-16 用户裁定：**先上线 UAT 接入应用**，MR 合并评审、预生产部署、候选版本验收暂缓；UAT 与生产的双线口径见 `docs/UAT_LAUNCH_PLAN.md`，本文件勾选仍指生产级验收。
 
-> 状态口径（2026-11-16）：本文件的勾选只表示该项验收判据已达成；实现、提交、推送、演练、部署是五个独立维度，逐项写在「落地状态」里。推送状态以 `origin/xueyanjun..HEAD` 实查为准（截至 `5ecb978f` 为 0）；不能把本地未提交改动表述为已交付远端，也不能把 kind/compose 演练表述为已部署生产。
+> **v2.0.0 架构基线同步说明（2026-12-29，迁移 `0088` / 共 87 个迁移脚本）**：
+> - 代码面已完成 v2.0 原生 Kustomize GitOps 重构（`envs/<env>/<app>/` + `krusty` 试渲染，彻底移除共享 Helm 模板仓）、跨仓 `crane` 镜像同步晋升与 Digest 校验（覆盖 §7 R-2.1 / R-2.2 / R-2.4 双模式回滚 / R-3.1 晋升 / R-4.1 轻量 1-Pod 金丝雀与组合发版单）、发现 27/36 优雅排空修复（`be4f1ab2`）、内置 K8s Redis 默认 PVC（`deploy/components/redis/redis.yaml`）以及 `deploy/unideploy.yaml` + `deploy/unideployctl.sh` 内外置可插拔（`postgres` / `redis` / `s3` / `monitoring` 均可设 `external: true` 直连托管高可用服务以响应 E3/E6）。
+> - 本文件第 3～9 节保留历史生产演练与勾选原始台账不作回溯改写；真实生产环境投产前仍须在目标环境现场核销 **E2（企业 CA）**、**E3（跨故障域真异地对象存储）** 与 **E6（有状态组件托管/内置选型拍板）**。
 
 ## 1. 范围与结论
 
@@ -213,9 +215,9 @@
 - 修法：缺 bucket/凭证或上传失败必须非零退出；本地备份和异地成功分开记录，清理不得先于有效备份确认。
 - 验收：空配置、权限拒绝、网络故障均触发失败与告警；成功备份在隔离环境实际恢复并校验历史数据。
 - 落地状态（2026-11-16）：提交 4841748e（前置 e57969bb）。
-  - 失败可见：历史提交 `e57969bb` 已去掉远端上传的 `|| true`，S3 部分配置拒绝执行、空 dump 失败、清理失败只告警。本轮把脚本从 YAML block scalar 抽出为 `deploy/k8s/db-backup-cronjob.sh`（base `configMapGenerator` 打包 `unideploy-db-backup-script`，CronJob 挂载 `/opt/scripts` 执行），补齐"bucket 已配但缺 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` 直接失败"（此前会进入 rclone 失败路径，错误信息不指向配置）。
+  - 失败可见：历史提交 `e57969bb` 已去掉远端上传的 `|| true`，S3 部分配置拒绝执行、空 dump 失败、清理失败只告警。脚本唯一同源收敛至 `deploy/components/postgres/db-backup-cronjob.sh`（`deploy/components/postgres/kustomization.yaml` `configMapGenerator` 打包 `unideploy-db-backup-script`，CronJob 与 Compose 备份侧车共用同一脚本），并在 `S3_BUCKET_LOOKUP=dns` 时自动切换 `FORCE_PATH_STYLE=false`。
   - 分开记录：PVC 写 `last_local_success` / `last_remote_success`（时间戳/对象/大小），上传失败时本地记录保留、远端记录不写，且不执行远程清理；本地只保留 7 份发生在上传确认之后。
-  - 自动化回归：`scripts/tests/test-db-backup-cronjob.sh` 22 项断言全过（仅本地成功、缺 bucket、缺凭据、pg_dump 失败、空 dump、上传失败/权限拒绝、清理失败不染红、本地 7 份保留、告警日志）；`kubectl kustomize deploy/overlays/{dev,prod}` 均构建通过并含 ConfigMap。
+  - 自动化回归：`scripts/tests/test-db-backup-cronjob.sh` 32 项断言全过；`kubectl kustomize deploy/overlays/{dev,prod}` 均构建通过并含 ConfigMap。
   - 恢复验证：`docs/RESTORE_DRILL.md` 演练一（compose 三脚本，28 表行数一致）与演练二（K8s CronJob → 对象存储 → `restore-job.yaml` s3:// 路径恢复隔离库，30/30 表行数一致、耗时 52s）已通过，满足"隔离环境实际恢复并校验历史数据"。
   - 告警：Job Failed / 最近一次成功时间 / absent 规则见 `deploy/prometheus/alerts.yml` 的 `unideploy-backup` 组（第 22 项继续验证真实接收端）。
 

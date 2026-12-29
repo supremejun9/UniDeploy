@@ -43,7 +43,16 @@ services:
       timeout: 5s
       retries: 5
 
-  # 内置数据库定时备份侧车（复用 deploy/k8s/db-backup-cronjob.sh 同源逻辑，本地保留 7 份）
+  # 内置数据库定时备份侧车（复用 deploy/components/postgres/db-backup-cronjob.sh 同源逻辑，本地保留 7 份，可选上传 S3）
+  postgres-backup-init:
+    profiles: ["builtin-postgres"]
+    image: ${RCLONE_IMAGE:-rclone/rclone:1.76.0}
+    container_name: unideploy-postgres-backup-init
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec", "cp /usr/local/bin/rclone /opt/bin/rclone && chmod 755 /opt/bin/rclone"]
+    volumes:
+      - backup_tools:/opt/bin
+
   postgres-backup:
     profiles: ["builtin-postgres"]
     image: ${POSTGRES_IMAGE:-postgres:15}
@@ -52,6 +61,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      postgres-backup-init:
+        condition: service_completed_successfully
     entrypoint:
       - /bin/sh
       - -ec
@@ -69,9 +80,15 @@ services:
       PGPASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD}
       PGSSLMODE: require
       BACKUP_DIR: /backups
-      S3_BUCKET: ""
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_BUCKET_LOOKUP: ${S3_BUCKET_LOOKUP:-auto}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
     volumes:
-      - ./k8s/db-backup-cronjob.sh:/opt/scripts/db-backup-cronjob.sh:ro
+      - ./components/postgres/db-backup-cronjob.sh:/opt/scripts/db-backup-cronjob.sh:ro
+      - backup_tools:/opt/bin:ro
       - ./data/backups:/backups
 
   redis:
@@ -147,6 +164,7 @@ services:
       DB_AUTO_MIGRATE: "false"
       DB_MIGRATE_ENABLED: "true"
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
@@ -164,22 +182,29 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-}
       S3_BUCKET_WORKSPACE: ${S3_BUCKET_WORKSPACE:-unideploy-workspace}
-      ARTIFACT_STORAGE_BACKEND: ${ARTIFACT_STORAGE_BACKEND:-local}
+      ARTIFACT_STORAGE_BACKEND: ${ARTIFACT_STORAGE_BACKEND:-s3}
       S3_BUCKET_ARTIFACTS: ${S3_BUCKET_ARTIFACTS:-unideploy-artifacts}
       BUILDER_KUBECONFIG: ${BUILDER_KUBECONFIG:-}
-      GIT_CLONE_IMAGE: ${GIT_CLONE_IMAGE:-alpine/git:latest}
+      GIT_CLONE_IMAGE: ${GIT_CLONE_IMAGE:-unideploy/git-curl:v1}
       BUILDKIT_IMAGE: ${BUILDKIT_IMAGE:-moby/buildkit:buildx-stable-1-rootless}
-      ALPINE_IMAGE: ${ALPINE_IMAGE:-alpine:3.20}
+      ALPINE_IMAGE: ${ALPINE_IMAGE:-unideploy/alpine-ssh:v1}
       BUILD_RESOURCE_PROFILE: ${BUILD_RESOURCE_PROFILE:-medium}
       BUILD_CACHE_ENABLED: ${BUILD_CACHE_ENABLED:-true}
       BUILDKITD_TOML: ${BUILDKITD_TOML:-}
       ARTIFACT_STORAGE_DIR: /var/lib/unideploy/artifacts
+      POD_PROD_OPERATIONS_ENABLED: ${POD_PROD_OPERATIONS_ENABLED:-false}
       SSH_DEPLOY_ENABLED: ${SSH_DEPLOY_ENABLED:-true}
       ARTIFACTS_ENABLED: ${ARTIFACTS_ENABLED:-false}
     volumes:
       - ./data/artifacts:/var/lib/unideploy/artifacts
     ports:
       - "${BACKEND_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
 
   unideploy-frontend:
     build:
@@ -188,14 +213,21 @@ services:
     container_name: unideploy-frontend
     restart: unless-stopped
     depends_on:
-      - unideploy-backend
+      unideploy-backend:
+        condition: service_healthy
     ports:
       - "${FRONTEND_PORT:-80}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
 
   # ---- 内置监控告警栈（profile: builtin-monitoring）----
   prometheus:
     profiles: ["builtin-monitoring"]
-    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.14.0@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0}
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.14.0}
     container_name: unideploy-prometheus
     restart: unless-stopped
     entrypoint: ["/bin/sh", "-c"]
@@ -213,7 +245,7 @@ services:
 
   alertmanager:
     profiles: ["builtin-monitoring"]
-    image: ${ALERTMANAGER_IMAGE:-prom/alertmanager:v0.34.1@sha256:e9733bafb1bdef9b00e25a21f8f99dc26a22224bf16641ad754d1649f4c3357a}
+    image: ${ALERTMANAGER_IMAGE:-prom/alertmanager:v0.34.1}
     container_name: unideploy-alertmanager
     restart: unless-stopped
     entrypoint: ["/bin/sh", "-c"]
@@ -247,7 +279,7 @@ services:
 
   grafana:
     profiles: ["builtin-monitoring"]
-    image: ${GRAFANA_IMAGE:-grafana/grafana:13.3.0@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205}
+    image: ${GRAFANA_IMAGE:-grafana/grafana:13.3.0}
     container_name: unideploy-grafana
     restart: unless-stopped
     environment:
@@ -262,6 +294,7 @@ services:
 
 volumes:
   postgres_data:
+  backup_tools:
   redis_data:
   prometheus_data:
   alertmanager_data:

@@ -1,70 +1,55 @@
 # UniDeploy 平台全景快照
 
-> **快照版本**：v2.2（基于 2026-12-21 代码库状态，`master @ d10a1e82`（v1.4.0））
+> **快照版本**：v2.3（基于 UniDeploy v2.0.0 代码库状态，迁移基线 `0088`）
 > **生成方式**：从代码库反向统计（不依赖历史文档），逐项核对模块/迁移/端点/指标/CI/测试
-> **用途**：给新人和评审一个「平台现在长什么样」的准确全景；细粒度设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，逐项门槛见 [PRODUCTION_READINESS_PLAN.md](PRODUCTION_READINESS_PLAN.md)
+> **用途**：给新人和评审一个「平台现在长什么样」的准确全景；架构重构方案见 [V2_ARCHITECTURE_UPGRADE_PLAN.md](V2_ARCHITECTURE_UPGRADE_PLAN.md)，细粒度设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，逐项门槛见 [PRODUCTION_READINESS_PLAN.md](PRODUCTION_READINESS_PLAN.md)
 
 ## 1. 总量统计
 
 | 维度 | 数值 |
 |---|---|
-| 后端 Go 文件 / 行数 | 568 / 143,718（含测试：业务 78,958 + 测试 64,760） |
-| 后端内部模块（internal/） | 32 |
-| 通用库（pkg/） | 9（crypto / database（含词法安全 SQL 切分器与迁移器）/ errx / jwtx / logger / response / rt / safego 等） |
-| SQL 迁移 | 78 个（0001～0079，缺 0050 历史永久缺号，`embed.go` 内嵌，见 `backend/migrations/README.md`） |
-| API 路由注册 | 187 条（`/api/v1`，Gin） |
-| handler 文件 | 29 |
-| DAG 执行器 | 7（shell / git_clone / buildkit / argocd_deploy / ssh_deploy（默认关闭） / notify / approval） |
-| Leader 周期/长驻任务 | 16（见 §5） |
+| 后端内部模块（`backend/internal/`） | 34（新增 `kustomize`、`sshclient` 等） |
+| 通用库（`backend/pkg/`） | 9（crypto / database（含词法安全 SQL 切分器与迁移器）/ errx / jwtx / logger / response / rt / safego 等） |
+| SQL 迁移 | **87 个**（`0001`～`0088`，缺 `0050` 历史永久缺号，`embed.go` 内嵌，见 `backend/migrations/README.md`） |
+| handler / service / repo / model 文件 | 36 handler / 85 service / 36 repository / 36 model（不含 `*_test.go`） |
+| DAG 执行器 | 7（`shell` / `git_clone` / `buildkit` / `argocd_deploy` / `ssh_deploy` / `notify` / `approval`） |
+| Leader 周期/长驻任务 | 16（见 §5，已移除旧毕业 `graduationReconciler`，新增 `deployment.postWatchRecover`） |
 | Prometheus 指标 | 30 个 `unideploy_*`（见 §6） |
-| 前端 TS/TSX 文件 / 行数 | 277 / 53,783 |
-| 前端页面模块（pages/） | 58 文件（含拆分后的 dashboard/application/pipeline/environment 子模块） |
-| 前端组件测试 | 91 文件 / 776 用例（Vitest，2026-12-21 基线） |
-| 后端测试 | 36 包单测 + 全量集成测试 + `-race` 默认并行全绿（2026-12-21 基线） |
-| CI Job | backend / frontend / e2e / config-scan / build-images（5 个） |
-| 部署形态 | Docker Compose（9 服务，含 `alertgw`）· K8s Kustomize（base + dev/prod overlay，prod 含 HPA 与 Redis PVC+Recreate）· 原生 systemd |
-| Helm 模板种子 | 4 套（java-springboot / go-generic / node-generic / generic） |
+| 加密轮换覆盖表（`cmd/reencrypt`） | 9 张表（`environments` / `registry_credentials` / `build_credentials` / `deploy_hosts` / `gitlab_repos` / `application_secrets` / `system_settings` / `pipeline_nodes` / `pipeline_run_nodes`） |
+| CI Job | `backend` / `frontend` / `e2e` / `config-scan` / `build-images`（5 个） |
+| 部署形态 | `unideployctl.sh` 一键部署（Docker Compose 可插拔 Profiles · K8s 无状态 Base + `deploy/components/*` + 独立 `unideploy-builds` 构建池/常驻 `buildkitd`）· 原生 systemd |
+| GitOps 渲染底座 | 原生 Kustomize（`envs/<env>/<app>/` + 内嵌 `krusty` 纯内存试渲染，**零公共 Helm 模板**） |
 
-## 2. 核心能力清单（含 S1～S13 演进）
+## 2. 核心能力清单（v2.0 完整基线）
 
 | 能力 | 关键实现 | 状态 |
 |---|---|---|
-| 应用部署（S5 纯 GitOps） | **Git 优先**更新对应环境 `values.yaml` 并自动清除 ArgoCD `image.tag` 参数覆盖；5s 轮询 + Webhook + reconciler 三入口统一目标镜像判定（spec tag ∧ live images）；普通应用删除支持按环境实时清理 ArgoCD/GitOps | ✅ |
-| 两段式接入环境与部署配置 | `preflight` + `bind` 两段式预检与显式绑定；`application_gitops_bindings` 多环境绑定表（0068/0079 权威解析，废除 `scopeAppToTargetEnv`）；应用级 Pod 网络测试与生产 `POD_PROD_OPERATIONS_ENABLED` 全动作保护 | ✅ |
-| 回滚 | 先落库 `rollback_from` 新记录再执行；回滚可独立要求审批 | ✅ |
-| 统一审批中心（S4） | 部署审批与 DAG 审批节点统一汇入「待审批」中心、侧栏角标与 SSE 推送；单/多级审批链（any/all）、**多角色并集匹配**、审批人搜索联想、超时过期、终态守卫、悬挂审批单清理器 | ✅ |
-| 存量应用接管（独立工作台） | 独立一级入口 **「接管工作台」**（`/takeover`）；只读扫描 → values 反推（含 `selectorLabels`/`selectorOmitApp`/`extraPodAnnotations`/`podTemplateName`）→ 渲染一致性校验 → GitLab 原子写入 → ArgoCD 纳管；**深度护栏**（HPA 冲突与探测失败 fail-closed、明文敏感 env 含 URI/JVM 参数阻断、伴生工作负载告警、sidecar 提示）；**批量外部回滚已暂停**（409），改为原任务明细只读核验收尾；`takeover_items` 归属列转原生 UUID（0078） | ✅ |
-| 多环境流水线与 DAG（0077） | 按「应用 × 环境」独立隔离流水线 + Git Push 分支过滤；Jenkins 与 DAG 双引擎（新建界面隐藏单节点原生构建，历史只读回看）；7 种节点（`ssh_deploy` 默认关闭）、顶部工具栏撤销/重做、运行详情三形态互通（S6） | ✅ |
-| DAG 可靠性与构建治理 | 运行定义冻结（0052）、租约单执行者 + fencing（0053）、`argocd_deploy` 幂等键（0054）及运行时 `ApplicationID`/`EnvironmentID` 防篡改护栏；**构建模板版本快照**（0074）；`buildkit` 补 `context_dir` / `build_credential_ids`；`pollTimeout` 随 `BUILD_TIMEOUT_MINUTES + 5m` 热更新 | ✅ |
-| 凭证中心收敛（S2） | 代码克隆凭证统一收敛至「构建凭证 → Git Token」，模板仓更名「GitOps 模板仓库」；移除历史死表 `credentials`（0075）；构建配置（镜像仓/Dockerfile/模板版本）按环境隔离（0066/0074） | ✅ |
-| 仪表盘与三层漂移治理 | 总览/7 天趋势/DORA 四指标/环境健康/**最近活动**；漂移治理三层：managedFields 漂移归因与旁路写入告警 / 一键回填集群配置到 Git / 免管字段透传 ArgoCD `ignoreDifferences` | ✅ |
-| 制品库 | 仓库/制品 CRUD、SHA256 校验、S3/local 双后端、软删同名重建（0076）、删除同事务收敛、墓碑 GC；默认关闭（`ARTIFACTS_ENABLED=false`） | ✅ |
-| 多环境 | kubeconfig/ArgoCD Token 加密落库、连通性测试、显式 `is_production` 门禁（无名称推断）；按环境绑定独立成行，毕业不消失；目标集群最小 RBAC 见 `deploy/k8s/target-cluster-rbac.yaml` | ✅ |
-| 认证与用户目录 | 账号密码 / LDAP（含**软删防复活**与集成级 fake 测试）/ OAuth2（issuer+subject 绑定）/ 个人 API Token（SHA256）；轻量用户搜索目录 `GET /api/v1/users/options` 支持成员与审批人自助搜索 | ✅ |
-| 会话与反代保护 | 短效 JWT（默认 8h，硬上限 24h）+ jti 吊销（登出即 401、续期轮换）、WS 一次性票据、Redis 故障 fail-closed；`TRUSTED_PROXIES` 反代来源 IP 识别防限流误杀 | ✅ |
-| 审计（S9） | 可靠 outbox（0055）：同步入队、dedupe 幂等投递、退避补派、积压/终态 failed 指标；提供 **审计日志 Web UI** 与防 CSV 公式注入导出 | ✅ |
-| 事件总线与通知 | `platform_events` outbox：SSE 实时推送（含 S4 审批与节点日志）、出站 Webhook（HMAC + 重放防护 + `OUTBOUND_WEBHOOK_ALLOWLIST` 白名单放行）、钉钉/飞书/企微通知 outbox | ✅ |
-| 监控告警（E4 已闭环） | 30 指标 + compose/k8s 双规则集（14+5 条）+ **`alertgw`** 告警适配层（含 `ALERTGW_SHARED_TOKEN` 鉴权），UAT 故障注入与企微真实群机器人送达闭环验证通过 | ✅ |
-| 备份恢复与变更窗口（E7 已闭环） | CronJob pg_dump→PVC→S3（rclone），失败语义独立、恢复走产品 restore-job；E7 变更窗口与恢复演练已拍板并实测通过 | ✅（真异地 E3 待生产对象存储到位） |
-| 测试隔离 | `internal/testdb`：每包独立 schema（`ut_<pkg>`）+ advisory lock 重置，CI 默认并行 `-race` | ✅ |
-| SSRF 防护 | netguard 三段校验（入口/重定向/拨号），内网/回环/元数据/CGNAT/DNS rebinding 全拒；内网 Harbor 与内网 Webhook 分别由 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS` 与 `OUTBOUND_WEBHOOK_ALLOWLIST` 精准放行 | ✅ |
-| 配置强校验 | release 拒绝弱默认/占位凭据（DB/Admin/S3/JWT/Metrics/Redis）、`JWT_TTL > 24h`、非法 DB sslmode、非 `https://` 通知 Webhook、非法 `OUTBOUND_WEBHOOK_ALLOWLIST` 与非法 bool/int/duration 环境变量（fail-fast） | ✅ |
+| 原生 Kustomize GitOps（0085） | `envs/<env>/<app>/` 4 层环境强隔离 + 容器级 Strategic Merge Patch 精准锚定 `target_container` + `krusty` 内存试渲染门禁 + `HEAD Manifest` 镜像真实存在性预检；覆盖 `Deployment` / `StatefulSet` / `CronJob`（含手动触发 Job） | ✅ |
+| 生产配置变更审批与双模式回滚 | 生产/需审批环境改配额、`env`、`configMapGenerator` 配置文件或原生 YAML 自动生成带 `pending_files` 与渲染态 Diff 的 `Config-Change Deployment` 审批单（`base_commit_sha` 乐观锁）；支持「仅回滚镜像」与「整目录还原」双模式回滚 + 外部 Git 提交溯源（`external_git`） | ✅ |
+| 跨仓晋升、金丝雀与组合发版单（0082/0087/0088） | `crane` 无特权纯内存跨仓同步（内网自签 Harbor → 华为云 SWR HMAC 协议）+ Digest 强校验 + 跨环境缺失 `env` Key 预警；轻量 1-Pod 金丝雀、多服务分波次 `release_trains`（支持 `auto_advance` 与联动回滚）、失败一句话根因诊断与发版后 5 分钟稳定观察窗（`post_deploy_watch`） | ✅ |
+| 加密业务 Secret 与三级权限矩阵（0086/0087） | `application_secrets` AES-256-GCM 落库（严禁入 Git），经目标集群零读权限 SSA（`FieldManager: unideploy-app-<appID>`, `Force: false`）直推；`project_groups` 按组批量成员继承 × 应用成员 × 环境级角色控版/封网，应用列表支持「标准列表 / 多环境版本矩阵」双视图 | ✅ |
+| FinOps 休眠与归档 Tag（0088） | 非生产环境一键停机休眠（`Scale to 0` 记忆 `last_nonzero_replicas`）与 Cron 定时自动休眠/唤醒；环境上线成功可选自动给源码补打归档 Git Tag | ✅ |
+| 统一审批中心（S4） | 部署审批（含配置变更渲染 Diff）与 DAG 审批节点统一汇入「待审批」中心、侧栏角标与 SSE 推送；单/多级审批链（`any`/`all`）、多角色并集匹配、超时过期 | ✅ |
+| 存量工作负载 0 重启无损导入 | 独立「接管工作台」（`/takeover`）与详情页「`+ 接入环境`」双入口；自动清洗原生 YAML、**HPA 副本托管态自动兼容（`hpa_managed=true`）**、明文敏感 env（含 URI/JVM 参数）阻断、伴生 `Service/Ingress` 导入、`krusty` 首同步零差异保障现网 Pod 0 重启 | ✅ |
+| 多环境流水线、DAG 与常驻 `buildkitd`（0077/0081/0087/0088） | 按「应用 × 环境」隔离流水线 + 分支 / `tag_push` / Monorepo `watch_paths` 过滤 + 编排模板库；全环境开放 `build_env_id` 构建集群借用（生产 0 特权构建 Pod）、Harbor/SWR 自适应远端缓存、三档资源规格与可选常驻 `StatefulSet/buildkitd` 守护池（50Gi PVC，构建 Job 零特权） | ✅ |
+| Pod 排障四件套与主机部署（0080） | 生产只读日志（含 `--previous` 崩溃日志、`initContainers`）与事件解绑 `POD_PROD_OPERATIONS_ENABLED`；实时 CPU/内存水位（`metrics.k8s.io` 优雅降级）、单 Pod 安全驱逐重建；`deploy_hosts` 主机资源池支撑 Host 环境运维 | ✅ |
+| 一键装机与全离线包（`unideployctl.sh`） | 唯一 `deploy/unideploy.yaml` 驱动 `mode: compose | k8s` 与四大基础设施内外置可插拔，`.env.local` 跨升级持久化扩展变量，`offline-bundle` 支持 `docker` / `nerdctl` / `ctr` 全离线导入 | ✅ |
 
-## 3. 模块地图（backend/internal，32 个）
+## 3. 模块地图（backend/internal，34 个）
 
 | 分层 | 模块 | 一句话职责 |
 |---|---|---|
-| 接入 | `router` `handler` `middleware` `docs` | 路由与 Swagger、REST/SSE/WS 处理器、JWT+RBAC+限流+审计+票据 |
-| 业务 | `service` `dashboard` `takeover` | 部署/审批/回滚/恢复/制品/流水线服务（核心 service 同包按领域拆分）、DORA 与漂移归因、存量接管与深度护栏 |
-| 流水线 | `pipeline`（engine + executors）`native` | DAG 引擎与 7 执行器、原生构建 Job 装配（K8s Job） |
-| 集成 | `argocd` `gitops` `gitlab` `jenkins` `k8s` `registry` `webhook` `poller` | 外部客户端、Application 渲染、模板仓写入、状态轮询 |
-| 数据 | `repository` `model` `storage` `artifact` `artifactmigrate` `reencrypt` | GORM 仓储、S3 双客户端（workspace/artifacts）、密钥再加密 |
-| 平台 | `leader` `graceful` `eventbus` `notification` `metrics` `config` `netguard` `ldap` | K8s Lease 选主、优雅排空、事件 outbox、通知、指标、配置校验、SSRF、LDAP |
+| 接入 | `router` `handler` `middleware` `docs` | 路由与 Swagger、REST/SSE/WS 处理器（36 个）、JWT+RBAC+三级权限+限流+审计+票据 |
+| 业务 | `service` `kustomize` `dashboard` `takeover` | 部署/配置审批/晋升/组合发版单/金丝雀服务（85 个文件）、`krusty` 纯内存渲染、DORA 与双层漂移回填、存量负载无损导入 |
+| 流水线 | `pipeline`（engine + executors）`native` | DAG 引擎与 7 执行器、原生构建 Job 与常驻 `buildkitd` 客户端装配 |
+| 集成 | `argocd` `gitops` `gitlab` `jenkins` `k8s` `registry` `sshclient` `webhook` `poller` | 外部客户端（含华为云 SWR HMAC 与 `crane` 同步、K8s 零读 SSA、SSH 主机部署）、分支级仓库锁、状态轮询 |
+| 数据 | `repository` `model` `storage` `artifact` `artifactmigrate` `reencrypt` | GORM 仓储（36 个）、S3 双客户端（workspace/artifacts）、制品迁移、9 表密钥再加密 |
+| 平台 | `leader` `graceful` `eventbus` `notification` `metrics` `config` `netguard` `ldap` | K8s Lease 选主、优雅排空、事件 outbox、IM 卡片通知、指标、配置校验、SSRF、LDAP |
 | 质量 | `testdb` | 每包独立 schema 测试隔离 |
 
-前端分层：`src/{api,components,pages,router,stores,types,theme,utils}`；核心页面（`Dashboard` / `ApplicationDetail` / `PipelineEditor` / `Environments`）均已按子模块拆解。
+前端分层：`src/{api,components,pages,router,stores,types,theme,utils}`；核心页面（`Dashboard` / `ApplicationDetail` / `PipelineEditor` / `Environments` / `ReleaseTrains` / `Takeover`）均按模块化组织。
 
-## 4. 迁移清单（78 个，0001–0079，缺 0050）
+## 4. 迁移清单（87 个，0001–0088，缺 0050）
 
 | 版本 | 内容 |
 |---|---|
@@ -84,6 +69,8 @@
 | 0056–0068 | 构建模板、接管毕业/操作状态、部署目标、构建镜像预留（+catchup）、应用删除、生命周期重试、接管登记评审、流水线审批尝试、环境级构建配置、节点外部引用索引、按环境 GitOps 绑定（0068） |
 | 0069–0072 | 构建记录应用名快照（0069）、构建在途并发互斥索引（0070）、流水线目标环境快照（0071）、inline Dockerfile ARG 参数注入（0072） |
 | 0073–0079 | 部署失败原因独立列 `error_message`（0073）、构建模板版本快照 `build_template_versions`（0074）、S2 移除死表 `credentials` 与放宽 `environments.registry_url`（0075）、S7 软删部分唯一索引与租约扫描索引（0076）、流水线按「应用 × 环境」独立隔离（0077）、`takeover_items` 归属列升级原生 UUID（0078）、`application_gitops_bindings` 幂等回填校验（0079） |
+| 0080–0084 | 部署主机资源池 `deploy_hosts` 与 Host 环境支持（0080）、DAG 流水线编排模板库 `pipeline_templates`（0081）、部署记录镜像 Digest / GitOps Commit SHA / 晋升来源溯源列（0082）、环境默认仓库与构建集群 `build_env_id`（0083）、部署终态诊断快照（0084） |
+| 0085–0088 | **v2.0 架构重构与治理闭环**：移除旧双 JSONB 列并扩充 `application_gitops_bindings` Kustomize/异名负载/HPA 免管/休眠记忆、解耦 ArgoCD 目标集群与 `AppProject`、生产配置变更审批列与 `notification_outbox` 类型修复（0085）；项目组 `project_groups` & `project_group_members` 批量继承与外部 Git 溯源游标（0086）；加密业务 Secret `application_secrets`、组合发版单 `release_trains` & `release_train_items`、1-Pod 金丝雀与 5 分钟观察窗、常驻 `buildkitd` 配置（0087）；上线归档 Git Tag、非生产定时自动休眠、`tag_push` 与 Monorepo `watch_paths` 过滤、自签证书仓库 `insecure_skip_tls_verify` 与波次 `auto_advance`（0088） |
 
 迁移统一由内嵌 SQL 迁移器执行（advisory lock 串行化；含 `CONCURRENTLY` 索引的文件走词法安全 SQL 切分器 `pkg/database/sql_split.go` 非事务执行并校验 `indisvalid`），GORM AutoMigrate 仅用于测试建库与漂移门禁比对。
 
@@ -105,7 +92,7 @@
 | `environment.healthProber` | 5m 环境探活（有界并发 8，45s 超时） |
 | `takeover.staleSyncRecover` | 5m 接管单项同步悬挂恢复 |
 | `takeover.staleTaskRecover` | 5m 接管任务悬挂恢复 |
-| `takeover.graduationReconciler` | 5m 接管毕业受阻后台补偿收敛 |
+| `deployment.postWatchRecover` | 1m 发版后 5 分钟稳定观察窗到期与重启/OOM 补偿收敛 |
 | `dashboard.driftAttributionWatcher` | 5m ArgoCD 漂移归因扫描与旁路写入告警（签名去重） |
 
 ## 6. Prometheus 指标（30 个）
@@ -121,16 +108,16 @@
 | backend | gofmt / golangci-lint / vet / govulncheck / trivy fs / `-race` 默认并行全量测试（每包独立 schema）/ 漂移比对 |
 | frontend | eslint / tsc / vitest（91 文件 / 776 用例 + 覆盖率门禁）/ build |
 | e2e | 后端 e2e 冒烟（登录→构建→审批→部署→回滚）——发布门禁依赖 |
-| config-scan | `kubeconform -strict`（全 overlay + 未知字段负向样例）/ promtool check（14+5 规则）/ 备份脚本 22 项回归 |
+| config-scan | `kubeconform -strict`（base + 全 overlay + 5 份独立 K8s 清单 + `unideployctl.sh --render-only` 渲染校验 + 未知字段负向样例）/ promtool check（14+5 规则）/ 备份脚本 32 项回归 |
 | build-images | `main` 分支且 E2E 门禁通过后构建推送 GHCR（backend/frontend） |
 
 ## 8. 部署形态
 
 | 形态 | 组件 | 适用 |
 |---|---|---|
-| Docker Compose | postgres / redis / minio / backend / frontend / prometheus / alertmanager / **alertgw** / grafana（9 服务，+mgmt 侧车） | 单机 UAT/小规模 |
-| K8s Kustomize | backend ×2（grace 40s + preStop 6s + PDB）/ frontend / postgres StatefulSet（TLS）/ redis（base emptyDir，prod overlay PVC + `strategy: Recreate`）/ minio / ingress / secrets / NetworkPolicy / native-builder 隔离（RBAC + NetPol + Token 自动挂载关闭）/ 目标集群最小 RBAC（`target-cluster-rbac.yaml`）/ HPA（prod）/ backup CronJob / restore Job | 集群形态（生产候选） |
-| 原生 systemd | Nginx + systemd 服务 | 传统主机 |
+| Docker Compose（`unideployctl.sh` `mode: compose`） | 可插拔 Profiles：backend / frontend + 按需内置 postgres（含 `postgres-backup` 侧车）/ redis / minio / prometheus + alertmanager + `alertgw` + grafana | 单机 UAT / 中小规模生产 / 离线环境 |
+| K8s Kustomize（`unideployctl.sh` `mode: k8s` 或 `overlays/*`） | 无状态核心 Base（backend ×2..4 + frontend ×2 + Lease RBAC + PDB + Ingress）+ 可插拔 `deploy/components/{postgres,redis,minio,monitoring}`（内置 Redis 标配 1Gi PVC + `Recreate`，Grafana 自动供应数据源与大盘）+ 独立 `unideploy-builds`（Job 模式或常驻 `buildkitd` 50Gi 缓存池）+ 目标集群 `target-cluster-rbac.yaml` | 集群高可用生产形态 |
+| 原生 systemd | Nginx + systemd 服务 | 无容器运行时传统主机 |
 
 配置强校验（release）：`JWT_SECRET` / `METRICS_TOKEN` / `REDIS_PASSWORD` / `DB_PASSWORD` / `INIT_ADMIN_PASSWORD` / S3 凭证禁止弱默认与占位符、`JWT_TTL <= 24h`、`SECRET_ENCRYPT_KEY` 格式校验、DB sslmode + CA、`OAUTH2_ISSUER`（启用时）、通知 Webhook `https://`、`OUTBOUND_WEBHOOK_ALLOWLIST` 前缀校验与非法 bool/int/duration 全部 fail-fast。
 
@@ -139,8 +126,11 @@
 | 文档 | 说明 |
 |---|---|
 | [README.md](../README.md) | 平台总览 / 快速开始 / API 速览 |
+| [V2_ARCHITECTURE_UPGRADE_PLAN.md](V2_ARCHITECTURE_UPGRADE_PLAN.md) | v2.0 架构重构方案与 UAT 六步零停机重纳管手册 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 架构 + 12 张 mermaid 图 |
-| [DEPLOYMENT.md](DEPLOYMENT.md) | 部署/升级/备份/告警/TLS/安全清单 |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | 一键部署/离线包/升级/备份/告警/TLS/安全清单 |
+| [TAKEOVER_OPERATIONS.md](TAKEOVER_OPERATIONS.md) | 存量应用导入运维与端到端手动验证手册 |
+| [TAKEOVER_GO_LIVE_CHECKLIST.md](TAKEOVER_GO_LIVE_CHECKLIST.md) | 存量应用导入上线检查清单 |
 | [UAT_LAUNCH_PLAN.md](UAT_LAUNCH_PLAN.md) | UAT 投产线（当前优先） |
 | [PRODUCTION_READINESS_PLAN.md](PRODUCTION_READINESS_PLAN.md) | 生产门槛 E1–E7 与逐项落地状态 |
 | [APP_ONBOARDING.md](APP_ONBOARDING.md) | 应用接入 Onboarding |
@@ -158,4 +148,4 @@
 
 ## 10. 当前状态一句话
 
-代码侧：S1～S13 全部里程碑与迁移 0001～0079（78 个脚本）已合并 `master`（v1.4.0），后端 36 包单测 + 全量集成测试 `-race` 与前端 91 文件 / 776 用例全绿。UAT 线已投产并完成三层漂移治理、E4 告警真送达与 E7 变更窗口/恢复演练闭环；生产线剩余环境类门槛为 E2 企业 CA、E3 真异地对象存储与 E6 有状态组件可用性拍板（E5 发现 27/36 优雅关闭已在代码层收口）。
+代码侧：v2.0 全栈架构重构与迁移 `0001`～`0088`（共 87 个脚本，`0050` 历史永久缺号）已全量落地——全面去 Helm 化收敛至原生 Kustomize GitOps（`envs/<env>/<app>/` + `krusty` 试渲染），交付生产配置变更审批 Diff、零读 SSA 加密业务 Secret、跨仓 `crane` 晋升、1-Pod 金丝雀、组合发版单、非生产定时休眠、常驻 `buildkitd` 守护池与 `unideployctl.sh` 双形态一键部署/全离线包体系。UAT 现网切换遵循 [V2_ARCHITECTURE_UPGRADE_PLAN.md](V2_ARCHITECTURE_UPGRADE_PLAN.md) §10.3 六步零停机重纳管 SOP；生产线剩余环境类门槛为 E2 企业 CA、E3 真异地对象存储与 E6 有状态组件选型拍板。

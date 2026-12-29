@@ -108,13 +108,13 @@ spec:
               readOnly: true
           readinessProbe:
             exec:
-              command: ["pg_isready", "-U", "unideploy", "-d", "unideploy"]
+              command: ["/bin/sh", "-ec", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
             initialDelaySeconds: 5
             periodSeconds: 10
           # 存活探针：阈值与 readiness 保持一致，进程僵死时由 kubelet 重启容器
           livenessProbe:
             exec:
-              command: ["pg_isready", "-U", "unideploy", "-d", "unideploy"]
+              command: ["/bin/sh", "-ec", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
             initialDelaySeconds: 5
             periodSeconds: 10
             timeoutSeconds: 5

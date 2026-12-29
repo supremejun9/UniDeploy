@@ -6,10 +6,6 @@ resources:
   # HPA 仅生产启用（dev 固定 1 副本）：依赖集群 metrics-server，
   # 容量基线与连接预算见 docs/DEPLOYMENT.md「容量与弹性（HPA）」
   - hpa.yaml
-  # 生产 Redis PVC 持久化（base 为 emptyDir，数据可丢是 dev 明确取舍）：
-  # JWT 登出吊销名单存 Redis，Pod 重建后 TTL 内已登出 Token 会短暂复活，
-  # 生产用 PVC 消除该窗口，见 redis-pvc.yaml 头注释
-  - redis-pvc.yaml
 
 components:
   - ../../components/postgres
@@ -72,20 +68,3 @@ patches:
       - op: replace
         path: /stringData/CORS_ORIGINS
         value: https://unideploy.prod.example.com
-  - target:
-      kind: Deployment
-      name: unideploy-redis
-    patch: |-
-      # 数据卷 emptyDir → PVC（claim 见 redis-pvc.yaml）：登出吊销名单等
-      # 短生命周期数据在 Pod 重建后不再整体丢失
-      - op: replace
-        path: /spec/template/spec/volumes/0
-        value:
-          name: data
-          persistentVolumeClaim:
-            claimName: unideploy-redis-data
-      # RWO 单卷 + 滚动更新会因 Multi-Attach 跨节点卡死，必须先杀后起
-      - op: add
-        path: /spec/strategy
-        value:
-          type: Recreate

@@ -86,12 +86,12 @@ spec:
             # 出站 Webhook（IM 通知/流水线通知/平台事件）内网放行白名单（逗号分隔 IP/CIDR/精确主机名，默认空）
             # - name: OUTBOUND_WEBHOOK_ALLOWLIST
             #   value: "10.20.0.0/16,webhook.internal"
-            # 生产环境 Pod 运维操作（日志/终端/网络探测）全局开关（默认 "false"，开启后允许操作 prod 环境 Pod）
+            # 生产环境 Pod 在线终端（exec）/ 网络探测（network-test）全局开关（默认 "false"，生产只读日志与事件已解绑）
             # - name: POD_PROD_OPERATIONS_ENABLED
             #   value: "false"
-            # 实验性/按需模块开关（默认 "false"）
+            # 按需模块开关（SSH 部署默认 "true"，独立制品库默认 "false"）
             # - name: SSH_DEPLOY_ENABLED
-            #   value: "false"
+            #   value: "true"
             # - name: ARTIFACTS_ENABLED
             #   value: "false"
             # Native Builder 构建命名空间与任务镜像覆盖（离网/自建私有仓库可覆盖）
@@ -100,9 +100,9 @@ spec:
             # - name: BUILDKIT_IMAGE
             #   value: "moby/buildkit:buildx-stable-1-rootless"
             # - name: ALPINE_IMAGE
-            #   value: "alpine:3.20"
+            #   value: "unideploy/alpine-ssh:v1"
             # - name: GIT_CLONE_IMAGE
-            #   value: "alpine/git:latest"
+            #   value: "unideploy/git-curl:v1"
             - name: DB_HOST
               value: unideploy-postgres
             - name: DB_PORT
@@ -198,9 +198,7 @@ spec:
               cpu: "1"
               memory: 512Mi
               ephemeral-storage: 2Gi
-      # s3 制品后端（P1-5）下不再挂载 PVC：RWO 卷跨节点挂载正是 2 副本扩缩/滚动
-      # 更新卡死的根因。下方 PVC 对象保留未删，作为回滚数据源（回滚步骤见
-      # docs/DEPLOYMENT.md「制品存储切换」）；观察期结束前不得 kubectl delete
+      # K8s 多副本统一采用 S3 制品与工作区存储（内置 MinIO 或外置 S3），无 RWO 本地卷依赖
 ---
 apiVersion: v1
 kind: Service
@@ -217,22 +215,3 @@ spec:
     - name: http
       port: 8080
       targetPort: http
----
-# 制品持久卷（回滚数据源）：backend 已切换 s3 制品后端，本 PVC 不再被任何
-# Pod 挂载，仅保留 local 时代的制品文件供回滚（改回 local + 恢复挂载）。
-# 观察期（建议 1~2 周）结束且确认无需回滚后，单独执行 kubectl delete pvc
-# ——删除不可逆，且须先确认迁移报告与 verify-only 通过
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: unideploy-backend-artifacts
-  labels:
-    app.kubernetes.io/name: unideploy-backend
-    app.kubernetes.io/component: backend
-    app.kubernetes.io/part-of: unideploy
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 10Gi

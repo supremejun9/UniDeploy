@@ -2,6 +2,50 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
+## [2.0.0] - 2026-12-29
+
+> 全栈架构重构大版本（迁移 `0080`～`0088`，全量 87 个 SQL 迁移脚本）：全面废除共享 Helm 基础模板仓与旧版“接管毕业”双 JSONB 状态机，统一收敛至**原生 Kustomize GitOps（`envs/<env>/<app>/` + `krusty` 纯内存试渲染校验）**，并交付生产配置变更审批 Diff、零读权限 SSA 加密业务 Secret、跨仓 `crane` 无特权晋升、轻量 1-Pod 金丝雀、组合发版单（Release Train）、非生产定时休眠（FinOps）及 `unideployctl.sh` 单机 Compose / K8s 双形态一键装机与全离线包体系。
+
+### 破坏性变更（升级必读）
+
+- **去 Helm 化与单一绑定事实源（迁移 `0085`）**：
+  - 彻底下线共享 Helm 模板（`templates-seed/*`、`scripts/upload-templates.sh`、Values 反推引擎）及 `applications.takeover` / `applications.gitops` 双 JSONB 列与毕业状态机（`graduationReconciler`）；`application_gitops_bindings` 成为唯一绑定事实源；
+  - GitOps 配置仓强制采用 **4 层环境强隔离规范**：目录一级环境置顶 `envs/<env>/<app>/`（单文件含环境身份横幅与显式 `metadata.namespace`，Git Commit 统一 `<action>(<env>/<app>): ...` 前缀）；
+  - 从 `v1.4.0` 升级前必须按 [docs/V2_ARCHITECTURE_UPGRADE_PLAN.md](docs/V2_ARCHITECTURE_UPGRADE_PLAN.md) §10.3「六步零停机无损重纳管手册」执行。
+
+### 新增
+
+- **原生 Kustomize GitOps 与多工作负载纳管**（迁移 `0085`）：
+  - 后端内嵌 `sigs.k8s.io/kustomize/api/krusty` 纯内存试渲染门禁（写入 GitLab 前毫秒级语法与合并校验，非法直接 `400` 拦截）；容器级 Strategic Merge Patch 精准锚定 `target_container` 镜像、配额、探针、`env`（支持 `$patch: delete` 与 `valueFrom: null` 互斥清理）及 `configMapGenerator` 配置文件哈希联动；
+  - 支持平台应用名与集群 `workload_name` 异名映射，工作负载类型扩展覆盖 `Deployment`、`StatefulSet` 与 `batch/v1 CronJob`（含页面手动立即触发一次性 Job）；
+  - 存量导入支持 **HPA 副本托管态无损兼容**（自动省略静态 `replicas` 并注入 ArgoCD `/spec/replicas` `ignoreDifferences`）与**首同步零差异铁律**（不注入 `restartedAt`，现网业务 Pod 100% 零重启），支持同步导入伴生 `Service` / `Ingress`。
+- **生产配置变更审批（`Config-Change Deployment`）、双模式回滚与漂移双层回填**（迁移 `0084` / `0085` / `0086`）：
+  - 生产或开启审批的环境修改运行配额、环境变量、配置文件或原生 YAML 时，自动生成 `change_type = config / restart` 的 `pending_approval` 审批单（携带 `pending_files` 快照、`krusty` 最终渲染态 YAML Diff 与 `base_commit_sha` 乐观锁，批准瞬间才落 GitLab）；
+  - 回滚升级为「仅回滚镜像」与「双向 Git Tree Diff 整目录完整还原」双模式，内嵌 `krusty` 回滚前后 Diff 预览；`configSnapshotSyncer` 自动识别外部直改 GitLab 提交并生成 `trigger_source = external_git` 溯源记录；漂移一键回填升级为 `kustomization.yaml` + 基线清单双层协同回填。
+- **跨仓 `crane` 无特权镜像晋升、华为云 SWR 协议修复与发版前 Manifest 预检**（迁移 `0082` / `0088`）：
+  - 修复华为云 SWR `SDK-HMAC-SHA256` 签名与 Tag 列表协议；支持从内网自建 Harbor（含 `insecure_skip_tls_verify` 自签证书支持，`0088`）经 `crane` 纯内存流式同步镜像至华为云 SWR 并强校验 `sha256 Digest`；
+  - 发版写 GitLab 前执行目标仓库轻量 `HEAD Manifest` 真实存在性预检，生产拦截 `:latest`，非生产同名浮动 Tag 支持强制滚动重拉；晋升弹窗自动执行跨环境缺失 `env` Key 差异预警。
+- **加密业务 Secret 零读权限 SSA、项目组批量继承与三级权限矩阵**（迁移 `0085` / `0086` / `0087`）：
+  - 新增应用环境级加密业务 Secret（`application_secrets`，AES-256-GCM 落库、只写不回显、严禁入 Git），通过目标集群零读权限 Server-Side Apply（`FieldManager: unideploy-app-<appID>`, `Force: false`）安全下发，并纳入 `cmd/reencrypt` 9 表轮换清单；
+  - 新增项目/业务组（`project_groups` + `project_group_members`，`ON DELETE SET NULL`）按组批量继承授权与应用列表「标准列表 / 多环境版本矩阵」双视图；
+  - 环境新增 `argocd_destination_server`、`argocd_project`（默认 `default`）、生命周期排序 `sort_order`、晋升流向、变更封网（`is_frozen`）、允许发布角色门禁、上线成功自动给源码补打归档 Git Tag（`0088`）及基础设施凭证 7 天到期预警与集群 `PullSecret` 一键批量重推。
+- **高阶 CD 护栏、组合发版单（Release Train）、定时休眠（FinOps）与流水线增强**（迁移 `0080` / `0081` / `0087` / `0088`）：
+  - 支持轻量 **1-Pod 金丝雀验证**、多服务分波次 **组合发版单**（支持 `auto_advance` 波次自动推进与联动回滚）、发布失败**一句话自动根因诊断**，以及发版变绿后 **5 分钟异步稳定观察窗**（异常重启/OOM 自动投递高优 IM 卡片告警）；
+  - 非生产环境支持一键停机休眠（`Scale to 0` 记忆 `last_nonzero_replicas`）与 Cron **定时自动休眠/唤醒**（`0088`）；
+  - 流水线新增编排模板库（`0081`）、Git `tag_push` 标签过滤触发与 Monorepo `watch_paths` 变更路径过滤（`0088`）；部署主机资源池（`0080` `deploy_hosts`）支持 Host 环境运维。
+- **Pod 排障四件套与 Native BuildKit 守护池架构**（迁移 `0087`）：
+  - 生产环境只读 Pod 日志（新增 `--previous` 上次崩溃日志与 `initContainers` 分组）及 K8s Events 解绑 `POD_PROD_OPERATIONS_ENABLED`（仅由 RBAC `pods:logs` 控制；高危 `exec`/`network-test` 仍受 `allow_pod_exec` 或 `POD_PROD_OPERATIONS_ENABLED` 严格门禁）；新增 Pod 实时 CPU/内存水位（`metrics.k8s.io` 优雅降级）与单异常 Pod 安全驱逐重建；
+  - 全环境开放 `build_env_id` 构建集群借用（生产集群 0 特权构建 Pod），支持 Harbor/SWR 自适应远端层缓存、三档构建资源规格（`small`/`medium`/`large`）与可选常驻 `StatefulSet/buildkitd` 守护进程池（50Gi 本地缓存 PVC，构建 Job Pod 降为完全非特权）。
+- **一键部署 CLI（`deploy/unideployctl.sh`）与全离线安装闭环**：
+  - 唯一主配置文件 `deploy/unideploy.yaml` 统一驱动 `mode: compose | k8s` 及四大基础设施（PostgreSQL / Redis / S3 / 监控）内外置可插拔，支持 `deploy/.env.local` 跨升级持久化自定义扩展环境变量；
+  - `unideployctl.sh` 提供 `preflight`（含宿主机端口冲突实测）/ `install` / `upgrade`（支持 `--build` 与 `--render-only`）/ `status` / `logs` / `stop` / `restart` / `uninstall` / `backup` / `restore`（自动停后端放锁）/ `offline-bundle`（自动制备辅助镜像，`--load` 支持 `docker` / `nerdctl -n k8s.io` / `ctr -n k8s.io` 回退）/ `install-buildkitd`（自动放宽 PVC 配额并适配 `storage_class`）；
+  - K8s `deploy/components/*` 内置 Redis 1Gi PVC + `Recreate`、Grafana 数据源与总览大盘自动供应、纯 HTTP Ingress（`tls_secret_name: ""`）及构建池企业内网出站开关 `build.allow_private_egress`。
+
+### 安全与修复
+
+- **目标集群与构建池最小 RBAC 闭环**：`deploy/k8s/target-cluster-rbac.yaml` 保持对 `secrets`/`configmaps` 零读权限，补齐 `secrets` SSA `create/patch`、1-Pod 金丝雀 `apps/deployments` 管理动词与 CronJob 手动触发 `batch/jobs create`；`deploy/k8s/native-builder-rbac.yaml` 补齐 `unideploy-system/unideploy-target-operator` 主体消除借用构建集群 `403`；
+- **GitOps 仓库锁细化与备份云存储兼容**：GitOps Redis 锁细化至 `gitops:lock:<repo>#<branch>` 分支粒度；`db-backup-cronjob.sh` 在 `S3_BUCKET_LOOKUP=dns`（阿里云 OSS / 腾讯云 COS）下自动关闭 `FORCE_PATH_STYLE`，消除同源脚本重复并扩充至 32 项自动化回归断言；`notification_outbox.deployment_id` 拓宽为 `VARCHAR(255)` 修复聚合键类型报错。
+
 ## [1.4.0] - 2026-12-21
 
 > 汇总 `1.3.0-rc.12` 之后合并至 `master`（`d10a1e82`）的 S1～S13 全部里程碑交付、迁移 `0073`～`0079`、产品信息架构升级、多环境流水线与存量接管深度护栏、以及生产部署/K8s 安全加固。
@@ -52,7 +96,7 @@
   - 含 `CONCURRENTLY` 的非事务迁移路径升级为词法安全 SQL 语句切分器（`pkg/database/sql_split.go`），正确处理字符串/注释/dollar-quote 内的分号；补充 `backend/migrations/README.md` 明确 `0050` 历史缺号规范。
 - **部署与 K8s 生产清单加固**（`666111cd`、`ffb6d5b1`、`b69f4035`、`099baddf`、`89116c30`）：
   - `deploy/overlays/prod` 为 Redis 启用 PVC 持久化（`unideploy-redis-data`）并显式配置 `strategy: Recreate`（防止 RWO 卷滚动更新 Multi-Attach 卡死）；
-  - 默认 `ALPINE_IMAGE` 升级为 `zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh`（预装 ssh 工具，配合条件补装）；
+  - 默认 `ALPINE_IMAGE` 升级为预装 `openssh-client`/`sshpass` 的 `unideploy/alpine-ssh:v1`（可经 `deploy/prepare-images.sh` 本地制备）；
   - 构建轮询超时 `PipelineService.pollTimeout` 改为随 `BUILD_TIMEOUT_MINUTES + 5m` 动态热更新；
   - `deploy/k8s/native-builder-rbac.yaml` 补齐跨环境主体与 Secret 权限，新增目标集群最小权限参考清单 `deploy/k8s/target-cluster-rbac.yaml`（含 `autoscaling` HPA `list` 权限）与 `unideploy-builds` → `unideploy-minio:9000` 网络放行指引。
 
@@ -131,7 +175,7 @@
 
 - **接管渲染差异四类模式全量修复**（74853911，模板仓 gitops-configs `ccde779`）：UAT 63 个存量应用预览 12 重大 + 6 轻微 → 全部渲染一致。反推采集新增 pod 模板注解（`extraPodAnnotations`，yangtse/opentelemetry 等 webhook 注入）、pod 模板 `metadata.name`（`podTemplateName`，Rancher 形态）、`minReadySeconds`/`progressDeadlineSeconds`（滚动发布节奏参数显式渲染回）与 `selectorOmitApp`（Rancher workload selector 不含 `app` 键形态，渲染与现网逐键一致，消除 selector immutable 接管失败风险）；比对侧对称剔除 `affinity: {}` 空对象；5 套通用模板同步渲染分支（含测试 chart），向后兼容旧 values。**模板仓需先于后端部署**
 - **接管 checksum/* 注解 ArgoCD 差异免管**（80349fc6）：反推模板无法复现原 chart 的内容哈希注解（随 ConfigMap 变化）。`ApplicationSpec` 支持 `ignoreDifferences` 透传，接管创建 Application 时从现网快照逐键生成 jsonPointer 免管规则（仅新登记生效；存量 Application 需手动 patch）
-- **接管 selectorLabels——selector 不可变附加标签反推与渲染**（28475062）：Rancher 等工具创建的 Deployment 在 `spec.selector.matchLabels` 常带 Pod 模板用户标签（如 `version: secondary`），selector 为 immutable 字段，此前反推产物缺这些标签会导致预览重大差异、带病接管后首次 ArgoCD sync 即失败。现在反推提取非 `app` 标签写入 values 的 `selectorLabels`，4 套通用模板（templates-seed + gitops-configs 模板仓 `ec5b87e`，两者须同时就位：先同步模板仓再部署后端）渲染回 selector；自建应用默认 `{}` 渲染结果不变。含 bitex-api-verify 真实形态端到端一致性测试（渲染差异收敛为 none）
+- **接管 selectorLabels——selector 不可变附加标签反推与渲染**（28475062）：Rancher 等工具创建的 Deployment 在 `spec.selector.matchLabels` 常带 Pod 模板用户标签（如 `version: secondary`），selector 为 immutable 字段，此前反推产物缺这些标签会导致预览重大差异、带病接管后首次 ArgoCD sync 即失败。现在反推提取非 `app` 标签写入 values 的 `selectorLabels`，4 套通用模板（templates-seed + gitops-configs 模板仓 `ec5b87e`，两者须同时就位：先同步模板仓再部署后端）渲染回 selector；自建应用默认 `{}` 渲染结果不变。含真实 Rancher 存量应用形态端到端一致性测试（渲染差异收敛为 none）
 - 接管手动验证文档新增形态 D（selector 附加标签回归场景）与对应 FAQ
 
 ### 修复
@@ -326,6 +370,3 @@
 - 通用模板渲染完整度不足导致接管误判 major：补齐 Deployment 元数据用户标签（`extraMetaLabels`，如 business/team）、`spec.strategy` 滚动更新策略、initContainers 的 `imagePullPolicy`（按容器自身镜像推导）与 `securityContext` 渲染；容器字段白名单同步扩展
 - 模板匹配新增 Java 运行时环境变量特征（`JAVA_OPTS`/`JAVA_HOME`/`SPRING_PROFILES_ACTIVE`/`JAVA_TOOL_OPTIONS`/`CATALINA_HOME`），镜像名无特征的自研镜像不再落到 generic 兜底
 - `upload-templates.sh` 使用 GitLab commits API 不存在的 `upsert` action（改为按文件存在性选择 `create`/`update`）、变量引用紧邻全角括号导致 bash 解析失败
-
-[1.2.0]: https://gitlab.bitv-ex.com/devops/UniDeploy/-/compare/1.1.0...1.2.0
-[1.1.0]: https://gitlab.bitv-ex.com/devops/UniDeploy/-/compare/1.0.0...1.1.0

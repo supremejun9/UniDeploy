@@ -27,8 +27,8 @@
 | `pipeline.succeeded` / `pipeline.failed` / `pipeline.aborted` | 构建运行终态；DAG 每次执行的终态与事件同事务提交，取消发 `pipeline.aborted`。同一运行手动重试后仍会产生新事件，消费方按事件 ID 去重。 | `pipeline` | `run_id` / `application_id` / `status` |
 | `pipeline.node_status` | DAG 节点状态变更（落表广播，画布离线补偿） | `pipeline` | `run_id` / `node_run_id` / `status` / `application_id`（[pipeline_sink.go:23-45](../backend/internal/eventbus/pipeline_sink.go#L23)） |
 | `pipeline.node_log` | DAG 节点日志增量——**仅 SSE 直推，不落表、不进 Webhook**（高频低价值） | — | `run_id` / `node_run_id` / `content` / `application_id`（[pipeline_sink.go:48-65](../backend/internal/eventbus/pipeline_sink.go#L48)） |
-| `takeover.graduated` | 接管应用毕业（归属转移）：部署成功自动/手动确认触发 | `takeover` | `application_id` / `application_name` / `environment_id` / `namespace` / `argocd_application` / `graduated_at` |
-| `takeover.graduation_blocked` | 自动毕业受阻（前置校验/回查失败）：每条部署记录至多一条，后台补偿重试不重复发；毕业成功后以 `takeover.graduated` 收敛 | `deployment` | `deployment_id` / `application_id` / `environment_id` / `image_tag` / `reason`（失败原因） |
+| `takeover.graduated` | 历史 v1 兼容事件主题（v2.0 存量导入直接采用原生 `envs/<env>/<app>/` Kustomize 结构，无需毕业转换，正常不再触发） | `takeover` | `application_id` / `application_name` / `environment_id` / `namespace` / `argocd_application` / `graduated_at` |
+| `takeover.graduation_blocked` | 历史 v1 兼容事件主题（同上，仅保留协议枚举向后兼容） | `deployment` | `deployment_id` / `application_id` / `environment_id` / `image_tag` / `reason` |
 
 ### 2.1 部署事件 payload 结构
 
@@ -113,7 +113,7 @@ def verify(secret: str, body: bytes, header: str) -> bool:
 
 ## 5. 通知渠道（钉钉/飞书/企业微信）
 
-事件经 notification_bridge 转写为通知 outbox 投递到配置的 IM 渠道（审批请求与结果、部署结果）。这是"平台→人"通道，语义与出站 Webhook 独立；配置见系统设置 → 通知。
+业务事件与后台巡检经 `notification_bridge` / 巡检服务写入 `notification_outbox` 表（`0085` 已将聚合键列 `deployment_id` 拓宽为 `VARCHAR(255)`），支持投递带 `external_url` 深链按钮的钉钉/飞书/企业微信卡片消息（覆盖 `approval_request`、`approval_result`、`deployment_status`、`pipeline_approval_request`、`drift_bypass` 旁路漂移归因、`post_deploy_watch` 发版后 5 分钟稳定观察窗异常重启/OOM 告警、`credential_expiry` 基础设施凭证 7 天到期预警）。这是"平台→人"通道，语义与出站 Webhook 独立；配置与一键测试发送见「系统设置 → 通知」。
 
 ## 6. 快速自检清单（接入应用方）
 

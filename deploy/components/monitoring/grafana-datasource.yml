@@ -1,0 +1,10 @@
+# Grafana 数据源自动供应（K8s 内置监控组件）：指向同命名空间 Prometheus Service
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://unideploy-prometheus:9090
+    isDefault: true
+    editable: false

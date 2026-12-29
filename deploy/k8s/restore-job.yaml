@@ -95,6 +95,18 @@ spec:
                 secretKeyRef:
                   name: unideploy-secrets
                   key: S3_ENDPOINT
+            - name: S3_BUCKET_LOOKUP
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: S3_BUCKET_LOOKUP
+                  optional: true
+            - name: S3_REGION
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: S3_REGION
+                  optional: true
             # endpoint 在脚本内显式写入 rclone 配置，不依赖客户端默认端点推断
             - name: AWS_ACCESS_KEY_ID
               valueFrom:
@@ -121,10 +133,20 @@ spec:
               export RCLONE_CONFIG_BACKUP_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID"
               export RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY"
               export RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true
+              if [ -n "${S3_REGION:-}" ]; then
+                export RCLONE_CONFIG_BACKUP_REGION="$S3_REGION"
+              fi
               if [ -n "$S3_ENDPOINT" ]; then
                 export RCLONE_CONFIG_BACKUP_ENDPOINT="$S3_ENDPOINT"
                 export RCLONE_CONFIG_BACKUP_PROVIDER=Other
-                export RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE=true
+                case "$(printf '%s' "${S3_BUCKET_LOOKUP:-auto}" | tr '[:upper:]' '[:lower:]')" in
+                  dns)
+                    export RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE=false
+                    ;;
+                  *)
+                    export RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE=true
+                    ;;
+                esac
               fi
 
               TS=$(date +%Y%m%d_%H%M%S)

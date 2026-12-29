@@ -66,8 +66,9 @@ metadata:
 subjects:
   # 本文件跨环境手工 apply 且不经 kustomize namespace transformer（见文件头）：
   # backend SA 在 base 落在 unideploy、overlays/dev 落在 unideploy-dev、
-  # overlays/prod 落在 unideploy-prod，三个主体均声明——本环境不存在的 SA 授权无副作用，
-  # 避免写死单环境致 dev/prod 构建 403
+  # overlays/prod 落在 unideploy-prod；当被管理目标集群被借用为构建池（build_env_id）时，
+  # 平台使用 unideploy-system/unideploy-target-operator SA 连接目标集群执行构建 Job。
+  # 四个主体均声明——本环境不存在的 SA 授权无副作用，彻底消除跨环境/借用构建池 403
   - kind: ServiceAccount
     name: unideploy-backend
     namespace: unideploy
@@ -77,6 +78,9 @@ subjects:
   - kind: ServiceAccount
     name: unideploy-backend
     namespace: unideploy-prod
+  - kind: ServiceAccount
+    name: unideploy-target-operator
+    namespace: unideploy-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

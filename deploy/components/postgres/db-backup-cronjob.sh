@@ -1,7 +1,8 @@
 #!/bin/sh
 # 数据库每日备份（CronJob 主容器入口，生产就绪第 21 项）。
-# 本文件由 deploy/k8s/kustomization.yaml 的 configMapGenerator 打包为
-# unideploy-db-backup-script，CronJob 挂载到 /opt/scripts 执行。
+# 本文件为唯一同源脚本（deploy/components/postgres/db-backup-cronjob.sh），
+# K8s 由 deploy/components/postgres/kustomization.yaml 的 configMapGenerator 打包为
+# unideploy-db-backup-script，Compose 由 postgres-backup 侧车只读挂载到 /opt/scripts 执行。
 #
 # 失败语义（任何一步失败都必须让 Job Failed，不允许静默降级）：
 #   - S3_BUCKET 为空 → 正常跳过远端上传（仅本地 PVC 备份），即使 S3_ENDPOINT 已配给后端制品/工作区存储
@@ -36,10 +37,21 @@ export RCLONE_CONFIG_BACKUP_TYPE=s3
 export RCLONE_CONFIG_BACKUP_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-}"
 export RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-}"
 export RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true
+if [ -n "${S3_REGION:-}" ]; then
+  export RCLONE_CONFIG_BACKUP_REGION="$S3_REGION"
+fi
 if [ -n "${S3_ENDPOINT:-}" ]; then
   export RCLONE_CONFIG_BACKUP_ENDPOINT="$S3_ENDPOINT"
   export RCLONE_CONFIG_BACKUP_PROVIDER=Other
-  export RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE=true
+  case "$(printf '%s' "${S3_BUCKET_LOOKUP:-auto}" | tr '[:upper:]' '[:lower:]')" in
+    dns)
+      # 阿里云 OSS / 腾讯云 COS 等强制 Virtual-Hosted 寻址（bucket_lookup=dns）时必须关闭 path-style
+      export RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE=false
+      ;;
+    *)
+      export RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE=true
+      ;;
+  esac
 fi
 
 mkdir -p "$BACKUP_DIR"
