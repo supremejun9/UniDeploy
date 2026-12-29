@@ -165,6 +165,7 @@ export interface CredentialPayload {
   /** 编辑时留空表示沿用已保存密钥 */
   secret?: string
   registry_url?: string
+  insecure_skip_tls_verify?: boolean
   region?: string
   project_id?: string
   expires_at?: string | null

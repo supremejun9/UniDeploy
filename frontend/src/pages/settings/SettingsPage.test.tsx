@@ -85,11 +85,14 @@ describe('接管深链重定向', () => {
     expect(screen.getByText('audit-logs-pane')).toBeInTheDocument()
   })
 
-  it('S13：GitLab 标签更名为「GitOps 模板仓库」，角色管理对 users:manage 放开，搜索/筛选输入不触发未保存拦截', () => {
+  it('S13：GitLab 标签更名为「GitOps 配置仓库」，支持键盘上下方向键切换分区，搜索/筛选输入不触发未保存拦截', () => {
     useAuthStore.getState().setPermissions(['settings:manage'])
     const { unmount } = renderPage('?tab=gitlab')
-    expect(screen.getByRole('tab', { name: 'GitOps 模板仓库' })).toHaveAttribute('aria-selected', 'true')
+    const gitlabTab = screen.getByRole('tab', { name: 'GitOps 配置仓库' })
+    expect(gitlabTab).toHaveAttribute('aria-selected', 'true')
     expect(screen.queryByRole('tab', { name: 'GitLab 仓库' })).not.toBeInTheDocument()
+    fireEvent.keyDown(gitlabTab, { key: 'ArrowDown' })
+    expect(screen.getByRole('tab', { name: '镜像凭证' })).toHaveAttribute('aria-selected', 'true')
     unmount()
 
     // 仅持有 users:manage 也能访问角色管理与用户管理

@@ -123,6 +123,7 @@ export default function RuntimeConfigDrawer({
 
   const [replicas, setReplicas] = useState<number>(1)
   const [containers, setContainers] = useState<ContainerFormState[]>([])
+  const [sidecarContainers, setSidecarContainers] = useState<ContainerFormState[]>([])
   const [literalEnvs, setLiteralEnvs] = useState<LiteralEnvItem[]>([])
   const [baselineLiteralKeys, setBaselineLiteralKeys] = useState<string[]>([])
   const [refEnvs, setRefEnvs] = useState<EnvVarSummary[]>([])
@@ -132,6 +133,8 @@ export default function RuntimeConfigDrawer({
     path: '/healthz',
     port: 8080,
   })
+  const [probeTouched, setProbeTouched] = useState(false)
+  const [unsupportedProbeType, setUnsupportedProbeType] = useState<string | null>(null)
   const [description, setDescription] = useState('')
   const [pendingResult, setPendingResult] = useState<ConfigChangeSaveResult | null>(null)
   const initializedRef = useRef<string | null>(null)
@@ -181,12 +184,15 @@ export default function RuntimeConfigDrawer({
       initializedRef.current = null
       setPendingResult(null)
       setDescription('')
+      setProbeTouched(false)
+      setUnsupportedProbeType(null)
       return
     }
     if (!snapshot || valuesQuery.isFetching) return
     const initKey = `${app.id}:${environmentId ?? ''}`
     if (initializedRef.current === initKey) return
     initializedRef.current = initKey
+    setProbeTouched(false)
 
     const initReplicas = summary?.replicas ?? deployCfg?.replicas ?? app.default_replicas ?? 1
     setReplicas(initReplicas)
@@ -206,8 +212,30 @@ export default function RuntimeConfigDrawer({
               },
             ]
 
+    const targetName =
+      summary?.containers?.find((c) => c.is_target)?.name ||
+      summary?.target_container ||
+      bindingMeta?.target_container
+    const primaryRaw =
+      (targetName ? rawContainers.find((c) => c.name === targetName) : undefined) ??
+      rawContainers[0]
+    const sidecarsRaw = rawContainers.filter((c) => c !== primaryRaw)
+
     setContainers(
-      rawContainers.map((c) => ({
+      primaryRaw
+        ? [
+            {
+              name: primaryRaw.name,
+              cpu_request: primaryRaw.cpu_request ?? '',
+              memory_request: primaryRaw.memory_request ?? '',
+              cpu_limit: primaryRaw.cpu_limit ?? '',
+              memory_limit: primaryRaw.memory_limit ?? '',
+            },
+          ]
+        : [],
+    )
+    setSidecarContainers(
+      sidecarsRaw.map((c) => ({
         name: c.name,
         cpu_request: c.cpu_request ?? '',
         memory_request: c.memory_request ?? '',
@@ -217,7 +245,9 @@ export default function RuntimeConfigDrawer({
     )
 
     const targetSummaryContainer =
-      summary?.containers?.find((c) => c.is_target) ?? summary?.containers?.[0]
+      summary?.containers?.find((c) => c.is_target) ??
+      (targetName ? summary?.containers?.find((c) => c.name === targetName) : undefined) ??
+      summary?.containers?.[0]
     const allEnvs: EnvVarSummary[] = targetSummaryContainer?.envs ?? deployCfg?.envs ?? []
     const refs = allEnvs.filter((e) => Boolean(e.ref_type))
     const literals = allEnvs.filter((e) => !e.ref_type)
@@ -233,15 +263,34 @@ export default function RuntimeConfigDrawer({
 
     const initProbe = summary?.readiness_probe ?? deployCfg?.readiness_probe
     if (initProbe) {
-      setProbe({
-        enabled: initProbe.enabled,
-        type: (initProbe.type === 'tcp' ? 'tcp' : 'http'),
-        path: initProbe.path || '/healthz',
-        port: initProbe.port || 8080,
-        initial_delay_seconds: initProbe.initial_delay_seconds,
-        period_seconds: initProbe.period_seconds,
-      })
+      const nonStandardProbe =
+        Boolean(initProbe.enabled) &&
+        ((Boolean(initProbe.type) && initProbe.type !== 'http' && initProbe.type !== 'tcp') ||
+          !initProbe.port ||
+          Number.isNaN(Number(initProbe.port)))
+      if (nonStandardProbe) {
+        setUnsupportedProbeType(initProbe.type || 'exec/custom')
+        setProbe({
+          enabled: true,
+          type: 'http',
+          path: initProbe.path || '/healthz',
+          port: Number(initProbe.port) > 0 ? Number(initProbe.port) : 8080,
+          initial_delay_seconds: initProbe.initial_delay_seconds,
+          period_seconds: initProbe.period_seconds,
+        })
+      } else {
+        setUnsupportedProbeType(null)
+        setProbe({
+          enabled: initProbe.enabled,
+          type: initProbe.type === 'tcp' ? 'tcp' : 'http',
+          path: initProbe.path || '/healthz',
+          port: initProbe.port || 8080,
+          initial_delay_seconds: initProbe.initial_delay_seconds,
+          period_seconds: initProbe.period_seconds,
+        })
+      }
     } else {
+      setUnsupportedProbeType(null)
       setProbe({ enabled: false, type: 'http', path: '/healthz', port: 8080 })
     }
   }, [open, snapshot, valuesQuery.isFetching, summary, deployCfg, app, bindingMeta?.target_container, environmentId])
@@ -292,14 +341,21 @@ export default function RuntimeConfigDrawer({
           })),
           envs: envPatches,
           replace_all_literal_envs: true,
-          readiness_probe: {
-            enabled: probe.enabled,
-            type: probe.type ?? 'http',
-            path: (probe.type ?? 'http') === 'http' ? (probe.path?.trim() || '/healthz') : undefined,
-            port: probe.enabled ? Number(probe.port || 8080) : undefined,
-            initial_delay_seconds: probe.initial_delay_seconds,
-            period_seconds: probe.period_seconds,
-          },
+          ...(probeTouched
+            ? {
+                readiness_probe: {
+                  enabled: probe.enabled,
+                  type: probe.type ?? 'http',
+                  path:
+                    (probe.type ?? 'http') === 'http'
+                      ? probe.path?.trim() || '/healthz'
+                      : undefined,
+                  port: probe.enabled ? Number(probe.port || 8080) : undefined,
+                  initial_delay_seconds: probe.initial_delay_seconds,
+                  period_seconds: probe.period_seconds,
+                },
+              }
+            : {}),
           last_commit_id: snapshot.last_commit_id,
           base_commit_sha: snapshot.last_commit_id,
           description: description.trim() || undefined,
@@ -451,10 +507,10 @@ export default function RuntimeConfigDrawer({
               padding: '10px 14px',
               borderRadius: 10,
               border: env?.is_production
-                ? '1.5px solid var(--ud-error, #ff4d4f)'
+                ? '1.5px solid var(--ud-error)'
                 : '1px solid var(--ud-border)',
               background: env?.is_production
-                ? 'color-mix(in srgb, var(--ud-error, #ff4d4f) 6%, transparent)'
+                ? 'color-mix(in srgb, var(--ud-error) 6%, transparent)'
                 : 'var(--ud-bg-faint)',
               fontSize: 12.5,
             }}
@@ -548,9 +604,7 @@ export default function RuntimeConfigDrawer({
                 >
                   <Space size={6}>
                     <Typography.Text strong>容器：{container.name}</Typography.Text>
-                    {(summary?.target_container
-                      ? summary.target_container === container.name
-                      : idx === 0) && <Tag color="blue">主容器</Tag>}
+                    <Tag color="blue">目标主容器</Tag>
                   </Space>
                   {permitted && (
                     <Space size={[4, 4]} wrap>
@@ -589,7 +643,7 @@ export default function RuntimeConfigDrawer({
                       aria-label={`CPU Request-${container.name}`}
                       value={container.cpu_request}
                       disabled={!permitted || saveMutation.isPending}
-                      placeholder="如 250m（留空不限）"
+                      placeholder="如 250m"
                       onChange={(e) =>
                         setContainers((prev) =>
                           prev.map((c, i) => (i === idx ? { ...c, cpu_request: e.target.value } : c)),
@@ -605,7 +659,7 @@ export default function RuntimeConfigDrawer({
                       aria-label={`内存 Request-${container.name}`}
                       value={container.memory_request}
                       disabled={!permitted || saveMutation.isPending}
-                      placeholder="如 512Mi（留空不限）"
+                      placeholder="如 512Mi"
                       onChange={(e) =>
                         setContainers((prev) =>
                           prev.map((c, i) =>
@@ -623,7 +677,7 @@ export default function RuntimeConfigDrawer({
                       aria-label={`CPU Limit-${container.name}`}
                       value={container.cpu_limit}
                       disabled={!permitted || saveMutation.isPending}
-                      placeholder="如 1000m（留空清除限制）"
+                      placeholder="如 1000m"
                       onChange={(e) =>
                         setContainers((prev) =>
                           prev.map((c, i) => (i === idx ? { ...c, cpu_limit: e.target.value } : c)),
@@ -639,7 +693,7 @@ export default function RuntimeConfigDrawer({
                       aria-label={`内存 Limit-${container.name}`}
                       value={container.memory_limit}
                       disabled={!permitted || saveMutation.isPending}
-                      placeholder="如 1Gi（留空清除限制）"
+                      placeholder="如 1Gi"
                       onChange={(e) =>
                         setContainers((prev) =>
                           prev.map((c, i) => (i === idx ? { ...c, memory_limit: e.target.value } : c)),
@@ -648,8 +702,34 @@ export default function RuntimeConfigDrawer({
                     />
                   </Col>
                 </Row>
+                <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 6 }}>
+                  提示：留空不限（Request 留空不设预留，Limit 留空清除上限限制）。
+                </Typography.Text>
               </div>
             ))}
+            {sidecarContainers.length > 0 && (
+              <div
+                data-testid="sidecar-readonly-notice"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  background: 'var(--ud-bg-faint)',
+                  border: '1px solid var(--ud-border)',
+                  fontSize: 12,
+                }}
+              >
+                <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                  Sidecar 辅助容器（只读保留，抽屉仅提交目标主容器；如需调整 Sidecar 请前往多文件 YAML 面板）：
+                </Typography.Text>
+                <Space size={[6, 6]} wrap>
+                  {sidecarContainers.map((sc) => (
+                    <Tag key={sc.name} style={{ marginInlineEnd: 0 }}>
+                      <span className="ud-mono">{sc.name}</span> · CPU {sc.cpu_request || '—'}/{sc.cpu_limit || '不限'} · 内存 {sc.memory_request || '—'}/{sc.memory_limit || '不限'}
+                    </Tag>
+                  ))}
+                </Space>
+              </div>
+            )}
           </div>
 
           {/* 3. 环境变量（区分引用型只读与普通字面值 + 明文敏感拦截） */}
@@ -741,7 +821,7 @@ export default function RuntimeConfigDrawer({
                       )}
                     </div>
                     {isSensitive && (
-                      <Typography.Text type="danger" style={{ fontSize: 11.5 }}>
+                      <Typography.Text type="danger" style={{ fontSize: 12 }}>
                         疑似明文密码或密钥，请改走加密 Secret，勿存入 GitLab
                       </Typography.Text>
                     )}
@@ -771,72 +851,107 @@ export default function RuntimeConfigDrawer({
             <Divider plain orientation="left" style={{ margin: '0 0 12px' }}>
               4. 就绪探针（ReadinessProbe）
             </Divider>
-            <Space direction="vertical" size={10} style={{ width: '100%' }}>
-              <Space align="center" size={10}>
-                <Switch
-                  aria-label="开启就绪探针"
-                  checked={probe.enabled}
-                  disabled={!permitted || saveMutation.isPending}
-                  onChange={(checked) => setProbe((p) => ({ ...p, enabled: checked }))}
-                />
-                <Typography.Text>
-                  {probe.enabled
-                    ? '已开启就绪探针（新 Pod 就绪前不切入流量，消除滚动发布 502 闪断）'
-                    : '未开启就绪探针'}
-                </Typography.Text>
-              </Space>
-              {probe.enabled && (
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    gap: 10,
-                    alignItems: 'center',
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    background: 'var(--ud-bg-faint)',
-                    border: '1px solid var(--ud-border)',
-                  }}
-                >
-                  <Radio.Group
-                    size="small"
-                    optionType="button"
-                    buttonStyle="solid"
-                    value={probe.type ?? 'http'}
-                    disabled={!permitted || saveMutation.isPending}
-                    onChange={(e) => setProbe((p) => ({ ...p, type: e.target.value }))}
-                    options={[
-                      { value: 'http', label: 'HTTP GET' },
-                      { value: 'tcp', label: 'TCP Socket' },
-                    ]}
-                  />
-                  {(probe.type ?? 'http') === 'http' && (
-                    <Input
+            {unsupportedProbeType && !probeTouched ? (
+              <Alert
+                type="info"
+                showIcon
+                message={`检测到存量自定义就绪探针（${unsupportedProbeType}），抽屉默认原样保留不覆盖`}
+                description="编辑副本数、资源配额或环境变量时不会覆盖该探针；如需改为标准 HTTP/TCP 探针可点击右侧按钮，复杂 exec/gRPC/命名端口探针请前往多文件 YAML 面板维护。"
+                action={
+                  permitted ? (
+                    <Button
                       size="small"
-                      aria-label="探针路径"
-                      addonBefore="Path"
-                      value={probe.path ?? '/healthz'}
-                      disabled={!permitted || saveMutation.isPending}
-                      onChange={(e) => setProbe((p) => ({ ...p, path: e.target.value }))}
-                      style={{ width: 200 }}
-                      placeholder="/healthz"
-                    />
-                  )}
-                  <InputNumber
-                    size="small"
-                    aria-label="探针端口"
-                    addonBefore="Port"
-                    min={1}
-                    max={65535}
-                    precision={0}
-                    value={probe.port ?? 8080}
+                      disabled={saveMutation.isPending}
+                      onClick={() => {
+                        setUnsupportedProbeType(null)
+                        setProbeTouched(true)
+                      }}
+                    >
+                      改用 HTTP/TCP 探针
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                <Space align="center" size={10}>
+                  <Switch
+                    aria-label="开启就绪探针"
+                    checked={probe.enabled}
                     disabled={!permitted || saveMutation.isPending}
-                    onChange={(v) => setProbe((p) => ({ ...p, port: Number(v || 8080) }))}
-                    style={{ width: 140 }}
+                    onChange={(checked) => {
+                      setProbeTouched(true)
+                      setProbe((p) => ({ ...p, enabled: checked }))
+                    }}
                   />
-                </div>
-              )}
-            </Space>
+                  <Typography.Text>
+                    {probe.enabled
+                      ? '已开启就绪探针（新 Pod 就绪前不切入流量，消除滚动发布 502 闪断）'
+                      : '未开启就绪探针'}
+                  </Typography.Text>
+                </Space>
+                {probe.enabled && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 10,
+                      alignItems: 'center',
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      background: 'var(--ud-bg-faint)',
+                      border: '1px solid var(--ud-border)',
+                    }}
+                  >
+                    <Radio.Group
+                      size="small"
+                      optionType="button"
+                      buttonStyle="solid"
+                      value={probe.type ?? 'http'}
+                      disabled={!permitted || saveMutation.isPending}
+                      onChange={(e) => {
+                        setProbeTouched(true)
+                        setProbe((p) => ({ ...p, type: e.target.value }))
+                      }}
+                      options={[
+                        { value: 'http', label: 'HTTP GET' },
+                        { value: 'tcp', label: 'TCP Socket' },
+                      ]}
+                    />
+                    {(probe.type ?? 'http') === 'http' && (
+                      <Input
+                        size="small"
+                        aria-label="探针路径"
+                        addonBefore="Path"
+                        value={probe.path ?? '/healthz'}
+                        disabled={!permitted || saveMutation.isPending}
+                        onChange={(e) => {
+                          setProbeTouched(true)
+                          setProbe((p) => ({ ...p, path: e.target.value }))
+                        }}
+                        style={{ width: 200 }}
+                        placeholder="/healthz"
+                      />
+                    )}
+                    <InputNumber
+                      size="small"
+                      aria-label="探针端口"
+                      addonBefore="Port"
+                      min={1}
+                      max={65535}
+                      precision={0}
+                      value={probe.port ?? 8080}
+                      disabled={!permitted || saveMutation.isPending}
+                      onChange={(v) => {
+                        setProbeTouched(true)
+                        setProbe((p) => ({ ...p, port: Number(v || 8080) }))
+                      }}
+                      style={{ width: 140 }}
+                    />
+                  </div>
+                )}
+              </Space>
+            )}
           </div>
 
           {/* 5. 变更说明 */}

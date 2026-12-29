@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -130,6 +131,11 @@ const maxRedirectHops = 3
 // 跳数超过上限即中止，防止重定向链无限跟随；
 // release 模式替换 DialContext 为拨号时刻复查（guardedDialContext，防 DNS rebinding）
 func newRegistryHTTPClient(timeout time.Duration) *http.Client {
+	return newRegistryHTTPClientWithTLS(timeout, false)
+}
+
+// newRegistryHTTPClientWithTLS 按需支持内网自签证书 Harbor 跳过 TLS 证书校验，同时保留 SSRF 重定向与拨号守卫。
+func newRegistryHTTPClientWithTLS(timeout time.Duration, insecureSkipVerify bool) *http.Client {
 	client := &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -142,13 +148,27 @@ func newRegistryHTTPClient(timeout time.Duration) *http.Client {
 			return nil
 		},
 	}
-	if allowPrivateEndpoints {
-		return client // 开发模式：不做拨号时刻复查（本地 Harbor 是常见形态）
+	if !insecureSkipVerify {
+		if allowPrivateEndpoints {
+			return client // 开发模式：不做拨号时刻复查（本地 Harbor 是常见形态）
+		}
+		client.Transport = guardedTransport
+		return client
 	}
-	// 包级共享 Transport：ClientFor/凭证探测每次调用都新建 client，
-	// 独占 Transport 会令连接池一次性用完即弃（idle 连接/FD 随调用频率累积）；
-	// DialContext 无状态，共享安全。代理形态语义见 guardedDialContext 注释
-	client.Transport = guardedTransport
+	tr := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        32,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: true, //nolint:gosec // 仅在凭证显式开启 InsecureSkipTLSVerify 时生效
+		},
+	}
+	if !allowPrivateEndpoints {
+		tr.DialContext = guardedDialContext
+	}
+	client.Transport = tr
 	return client
 }
 

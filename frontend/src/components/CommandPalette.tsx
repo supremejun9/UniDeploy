@@ -51,11 +51,13 @@ const PAGE_ITEMS: CommandItem[] = [
   { key: 'nav-dashboard', group: '页面', icon: <DashboardOutlined />, label: '仪表盘', path: '/dashboard', permAny: [PERM.DeploymentsView] },
   { key: 'nav-apps', group: '页面', icon: <AppstoreOutlined />, label: '应用管理', path: '/applications', permAny: [PERM.ApplicationsView] },
   { key: 'nav-deploy', group: '页面', icon: <RocketOutlined />, label: '部署控制台', path: '/deployments', permAny: [PERM.DeploymentsView], opsOrEnvManageOnly: true },
+  { key: 'nav-release-trains', group: '页面', icon: <DeploymentUnitOutlined />, label: '组合发版单', path: '/release-trains', permAny: [PERM.DeploymentsView] },
   { key: 'nav-records', group: '页面', icon: <HistoryOutlined />, label: '发布记录', path: '/records', permAny: [PERM.PipelinesView, PERM.DeploymentsView] },
   { key: 'nav-approvals', group: '页面', icon: <AuditOutlined />, label: '待审批', path: '/deployments/pending-approvals', permAny: [PERM.ApprovalsView] },
   { key: 'nav-artifacts', group: '页面', icon: <FileZipOutlined />, label: '制品管理', path: '/artifacts', permAny: [PERM.ArtifactsView] },
   { key: 'nav-takeover', group: '页面', icon: <ImportOutlined />, label: '接管工作台（存量纳管）', path: '/takeover', permAny: [PERM.DeploymentsCreate], opsOrEnvManageOnly: true },
   { key: 'nav-envs', group: '页面', icon: <CloudServerOutlined />, label: '环境管理', path: '/environments', permAny: [PERM.EnvironmentsView], opsOrEnvManageOnly: true },
+  { key: 'nav-deploy-hosts', group: '页面', icon: <CloudServerOutlined />, label: '部署主机', path: '/environments?tab=hosts', permAny: [PERM.EnvironmentsView, PERM.SettingsManage], opsOrEnvManageOnly: true },
   {
     key: 'nav-settings',
     group: '页面',
@@ -73,7 +75,7 @@ const PAGE_ITEMS: CommandItem[] = [
   { key: 'set-roles', group: '设置', icon: <TeamOutlined />, label: '角色管理', path: '/settings?tab=roles', permAny: [PERM.SettingsManage] },
   { key: 'set-ldap', group: '设置', icon: <CloudOutlined />, label: 'LDAP 配置', path: '/settings?tab=ldap', permAny: [PERM.SettingsManage] },
   { key: 'set-jenkins', group: '设置', icon: <ToolOutlined />, label: 'Jenkins 配置', path: '/settings?tab=jenkins', permAny: [PERM.SettingsManage] },
-  { key: 'set-gitlab', group: '设置', icon: <BranchesOutlined />, label: 'GitLab 仓库', path: '/settings?tab=gitlab', permAny: [PERM.SettingsManage] },
+  { key: 'set-gitlab', group: '设置', icon: <BranchesOutlined />, label: 'GitOps 配置仓库', path: '/settings?tab=gitlab', permAny: [PERM.SettingsManage] },
   { key: 'set-credentials', group: '设置', icon: <KeyOutlined />, label: '镜像凭证', path: '/settings?tab=credentials', permAny: [PERM.SettingsManage] },
   { key: 'set-build-cred', group: '设置', icon: <SafetyOutlined />, label: '构建凭证', path: '/settings?tab=build-credentials', permAny: [PERM.SettingsManage] },
   { key: 'set-base-images', group: '设置', icon: <BlockOutlined />, label: '基础镜像', path: '/settings?tab=base-images', permAny: [PERM.SettingsManage] },
@@ -211,6 +213,13 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
           size="large"
           variant="borderless"
           autoFocus
+          role="combobox"
+          aria-expanded={open}
+          aria-controls="ud-cmd-listbox"
+          aria-autocomplete="list"
+          aria-activedescendant={
+            orderedFiltered[active] ? `ud-cmd-opt-${orderedFiltered[active].key}` : undefined
+          }
           prefix={<SearchOutlined style={{ color: 'var(--ud-text-tertiary)' }} />}
           placeholder="搜索动作、页面、应用、环境…（↑↓ 选择，Enter 跳转）"
           value={keyword}
@@ -218,15 +227,24 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
           onKeyDown={onKeyDown}
         />
       </div>
-      <div style={{ maxHeight: 360, overflowY: 'auto', padding: '8px 8px 12px' }}>
+      <div
+        id="ud-cmd-listbox"
+        role="listbox"
+        aria-label="命令列表"
+        style={{ maxHeight: 360, overflowY: 'auto', padding: '8px 8px 12px' }}
+      >
         {groups.length === 0 && (
           <div className="ud-cmd-empty" style={{ padding: '24px 0', textAlign: 'center', fontSize: 13 }}>
             无匹配结果
           </div>
         )}
         {groups.map(({ group, list }) => (
-          <div key={group}>
-            <div className="ud-cmd-group" style={{ padding: '8px 12px 4px', fontSize: 12, fontWeight: 500 }}>
+          <div key={group} role="group" aria-labelledby={`ud-cmd-grp-${group}`}>
+            <div
+              id={`ud-cmd-grp-${group}`}
+              className="ud-cmd-group"
+              style={{ padding: '8px 12px 4px', fontSize: 12, fontWeight: 500 }}
+            >
               {group}
             </div>
             {list.map((item) => {
@@ -235,6 +253,9 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
               return (
                 <div
                   key={item.key}
+                  id={`ud-cmd-opt-${item.key}`}
+                  role="option"
+                  aria-selected={isActive}
                   ref={isActive ? activeRef : undefined}
                   className={`ud-cmd-item${isActive ? ' is-active' : ''}`}
                   onClick={() => run(item)}

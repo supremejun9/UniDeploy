@@ -224,8 +224,8 @@
 
 :root[data-theme='dark'] .ud-takeover-selection-bar,
 :root[data-theme='dark'] .takeover-intro-cell {
-  background: rgba(15, 23, 42, 0.55);
-  border-color: rgba(51, 65, 85, 0.78);
+  background: var(--ud-surface-elevated);
+  border-color: var(--ud-border);
 }
 
 @media (max-width: 900px) {

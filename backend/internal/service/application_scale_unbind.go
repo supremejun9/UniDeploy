@@ -494,9 +494,18 @@ func (s *ApplicationService) UnbindEnvironment(ctx context.Context, appID, envID
 		}
 	}
 
-	// ③ 软删除 application_gitops_bindings 中该单行记录（绝不影响该应用其他环境）
+	// ③ 软删除 application_gitops_bindings 中该单行记录（绝不影响该应用其他环境）及该环境的加密业务 Secret 记录
 	if err := s.gitopsBindings.DeleteByAppAndEnv(opCtx, app.ID, env.ID); err != nil {
 		return nil, err
+	}
+	if s.secrets != nil {
+		if err := s.secrets.DeleteByAppAndEnv(opCtx, app.ID, env.ID); err != nil {
+			return nil, err
+		}
+	} else if s.apps != nil {
+		if err := s.apps.DeleteSecretsByAppAndEnv(opCtx, app.ID, env.ID); err != nil {
+			return nil, err
+		}
 	}
 	s.notifyEnvCountsChanged()
 	s.notifyDriftChanged(env.ID)

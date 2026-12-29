@@ -9,16 +9,24 @@
 #   - 首次 install 自动生成 32B AES-256-GCM 密钥、JWT 签名密钥与内置随机强口令并持久化至
 #     deploy/.unideploy.secrets（upgrade 只读复用不覆盖，确保数据库加密列永久可解）；
 #   - 四大基础设施（postgres / redis / s3 / monitoring）默认 external: false 自动创建，
-#     改为 external: true 即零冗余直连外部已有中间件。
+#     改为 external: true 即零冗余直连外部已有中间件；
+#   - 进阶环境变量扩展（如 BUILDKITD_TOML、OAUTH2_*、ARGOCD_WEBHOOK_TOKEN、GIT_WEBHOOK_SECRET、
+#     IM 机器人配置等）可写入同目录 deploy/.env.local（KEY=VALUE 格式，已被 Git 忽略）：
+#     unideployctl.sh 在 install / upgrade 渲染时会自动追加至 deploy/.env 与 K8s unideploy-secrets，
+#     升级绝不丢失自定义环境变量。
 # ==============================================================================
 
 # 部署形态：compose（单机 Docker Compose）| k8s（Kubernetes 高可用集群）
 mode: compose
 
 platform:
-  # 平台对外访问根地址（用于生成前端 CORS_ORIGINS / OAuth2 回调 / IM 告警卡片深链）
+  # 平台对外访问根地址（用于生成前端 OAuth2 回调 / IM 告警卡片深链，末尾 "/" 会自动剔除）
   external_url: "http://127.0.0.1"
-  # 平台前后端镜像版本（mode=compose 设为 local 时支持从当前仓库源码现场构建）
+  # 允许跨域与 WebSocket Origin 白名单（多个地址用英文逗号分隔；留空时自动取剔除末尾 "/" 的 external_url）
+  cors_origins: ""
+  # 会话 Cookie Secure 属性：""（默认按 HTTPS / X-Forwarded-Proto 自动判定）| "true" | "false"
+  cookie_secure: ""
+  # 平台前后端镜像版本（mode=compose 设为 local 时：若本地未缓存镜像则现场构建，已导入离线包则直接启动；传 --build 强制重编）
   image_tag: "local"
   backend_image: "unideploy/backend"
   frontend_image: "unideploy/frontend"
@@ -33,6 +41,11 @@ platform:
   trusted_proxies: ""
   # 出站内网 IM / Webhook 放行白名单（逗号分隔 IP/CIDR/主机名，默认空）
   outbound_webhook_allowlist: ""
+  # 按需功能模块开关
+  artifacts_enabled: false
+  ssh_deploy_enabled: true
+  # 生产环境 Pod 在线终端（exec）/ 网络探测（network-test）全局开关（生产只读日志与事件不受此开关限制）
+  pod_prod_operations_enabled: false
 
 k8s:
   # kubectl 上下文（留空使用当前默认 context）
@@ -41,8 +54,9 @@ k8s:
   namespace: "unideploy"
   ingress_host: "unideploy.example.com"
   ingress_class: "nginx"
+  # TLS 证书 Secret 名称；设为空串 "" 时自动渲染纯 HTTP Ingress（移除 spec.tls）
   tls_secret_name: "unideploy-tls"
-  # 内置有状态组件（PostgreSQL / Redis / MinIO）PVC StorageClass（留空使用集群默认 SC）
+  # 内置有状态组件（PostgreSQL / Redis / MinIO / buildkitd）PVC StorageClass（留空使用集群默认 SC）
   storage_class: ""
   backend_replicas: 2
   frontend_replicas: 2
@@ -52,11 +66,13 @@ k8s:
 build:
   namespace: "unideploy-builds"
   buildkit_image: "moby/buildkit:buildx-stable-1-rootless"
-  git_clone_image: "alpine/git:latest"
-  alpine_image: "alpine:3.20"
+  git_clone_image: "unideploy/git-curl:v1"
+  alpine_image: "unideploy/alpine-ssh:v1"
   # 默认构建资源规格：small (1C/2Gi) | medium (2C/4Gi) | large (2C/8Gi)
   default_profile: "medium"
   cache_enabled: true
+  # 是否允许构建 Pod 访问企业内网（10/8、172.16/12、192.168/16）自建 GitLab / Harbor / MinIO（默认 true，云元数据 169.254/16 始终封禁；纯公网零信任隔离可设为 false）
+  allow_private_egress: true
 
 buildkit:
   # 构建执行模式：job（默认，每次构建独立 Job Pod）| daemon（连接常驻 buildkitd 守护池，Job Pod 完全非特权）

@@ -12,7 +12,6 @@ import {
   Space,
   Table,
   Tag,
-  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -73,6 +72,7 @@ export default function BuildCredentialSettingsPage() {
   const [form] = Form.useForm<BuildCredentialFormValues>()
   const credType = Form.useWatch('type', form)
   const [refTarget, setRefTarget] = useState<BuildCredential | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   const listQuery = useQuery({
     queryKey: ['build-credentials'],
@@ -133,12 +133,16 @@ export default function BuildCredentialSettingsPage() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => deleteBuildCredential(id),
+    mutationFn: (id: string) => {
+      setDeletingId(id)
+      return deleteBuildCredential(id)
+    },
     onSuccess: () => {
       message.success('构建凭证已删除')
       void invalidate()
     },
     onError: (error) => message.error(extractErrorMessage(error)),
+    onSettled: () => setDeletingId(null),
   })
 
   const columns: ColumnsType<BuildCredential> = [
@@ -172,11 +176,9 @@ export default function BuildCredentialSettingsPage() {
       ellipsis: { showTitle: false },
       render: (v: string | undefined) =>
         v ? (
-          <Tooltip title={v}>
-            <Typography.Text ellipsis style={{ display: 'block' }}>
-              {v}
-            </Typography.Text>
-          </Tooltip>
+          <Typography.Text ellipsis={{ tooltip: true }} style={{ display: 'block' }}>
+            {v}
+          </Typography.Text>
         ) : (
           <Typography.Text type="secondary">-</Typography.Text>
         ),
@@ -234,7 +236,7 @@ export default function BuildCredentialSettingsPage() {
             okText="删除"
             cancelText="取消"
           >
-            <Button size="small" danger loading={deleteMutation.isPending}>
+            <Button size="small" danger loading={deletingId === record.id}>
               删除
             </Button>
           </Popconfirm>

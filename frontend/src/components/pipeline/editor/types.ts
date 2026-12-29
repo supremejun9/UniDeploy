@@ -1,8 +1,62 @@
-import type { Edge, Node } from '@xyflow/react'
+import type { CSSProperties } from 'react'
 import type { PipelineNodeType } from '../../../types/pipeline'
 import type { Stage, StageModel } from './stageModel'
 
-/** 编辑器画布业务节点的业务数据（React Flow v12 要求 data 兼容 Record） */
+export interface XYPosition {
+  x: number
+  y: number
+}
+
+export interface Node<
+  TData extends Record<string, unknown> = Record<string, unknown>,
+  TType extends string | undefined = string | undefined,
+> {
+  id: string
+  type?: TType
+  position: XYPosition
+  data: TData
+  parentId?: string
+  draggable?: boolean
+  selectable?: boolean
+  deletable?: boolean
+  connectable?: boolean
+  selected?: boolean
+  style?: CSSProperties
+}
+
+export interface Edge<TData extends Record<string, unknown> = Record<string, unknown>> {
+  id: string
+  source: string
+  target: string
+  type?: string
+  selected?: boolean
+  zIndex?: number
+  data?: TData
+  style?: CSSProperties
+  markerEnd?: {
+    type: 'arrow' | 'arrowclosed'
+    width?: number
+    height?: number
+    color?: string
+  }
+}
+
+export type NodeChange<TNode = Node> =
+  | { type: 'select'; id: string; selected: boolean }
+  | { type: 'position'; id: string; position?: XYPosition; dragging?: boolean }
+  | { type: 'remove'; id: string }
+  | { type: 'dimensions'; id: string }
+  | { type: 'add' | 'replace'; item: TNode; id?: string }
+
+export type EdgeChange<TEdge = Edge> =
+  | { type: 'select'; id: string; selected: boolean }
+  | { type: 'remove'; id: string }
+  | { type: 'add' | 'replace'; item: TEdge; id?: string }
+
+export type OnEdgesChange<TEdge = Edge> = (changes: EdgeChange<TEdge>[]) => void
+export type OnDelete<TNode = Node, TEdge = Edge> = (params: { nodes: TNode[]; edges: TEdge[] }) => void
+
+/** 编辑器画布业务节点的业务数据 */
 export interface DagNodeData extends Record<string, unknown> {
   nodeName: string
   nodeType: PipelineNodeType

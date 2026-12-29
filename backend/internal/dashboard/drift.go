@@ -93,20 +93,27 @@ func buildArgoEnvGroups(envs []model.Environment) map[string]*argoEnvGroup {
 	return out
 }
 
+// bindingArgoOwner 绑定表解析出的 ArgoCD 应用归属环境与平台应用名
+type bindingArgoOwner struct {
+	EnvironmentID   string
+	ApplicationName string
+}
+
 // loadBindingArgoOwners 加载活跃的 application_gitops_bindings 映射：
-// key = normalizeArgoURL(env.ArgoCDURL) + "|" + argocd_application -> value = environment_id
+// key = normalizeArgoURL(env.ArgoCDURL) + "|" + argocd_application -> value = {environment_id, application_name}
 // 返回非 nil map（哪怕 0 条绑定也返回空 map）表示数据库已成功查询，调用方据此严格仅纳入平台纳管应用。
-func (s *Service) loadBindingArgoOwners(ctx context.Context) map[string]string {
+func (s *Service) loadBindingArgoOwners(ctx context.Context) map[string]bindingArgoOwner {
 	if s.db == nil {
 		return nil
 	}
 	var rows []struct {
 		EnvironmentID     string `gorm:"column:environment_id"`
+		ApplicationName   string `gorm:"column:application_name"`
 		ArgoCDURL         string `gorm:"column:argocd_url"`
 		ArgoCDApplication string `gorm:"column:argocd_application"`
 	}
 	err := s.db.WithContext(ctx).Raw(`
-SELECT b.environment_id, e.argocd_url, b.argocd_application
+SELECT b.environment_id, a.name AS application_name, e.argocd_url, b.argocd_application
 FROM application_gitops_bindings b
 JOIN environments e ON e.id = b.environment_id AND e.deleted_at IS NULL
 JOIN applications a ON a.id = b.application_id AND a.deleted_at IS NULL
@@ -114,21 +121,42 @@ WHERE b.deleted_at IS NULL AND b.argocd_application <> ''`).Scan(&rows).Error
 	if err != nil {
 		return nil
 	}
-	owners := make(map[string]string, len(rows))
+	owners := make(map[string]bindingArgoOwner, len(rows))
 	for _, r := range rows {
 		norm := normalizeArgoURL(r.ArgoCDURL)
 		if norm != "" && r.ArgoCDApplication != "" {
-			owners[norm+"|"+r.ArgoCDApplication] = r.EnvironmentID
+			owners[norm+"|"+r.ArgoCDApplication] = bindingArgoOwner{
+				EnvironmentID:   r.EnvironmentID,
+				ApplicationName: r.ApplicationName,
+			}
 		}
 	}
 	return owners
+}
+
+// resolvePlatformAppName 将 ArgoCD Application 名称解析为平台侧应用名：
+// 优先采用 application_gitops_bindings 关联的真实应用名（兼容 63 字符哈希截断名与原地收编自定义名），
+// 仅在无绑定表上下文时回退剥离 -{env.Name} 后缀。
+func resolvePlatformAppName(argoAppName string, env *model.Environment, bindingOwners map[string]bindingArgoOwner) string {
+	if env != nil && bindingOwners != nil {
+		normURL := normalizeArgoURL(env.ArgoCDURL)
+		if normURL != "" {
+			if owner, ok := bindingOwners[normURL+"|"+argoAppName]; ok && owner.ApplicationName != "" {
+				return owner.ApplicationName
+			}
+		}
+	}
+	if env != nil {
+		return strings.TrimSuffix(argoAppName, "-"+env.Name)
+	}
+	return argoAppName
 }
 
 // argoAppManagedByPlatform 严格判定 ArgoCD 应用是否为本平台在目标环境已绑定纳管的应用：
 // 当 bindingOwners != nil（已成功查询 application_gitops_bindings）时，仅放行命中本环境绑定记录的应用，
 // 彻底排除集群内非本平台管辖的外部 ArgoCD 应用（如其他 Jenkins/手工自建应用）；
 // 当 bindingOwners == nil（无 DB 上下文的单测或查询降级）时回退 argoAppOwnedByEnvWithBindings。
-func argoAppManagedByPlatform(app *argocd.ApplicationSummary, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]string) bool {
+func argoAppManagedByPlatform(app *argocd.ApplicationSummary, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]bindingArgoOwner) bool {
 	if app == nil || env == nil {
 		return false
 	}
@@ -137,8 +165,8 @@ func argoAppManagedByPlatform(app *argocd.ApplicationSummary, env *model.Environ
 		if normURL == "" {
 			return false
 		}
-		ownerEnvID, ok := bindingOwners[normURL+"|"+app.Name]
-		return ok && ownerEnvID != "" && ownerEnvID == env.ID
+		owner, ok := bindingOwners[normURL+"|"+app.Name]
+		return ok && owner.EnvironmentID != "" && owner.EnvironmentID == env.ID
 	}
 	return argoAppOwnedByEnvWithBindings(app, env, group, nil)
 }
@@ -152,7 +180,7 @@ func argoAppTargetsEnv(app *argocd.ApplicationSummary, env *model.Environment) b
 //  1. 优先读取 ArgoCD Application CR 顶层标签 unideploy.io/environment-id 精确匹配；
 //  2. 其次按 application_gitops_bindings 绑定表 (normalize(argocd_url), argocd_application) 精确匹配；
 //  3. 未纳管的外部游离应用回退 destination.server 与后缀消歧规则。
-func argoAppOwnedByEnvWithBindings(app *argocd.ApplicationSummary, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]string) bool {
+func argoAppOwnedByEnvWithBindings(app *argocd.ApplicationSummary, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]bindingArgoOwner) bool {
 	if app == nil || env == nil {
 		return false
 	}
@@ -160,8 +188,8 @@ func argoAppOwnedByEnvWithBindings(app *argocd.ApplicationSummary, env *model.En
 		return labelEnvID == env.ID
 	}
 	if normURL := normalizeArgoURL(env.ArgoCDURL); normURL != "" && len(bindingOwners) > 0 {
-		if ownerEnvID, ok := bindingOwners[normURL+"|"+app.Name]; ok && ownerEnvID != "" {
-			return ownerEnvID == env.ID
+		if owner, ok := bindingOwners[normURL+"|"+app.Name]; ok && owner.EnvironmentID != "" {
+			return owner.EnvironmentID == env.ID
 		}
 	}
 	return argoAppOwnedByEnv(app, env, group)
@@ -248,10 +276,11 @@ func (s *Service) GetDriftSummaryForUser(ctx context.Context, userID string, isA
 			return nil, err
 		}
 	}
-	envs, err := s.envs.List(ctx, repository.EnvironmentListFilter{})
+	allEnvs, err := s.envs.List(ctx, repository.EnvironmentListFilter{})
 	if err != nil {
 		return nil, err
 	}
+	envs := filterActiveDriftEnvs(allEnvs)
 	groups := buildArgoEnvGroups(envs)
 	bindingOwners := s.loadBindingArgoOwners(ctx)
 	summary := &DriftSummary{Items: []DriftItem{}}
@@ -273,7 +302,7 @@ func (s *Service) GetDriftSummaryForUser(ctx context.Context, userID string, isA
 		normURL := normalizeArgoURL(env.ArgoCDURL)
 		for _, name := range names {
 			if allowedApps != nil {
-				platformName := strings.TrimSuffix(name, "-"+env.Name)
+				platformName := resolvePlatformAppName(name, env, bindingOwners)
 				_, hitExact := allowedApps[name]
 				_, hitPlatform := allowedApps[platformName]
 				if !hitExact && !hitPlatform {
@@ -298,10 +327,21 @@ func (s *Service) GetDriftSummaryForUser(ctx context.Context, userID string, isA
 	return summary, nil
 }
 
+// filterActiveDriftEnvs 过滤停用环境（is_active == false），避免停用环境进入漂移检测或误报 UnavailableEnvs。
+func filterActiveDriftEnvs(envs []model.Environment) []model.Environment {
+	out := make([]model.Environment, 0, len(envs))
+	for i := range envs {
+		if envs[i].IsActive {
+			out = append(out, envs[i])
+		}
+	}
+	return out
+}
+
 // driftAppsOfEnv 单环境的（归属本环境集群的应用名列表, OutOfSync 列表, 是否拉取成功）。
 // 外部调用按 normalize(argocd_url) 合并 60s 缓存 + singleflight，共享 ArgoCD 仅拉取单次；
 // 归属过滤按绑定表 + CR 标签 + 环境组实时计算，不在缓存里固化归属
-func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]string) ([]string, []DriftItem, bool) {
+func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]bindingArgoOwner) ([]string, []DriftItem, bool) {
 	cacheKey := argoInstanceCacheKey(env)
 	v, _, _ := s.driftGroup.Do("drift|"+cacheKey, func() (any, error) {
 		s.externalMu.Lock()

@@ -598,7 +598,7 @@ func (s *Service) podCount(ctx context.Context, env *model.Environment) int {
 	return 0
 }
 
-func (s *Service) degradedApps(ctx context.Context, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]string) (int, []string) {
+func (s *Service) degradedApps(ctx context.Context, env *model.Environment, group *argoEnvGroup, bindingOwners map[string]bindingArgoOwner) (int, []string) {
 	if env.IsHost() && strings.TrimSpace(env.ArgoCDURL) == "" {
 		return 0, nil
 	}
@@ -639,7 +639,7 @@ func (s *Service) degradedApps(ctx context.Context, env *model.Environment, grou
 		health.total++
 		if app.Health == "Degraded" {
 			health.degraded++
-			health.names = append(health.names, strings.TrimSuffix(app.Name, "-"+env.Name))
+			health.names = append(health.names, resolvePlatformAppName(app.Name, env, bindingOwners))
 		}
 	}
 	return health.degraded, health.names

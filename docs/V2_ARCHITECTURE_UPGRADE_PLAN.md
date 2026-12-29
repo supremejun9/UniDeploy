@@ -325,15 +325,16 @@ flowchart TD
 | **切换外部中间件** | 停用对应 `profile`（不启动内置容器），直连外部 RDS / Redis / OSS | 不挂载对应 `component`（不创建内置 StatefulSet），仅渲染外部连接 `Secret` |
 | **与 K8s 构建集群协同** | 构建集群直接走页面登记环境的 `kubeconfig`（`native/resolver.go`）。内置 MinIO 供远端 K8s 构建 Pod 上传最大 `2Gi` 工作区时，严禁走前端 Nginx `/s3/` 子路径重写反代（防破坏 SigV4 签名与 `512m` 限制），统一通过宿主机独立端口（如 `:9000` 或无路径改写独立域名 + `proxy_request_buffering off`）直通，自动对齐 `S3_PRESIGN_ENDPOINT` | 构建 Pod 与内置 MinIO 同集群直接走内部 Service 域名，跨集群构建走外部无体积限制端点，自动对齐 `S3_PRESIGN_ENDPOINT` |
 
-### 9.3 一键部署脚本 `./deploy/unideployctl.sh` 标准子命令
-- `preflight`（环境、端口、磁盘及外置中间件连通性实测） / `install`（`cp deploy/unideploy.yaml.example deploy/unideploy.yaml && ./deploy/unideployctl.sh install` 两步一键装机） / `upgrade`（保留 `.unideploy.secrets` 密钥种子重渲染平滑升级） / `backup & restore`（数据库与 `.unideploy.secrets` 捆绑备份恢复） / `offline-bundle`（离线镜像打包）。
+### 9.3 一键部署脚本 `./deploy/unideployctl.sh` 标准子命令与扩展配置
+- **全生命周期子命令**：`preflight`（环境、宿主机端口冲突、磁盘及外置中间件连通性实测） / `install [--render-only] [--build]`（`cp deploy/unideploy.yaml.example deploy/unideploy.yaml && ./deploy/unideployctl.sh install` 两步一键装机） / `upgrade [--render-only] [--build]`（严格只读保留 `.unideploy.secrets` 密钥种子重渲染平滑升级） / `status` / `logs` / `stop` / `restart` / `uninstall [--purge-data] --yes` / `backup & restore`（自动停后端放锁，数据库与 `.unideploy.secrets` 捆绑备份恢复） / `offline-bundle`（自动调用 `prepare-images.sh` 制备辅助镜像，`--load` 自动回退 `docker` / `nerdctl -n k8s.io` / `ctr -n k8s.io`） / `install-buildkitd`（自动放宽 `unideploy-builds-quota` PVC 配额并适配 `k8s.storage_class`）。
+- **自定义环境变量跨升级保留**：同目录下可选创建 `deploy/.env.local`（`KEY=VALUE`），`install` / `upgrade` 自动合并进 `deploy/.env` 与 K8s `unideploy-secrets`，确保 `OAUTH2_*`、`BUILDKITD_TOML`、`ARGOCD_WEBHOOK_TOKEN`、`GIT_WEBHOOK_SECRET` 等扩展配置升级不丢失。
 
 ---
 
 ## 10. CI 门禁对齐、实施批次与 UAT 零业务影响切换完整 SOP
 
 ### 10.1 现有 CI 五大门禁对齐要求（`.github/workflows/ci.yml`）
-1. **SQL 迁移与 GORM AutoMigrate 漂移门禁**：接续仓库当前最新 `0084` 迁移，新增 `0085+_*.sql` 迁移（删双 JSONB 列、扩 `application_gitops_bindings` 列与两个 `WHERE deleted_at IS NULL AND ... <> ''` 部分唯一索引、复用 `0083` 环境默认列并扩充 `environments` ArgoCD/排序/封网列、修正 `notification_outbox.deployment_id` 类型、补充凭证 `expires_at`、部署记录 `change_type`/`pending_files` 及二期 `project_groups` 可空外键 `ON DELETE SET NULL`），须与 Go Model GORM Tag 1:1 严格对齐，确保集成测试漂移比对与 `tests/e2e` 双绿。
+1. **SQL 迁移与 GORM AutoMigrate 漂移门禁**：接续 `0084` 迁移，落地 `0085`～`0088` 四份 v2.0 迁移（`0085_v2_gitops_foundation.sql`、`0086_v2_batch2_governance.sql`、`0087_v2_batch3_advanced.sql`、`0088_v2_parity_and_enhancements.sql`，全仓共 **87 个迁移脚本**，含 `0050` 历史永久缺号）：删双 JSONB 列、扩 `application_gitops_bindings` 列与两个部分唯一索引、扩充 `environments` ArgoCD/排序/封网/常驻 `buildkitd`/归档 Git Tag/定时休眠列、修正 `notification_outbox.deployment_id` 类型、补充凭证 `expires_at` 与 `insecure_skip_tls_verify`、部署记录 `change_type`/`pending_files`/诊断/金丝雀/5 分钟观察窗、流水线 `tag_push` 与 Monorepo `watch_paths`、以及 `project_groups`、`application_secrets`、`release_trains` 新表，与 Go Model GORM Tag 1:1 严格对齐，确保集成测试漂移比对与 `tests/e2e` 双绿。
 2. **分包覆盖率红线（`scripts/check-go-coverage.sh`）**：下线旧反推/毕业代码时成套清理旧测试并补齐 Kustomize 读写与导入清洗单测，确保全部真实门禁（`netguard >= 60%`、`middleware >= 55%`、`pipeline >= 50%`、`takeover >= 50%`、`service >= 45%`、`sshclient >= 25%`、总覆盖率 `>= 55%`）不退化。
 3. **依赖漏洞阻断（`govulncheck` + `trivy fs` + `npm audit`）**：引入 `sigs.k8s.io/kustomize/api/krusty`、`google/go-containerregistry/pkg/crane` 及前端 YAML 编辑器组件须通过零 HIGH/CRITICAL 可修复漏洞扫描。
 4. **K8s 清单与监控/备份配置扫描门禁（`kubeconform -strict` + `promtool` + `test-db-backup-cronjob.sh`）**：保持 `deploy/k8s/kustomization.yaml` 原路径作为无状态 Base，对挂载全量 `deploy/components/*` 的 `deploy/overlays/{dev,prod}` 执行 `kubeconform -strict` 校验，并完整保留 `deploy/prometheus/*` 与备份脚本回归测试契约。

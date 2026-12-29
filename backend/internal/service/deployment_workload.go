@@ -167,11 +167,6 @@ func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID 
 	if berr != nil {
 		return nil, berr
 	}
-	if app.Takeover != nil && app.Takeover.EnvironmentID != env.ID {
-		if binding == nil || (binding.EnvironmentID != "" && binding.EnvironmentID != env.ID) {
-			return nil, errx.Conflict("部署环境与当前应用绑定不一致")
-		}
-	}
 	workloadName := recordEffectiveWorkloadName(record, binding, app.Name)
 	return fn(env, []byte(env.K8sKubeconfig), deploymentNamespace(record, app), workloadName, app)
 }

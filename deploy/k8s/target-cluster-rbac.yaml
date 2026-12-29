@@ -7,7 +7,8 @@
 #     2) 零读权限 Server-Side Apply 下发镜像拉取凭证与加密业务 Secret（对 secrets 与 configmaps 严格保持 0 读权限！）；
 #     3) 新建 Namespace 幂等创建（消除首次发版早于 ArgoCD CreateNamespace 的 404 时序死锁）；
 #     4) 工作负载观测、Pod 列表、实时 CPU/内存水位（metrics.k8s.io）、日志（含 --previous）、事件查看与单异常 Pod 驱逐重建；
-#     5) 可选在线 Pod 终端与网络探测（pods/exec；生产环境若禁止终端可移除该单条规则）。
+#     5) 轻量 1-Pod 金丝雀临时 Deployment 生命周期管理（apps/deployments create/update/patch/delete）与 CronJob 手动立即触发（batch/jobs create）；
+#     6) 可选在线 Pod 终端与网络探测（pods/exec；生产环境若禁止终端可移除该单条规则）。
 #
 # 注意：
 #   - 本文件严禁纳入 deploy/k8s/kustomization.yaml（平台自身清单），请按目标集群独立执行。
@@ -72,14 +73,20 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
     verbs: ["get", "list"]
-  # 工作负载只读观测与存量导入扫描（apps/v1）
+  # 工作负载只读观测、存量导入扫描与轻量 1-Pod 金丝雀 Deployment 生命周期管理（apps/v1）
   - apiGroups: ["apps"]
-    resources: ["deployments", "replicasets", "statefulsets"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets", "statefulsets"]
     verbs: ["get", "list"]
-  # 批处理与定时任务只读观测（batch/v1）
+  # 批处理与定时任务只读观测，以及 CronJob 手动立即触发一次性 Job（batch/v1）
   - apiGroups: ["batch"]
-    resources: ["cronjobs", "jobs"]
+    resources: ["cronjobs"]
     verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "create"]
   # HPA 副本托管态探测护栏（autoscaling 组同时覆盖 v2 与 v1）
   - apiGroups: ["autoscaling"]
     resources: ["horizontalpodautoscalers"]

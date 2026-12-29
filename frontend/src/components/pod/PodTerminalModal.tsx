@@ -5,7 +5,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { buildExecWebSocketUrl, fetchWsTicket } from '../../api/pods'
 import type { PodSummary } from '../../types/pod'
-import { terminal } from '../../theme/tokens'
+import { fontMono, terminal } from '../../theme/tokens'
 
 interface PodTerminalModalProps {
   applicationId: string
@@ -67,6 +67,7 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
     let currentWs: WebSocket | null = null
     const term = new Terminal({
       fontSize: 13,
+      fontFamily: fontMono,
       cursorBlink: true,
       theme: {
         background: terminal.background,

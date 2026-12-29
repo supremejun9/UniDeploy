@@ -200,7 +200,7 @@ export default function RunLaneCanvas({
                             ? `inset 3.5px 0 0 ${statusStyle.color}, 0 0 0 3px color-mix(in srgb, var(--ud-primary) 16%, transparent), 0 8px 20px color-mix(in srgb, var(--ud-primary) 10%, transparent)`
                             : node.status === 'failed'
                               ? `inset 3.5px 0 0 ${statusStyle.color}, 0 0 0 2px color-mix(in srgb, var(--ud-error) 14%, transparent)`
-                              : `inset 3.5px 0 0 ${statusStyle.color}, 0 1px 4px rgba(15, 23, 42, 0.05)`,
+                              : `inset 3.5px 0 0 ${statusStyle.color}, var(--ud-shadow-card)`,
                         }}
                         onClick={() => onSelect(node.id)}
                         onKeyDown={(e) => {

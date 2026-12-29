@@ -10,7 +10,6 @@ import {
   Space,
   Table,
   Tag,
-  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -102,15 +101,13 @@ export default function BaseImageSettingsPage() {
             {name}
           </Typography.Text>
           {record.remarks && (
-            <Tooltip title={record.remarks}>
-              <Typography.Text
-                type="secondary"
-                ellipsis
-                style={{ display: 'block', fontSize: 12, marginTop: 2, maxWidth: '100%' }}
-              >
-                {record.remarks}
-              </Typography.Text>
-            </Tooltip>
+            <Typography.Text
+              type="secondary"
+              ellipsis={{ tooltip: true }}
+              style={{ display: 'block', fontSize: 12, marginTop: 2, maxWidth: '100%' }}
+            >
+              {record.remarks}
+            </Typography.Text>
           )}
         </div>
       ),

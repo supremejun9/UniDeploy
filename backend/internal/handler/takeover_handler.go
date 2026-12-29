@@ -88,7 +88,7 @@ func (h *TakeoverHandler) Scan(c *gin.Context) {
 	})
 }
 
-// PreviewRequest 预览反推结果请求
+// PreviewRequest 预览存量导入清单请求
 type PreviewRequest struct {
 	EnvID       string   `json:"env_id" binding:"required"`
 	Deployments []string `json:"deployments" binding:"required,min=1"`
@@ -96,8 +96,8 @@ type PreviewRequest struct {
 
 // Preview
 //
-//	@Summary		预览反推结果
-//	@Description	对指定 Deployment 反推 values 并生成 Chart.yaml/values.yaml/meta.yaml，不写入
+//	@Summary		预览存量导入清单
+//	@Description	清洗指定工作负载并生成原生 YAML + kustomization.yaml 及 krusty 首同步零差异试渲染结果，不写入
 //	@Tags			存量接管
 //	@Accept			json
 //	@Produce		json

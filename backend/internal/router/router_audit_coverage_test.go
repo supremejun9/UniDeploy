@@ -119,8 +119,10 @@ func TestRouterFullAuditCoverageAndV2RouteContracts(t *testing.T) {
 		http.MethodGet + " /api/v1/release-trains/:id",
 		http.MethodDelete + " /api/v1/release-trains/:id",
 		http.MethodPost + " /api/v1/release-trains/:id/start",
+		http.MethodPost + " /api/v1/release-trains/:id/pause",
 		http.MethodPost + " /api/v1/release-trains/:id/advance",
 		http.MethodPost + " /api/v1/release-trains/:id/rollback",
+		http.MethodPost + " /api/v1/webhooks/gitops",
 	} {
 		if !registered[mustExist] {
 			t.Errorf("expected v2.0 route %q to be registered", mustExist)
@@ -130,6 +132,7 @@ func TestRouterFullAuditCoverageAndV2RouteContracts(t *testing.T) {
 	for _, mustBeRemoved := range []string{
 		http.MethodPost + " /api/v1/applications/:id/graduate",
 		http.MethodPost + " /api/v1/settings/gitlab/repos/:id/sync-templates",
+		http.MethodPost + " /api/v1/pods/:namespace/:name/network-test",
 	} {
 		if registered[mustBeRemoved] {
 			t.Errorf("expected legacy v1 route %q to be removed", mustBeRemoved)

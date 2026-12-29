@@ -409,6 +409,12 @@ func deleteApplicationTx(tx *gorm.DB, app *model.Application) error {
 	if err := tx.Where("application_id = ?", app.ID).Delete(&model.ApplicationBuildConfig{}).Error; err != nil {
 		return err
 	}
+	// 应用加密业务 Secret 随应用一并软删：避免残留孤儿 application_secrets 记录及同名重建冲突
+	if tx.Migrator().HasTable(&model.ApplicationSecret{}) {
+		if err := tx.Where("application_id = ?", app.ID).Delete(&model.ApplicationSecret{}).Error; err != nil {
+			return err
+		}
+	}
 	if err := tx.Delete(&model.ApplicationMember{}, "application_id = ?", app.ID).Error; err != nil {
 		return err
 	}

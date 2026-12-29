@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/middleware"
+	_ "github.com/unideploy/unideploy/internal/model" // Swagger response types
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/service"
@@ -41,6 +42,8 @@ type CreateApplicationRequest struct {
 	MemoryLimit          string `json:"memory_limit" example:"1Gi"`
 	ServicePort          int    `json:"service_port" example:"8080"`
 	CreateService        bool   `json:"create_service" example:"false"`
+	IngressHost          string `json:"ingress_host" example:"user.dev.example.com"`
+	IngressClass         string `json:"ingress_class" example:"nginx"`
 	RegistryType         string `json:"registry_type" example:"harbor"`
 	RegistryURL          string `json:"registry_url" example:"https://harbor.example.com/team"`
 	RegistryProject      string `json:"registry_project" example:"team"`
@@ -273,6 +276,8 @@ func (h *ApplicationHandler) Create(c *gin.Context) {
 		MemoryLimit:          req.MemoryLimit,
 		ServicePort:          req.ServicePort,
 		CreateService:        req.CreateService,
+		IngressHost:          req.IngressHost,
+		IngressClass:         req.IngressClass,
 		RegistryType:         req.RegistryType,
 		RegistryURL:          req.RegistryURL,
 		RegistryProject:      req.RegistryProject,
@@ -398,6 +403,9 @@ type DeleteApplicationRequest struct {
 	CleanupGitEnvIDs  []string `json:"cleanup_git_env_ids"`
 	// CleanupConfirmed 防误删确认：必须等于应用名
 	CleanupConfirmed string `json:"cleanup_confirmed"`
+	// DestroyWorkload 仅管理员显式开启且 ConfirmName == app.Name 时对 ArgoCD Application 执行 cascade=true 级联销毁集群工作负载
+	DestroyWorkload bool   `json:"destroy_workload"`
+	ConfirmName     string `json:"confirm_name"`
 }
 
 // Delete
@@ -441,12 +449,17 @@ func (h *ApplicationHandler) Delete(c *gin.Context) {
 			response.Fail(c, errx.Validation("原清单核验与实时清理不可同时使用"))
 			return
 		}
-		if liveCleanup && (strings.TrimSpace(req.CleanupConfirmed) == "" || strings.TrimSpace(req.Reason) == "") {
+		confirmedName := strings.TrimSpace(req.CleanupConfirmed)
+		if confirmedName == "" {
+			confirmedName = strings.TrimSpace(req.ConfirmName)
+		}
+		if liveCleanup && (confirmedName == "" || strings.TrimSpace(req.Reason) == "") {
 			response.Fail(c, errx.Validation("实时清理需输入应用名确认并填写清理依据"))
 			return
 		}
 		input.CleanupArgoEnvIDs, input.CleanupGitEnvIDs = req.CleanupArgoEnvIDs, req.CleanupGitEnvIDs
-		input.CleanupConfirmed, input.Reason = req.CleanupConfirmed, req.Reason
+		input.CleanupConfirmed, input.Reason = confirmedName, req.Reason
+		input.DestroyWorkload, input.ConfirmName = req.DestroyWorkload, req.ConfirmName
 	}
 	if err := h.svc.Delete(c.Request.Context(), c.Param("id"), input); err != nil {
 		response.Fail(c, err)

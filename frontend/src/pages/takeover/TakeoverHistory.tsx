@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Alert, Button, Space, Table, Tag } from 'antd'
+import { ReloadOutlined } from '@ant-design/icons'
+import { Alert, Button, Space, Table, Tag, Typography } from 'antd'
 import { listTakeoverTasks } from '../../api/takeover'
 import { extractErrorMessage } from '../../api/client'
 import type { TakeoverStatus, TakeoverTask } from '../../types/takeover'
@@ -38,13 +39,21 @@ export default function TakeoverHistory({
     rolled_back: { color: 'default', label: '已回滚' },
   }
   return (
-    <Space direction="vertical" style={{ width: '100%' }}>
-      <Space>
-        全部环境的接管任务{' '}
-        <Button loading={query.isFetching} onClick={() => void query.refetch()}>
+    <Space direction="vertical" size={12} style={{ width: '100%' }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
+        }}
+      >
+        <Typography.Text strong>全部环境的接管任务</Typography.Text>
+        <Button icon={<ReloadOutlined />} loading={query.isFetching} onClick={() => void query.refetch()}>
           刷新任务
         </Button>
-      </Space>
+      </div>
       {query.isError ? (
         <Alert type="error" message="任务加载失败" description={extractErrorMessage(query.error)} />
       ) : null}

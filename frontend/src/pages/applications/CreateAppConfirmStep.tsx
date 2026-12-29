@@ -14,6 +14,7 @@ interface CreateAppConfirmStepProps {
   resourceSummary?: string
   serviceSummary?: string
   createService?: boolean
+  createIngress?: boolean
   deployHostOptions: { value: string; label: string }[]
   deployHostsFetching: boolean
 }
@@ -31,6 +32,7 @@ export default function CreateAppConfirmStep({
   resourceSummary,
   serviceSummary,
   createService,
+  createIngress,
   deployHostOptions,
   deployHostsFetching,
 }: CreateAppConfirmStepProps) {
@@ -154,7 +156,9 @@ export default function CreateAppConfirmStep({
                   <span className="mono">
                     envs/{environmentName || '环境'}/{name || '应用名'}/
                     {createService
-                      ? '{deployment.yaml, service.yaml, kustomization.yaml}'
+                      ? createIngress
+                        ? '{deployment.yaml, service.yaml, ingress.yaml, kustomization.yaml}'
+                        : '{deployment.yaml, service.yaml, kustomization.yaml}'
                       : '{deployment.yaml, kustomization.yaml}'}
                   </span>
                 </div>

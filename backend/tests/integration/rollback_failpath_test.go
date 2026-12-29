@@ -254,7 +254,7 @@ func TestRollbackSyncFailureConverged(t *testing.T) {
 	if patches, syncs, creates := fake.counts(); patches != patchesBefore+1 || syncs != syncsBefore+1 || creates != createsBefore {
 		t.Fatalf("回滚应只 PATCH 一次、尝试同步一次：create=%d patch=%d sync=%d", creates, patches, syncs)
 	}
-	if tag := argocd.HelmParameterValue(fake.store.response(name, nil), "image.tag"); tag != "v1.2.2" {
+	if tag := argocd.SpecInfoValue(fake.store.response(name, nil), "image.tag"); tag != "v1.2.2" {
 		t.Fatalf("发生同步拒绝时，镜像参数已写入；实际 %q", tag)
 	}
 	assertLaterNotMarkedRollback(t, appID, envID, "v1.2.3")

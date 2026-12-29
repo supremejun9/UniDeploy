@@ -125,8 +125,8 @@ function resolveEnvColorTheme(envName?: string, isProduction?: boolean) {
     return {
       tier: 'PROD · 生产高危环境',
       tagColor: 'red',
-      border: '2px solid var(--ud-error, #ff4d4f)',
-      bg: 'color-mix(in srgb, var(--ud-error, #ff4d4f) 8%, transparent)',
+      border: '2px solid var(--ud-error)',
+      bg: 'color-mix(in srgb, var(--ud-error) 8%, transparent)',
       hint: '当前处于生产环境配置目录，保存将进入变更审批闭环，请严防多浏览器页签切错环境！',
     }
   }
@@ -134,16 +134,16 @@ function resolveEnvColorTheme(envName?: string, isProduction?: boolean) {
     return {
       tier: 'UAT · 预发验收环境',
       tagColor: 'orange',
-      border: '1.5px solid #fa8c16',
-      bg: 'color-mix(in srgb, #fa8c16 8%, transparent)',
+      border: '1.5px solid var(--ud-warning)',
+      bg: 'color-mix(in srgb, var(--ud-warning) 8%, transparent)',
       hint: '当前处于预发/UAT 环境配置目录，修改仅作用于本环境命名空间。',
     }
   }
   return {
     tier: 'DEV/TEST · 研发测试环境',
     tagColor: 'cyan',
-    border: '1.5px solid #13c2c2',
-    bg: 'color-mix(in srgb, #13c2c2 7%, transparent)',
+    border: '1.5px solid var(--ud-info, var(--ud-primary))',
+    bg: 'color-mix(in srgb, var(--ud-info, var(--ud-primary)) 7%, transparent)',
     hint: '当前处于研发/测试环境配置目录，与生产环境目录物理隔离。',
   }
 }
@@ -309,6 +309,8 @@ export default function DeploymentTemplatePanel({
     () => Math.max(1, activeContent.split('\n').length),
     [activeContent],
   )
+  // 行号槽与 YAML 文本区统一 20px 行高 + 上下各 14px 内边距（共 28px），固定同步滚动高度，消除超 40 行错位
+  const editorHeight = Math.min(Math.max(lineCount, 22), 40) * 20 + 28
 
   const updateActiveContent = (nextText: string) => {
     if (isRenderedTab) return
@@ -765,30 +767,38 @@ export default function DeploymentTemplatePanel({
         style={{
           display: 'flex',
           alignItems: 'stretch',
+          height: editorHeight,
           borderRadius: 10,
           overflow: 'hidden',
           border: '1px solid var(--ud-border)',
-          background: '#0f172a',
+          background: '#0D1117',
         }}
       >
         <div
           ref={gutterRef}
           aria-hidden="true"
           style={{
-            padding: '12px 10px',
-            background: 'rgba(15, 23, 42, 0.95)',
-            borderRight: '1px solid rgba(148, 163, 184, 0.2)',
-            color: '#64748b',
+            padding: '14px 10px',
+            height: '100%',
+            boxSizing: 'border-box',
+            overflow: 'hidden',
+            background: '#0D1117',
+            borderRight: '1px solid rgba(201, 209, 217, 0.14)',
+            color: 'rgba(201, 209, 217, 0.58)',
             fontFamily: fontMono,
             fontSize: 12.5,
-            lineHeight: 1.6,
+            lineHeight: '20px',
+            fontVariantNumeric: 'tabular-nums',
             textAlign: 'right',
             userSelect: 'none',
-            minWidth: 44,
+            minWidth: 48,
+            flexShrink: 0,
           }}
         >
           {Array.from({ length: lineCount }, (_, idx) => (
-            <div key={idx + 1}>{idx + 1}</div>
+            <div key={idx + 1} style={{ height: 20, lineHeight: '20px' }}>
+              {idx + 1}
+            </div>
           ))}
         </div>
         <Input.TextArea
@@ -816,15 +826,23 @@ export default function DeploymentTemplatePanel({
               target.selectionEnd = start + 2
             })
           }}
-          autoSize={{ minRows: 22, maxRows: 40 }}
           style={{
             tabSize: 2,
             border: 'none',
             borderRadius: 0,
-            lineHeight: 1.6,
+            padding: '14px 16px',
+            height: '100%',
+            boxSizing: 'border-box',
+            resize: 'none',
+            lineHeight: '20px',
             fontSize: 12.5,
             fontFamily: fontMono,
+            whiteSpace: 'pre',
+            overflowX: 'auto',
+            overflowY: 'auto',
+            background: '#0D1117',
             flex: 1,
+            minWidth: 0,
           }}
         />
       </div>

@@ -82,3 +82,14 @@ func (r *ApplicationSecretRepository) UpdateSyncStatus(ctx context.Context, id s
 func (r *ApplicationSecretRepository) Delete(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Where("id = ?", id).Delete(&model.ApplicationSecret{}).Error
 }
+
+func (r *ApplicationSecretRepository) DeleteByAppAndEnv(ctx context.Context, appID, envID string) error {
+	if appID == "" || envID == "" {
+		return nil
+	}
+	db := r.db.WithContext(ctx)
+	if !db.Migrator().HasTable(&model.ApplicationSecret{}) {
+		return nil
+	}
+	return db.Where("application_id = ? AND environment_id = ?", appID, envID).Delete(&model.ApplicationSecret{}).Error
+}

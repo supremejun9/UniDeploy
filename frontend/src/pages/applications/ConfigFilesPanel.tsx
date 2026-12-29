@@ -81,6 +81,7 @@ export default function ConfigFilesPanel({
   const [editingItem, setEditingItem] = useState<ConfigFileItem | null>(null)
   const [previewItem, setPreviewItem] = useState<ConfigFileItem | null>(null)
   const [approvalResult, setApprovalResult] = useState<ConfigFileMutationResult | null>(null)
+  const [deletingName, setDeletingName] = useState<string | null>(null)
   const [form] = Form.useForm<ConfigFileFormValues>()
 
   const listQuery = useQuery({
@@ -133,15 +134,18 @@ export default function ConfigFilesPanel({
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (name: string) =>
-      deleteConfigFile(app.id, {
+    mutationFn: (name: string) => {
+      setDeletingName(name)
+      return deleteConfigFile(app.id, {
         environment_id: environmentId!,
         name,
         base_commit_sha: listQuery.data?.commit_sha || undefined,
         description: `删除配置文件 ${name}`,
-      }),
+      })
+    },
     onSuccess: (res) => handleMutationOutcome(res, '配置文件已删除'),
     onError: (err) => message.error(extractErrorMessage(err)),
+    onSettled: () => setDeletingName(null),
   })
 
   const openCreate = () => {
@@ -283,7 +287,7 @@ export default function ConfigFilesPanel({
                 size="small"
                 danger
                 icon={<DeleteOutlined />}
-                loading={deleteMutation.isPending}
+                loading={deletingName === row.name}
               >
                 删除
               </Button>

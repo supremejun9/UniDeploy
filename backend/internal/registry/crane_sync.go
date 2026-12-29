@@ -97,14 +97,16 @@ func SyncImageAcrossRegistries(ctx context.Context, req SyncImageRequest) (*Sync
 		return nil, fmt.Errorf("构建目标仓库认证失败: %w", err)
 	}
 
-	rt, cleanup := newCraneRoundTripper(req.InsecureSkipVerify)
-	defer cleanup()
+	srcRT, cleanupSrc := newCraneRoundTripper(req.InsecureSkipVerify || req.SourceCred.InsecureSkipTLSVerify)
+	defer cleanupSrc()
+	dstRT, cleanupDst := newCraneRoundTripper(req.InsecureSkipVerify || req.TargetCred.InsecureSkipTLSVerify)
+	defer cleanupDst()
 
 	srcRefStr := stripImageScheme(srcRaw)
 	dstRefStr := stripImageScheme(dstRaw)
 
-	srcOpts := buildCraneOptions(ctx, srcAuth, rt, resolvedSrcScheme == "http")
-	dstOpts := buildCraneOptions(ctx, dstAuth, rt, resolvedDstScheme == "http")
+	srcOpts := buildCraneOptions(ctx, srcAuth, srcRT, resolvedSrcScheme == "http")
+	dstOpts := buildCraneOptions(ctx, dstAuth, dstRT, resolvedDstScheme == "http")
 
 	// 1. 拉取源镜像权威 Digest
 	sourceDigest, err := crane.Digest(srcRefStr, srcOpts...)

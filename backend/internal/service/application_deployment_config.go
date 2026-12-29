@@ -81,12 +81,61 @@ func validateRequestLimitPair(kind, request, limit string) error {
 	return nil
 }
 
+// quantitiesEqual 比较两个 K8s 资源配额字符串在语义上是否相等（如 "100m" == "0.1"、"" == ""）。
+func quantitiesEqual(a, b string) bool {
+	ta, tb := strings.TrimSpace(a), strings.TrimSpace(b)
+	if ta == tb {
+		return true
+	}
+	if ta == "" || tb == "" {
+		return false
+	}
+	qa, errA := resource.ParseQuantity(ta)
+	qb, errB := resource.ParseQuantity(tb)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return qa.Cmp(qb) == 0
+}
+
 // buildResourcePatch 汇总资源配置补丁并校验格式与成对关系。
-func buildResourcePatch(in UpdateDeploymentConfig, target *kustomize.ContainerSummary) (*kustomize.ResourceQuotaPatch, error) {
+// 若前端回传了包含非主容器（sidecar）的完整 summary.containers，只要非主容器配额与现值一致则静默忽略，
+// 仅在调用方实际试图修改非主容器资源配额时返回 400。
+func buildResourcePatch(in UpdateDeploymentConfig, target *kustomize.ContainerSummary, allContainers []kustomize.ContainerSummary) (*kustomize.ResourceQuotaPatch, error) {
+	byName := make(map[string]kustomize.ContainerSummary, len(allContainers))
+	for _, cs := range allContainers {
+		if cs.Name != "" {
+			byName[cs.Name] = cs
+		}
+	}
 	cpuReq, memReq, cpuLim, memLim := trimmedPtr(in.CPURequest), trimmedPtr(in.MemoryRequest), trimmedPtr(in.CPULimit), trimmedPtr(in.MemoryLimit)
 	for _, c := range in.Containers {
 		if target != nil && c.Name != "" && c.Name != target.Name {
-			return nil, errx.Validation("仅支持修改主容器 " + target.Name + " 的资源配置")
+			existing, ok := byName[c.Name]
+			mutated := false
+			if !ok {
+				mutated = (c.CPURequest != nil && strings.TrimSpace(*c.CPURequest) != "") ||
+					(c.MemoryRequest != nil && strings.TrimSpace(*c.MemoryRequest) != "") ||
+					(c.CPULimit != nil && strings.TrimSpace(*c.CPULimit) != "") ||
+					(c.MemoryLimit != nil && strings.TrimSpace(*c.MemoryLimit) != "")
+			} else {
+				if c.CPURequest != nil && !quantitiesEqual(*c.CPURequest, existing.CPURequest) {
+					mutated = true
+				}
+				if c.MemoryRequest != nil && !quantitiesEqual(*c.MemoryRequest, existing.MemoryRequest) {
+					mutated = true
+				}
+				if c.CPULimit != nil && !quantitiesEqual(*c.CPULimit, existing.CPULimit) {
+					mutated = true
+				}
+				if c.MemoryLimit != nil && !quantitiesEqual(*c.MemoryLimit, existing.MemoryLimit) {
+					mutated = true
+				}
+			}
+			if mutated {
+				return nil, errx.Validation("仅支持修改主容器 " + target.Name + " 的资源配置")
+			}
+			continue
 		}
 		if c.CPURequest != nil {
 			cpuReq = trimmedPtr(c.CPURequest)
@@ -114,6 +163,13 @@ func buildResourcePatch(in UpdateDeploymentConfig, target *kustomize.ContainerSu
 	var cur kustomize.ContainerSummary
 	if target != nil {
 		cur = *target
+	}
+	// 若传入的主容器配额与当前摘要完全一致（前端原样回显），视为未修改资源，不产生冗余补丁
+	if (cpuReq == nil || quantitiesEqual(*cpuReq, cur.CPURequest)) &&
+		(memReq == nil || quantitiesEqual(*memReq, cur.MemoryRequest)) &&
+		(cpuLim == nil || quantitiesEqual(*cpuLim, cur.CPULimit)) &&
+		(memLim == nil || quantitiesEqual(*memLim, cur.MemoryLimit)) {
+		return nil, nil
 	}
 	if err := validateRequestLimitPair("CPU", effectiveQuantity(cpuReq, cur.CPURequest), effectiveQuantity(cpuLim, cur.CPULimit)); err != nil {
 		return nil, err
@@ -171,7 +227,7 @@ func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string
 			manifestChange = true
 		}
 	}
-	resPatch, err := buildResourcePatch(in, targetContainerSummary(sum))
+	resPatch, err := buildResourcePatch(in, targetContainerSummary(sum), sum.Containers)
 	if err != nil {
 		return nil, err
 	}
@@ -195,8 +251,12 @@ func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string
 		manifestChange = true
 	}
 	if in.ReadinessProbe != nil {
-		req.ReadinessProbe = in.ReadinessProbe
-		manifestChange = true
+		probeUnchanged := (!in.ReadinessProbe.Enabled && (sum.ReadinessProbe == nil || !sum.ReadinessProbe.Enabled)) ||
+			in.ReadinessProbe.Equal(sum.ReadinessProbe)
+		if !probeUnchanged {
+			req.ReadinessProbe = in.ReadinessProbe
+			manifestChange = true
+		}
 	}
 	syncChange := (in.AutoSync != nil && *in.AutoSync != t.binding.AutoSync) || (in.SelfHeal != nil && *in.SelfHeal != t.binding.SelfHeal)
 	if !manifestChange && !syncChange {

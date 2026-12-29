@@ -1,5 +1,4 @@
-import { MarkerType } from '@xyflow/react'
-import type { Edge as DagFlowEdgeShape } from '@xyflow/react'
+import type { Edge as DagFlowEdgeShape } from './editor/types'
 import {
   BellOutlined,
   BranchesOutlined,
@@ -267,7 +266,7 @@ export function makeDagEdge(id: string, source: string, target: string, compact 
     target,
     type: 'smoothstep',
     style: { strokeWidth: compact ? 1.6 : 1.8, stroke: slate[300] },
-    markerEnd: { type: MarkerType.ArrowClosed, width: size, height: size, color: slate[400] },
+    markerEnd: { type: 'arrowclosed', width: size, height: size, color: slate[400] },
   }
 }
 

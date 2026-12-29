@@ -613,6 +613,52 @@ func (r *DeploymentRepository) UpdateCanaryStatus(ctx context.Context, id, canar
 		}).Error
 }
 
+// FindVerifyingCanaryByAppAndEnv 查询同应用同环境当前仍处于验证中（canary_status='verifying'）的 1-Pod 金丝雀记录。
+func (r *DeploymentRepository) FindVerifyingCanaryByAppAndEnv(ctx context.Context, applicationID, environmentID string) (*model.DeploymentRecord, error) {
+	var record model.DeploymentRecord
+	err := r.db.WithContext(ctx).
+		Where("application_id = ? AND environment_id = ? AND canary_enabled = ? AND canary_status = ?",
+			applicationID, environmentID, true, model.CanaryStatusVerifying).
+		Order("created_at DESC").
+		First(&record).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &record, nil
+}
+
+// CompleteApprovedCanary 审批通过的金丝雀部署在下发 1-Pod 金丝雀 Deployment 成功后收敛为 success + canary_status=verifying。
+func (r *DeploymentRepository) CompleteApprovedCanary(ctx context.Context, id, gitOpsImage, canaryWorkloadName, namespace string, now time.Time) error {
+	updates := map[string]any{
+		"status":               model.DeploymentStatusSuccess,
+		"canary_enabled":       true,
+		"canary_status":        model.CanaryStatusVerifying,
+		"canary_workload_name": canaryWorkloadName,
+		"gitops_image":         gitOpsImage,
+		"applied_at":           now,
+		"finished_at":          now,
+		"updated_at":           now,
+		"duration_seconds": gorm.Expr(
+			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (CAST(? AS timestamptz) - started_at))::int) ELSE 0 END",
+			now,
+		),
+	}
+	if strings.TrimSpace(namespace) != "" {
+		updates["namespace"] = strings.TrimSpace(namespace)
+	}
+	res := r.db.WithContext(ctx).
+		Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Updates(updates)
+	if res.Error == nil && res.RowsAffected > 0 {
+		metrics.IncDeploymentResult(model.DeploymentStatusSuccess)
+	}
+	return res.Error
+}
+
 // UpdatePostWatch 更新上线后 5 分钟稳定观察窗状态、截止时间与告警摘要。
 func (r *DeploymentRepository) UpdatePostWatch(ctx context.Context, id, status string, until *time.Time, message string) error {
 	updates := map[string]any{

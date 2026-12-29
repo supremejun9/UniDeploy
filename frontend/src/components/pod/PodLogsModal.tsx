@@ -239,6 +239,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
       }
       open={!!pod}
       onCancel={onClose}
+      keyboard={true}
       centered
       width="min(1180px, 94vw)"
       footer={null}
@@ -349,7 +350,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
           )}
 
           {/* 沉浸式终端：全出血占满剩余高度，无容器留白 */}
-          <div style={{ flex: 1, minHeight: 0 }}>
+          <div style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             <LogViewer
               ref={viewerRef}
               lines={lines}

@@ -15,8 +15,30 @@ definitions:
     type: object
   github_com_unideploy_unideploy_internal_k8s.ContainerSummary:
     properties:
+      cpu_limit_milli:
+        type: integer
+      cpu_request_milli:
+        type: integer
+      cpu_usage_milli:
+        type: integer
+      cpu_usage_percent:
+        type: number
+      exit_code:
+        type: integer
       image:
         type: string
+      last_exit_code:
+        type: integer
+      last_state_reason:
+        type: string
+      memory_limit_bytes:
+        type: integer
+      memory_request_bytes:
+        type: integer
+      memory_usage_bytes:
+        type: integer
+      memory_usage_percent:
+        type: number
       name:
         type: string
       ready:
@@ -65,6 +87,10 @@ definitions:
   github_com_unideploy_unideploy_internal_k8s.WorkloadPod:
     properties:
       containers:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_k8s.ContainerSummary'
+        type: array
+      init_containers:
         items:
           $ref: '#/definitions/github_com_unideploy_unideploy_internal_k8s.ContainerSummary'
         type: array
@@ -146,14 +172,21 @@ definitions:
       build_template_id:
         description: |-
           BuildTemplateID template 模式引用的构建模板（模板内容升级不自动波及，
-          构建按当前模板内容+参数执行并在构建记录落快照）
+          构建按钉住版本的快照解析）
         type: string
       build_template_params:
         additionalProperties:
           type: string
         description: BuildTemplateParams 模板参数（保存时按模板 schema 校验）
         type: object
+      build_template_version:
+        description: |-
+          BuildTemplateVersion 钉住的模板版本快照号（>0 按版本快照解析；0 兼容历史数据/
+          旧客户端，保存时按当前模板解析并钉住当前版本）
+        type: integer
       cpu_limit:
+        type: string
+      cpu_request:
         type: string
       created_at:
         type: string
@@ -185,10 +218,19 @@ definitions:
           DockerfileSource 三选一：repo（仓库内 Dockerfile，默认）/ template（平台模板+参数）/
           inline（自定义内容存平台）；空值按 repo 处理（存量应用零迁移）
         type: string
+      env_versions:
+        description: EnvVersions 列表接口按需装配的多环境版本矩阵摘要（非持久化）
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.ApplicationEnvVersion'
+        type: array
       git_repo:
         type: string
       gitops:
-        $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.GitOpsBinding'
+        allOf:
+        - $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.GitOpsBinding'
+        description: |-
+          v2.0 0085 已在数据库层移除 gitops / takeover / graduation_attempted_at 三列（权威源收敛至 application_gitops_bindings）；
+          gorm:"-" 确保 AutoMigrate 与 0085 迁移零漂移，同时在并行重构过渡期保持旧调用点可编译直至清理完毕。
       gitops_bindings:
         description: |-
           GitOpsBindings 详情接口装配的按环境绑定（非持久化，权威来源 application_gitops_bindings）：
@@ -200,10 +242,24 @@ definitions:
         type: string
       id:
         type: string
+      latest_deployment:
+        allOf:
+        - $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.ApplicationLatestDeployment'
+        description: |-
+          LatestDeployment 列表接口装配的最近一次成功发布摘要（非持久化）：
+          覆盖 ArgoCD 部署记录与主机 SSH 流水线部署，供列表页「当前版本 / 最近发布」列展示
       memory_limit:
+        type: string
+      memory_request:
         type: string
       name:
         description: 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）
+        type: string
+      project_id:
+        description: ProjectID 所属项目/业务组（可空，ON DELETE SET NULL 绝不级联删除应用）
+        type: string
+      project_name:
+        description: ProjectName 列表/详情装配的项目组名称（非持久化）
         type: string
       registry_credential_id:
         type: string
@@ -231,7 +287,11 @@ definitions:
     properties:
       cpu_limit:
         type: string
+      cpu_request:
+        type: string
       memory_limit:
+        type: string
+      memory_request:
         type: string
       name:
         type: string
@@ -244,6 +304,64 @@ definitions:
         type: array
       replicas:
         type: integer
+    type: object
+  github_com_unideploy_unideploy_internal_model.ApplicationEnvVersion:
+    properties:
+      deployed_at:
+        type: string
+      deployment_id:
+        type: string
+      deployment_status:
+        type: string
+      desired_replicas:
+        type: integer
+      env_type:
+        type: string
+      environment_id:
+        type: string
+      environment_name:
+        type: string
+      health_status:
+        description: healthy | unhealthy | sleeping | unknown
+        type: string
+      hpa_managed:
+        type: boolean
+      image_digest:
+        type: string
+      image_tag:
+        type: string
+      is_production:
+        type: boolean
+      is_sleeping:
+        type: boolean
+      namespace:
+        type: string
+      promote_next_env_id:
+        type: string
+      ready_replicas:
+        type: integer
+      sort_order:
+        type: integer
+      workload_name:
+        type: string
+    type: object
+  github_com_unideploy_unideploy_internal_model.ApplicationLatestDeployment:
+    properties:
+      deployed_at:
+        type: string
+      deployed_by:
+        type: string
+      environment_id:
+        type: string
+      environment_name:
+        type: string
+      id:
+        type: string
+      image_tag:
+        type: string
+      source:
+        description: Source 发布记录来源：deployment（ArgoCD 部署记录）或 pipeline（主机 SSH 流水线）
+        type: string
     type: object
   github_com_unideploy_unideploy_internal_model.ApplicationRuntimeLocation:
     properties:
@@ -272,6 +390,8 @@ definitions:
         type: array
       ready_replicas:
         type: integer
+      sleeping:
+        type: boolean
       status:
         type: string
     type: object
@@ -424,6 +544,8 @@ definitions:
         type: string
       created_by:
         type: string
+      expires_at:
+        type: string
       host:
         description: Host 私仓 host（git_token 专用，如 gitlab.example.com；其余类型为空）
         type: string
@@ -488,8 +610,78 @@ definitions:
       required:
         type: boolean
     type: object
+  github_com_unideploy_unideploy_internal_model.BuildTemplateVersion:
+    properties:
+      content:
+        description: Content 该版本的模板正文快照
+        type: string
+      created_at:
+        type: string
+      created_by:
+        type: string
+      id:
+        type: string
+      params_schema:
+        description: ParamsSchema 该版本的参数定义快照（按固定版本渲染/校验参数）
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.BuildTemplateParam'
+        type: array
+      remarks:
+        type: string
+      template_id:
+        type: string
+      version:
+        type: integer
+    type: object
+  github_com_unideploy_unideploy_internal_model.DeploymentApproval:
+    properties:
+      approved_by:
+        type: string
+      approvers:
+        items:
+          type: string
+        type: array
+      comment:
+        type: string
+      created_at:
+        type: string
+      current_step:
+        description: CurrentStep 多级审批当前步骤序号（1-based，R22）；NULL/0=单级路径
+        type: integer
+      deployment:
+        $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentRecord'
+      deployment_id:
+        type: string
+      expires_at:
+        type: string
+      id:
+        type: string
+      rejected_by:
+        type: string
+      status:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  github_com_unideploy_unideploy_internal_model.DeploymentDiagnosis:
+    properties:
+      category:
+        description: oom | crash | image_pull | scheduling | probe | timeout | unknown
+        type: string
+      diagnosed_at:
+        type: string
+      evidence:
+        type: string
+      suggestion:
+        type: string
+      summary:
+        type: string
+    type: object
   github_com_unideploy_unideploy_internal_model.DeploymentLocation:
     properties:
+      env_type:
+        description: EnvType 环境部署形态（gitops / host）：列表页据此区分 K8s 与 Docker 主机应用
+        type: string
       environment_id:
         type: string
       environment_name:
@@ -502,6 +694,15 @@ definitions:
       namespace:
         type: string
     type: object
+  github_com_unideploy_unideploy_internal_model.DeploymentPendingFile:
+    properties:
+      content:
+        type: string
+      delete:
+        type: boolean
+      path:
+        type: string
+    type: object
   github_com_unideploy_unideploy_internal_model.DeploymentRecord:
     properties:
       application:
@@ -510,21 +711,40 @@ definitions:
         type: string
       argocd_application_name:
         type: string
+      base_commit_sha:
+        type: string
+      canary_enabled:
+        type: boolean
+      canary_status:
+        type: string
+      canary_workload_name:
+        type: string
+      change_type:
+        type: string
       created_at:
         type: string
       description:
         type: string
+      diagnosis:
+        $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentDiagnosis'
       duration_seconds:
         type: integer
       environment:
         $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.Environment'
       environment_id:
         type: string
+      error_message:
+        description: |-
+          ErrorMessage 系统写入的失败原因（终态收敛/执行失败路径落库）；
+          description 为用户发布备注，两者不可混用
+        type: string
       finished_at:
         type: string
       force:
         description: Force 仅跳过接管迁移的工作负载差异检查，不跳过目标归属校验。
         type: boolean
+      git_commit_sha:
+        type: string
       gitops_image:
         type: string
       id:
@@ -534,6 +754,8 @@ definitions:
           IdempotencyKey DAG 部署节点的创建幂等键（dag:<node_run_id>:<attempt>）：
           崩溃窗口（创建成功、SetExternalRef 落库前进程死）后凭它查回原部署，
           不新增第二条记录；人工/非 DAG 部署为 NULL，唯一索引不约束
+        type: string
+      image_digest:
         type: string
       image_tag:
         type: string
@@ -546,17 +768,31 @@ definitions:
         type: string
       path:
         type: string
+      pending_files:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentPendingFile'
+        type: array
       pipeline_run_id:
         description: |-
           PipelineRunID DAG 触发的部署所关联的流水线运行 ID（非持久化）：仓库层从
           idempotency_key（dag:<node_run_id>:<attempt>）反查 pipeline_run_nodes.run_id 装配；
           人工/非 DAG 部署为空。供前端「来源流水线运行」跳转
         type: string
+      post_watch_message:
+        type: string
+      post_watch_status:
+        type: string
+      post_watch_until:
+        type: string
+      promoted_from_id:
+        type: string
       queue_position:
         description: |-
           QueuePosition 排队位次（批次 3.5，非持久化）：status=pending 且
           started_at 为空时由列表/详情装配，1 起始；0=非排队记录
         type: integer
+      rendered_diff:
+        type: string
       rollback_from:
         type: string
       started_at:
@@ -566,11 +802,139 @@ definitions:
       target_revision:
         description: 审批通过后执行部署所需的原始参数
         type: string
+      trigger_source:
+        type: string
       updated_at:
+        type: string
+    type: object
+  github_com_unideploy_unideploy_internal_model.DeploymentSnapshotContainer:
+    properties:
+      image:
+        type: string
+      name:
+        type: string
+      ready:
+        type: boolean
+      restarts:
+        type: integer
+      state:
+        type: string
+      state_reason:
+        type: string
+    type: object
+  github_com_unideploy_unideploy_internal_model.DeploymentSnapshotEvent:
+    properties:
+      count:
+        type: integer
+      first_seen:
+        type: string
+      last_seen:
+        type: string
+      message:
+        type: string
+      object_name:
+        type: string
+      reason:
+        type: string
+      type:
+        type: string
+    type: object
+  github_com_unideploy_unideploy_internal_model.DeploymentSnapshotPod:
+    properties:
+      containers:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentSnapshotContainer'
+        type: array
+      name:
+        type: string
+      restarts:
+        type: integer
+      start_time:
+        type: string
+      status:
+        type: string
+    type: object
+  github_com_unideploy_unideploy_internal_model.DeploymentSnapshotPodLog:
+    properties:
+      container:
+        type: string
+      log:
+        type: string
+      pod:
+        type: string
+      previous:
+        type: boolean
+      tail_lines:
+        type: integer
+      truncated:
+        type: boolean
+    type: object
+  github_com_unideploy_unideploy_internal_model.DeploymentSnapshotResource:
+    properties:
+      group:
+        type: string
+      health:
+        type: string
+      kind:
+        type: string
+      name:
+        type: string
+      namespace:
+        type: string
+    type: object
+  github_com_unideploy_unideploy_internal_model.DeploymentTerminalSnapshot:
+    properties:
+      argocd_health:
+        type: string
+      argocd_sync:
+        type: string
+      available_replicas:
+        type: integer
+      capture_errors:
+        items:
+          type: string
+        type: array
+      captured_at:
+        type: string
+      desired_replicas:
+        type: integer
+      events:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentSnapshotEvent'
+        type: array
+      final_status:
+        type: string
+      logs_restricted:
+        type: boolean
+      namespace:
+        type: string
+      pod_logs:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentSnapshotPodLog'
+        type: array
+      pods:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentSnapshotPod'
+        type: array
+      ready_replicas:
+        type: integer
+      resources:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentSnapshotResource'
+        type: array
+      sync_revision:
         type: string
     type: object
   github_com_unideploy_unideploy_internal_model.Environment:
     properties:
+      allow_create_namespace:
+        type: boolean
+      allow_pod_exec:
+        type: boolean
+      allowed_deploy_roles:
+        items:
+          type: string
+        type: array
       approval_steps_config:
         description: |-
           ApprovalStepsConfig 多级审批链配置（R22）：非空时审批按链展开（展开物化到
@@ -578,7 +942,27 @@ definitions:
         items:
           $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.ApprovalStepConfig'
         type: array
+      archive_git_tag_prefix:
+        type: string
+      argocd_destination_server:
+        type: string
+      argocd_project:
+        type: string
       argocd_url:
+        type: string
+      auto_archive_git_tag:
+        type: boolean
+      auto_sleep_cron:
+        type: string
+      auto_sleep_enabled:
+        type: boolean
+      auto_wake_cron:
+        type: string
+      build_env_id:
+        type: string
+      buildkit_daemon_addr:
+        type: string
+      buildkit_mode:
         type: string
       counts:
         allOf:
@@ -590,9 +974,33 @@ definitions:
         items:
           type: string
         type: array
+      default_namespace:
+        type: string
+      default_pipeline_template_id:
+        type: string
+      default_registry_credential_id:
+        description: 环境级应用接入默认配置（S16）：新建应用选择该环境时自动带入，降低新人接入成本
+        type: string
+      default_registry_project:
+        type: string
+      env_type:
+        description: EnvType 环境部署目标类型：gitops（K8s/ArgoCD，默认）| host（Docker 主机发布）
+        type: string
+      freeze_reason:
+        type: string
+      gitops_branch:
+        type: string
+      gitops_repo_id:
+        type: string
+      host_tags:
+        items:
+          type: string
+        type: array
       id:
         type: string
       is_active:
+        type: boolean
+      is_frozen:
         type: boolean
       is_production:
         description: |-
@@ -600,6 +1008,8 @@ definitions:
           不再依赖环境命名约定（name=="prod"）
         type: boolean
       k8s_cluster_url:
+        type: string
+      kubeconfig_expires_at:
         type: string
       last_connection_at:
         type: string
@@ -609,16 +1019,23 @@ definitions:
       name:
         description: 部分唯一索引对齐 migrations/0002：仅约束未软删环境
         type: string
+      promote_from_env_id:
+        type: string
       registry_url:
+        description: RegistryURL 历史遗留字段（已由应用/环境构建配置 + 镜像凭证取代，保留列兼容旧响应与回滚，不再必填）
         type: string
       require_approval:
         description: 生产部署审批配置
+        type: boolean
+      require_promoted_artifact:
         type: boolean
       rollback_require_approval:
         description: |-
           回滚审批独立开关：默认 false（回滚是故障恢复动作，免审批保证 MTTR）；
           置 true 时该环境的回滚与部署同样走审批流
         type: boolean
+      sort_order:
+        type: integer
       updated_at:
         type: string
     type: object
@@ -628,7 +1045,7 @@ definitions:
         description: 在途部署数(pending_approval/approved/pending/running)
         type: integer
       applications:
-        description: 部署过(含历史)的去重应用数
+        description: 关联的未删除应用数（含 GitOps/接管/部署/构建配置/流水线）
         type: integer
       deployments:
         description: 总部署数
@@ -684,6 +1101,8 @@ definitions:
         type: string
       default_branch:
         type: string
+      expires_at:
+        type: string
       id:
         type: string
       name:
@@ -699,15 +1118,30 @@ definitions:
   github_com_unideploy_unideploy_internal_model.GitOpsBinding:
     properties:
       argocd_application:
-        description: |-
-          ArgoCDApplication 既有 ArgoCD 应用名（可选，接管毕业迁移时保留旧名避免删建迁移）；
-          空值走标准命名 应用名-环境名。仅毕业绑定环境生效，新增环境始终标准命名
         type: string
+      auto_sync:
+        type: boolean
       chart_path:
         type: string
       environment_id:
         type: string
+      hpa_managed:
+        type: boolean
+      id:
+        type: string
+      ignore_fields:
+        items:
+          type: string
+        type: array
+      kustomize_path:
+        type: string
+      last_nonzero_replicas:
+        type: integer
+      last_synced_commit_sha:
+        type: string
       namespace:
+        type: string
+      origin:
         type: string
       project:
         type: string
@@ -715,7 +1149,15 @@ definitions:
         type: string
       revision:
         type: string
+      self_heal:
+        type: boolean
+      target_container:
+        type: string
       values_path:
+        type: string
+      workload_kind:
+        type: string
+      workload_name:
         type: string
     type: object
   github_com_unideploy_unideploy_internal_model.JSONMap:
@@ -748,6 +1190,9 @@ definitions:
         type: string
       enabled:
         type: boolean
+      external_url:
+        description: ExternalURL 平台对外访问地址前缀（如 https://unideploy.example.com），用于通知卡片深链直达
+        type: string
       feishu_secret:
         type: string
       feishu_secret_set:
@@ -769,7 +1214,13 @@ definitions:
         type: string
       auto_trigger:
         type: boolean
+      auto_trigger_tag:
+        type: boolean
       created_at:
+        type: string
+      environment_id:
+        description: EnvironmentID 流水线归属环境（空为兼容历史未选环境记录；按 application_id × environment_id
+          独立隔离）
         type: string
       id:
         type: string
@@ -785,12 +1236,23 @@ definitions:
         description: Provider 构建引擎选型：jenkins / native / dag（见 PipelineProviderJenkins
           等常量）
         type: string
+      source_template_id:
+        description: SourceTemplateID/SourceTemplateVersion 套用 DAG 模板时的溯源信息（快照复制，不随模板升级自动覆盖）
+        type: string
+      source_template_version:
+        type: integer
+      tag_filter:
+        type: string
       updated_at:
         type: string
       variables:
         allOf:
         - $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.JSONMap'
         description: Variables DAG 流水线全局变量：节点 Variables 的基底（触发参数与上游 outputs 依次覆盖）
+      watch_paths:
+        items:
+          type: string
+        type: array
     type: object
   github_com_unideploy_unideploy_internal_model.PipelineApproval:
     properties:
@@ -944,8 +1406,12 @@ definitions:
     properties:
       created_at:
         type: string
+      expires_at:
+        type: string
       id:
         type: string
+      insecure_skip_tls_verify:
+        type: boolean
       name:
         description: 部分唯一索引对齐 migrations/0009：仅约束未软删凭证
         type: string
@@ -1047,15 +1513,26 @@ definitions:
     type: object
   github_com_unideploy_unideploy_internal_model.TakeoverTaskOptions:
     properties:
+      allow_plaintext_sensitive_env:
+        description: AllowPlaintextSensitiveEnv 仅非生产环境允许管理员显式放行明文敏感环境变量护栏（生产环境强制拒绝）
+        type: boolean
       auto_sync:
         type: boolean
       commit_message:
         type: string
       create_mr:
         type: boolean
+      include_ingresses:
+        type: boolean
+      include_services:
+        type: boolean
       overwrite:
         description: Overwrite 模板文件已存在且内容不同时允许覆盖
         type: boolean
+      target_containers:
+        additionalProperties:
+          type: string
+        type: object
     type: object
   github_com_unideploy_unideploy_internal_model.User:
     properties:
@@ -1112,6 +1589,8 @@ definitions:
   github_com_unideploy_unideploy_internal_registry.TagInfo:
     properties:
       created_at:
+        type: string
+      digest:
         type: string
       size:
         type: integer
@@ -1222,6 +1701,58 @@ definitions:
       name:
         type: string
     type: object
+  github_com_unideploy_unideploy_internal_repository.PipelineApprovalItem:
+    properties:
+      application_id:
+        type: string
+      application_name:
+        type: string
+      approved_by:
+        type: string
+      approvers:
+        items:
+          type: string
+        type: array
+      attempt:
+        type: integer
+      comment:
+        type: string
+      created_at:
+        type: string
+      expires_at:
+        type: string
+      id:
+        type: string
+      node_name:
+        type: string
+      node_run_id:
+        type: string
+      rejected_by:
+        type: string
+      run_id:
+        type: string
+      run_status:
+        type: string
+      status:
+        type: string
+      triggered_by:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  github_com_unideploy_unideploy_internal_repository.PipelineApprovalPage:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_repository.PipelineApprovalItem'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
   github_com_unideploy_unideploy_internal_repository.PipelineRunListResult:
     properties:
       items:
@@ -1234,6 +1765,15 @@ definitions:
         type: integer
       total:
         type: integer
+    type: object
+  github_com_unideploy_unideploy_internal_repository.UserOption:
+    properties:
+      email:
+        type: string
+      id:
+        type: string
+      username:
+        type: string
     type: object
   github_com_unideploy_unideploy_internal_service.ApplicationDeletionPreview:
     properties:
@@ -1318,6 +1858,23 @@ definitions:
         type: array
       version:
         type: integer
+      versions:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_service.BuildTemplateVersionOption'
+        type: array
+    type: object
+  github_com_unideploy_unideploy_internal_service.BuildTemplateVersionOption:
+    properties:
+      created_at:
+        type: string
+      params_schema:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.BuildTemplateParam'
+        type: array
+      remarks:
+        type: string
+      version:
+        type: integer
     type: object
   github_com_unideploy_unideploy_internal_service.ConnectionComponentResult:
     properties:
@@ -1331,6 +1888,8 @@ definitions:
   github_com_unideploy_unideploy_internal_service.ConnectionTestResult:
     properties:
       argocd:
+        $ref: '#/definitions/github_com_unideploy_unideploy_internal_service.ConnectionComponentResult'
+      hosts:
         $ref: '#/definitions/github_com_unideploy_unideploy_internal_service.ConnectionComponentResult'
       k8s:
         $ref: '#/definitions/github_com_unideploy_unideploy_internal_service.ConnectionComponentResult'
@@ -1356,6 +1915,8 @@ definitions:
     properties:
       applied_at:
         type: string
+      approval:
+        $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentApproval'
       argocd:
         $ref: '#/definitions/github_com_unideploy_unideploy_internal_service.ArgoCDLiveStatus'
       error:
@@ -1366,6 +1927,8 @@ definitions:
         items:
           $ref: '#/definitions/github_com_unideploy_unideploy_internal_argocd.ResourceNode'
         type: array
+      snapshot:
+        $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentTerminalSnapshot'
       unconfirmed_write:
         enum:
         - application_create
@@ -1384,6 +1947,9 @@ definitions:
         type: string
       operation:
         type: string
+      stale:
+        description: Stale 为 true 表示该写入早于最近一次 ArgoCD 同步（可能是接管前遗留或历史非冲突元数据写入）
+        type: boolean
       time:
         type: string
     type: object
@@ -1417,30 +1983,55 @@ definitions:
     properties:
       application:
         type: string
+      argo_diff_details:
+        description: ArgoDiffDetails ArgoCD managed-resources 实时对比出的 Deployment 漂移字段（含
+          JSON Pointer，支持一键加免管）
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_service.DriftFieldDiff'
+        type: array
       branch:
         type: string
+      can_ignore_fields:
+        description: CanIgnoreFields 是否支持对当前平台应用一键写入免管字段
+        type: boolean
       current_content:
-        description: CurrentContent 仓库当前 values；TargetContent 以集群 live 反推的目标 values
+        type: string
+      deployment_id:
         type: string
       diff:
         type: string
       environment:
         type: string
+      environment_id:
+        type: string
+      files:
+        additionalProperties:
+          type: string
+        type: object
+      kustomize_path:
+        type: string
       message:
         type: string
       namespace:
         type: string
+      pending_approval:
+        type: boolean
+      pending_initial_sync:
+        description: PendingInitialSync 为 true 表示应用处于「接管待首同步」观察态（尚未开启自动同步或完成首次 ArgoCD
+          同步打标）
+        type: boolean
       platform_app:
         type: string
       platform_app_id:
-        description: PlatformAppID 平台应用 ID：no_change 状态前端据此跳转应用详情配置免管字段
+        description: PlatformAppID 平台应用 ID：前端据此跳转应用详情或一键配置免管字段
         type: string
       render_details:
         items:
           $ref: '#/definitions/github_com_unideploy_unideploy_internal_takeover.DiffDetail'
         type: array
       render_severity:
-        description: RenderSeverity none/minor/major；minor 仍可提交（需确认），major 已阻断
+        type: string
+      rendered_diff:
         type: string
       repo_url:
         type: string
@@ -1457,11 +2048,26 @@ definitions:
         type: string
       environment:
         type: string
+      ignore_fields:
+        items:
+          type: string
+        type: array
       target_content:
         type: string
     required:
     - application
     - environment
+    type: object
+  github_com_unideploy_unideploy_internal_service.DriftFieldDiff:
+    properties:
+      ignorable:
+        type: boolean
+      json_pointer:
+        type: string
+      live: {}
+      path:
+        type: string
+      target: {}
     type: object
   github_com_unideploy_unideploy_internal_service.GitRefs:
     properties:
@@ -1473,6 +2079,43 @@ definitions:
         items:
           type: string
         type: array
+    type: object
+  github_com_unideploy_unideploy_internal_service.HostDeployInit:
+    properties:
+      base_image:
+        type: string
+      compose_content:
+        type: string
+      compose_path:
+        type: string
+      compose_source:
+        type: string
+      container_name:
+        type: string
+      deploy_mode:
+        type: string
+      env_vars:
+        type: string
+      host_ids:
+        items:
+          type: string
+        type: array
+      network:
+        type: string
+      ports:
+        type: string
+      project_name:
+        type: string
+      restart_policy:
+        type: string
+      runtime_base_image:
+        type: string
+      service_name:
+        type: string
+      transport:
+        type: string
+      volumes:
+        type: string
     type: object
   github_com_unideploy_unideploy_internal_service.LiveCleanupPreview:
     properties:
@@ -1491,6 +2134,8 @@ definitions:
       environment_id:
         type: string
       environment_name:
+        type: string
+      kustomize_path:
         type: string
       namespace:
         type: string
@@ -1576,12 +2221,32 @@ definitions:
         items:
           $ref: '#/definitions/github_com_unideploy_unideploy_internal_k8s.ContainerSummary'
         type: array
+      cpu_limit_milli:
+        type: integer
+      cpu_request_milli:
+        type: integer
+      cpu_usage_milli:
+        type: integer
+      cpu_usage_percent:
+        type: number
       created_at:
         type: string
       environment:
         type: string
+      init_containers:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_k8s.ContainerSummary'
+        type: array
       ip:
         type: string
+      memory_limit_bytes:
+        type: integer
+      memory_request_bytes:
+        type: integer
+      memory_usage_bytes:
+        type: integer
+      memory_usage_percent:
+        type: number
       name:
         type: string
       namespace:
@@ -1722,6 +2387,8 @@ definitions:
     type: object
   github_com_unideploy_unideploy_internal_service.TakeoverIgnoreFieldsRequest:
     properties:
+      environment_id:
+        type: string
       fields:
         items:
           type: string
@@ -1796,7 +2463,7 @@ definitions:
         type: string
       error_summary:
         description: |-
-          ErrorSummary 失败简报：部署取 description、构建取 failure_detail.summary，
+          ErrorSummary 失败简报：部署取 error_message、构建取 failure_detail.summary，
           仅终态失败/中止时非空，供仪表盘活动流失败项展开展示
         type: string
       id:
@@ -1855,12 +2522,23 @@ definitions:
     properties:
       application:
         type: string
+      auto_sync:
+        description: |-
+          AutoSync 该 ArgoCD 应用是否开启自动同步；Takeover 是否为存量接管应用；
+          Syncing 是否正在同步中；Category 分类：syncing / takeover_pending_sync / drift
+        type: boolean
+      category:
+        type: string
       checked_at:
         type: string
       environment:
         type: string
       sync_status:
         type: string
+      syncing:
+        type: boolean
+      takeover:
+        type: boolean
     type: object
   internal_dashboard.DriftSummary:
     properties:
@@ -2118,9 +2796,18 @@ definitions:
         additionalProperties:
           type: string
         type: object
+      build_template_version:
+        example: 1
+        type: integer
       cpu_limit:
         example: 500m
         type: string
+      cpu_request:
+        example: 100m
+        type: string
+      create_service:
+        example: false
+        type: boolean
       default_replicas:
         example: 1
         type: integer
@@ -2138,13 +2825,26 @@ definitions:
       git_repo:
         example: https://git.example.com/team/user-service.git
         type: string
+      host_deploy_config:
+        $ref: '#/definitions/github_com_unideploy_unideploy_internal_service.HostDeployInit'
+      ingress_class:
+        example: nginx
+        type: string
+      ingress_host:
+        example: user.dev.example.com
+        type: string
       memory_limit:
         example: 1Gi
+        type: string
+      memory_request:
+        example: 256Mi
         type: string
       name:
         example: user-service
         type: string
       namespace:
+        type: string
+      project_id:
         type: string
       registry_credential_id:
         example: c1b2c3d4-...
@@ -2158,6 +2858,9 @@ definitions:
       registry_url:
         example: https://harbor.example.com/team
         type: string
+      service_port:
+        example: 8080
+        type: integer
     required:
     - git_repo
     - name
@@ -2193,6 +2896,8 @@ definitions:
     type: object
   internal_handler.CreateBuildCredentialRequest:
     properties:
+      expires_at:
+        type: string
       host:
         example: gitlab.example.com
         type: string
@@ -2236,6 +2941,10 @@ definitions:
     type: object
   internal_handler.CreateCredentialRequest:
     properties:
+      expires_at:
+        type: string
+      insecure_skip_tls_verify:
+        type: boolean
       name:
         example: harbor-main
         type: string
@@ -2268,6 +2977,10 @@ definitions:
       application_id:
         example: <uuid>
         type: string
+      canary:
+        description: Canary 为 true 时先发 1 台轻量金丝雀验证 Pod
+        example: false
+        type: boolean
       description:
         example: 修复登录超时问题
         type: string
@@ -2294,15 +3007,43 @@ definitions:
     type: object
   internal_handler.CreateEnvironmentRequest:
     properties:
+      allow_create_namespace:
+        type: boolean
+      allow_pod_exec:
+        type: boolean
+      allowed_deploy_roles:
+        items:
+          type: string
+        type: array
       approval_steps_config:
         description: ApprovalStepsConfig 多级审批链配置（R22，可空）：非空时覆盖单级 default_approvers
         items:
           $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.ApprovalStepConfig'
         type: array
+      archive_git_tag_prefix:
+        type: string
+      argocd_destination_server:
+        type: string
+      argocd_project:
+        type: string
       argocd_token:
         type: string
       argocd_url:
         example: https://argocd-dev.example.com
+        type: string
+      auto_archive_git_tag:
+        type: boolean
+      auto_sleep_cron:
+        type: string
+      auto_sleep_enabled:
+        type: boolean
+      auto_wake_cron:
+        type: string
+      build_env_id:
+        type: string
+      buildkit_daemon_addr:
+        type: string
+      buildkit_mode:
         type: string
       default_approvers:
         example:
@@ -2311,10 +3052,33 @@ definitions:
         items:
           type: string
         type: array
+      default_namespace:
+        type: string
+      default_pipeline_template_id:
+        type: string
+      default_registry_credential_id:
+        type: string
+      default_registry_project:
+        type: string
+      env_type:
+        example: gitops
+        type: string
+      freeze_reason:
+        type: string
+      gitops_branch:
+        type: string
+      gitops_repo_id:
+        type: string
+      host_tags:
+        items:
+          type: string
+        type: array
       is_active:
         type: boolean
+      is_frozen:
+        type: boolean
       is_production:
-        description: 生产环境标记：控制 developer 部署/回滚限制与 Pod 生产操作开关，默认按名称含 prod 推断
+        description: 生产环境标记：控制 developer 部署/回滚限制与 Pod 生产操作开关
         type: boolean
       k8s_cluster_url:
         example: https://k8s-dev.example.com:6443
@@ -2322,8 +3086,12 @@ definitions:
       kubeconfig:
         example: <base64 kubeconfig>
         type: string
+      kubeconfig_expires_at:
+        type: string
       name:
         example: dev
+        type: string
+      promote_from_env_id:
         type: string
       registry_url:
         example: registry.example.com/team
@@ -2331,22 +3099,23 @@ definitions:
       require_approval:
         example: false
         type: boolean
+      require_promoted_artifact:
+        type: boolean
       rollback_require_approval:
         description: 回滚审批开关：默认 false（回滚免审批，保证故障恢复 MTTR）
         example: false
         type: boolean
+      sort_order:
+        type: integer
     required:
-    - argocd_token
-    - argocd_url
-    - k8s_cluster_url
-    - kubeconfig
     - name
-    - registry_url
     type: object
   internal_handler.CreateGitLabRepoRequest:
     properties:
       default_branch:
         example: main
+        type: string
+      expires_at:
         type: string
       name:
         example: deploy-templates
@@ -2384,8 +3153,14 @@ definitions:
         items:
           type: string
         type: array
+      confirm_name:
+        type: string
       confirmation:
         type: string
+      destroy_workload:
+        description: DestroyWorkload 仅管理员显式开启且 ConfirmName == app.Name 时对 ArgoCD Application
+          执行 cascade=true 级联销毁集群工作负载
+        type: boolean
       reason:
         type: string
     type: object
@@ -2400,26 +3175,28 @@ definitions:
         type: string
       options:
         properties:
+          allow_plaintext_sensitive_env:
+            type: boolean
           auto_sync:
             type: boolean
           commit_message:
             type: string
           create_mr:
             type: boolean
+          include_ingresses:
+            type: boolean
+          include_services:
+            type: boolean
           overwrite:
             type: boolean
+          target_containers:
+            additionalProperties:
+              type: string
+            type: object
         type: object
     required:
     - deployments
     - env_id
-    type: object
-  internal_handler.GraduateRequest:
-    properties:
-      unbind_only:
-        description: |-
-          UnbindOnly 仅跨环境毕业生效：true=解除离开（只清接管，不登记本环境绑定，旧行为）；
-          false（默认）=转正保留（登记本环境绑定行，dev 不消失）
-        type: boolean
     type: object
   internal_handler.InviteUserRequest:
     properties:
@@ -2553,6 +3330,9 @@ definitions:
       enabled:
         example: true
         type: boolean
+      external_url:
+        example: https://unideploy.example.com
+        type: string
       feishu_secret:
         example: xxx
         type: string
@@ -2603,6 +3383,21 @@ definitions:
       build_timeout_minutes:
         example: 30
         type: integer
+      health_weight_approval:
+        example: 25
+        type: integer
+      health_weight_build:
+        description: |-
+          交付健康分四维权重（%）：前端一直随保存提交，漏收会把已配置权重
+          静默清零（全 0 归一化回各 25）
+        example: 25
+        type: integer
+      health_weight_deploy:
+        example: 25
+        type: integer
+      health_weight_gitops:
+        example: 25
+        type: integer
       max_inflight:
         example: 10
         type: integer
@@ -2641,6 +3436,22 @@ definitions:
     - deployments
     - env_id
     type: object
+  internal_handler.PromoteDeploymentRequest:
+    properties:
+      auto_sync_image:
+        type: boolean
+      description:
+        example: UAT 验证通过，晋升到生产环境
+        type: string
+      force:
+        example: false
+        type: boolean
+      target_environment_id:
+        example: <uuid>
+        type: string
+    required:
+    - target_environment_id
+    type: object
   internal_handler.PublicConfigResponse:
     properties:
       oauth2_enabled:
@@ -2649,9 +3460,15 @@ definitions:
     type: object
   internal_handler.RollbackDeploymentRequest:
     properties:
+      mode:
+        example: image_only
+        type: string
       reason:
         example: 新版本存在内存泄漏，回退到上一稳定版本
         type: string
+      restore_values:
+        example: false
+        type: boolean
     required:
     - reason
     type: object
@@ -2681,6 +3498,9 @@ definitions:
       cpu_limit:
         example: 1000m
         type: string
+      cpu_request:
+        example: 100m
+        type: string
       default_replicas:
         example: 2
         type: integer
@@ -2690,8 +3510,13 @@ definitions:
       memory_limit:
         example: 2Gi
         type: string
+      memory_request:
+        example: 256Mi
+        type: string
       name:
         example: user-service
+        type: string
+      project_id:
         type: string
     type: object
   internal_handler.UpdateBaseImageRequest:
@@ -2708,6 +3533,8 @@ definitions:
     type: object
   internal_handler.UpdateBuildCredentialRequest:
     properties:
+      expires_at:
+        type: string
       host:
         example: gitlab.example.com
         type: string
@@ -2741,6 +3568,10 @@ definitions:
     type: object
   internal_handler.UpdateCredentialRequest:
     properties:
+      expires_at:
+        type: string
+      insecure_skip_tls_verify:
+        type: boolean
       name:
         example: harbor-main
         type: string
@@ -2765,19 +3596,69 @@ definitions:
     type: object
   internal_handler.UpdateEnvironmentRequest:
     properties:
+      allow_create_namespace:
+        type: boolean
+      allow_pod_exec:
+        type: boolean
+      allowed_deploy_roles:
+        items:
+          type: string
+        type: array
       approval_steps_config:
         items:
           $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.ApprovalStepConfig'
         type: array
+      archive_git_tag_prefix:
+        type: string
+      argocd_destination_server:
+        type: string
+      argocd_project:
+        type: string
       argocd_token:
         type: string
       argocd_url:
+        type: string
+      auto_archive_git_tag:
+        type: boolean
+      auto_sleep_cron:
+        type: string
+      auto_sleep_enabled:
+        type: boolean
+      auto_wake_cron:
+        type: string
+      build_env_id:
+        type: string
+      buildkit_daemon_addr:
+        type: string
+      buildkit_mode:
         type: string
       default_approvers:
         items:
           type: string
         type: array
+      default_namespace:
+        type: string
+      default_pipeline_template_id:
+        type: string
+      default_registry_credential_id:
+        type: string
+      default_registry_project:
+        type: string
+      env_type:
+        type: string
+      freeze_reason:
+        type: string
+      gitops_branch:
+        type: string
+      gitops_repo_id:
+        type: string
+      host_tags:
+        items:
+          type: string
+        type: array
       is_active:
+        type: boolean
+      is_frozen:
         type: boolean
       is_production:
         description: 生产环境标记：显式传值才修改
@@ -2786,20 +3667,30 @@ definitions:
         type: string
       kubeconfig:
         type: string
+      kubeconfig_expires_at:
+        type: string
       name:
+        type: string
+      promote_from_env_id:
         type: string
       registry_url:
         type: string
       require_approval:
         type: boolean
+      require_promoted_artifact:
+        type: boolean
       rollback_require_approval:
         description: 回滚审批开关：显式传值才修改
         type: boolean
+      sort_order:
+        type: integer
     type: object
   internal_handler.UpdateGitLabRepoRequest:
     properties:
       default_branch:
         example: main
+        type: string
+      expires_at:
         type: string
       name:
         example: deploy-templates
@@ -2814,19 +3705,17 @@ definitions:
         example: https://gitlab.example.com/devops/deploy-templates.git
         type: string
     type: object
-  internal_handler.UpdateRoleRequest:
-    properties:
-      role:
-        example: ops
-        type: string
-    required:
-    - role
-    type: object
   internal_handler.UpsertPipelineRequest:
     properties:
       auto_trigger:
         example: true
         type: boolean
+      auto_trigger_tag:
+        example: false
+        type: boolean
+      environment_id:
+        description: EnvironmentID 流水线归属环境 ID（按应用 × 环境隔离，缺省兼容历史调用）
+        type: string
       jenkins_job_name:
         example: user-service/build
         type: string
@@ -2859,6 +3748,9 @@ definitions:
         description: Provider 构建引擎：空视为 jenkins（向后兼容）
         example: native
         type: string
+      tag_filter:
+        example: v*,RC_*
+        type: string
       variables:
         additionalProperties:
           type: string
@@ -2868,6 +3760,10 @@ definitions:
         example:
           IMAGE_REF: harbor.local/app:v1
         type: object
+      watch_paths:
+        items:
+          type: string
+        type: array
     type: object
   internal_handler.UpsertRoleRequest:
     properties:
@@ -3222,60 +4118,6 @@ paths:
       summary: 应用源码仓分支/Tag 列表
       tags:
       - 流水线
-  /api/v1/applications/{id}/graduate:
-    post:
-      consumes:
-      - application/json
-      description: 将已核验的原接管绑定转入 GitOps 并清除接管标记。跨环境毕业默认转正保留（登记本环境绑定），传 unbind_only=true
-        则仅解除接管。要求应用空闲、镜像仓库配置完整，且操作者是 owner 或 admin 并具备 applications:edit。
-      parameters:
-      - description: 应用 ID（UUID）
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: 毕业参数（body 可选）
-        in: body
-        name: request
-        schema:
-          $ref: '#/definitions/internal_handler.GraduateRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: 毕业后的应用
-          schema:
-            allOf:
-            - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.Application'
-              type: object
-        "400":
-          description: 镜像仓库配置不完整
-          schema:
-            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
-        "401":
-          description: 未认证
-          schema:
-            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
-        "403":
-          description: 没有毕业权限
-          schema:
-            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
-        "404":
-          description: 应用不存在或不可见
-          schema:
-            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
-        "409":
-          description: 当前状态或原接管归属不能毕业
-          schema:
-            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
-      security:
-      - BearerAuth: []
-      summary: 接管应用毕业（归属转移）
-      tags:
-      - 应用
   /api/v1/applications/{id}/images:
     get:
       description: 按应用的 registry_type/registry_url 从 Harbor v2 API 或 Docker Hub 拉取
@@ -3774,6 +4616,59 @@ paths:
       summary: 应用 Pod 日志（应用维度）
       tags:
       - Pod 管理
+  /api/v1/applications/{id}/pods/{namespace}/{name}/network-test:
+    post:
+      consumes:
+      - application/json
+      description: 校验应用运行位置与 Pod 归属后测试 TCP 连通性；非生产环境与 AppExec 同口径放行应用成员，生产环境额外要求开启全局开关与
+        pods:exec
+      parameters:
+      - description: 应用 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 应用命名空间
+        in: path
+        name: namespace
+        required: true
+        type: string
+      - description: Pod 名称
+        in: path
+        name: name
+        required: true
+        type: string
+      - description: 测试目标
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.NetworkTestRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_unideploy_unideploy_internal_service.NetworkTestResult'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+        "403":
+          description: 越权或 prod 环境无 pods:exec 权限
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 应用 Pod 网络测试（应用维度）
+      tags:
+      - Pod 管理
   /api/v1/applications/{id}/runtime-config:
     get:
       description: 按部署位置读取集群 Deployment 的实际副本数与资源限制(只读运维视角,与 GitOps 期望配置并排展示、互不替代)
@@ -3832,13 +4727,13 @@ paths:
       - application/json
       responses:
         "200":
-          description: 更新后的接管绑定
+          description: 更新后的 GitOps 绑定
           schema:
             allOf:
             - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
             - properties:
                 data:
-                  $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.TakeoverBinding'
+                  $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.GitOpsBinding'
               type: object
         "401":
           description: 未认证
@@ -5030,7 +5925,8 @@ paths:
       - 审批
   /api/v1/deployments/{id}/cancel:
     post:
-      description: 取消待审批或已批准的在途部署（pending_approval → rejected / approved → failed），释放应用×环境互斥
+      description: 取消或手动中止在途部署（pending_approval → rejected；approved/pending/running
+        → failed），释放应用×环境互斥锁
       parameters:
       - description: 部署记录 ID（UUID）
         in: path
@@ -5059,7 +5955,7 @@ paths:
             $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
       security:
       - BearerAuth: []
-      summary: 取消部署
+      summary: 取消/中止部署
       tags:
       - 部署
   /api/v1/deployments/{id}/confirm-argo-write:
@@ -5203,6 +6099,56 @@ paths:
       security:
       - BearerAuth: []
       summary: Pod 实时日志（轮询）
+      tags:
+      - 部署
+  /api/v1/deployments/{id}/promote:
+    post:
+      consumes:
+      - application/json
+      description: 将已成功上线的部署记录携带相同镜像版本与 Digest 晋升至另一 GitOps 环境，完整遵循目标环境审批与权限门禁
+      parameters:
+      - description: 来源部署记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 晋升目标环境与备注
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.PromoteDeploymentRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 晋升部署已创建
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentRecord'
+              type: object
+        "400":
+          description: 参数不合法
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+        "403":
+          description: 无目标环境发布权限
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+        "404":
+          description: 部署记录或环境不存在
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+        "409":
+          description: 来源未成功或目标环境已有在途部署
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 环境晋升
       tags:
       - 部署
   /api/v1/deployments/{id}/resources:
@@ -5732,6 +6678,42 @@ paths:
       summary: 通用 CI 构建回调
       tags:
       - Webhook
+  /api/v1/pipeline-approvals:
+    get:
+      description: 分页返回当前用户可见的 DAG approval 节点审批单（支持按 pending/approved/rejected/expired
+        筛选，用于统一待审批中心与角标计数）
+      parameters:
+      - description: 审批状态（pending/approved/rejected/expired）
+        in: query
+        name: status
+        type: string
+      - default: 1
+        description: 页码
+        in: query
+        name: page
+        type: integer
+      - default: 20
+        description: 每页条数
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_unideploy_unideploy_internal_repository.PipelineApprovalPage'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: 流水线审批单列表
+      tags:
+      - 流水线审批
   /api/v1/pipeline-run-nodes/{id}/logs/ws:
     get:
       description: |-
@@ -6302,46 +7284,6 @@ paths:
       summary: 全量保存流水线编排
       tags:
       - 流水线
-  /api/v1/pipelines/{id}/runs:
-    get:
-      description: 分页返回流水线构建记录；/pipelines/{id}/runs 返回单条流水线的构建，/pipeline-runs 聚合返回全部（可按
-        pipeline_id/status 筛选）。聚合路由按用户可见应用集合过滤（admin 全量，非成员不可见）
-      parameters:
-      - description: 按流水线 ID 筛选（UUID，聚合路由使用）
-        in: query
-        name: id
-        type: string
-      - description: 按状态筛选
-        in: query
-        name: status
-        type: string
-      - default: 1
-        description: 页码
-        in: query
-        name: page
-        type: integer
-      - default: 10
-        description: 每页数量（1-100）
-        in: query
-        name: page_size
-        type: integer
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: 成功
-          schema:
-            allOf:
-            - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/github_com_unideploy_unideploy_internal_repository.PipelineRunListResult'
-              type: object
-      security:
-      - BearerAuth: []
-      summary: 构建历史列表
-      tags:
-      - 流水线
   /api/v1/pipelines/notify/test:
     post:
       consumes:
@@ -6402,92 +7344,6 @@ paths:
       summary: ssh_deploy 节点连通性测试
       tags:
       - 流水线
-  /api/v1/pods/{namespace}/{name}/exec:
-    get:
-      description: 升级为 WebSocket 后透传 kubectl exec 交互式终端；二进制帧为终端输入输出，文本帧为 {"type":"resize","cols":N,"rows":N}
-      parameters:
-      - description: 命名空间
-        in: path
-        name: namespace
-        required: true
-        type: string
-      - description: Pod 名称
-        in: path
-        name: name
-        required: true
-        type: string
-      - description: 容器名
-        in: query
-        name: container
-        type: string
-      - description: 环境名
-        in: query
-        name: environment
-        type: string
-      - description: 一次性连接票据（先调 GET /api/v1/ws-ticket 获取，60 秒有效）
-        in: query
-        name: ticket
-        required: true
-        type: string
-      responses:
-        "101":
-          description: 切换为 WebSocket
-          schema:
-            type: string
-      summary: Pod WebSocket 终端
-      tags:
-      - Pod 管理
-  /api/v1/pods/{namespace}/{name}/logs:
-    get:
-      description: 读取 Pod 容器日志：since 参数返回最近 N 秒日志，tail 参数返回最近 N 行
-      parameters:
-      - description: 命名空间
-        in: path
-        name: namespace
-        required: true
-        type: string
-      - description: Pod 名称
-        in: path
-        name: name
-        required: true
-        type: string
-      - description: 容器名（多容器时必填，默认第一个容器）
-        in: query
-        name: container
-        type: string
-      - description: 环境名（决定 kubeconfig，缺省取第一个启用环境）
-        in: query
-        name: environment
-        type: string
-      - description: 最近 N 秒的日志窗口
-        in: query
-        name: since
-        type: integer
-      - description: 最近 N 行（默认 500，最大 5000）
-        in: query
-        name: tail
-        type: integer
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: 成功
-          schema:
-            allOf:
-            - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/github_com_unideploy_unideploy_internal_service.PodLogResult'
-              type: object
-        "404":
-          description: Pod 不存在
-          schema:
-            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
-      security:
-      - BearerAuth: []
-      summary: Pod 日志
-      tags:
-      - Pod 管理
   /api/v1/pods/{namespace}/{name}/network-test:
     post:
       consumes:
@@ -7251,6 +8107,38 @@ paths:
       summary: 模板试渲染预览
       tags:
       - 构建模板
+  /api/v1/settings/build-templates/{id}/versions:
+    get:
+      description: 返回模板各版本不可变快照（正文与参数 schema，新版本在前）
+      parameters:
+      - description: 模板 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.BuildTemplateVersion'
+                  type: array
+              type: object
+        "404":
+          description: 构建模板不存在
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 构建模板版本历史
+      tags:
+      - 构建模板
   /api/v1/settings/gitlab/repos:
     get:
       description: 返回已配置的 GitLab 仓库（Token 不回显）
@@ -7859,7 +8747,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: 对指定 Deployment 反推 values 并生成 Chart.yaml/values.yaml/meta.yaml，不写入
+      description: 清洗指定工作负载并生成原生 YAML + kustomization.yaml 及 krusty 首同步零差异试渲染结果，不写入
       parameters:
       - description: 预览请求
         in: body
@@ -7884,7 +8772,7 @@ paths:
             $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
       security:
       - BearerAuth: []
-      summary: 预览反推结果
+      summary: 预览存量导入清单
       tags:
       - 存量接管
   /api/v1/takeover/scan:
@@ -8030,27 +8918,6 @@ paths:
       security:
       - BearerAuth: []
       summary: 重试失败项
-      tags:
-      - 存量接管
-  /api/v1/takeover/tasks/{id}/rollback:
-    post:
-      description: 此旧入口不再删除 ArgoCD Application 或 Git 文件；已有清理应在原任务明细中核验。
-      parameters:
-      - description: 任务 ID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
-      security:
-      - BearerAuth: []
-      summary: 批量外部回滚已暂停
       tags:
       - 存量接管
   /api/v1/tokens:
@@ -8332,52 +9199,6 @@ paths:
       summary: 绑定 SSO 身份
       tags:
       - 用户
-  /api/v1/users/{id}/role:
-    put:
-      consumes:
-      - application/json
-      description: 更新用户角色（admin/ops/developer）；不允许修改自己的角色
-      parameters:
-      - description: 用户 ID（UUID）
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: 新角色
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/internal_handler.UpdateRoleRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: 成功
-          schema:
-            allOf:
-            - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.User'
-              type: object
-        "400":
-          description: 参数校验失败
-          schema:
-            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
-        "403":
-          description: 仅管理员可操作
-          schema:
-            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
-        "404":
-          description: 用户不存在
-          schema:
-            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
-      security:
-      - BearerAuth: []
-      summary: 修改用户角色
-      tags:
-      - 用户
   /api/v1/users/{id}/roles:
     put:
       consumes:
@@ -8420,6 +9241,33 @@ paths:
       security:
       - BearerAuth: []
       summary: 为用户分配角色（多角色）
+      tags:
+      - 用户
+  /api/v1/users/options:
+    get:
+      description: 任意已登录用户按用户名或邮箱搜索活跃用户，仅返回 id/username/email（最多 50 条），供应用成员邀请下拉使用
+      parameters:
+      - description: 按用户名或邮箱模糊搜索
+        in: query
+        name: q
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/github_com_unideploy_unideploy_internal_repository.UserOption'
+                  type: array
+              type: object
+      security:
+      - BearerAuth: []
+      summary: 用户目录选项（轻量搜索）
       tags:
       - 用户
   /api/v1/webhooks/argocd:
@@ -8481,6 +9329,17 @@ paths:
           schema:
             $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
       summary: Git Webhook
+      tags:
+      - Webhook
+  /api/v1/webhooks/gitops:
+    post:
+      consumes:
+      - application/json
+      description: 接收 GitLab / GitHub 配置仓 push 事件，即时异步同步外部 Git 变更快照并失效漂移缓存（同时兼容源码仓流水线触发）
+      produces:
+      - application/json
+      responses: {}
+      summary: GitOps 配置仓 Webhook
       tags:
       - Webhook
   /api/v1/webhooks/jenkins:

@@ -49,14 +49,12 @@ export default function JenkinsSettingsPage() {
   })
 
   const testMutation = useMutation({
-    mutationFn: async () => {
-      const values = await form.validateFields()
-      return testJenkinsConnection({
+    mutationFn: (values: FormValues) =>
+      testJenkinsConnection({
         url: values.url.trim(),
         username: values.username.trim(),
         api_token: values.api_token || undefined,
-      })
-    },
+      }),
     onSuccess: (data) => message.success(data.message || 'Jenkins 连接成功'),
     onError: (error) => message.error(extractErrorMessage(error)),
   })
@@ -136,7 +134,12 @@ export default function JenkinsSettingsPage() {
               <Button
                 icon={<LinkOutlined />}
                 loading={testMutation.isPending}
-                onClick={() => testMutation.mutate()}
+                onClick={() => {
+                  void form
+                    .validateFields()
+                    .then((vals) => testMutation.mutate(vals))
+                    .catch(() => undefined)
+                }}
               >
                 测试连接
               </Button>

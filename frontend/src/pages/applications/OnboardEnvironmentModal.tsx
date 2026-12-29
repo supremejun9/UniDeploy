@@ -5,6 +5,7 @@ import {
   Button,
   Checkbox,
   Form,
+  Input,
   InputNumber,
   Modal,
   Radio,
@@ -84,6 +85,8 @@ export default function OnboardEnvironmentModal({
   const [portMode, setPortMode] = useState<'http' | 'worker'>('http')
   const [servicePort, setServicePort] = useState<number>(8080)
   const [createService, setCreateService] = useState<boolean>(true)
+  const [ingressHost, setIngressHost] = useState<string>('')
+  const [ingressClass, setIngressClass] = useState<string>('')
   const [selectedWorkloadKey, setSelectedWorkloadKey] = useState<string>('')
   const [targetContainer, setTargetContainer] = useState<string>('')
   const [includeServices, setIncludeServices] = useState<boolean>(true)
@@ -144,6 +147,8 @@ export default function OnboardEnvironmentModal({
     setPortMode('http')
     setServicePort(8080)
     setCreateService(true)
+    setIngressHost('')
+    setIngressClass('')
 
     // 智能探测同名未纳管负载 → 自动推荐场景 B（0 重启原地收编）
     const sameNameWorkload = unmanagedWorkloads.find((w) => w.name === app.name)
@@ -241,6 +246,12 @@ export default function OnboardEnvironmentModal({
         : {
             service_port: resolvedPort,
             create_service: portMode === 'worker' ? false : createService,
+            ...(portMode !== 'worker' && createService && ingressHost.trim()
+              ? {
+                  ingress_host: ingressHost.trim(),
+                  ...(ingressClass.trim() ? { ingress_class: ingressClass.trim() } : {}),
+                }
+              : {}),
           }),
     }
   }
@@ -255,15 +266,15 @@ export default function OnboardEnvironmentModal({
             ? `已 0 重启原地收编环境 ${targetEnv?.name ?? ''} 存量负载并生成 Kustomize 清单`
             : `已接入环境 ${targetEnv?.name ?? ''} 并初始化 envs/${targetEnv?.name ?? ''}/${app.name}/ 配置`,
       )
+      if (targetEnv) {
+        onBound(targetEnv.id)
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['application', app.id] }),
         queryClient.invalidateQueries({ queryKey: ['application-values'] }),
         queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] }),
         queryClient.invalidateQueries({ queryKey: ['pipeline', app.id] }),
       ])
-      if (targetEnv) {
-        onBound(targetEnv.id)
-      }
     },
   })
 
@@ -599,6 +610,31 @@ export default function OnboardEnvironmentModal({
                               同步生成 service.yaml
                             </Checkbox>
                           </Space>
+                        )}
+                        {portMode === 'http' && createService && (
+                          <div
+                            style={{
+                              width: '100%',
+                              display: 'grid',
+                              gridTemplateColumns: 'minmax(0, 1.4fr) minmax(0, 1fr)',
+                              gap: 8,
+                            }}
+                          >
+                            <Input
+                              size="small"
+                              aria-label="Ingress 域名"
+                              value={ingressHost}
+                              onChange={(e) => setIngressHost(e.target.value)}
+                              placeholder="Ingress 域名（可选，如 api.example.com）"
+                            />
+                            <Input
+                              size="small"
+                              aria-label="IngressClass"
+                              value={ingressClass}
+                              onChange={(e) => setIngressClass(e.target.value)}
+                              placeholder="IngressClass（可选，如 nginx）"
+                            />
+                          </div>
                         )}
                       </div>
                     )}

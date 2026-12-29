@@ -191,7 +191,10 @@ export default function TakeoverTaskPage() {
   )
   const retryableFailed = retryableItems.filter((item) => item.status === 'failed').length
   const conflictSkipped = retryableItems.filter(
-    (item) => item.status === 'skipped' && item.error.startsWith('模板文件已存在且内容不同'),
+    (item) =>
+      item.status === 'skipped' &&
+      (item.error.startsWith('模板文件已存在且内容不同') ||
+        item.error.startsWith('配置文件已存在且内容不同')),
   ).length
   const retryableCount = retryableFailed + conflictSkipped
   const unregisteredCount = items.filter(
@@ -237,10 +240,30 @@ export default function TakeoverTaskPage() {
         </Space>
       ),
     },
+    { title: '命名空间', dataIndex: 'namespace', width: 120 },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 132,
+      render: (status: TakeoverStatus, record) => {
+        if (record.graduated_at) {
+          return (
+            <Tooltip title={`已纳管（${record.graduated_at}）：ArgoCD 与 GitOps 配置目录已归属该应用`}>
+              <Tag color="purple">已纳管</Tag>
+            </Tooltip>
+          )
+        }
+        if (record.cleanup_argo_status === 'verified_absent') return <Tag color="green">清理已核验</Tag>
+        if (hasPendingCleanup(record)) return <Tag color="warning">清理待核验</Tag>
+        const sync =
+          status === 'success' && record.sync_status ? syncStatusMeta[record.sync_status] : undefined
+        return sync ? <Tag color={sync.color}>{sync.label}</Tag> : <ItemStatusTag status={status} />
+      },
+    },
     {
       title: '应用管理',
       key: 'registration',
-      width: 124,
+      width: 132,
       render: (_, record) => (
         <Space className="task-row-actions" size={8} wrap>
           {record.application_id ? (
@@ -273,49 +296,6 @@ export default function TakeoverTaskPage() {
         </Space>
       ),
     },
-    { title: '命名空间', dataIndex: 'namespace', width: 116 },
-    {
-      title: '模板',
-      dataIndex: 'template',
-      width: 118,
-      render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : '-'),
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      width: 132,
-      render: (status: TakeoverStatus, record) => {
-        if (record.graduated_at) {
-          return (
-            <Tooltip title={`已毕业（${record.graduated_at}）：ArgoCD 和模板仓资源已归属该应用`}>
-              <Tag color="purple">已毕业</Tag>
-            </Tooltip>
-          )
-        }
-        if (record.cleanup_argo_status === 'verified_absent') return <Tag color="green">清理已核验</Tag>
-        if (hasPendingCleanup(record)) return <Tag color="warning">清理待核验</Tag>
-        const sync =
-          status === 'success' && record.sync_status ? syncStatusMeta[record.sync_status] : undefined
-        return sync ? <Tag color={sync.color}>{sync.label}</Tag> : <ItemStatusTag status={status} />
-      },
-    },
-    {
-      title: '错误 / 原因',
-      dataIndex: 'error',
-      width: 240,
-      render: (reason: string, record) => {
-        const text = [reason, record.sync_error].filter(Boolean).join('\n')
-        if (!text) return '-'
-        return (
-          <Typography.Text
-            type={record.status === 'failed' || record.sync_status === 'failed' ? 'danger' : 'warning'}
-            style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
-          >
-            {text}
-          </Typography.Text>
-        )
-      },
-    },
     {
       title: 'ArgoCD',
       dataIndex: 'argocd_app_name',
@@ -333,6 +313,23 @@ export default function TakeoverTaskPage() {
         ) : (
           '-'
         ),
+    },
+    {
+      title: '错误 / 原因',
+      dataIndex: 'error',
+      width: 240,
+      render: (reason: string, record) => {
+        const text = [reason, record.sync_error].filter(Boolean).join('\n')
+        if (!text) return '-'
+        return (
+          <Typography.Text
+            type={record.status === 'failed' || record.sync_status === 'failed' ? 'danger' : 'warning'}
+            style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
+          >
+            {text}
+          </Typography.Text>
+        )
+      },
     },
     {
       title: '操作',
@@ -374,7 +371,7 @@ export default function TakeoverTaskPage() {
           )
         }
         return (
-          <Tooltip title="将 GitOps 清单同步到集群（需条目未毕业、同步状态为待同步/失败且环境未开启审批）">
+          <Tooltip title="将 GitOps 清单同步到集群（需同步状态为待同步/失败且环境未开启审批）">
             <Button
               type="link"
               loading={syncMutation.isPending && syncMutation.variables === record.id}
@@ -539,7 +536,7 @@ export default function TakeoverTaskPage() {
           type="warning"
           showIcon
           message="有未完成的历史清理"
-          description="平台不再发起新的外部清理。管理员可在原明细核验 ArgoCD 和模板仓证据；证据不足时保留清理记录。"
+          description="平台不再发起新的外部清理。管理员可在原明细核验 ArgoCD 和配置仓证据；证据不足时保留清理记录。"
         />
       )}
 
@@ -602,10 +599,10 @@ export default function TakeoverTaskPage() {
             checked={retryOverwrite}
             onChange={(e) => setRetryOverwrite(e.target.checked)}
           >
-            同时覆盖已存在的模板文件（overwrite）
+            同时覆盖已存在的配置文件（overwrite）
           </Checkbox>
           <Typography.Text type="warning" style={{ fontSize: 12 }}>
-            勾选后，模板文件冲突导致的跳过项也会以 overwrite 重新执行。每个任务最多重试 3 次。
+            勾选后，配置文件冲突导致的跳过项也会以 overwrite 重新执行。每个任务最多重试 3 次。
           </Typography.Text>
         </Space>
       </Modal>
@@ -741,16 +738,7 @@ export default function TakeoverTaskPage() {
               <Table<TakeoverTaskItem>
                 rowKey="id"
                 size="middle"
-                columns={[
-                  columns[0],
-                  columns[2],
-                  columns[3],
-                  columns[4],
-                  columns[1],
-                  columns[6],
-                  columns[5],
-                  columns[7],
-                ]}
+                columns={columns}
                 scroll={{ x: 'max-content' }}
                 dataSource={items}
                 pagination={{

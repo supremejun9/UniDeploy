@@ -30,6 +30,7 @@ vi.mock('../api/releaseTrains', () => ({
   deleteReleaseTrain: vi.fn(),
   startReleaseTrain: vi.fn(),
   advanceReleaseTrain: vi.fn(),
+  pauseReleaseTrain: vi.fn(),
   rollbackReleaseTrain: vi.fn(),
 }))
 

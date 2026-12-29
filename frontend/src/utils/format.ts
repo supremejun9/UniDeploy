@@ -15,6 +15,18 @@ export function formatDuration(seconds: number | null | undefined): string {
   return m > 0 ? `${h}h ${m}m` : `${h}h`
 }
 
+export function formatSize(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '-'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let i = 0
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024
+    i++
+  }
+  return `${value.toFixed(value >= 100 || i === 0 ? 0 : 1)} ${units[i]}`
+}
+
 /** 行首日志时间戳：[2026-12-07 10:11:46Z] / [2026-12-07 18:11:46+08:00] / 旧日志 [2026-12-07 03:34:05] */
 const LOG_TS_RE = /^\[(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:\d{2})?\]/
 

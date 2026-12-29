@@ -634,6 +634,34 @@ func (r *ApplicationRepository) FindByID(ctx context.Context, id string) (*model
 	return &app, nil
 }
 
+// FindByIDs 批量按 ID 查询未软删应用，消除按绑定行逐条 FindByID 的 N+1 查询。
+func (r *ApplicationRepository) FindByIDs(ctx context.Context, ids []string) (map[string]*model.Application, error) {
+	out := make(map[string]*model.Application, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var apps []model.Application
+	if err := r.db.WithContext(ctx).Where("id IN ?", ids).Find(&apps).Error; err != nil {
+		return nil, err
+	}
+	for i := range apps {
+		out[apps[i].ID] = &apps[i]
+	}
+	return out, nil
+}
+
+// DeleteSecretsByAppAndEnv 单环境解绑时软删该 (application_id, environment_id) 下的业务 Secret 记录。
+func (r *ApplicationRepository) DeleteSecretsByAppAndEnv(ctx context.Context, appID, envID string) error {
+	if appID == "" || envID == "" {
+		return nil
+	}
+	db := r.db.WithContext(ctx)
+	if !r.hasTable(db, &model.ApplicationSecret{}, "application_secrets") {
+		return nil
+	}
+	return db.Where("application_id = ? AND environment_id = ?", appID, envID).Delete(&model.ApplicationSecret{}).Error
+}
+
 // ApplicationOption 应用下拉选项（批次 3.8）：仅 id+name，避免详情页下拉
 // 拉全量 Application（gitops/takeover JSONB 大字段）
 type ApplicationOption struct {

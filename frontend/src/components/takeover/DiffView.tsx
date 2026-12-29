@@ -35,9 +35,9 @@ function parseDiff(diff: string): DiffLine[] {
 }
 
 const lineStyle: Record<DiffLine['type'], CSSProperties> = {
-  add: { background: 'color-mix(in srgb, var(--ud-success) 10%, transparent)', color: 'var(--ud-success)' },
-  del: { background: 'color-mix(in srgb, var(--ud-error) 10%, transparent)', color: 'var(--ud-error)' },
-  hunk: { background: 'color-mix(in srgb, var(--ud-running) 8%, transparent)', color: 'var(--ud-running)' },
+  add: { background: 'color-mix(in srgb, var(--ud-success) 12%, transparent)', color: 'var(--ud-success-text)' },
+  del: { background: 'color-mix(in srgb, var(--ud-error) 12%, transparent)', color: 'var(--ud-danger-text, var(--ud-error))' },
+  hunk: { background: 'color-mix(in srgb, var(--ud-running) 10%, transparent)', color: 'var(--ud-primary-text)' },
   meta: { color: 'var(--ud-text-tertiary)' },
 }
 
@@ -56,7 +56,7 @@ export default function DiffView({ diff, details }: DiffViewProps) {
       ),
     },
     {
-      title: '模板渲染值',
+      title: '期望渲染清单',
       dataIndex: 'rendered',
       width: '33%',
       render: (v: unknown) => (
@@ -84,7 +84,7 @@ export default function DiffView({ diff, details }: DiffViewProps) {
           }}
         >
           {parseDiff(diff).map((line) => (
-            <div key={line.key} style={{ ...lineStyle[line.type], whiteSpace: 'pre-wrap' }}>
+            <div key={line.key} style={{ ...lineStyle[line.type], whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
               {line.text || ' '}
             </div>
           ))}

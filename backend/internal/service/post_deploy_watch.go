@@ -331,32 +331,38 @@ func detectPodHealthAnomaly(baseline map[string]int32, current []PodHealthCheckI
 }
 
 func defaultCollectPodHealth(ctx context.Context, kubeconfig []byte, namespace, workloadKind, workloadName string) ([]PodHealthCheckItem, error) {
-	pods, err := k8s.ListWorkloadPods(ctx, kubeconfig, namespace, workloadKind, workloadName)
+	snaps, err := k8s.CollectWorkloadPodHealth(ctx, kubeconfig, namespace, workloadKind, workloadName)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]PodHealthCheckItem, 0, len(pods))
-	for _, p := range pods {
-		item := PodHealthCheckItem{
-			PodName:  p.Name,
-			Phase:    p.Status,
-			Ready:    true,
-			Restarts: p.Restarts,
+	order := make([]string, 0, len(snaps))
+	byPod := make(map[string]*PodHealthCheckItem, len(snaps))
+	for _, s := range snaps {
+		item, exists := byPod[s.PodName]
+		if !exists {
+			item = &PodHealthCheckItem{
+				PodName: s.PodName,
+				Ready:   true,
+			}
+			byPod[s.PodName] = item
+			order = append(order, s.PodName)
 		}
-		for _, c := range p.Containers {
-			if !c.Ready {
-				item.Ready = false
-			}
-			if c.State == "Waiting" && c.StateReason != "" {
-				item.WaitingReason = c.StateReason
-			}
-			if c.State == "Terminated" && c.StateReason != "" {
-				item.LastTermReason = c.StateReason
-			} else if c.LastStateReason != "" && item.LastTermReason == "" {
-				item.LastTermReason = c.LastStateReason
+		item.Restarts += s.Restarts
+		if s.CrashLoop || s.WaitingReason != "" {
+			item.Ready = false
+			if s.CrashLoop {
+				item.WaitingReason = "CrashLoopBackOff"
+			} else if item.WaitingReason == "" {
+				item.WaitingReason = s.WaitingReason
 			}
 		}
-		out = append(out, item)
+		if s.OOMKilled {
+			item.LastTermReason = "OOMKilled"
+		}
+	}
+	out := make([]PodHealthCheckItem, 0, len(order))
+	for _, name := range order {
+		out = append(out, *byPod[name])
 	}
 	return out, nil
 }

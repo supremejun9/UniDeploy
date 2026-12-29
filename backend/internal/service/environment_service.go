@@ -101,6 +101,11 @@ type CreateEnvironmentInput struct {
 	KubeconfigExpiresAt         *time.Time
 	BuildkitMode                string
 	BuildkitDaemonAddr          string
+	AutoArchiveGitTag           bool
+	ArchiveGitTagPrefix         string
+	AutoSleepEnabled            bool
+	AutoSleepCron               string
+	AutoWakeCron                string
 }
 
 type UpdateEnvironmentInput struct {
@@ -139,6 +144,11 @@ type UpdateEnvironmentInput struct {
 	ClearKubeconfigExpiresAt    bool
 	BuildkitMode                *string
 	BuildkitDaemonAddr          *string
+	AutoArchiveGitTag           *bool
+	ArchiveGitTagPrefix         *string
+	AutoSleepEnabled            *bool
+	AutoSleepCron               *string
+	AutoWakeCron                *string
 }
 
 type ConnectionComponentResult struct {
@@ -238,6 +248,15 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 	if err != nil {
 		return nil, err
 	}
+	tagPrefix := strings.TrimSpace(in.ArchiveGitTagPrefix)
+	if tagPrefix == "" {
+		tagPrefix = "release-"
+	}
+	sleepCron := strings.TrimSpace(in.AutoSleepCron)
+	wakeCron := strings.TrimSpace(in.AutoWakeCron)
+	if err := validateEnvironmentAutoSleep(isProduction, in.AutoSleepEnabled, sleepCron, wakeCron); err != nil {
+		return nil, err
+	}
 	env := &model.Environment{
 		Name:                        name,
 		EnvType:                     envType,
@@ -273,6 +292,11 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 		KubeconfigExpiresAt:         in.KubeconfigExpiresAt,
 		BuildkitMode:                bkMode,
 		BuildkitDaemonAddr:          bkAddr,
+		AutoArchiveGitTag:           in.AutoArchiveGitTag,
+		ArchiveGitTagPrefix:         tagPrefix,
+		AutoSleepEnabled:            in.AutoSleepEnabled,
+		AutoSleepCron:               sleepCron,
+		AutoWakeCron:                wakeCron,
 	}
 	if envType == model.EnvTypeHost {
 		env.K8sClusterURL = ""
@@ -533,6 +557,28 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 		env.BuildkitMode = bkMode
 		env.BuildkitDaemonAddr = bkAddr
 	}
+	if in.AutoArchiveGitTag != nil {
+		env.AutoArchiveGitTag = *in.AutoArchiveGitTag
+	}
+	if in.ArchiveGitTagPrefix != nil {
+		pfx := strings.TrimSpace(*in.ArchiveGitTagPrefix)
+		if pfx == "" {
+			pfx = "release-"
+		}
+		env.ArchiveGitTagPrefix = pfx
+	}
+	if in.AutoSleepEnabled != nil {
+		env.AutoSleepEnabled = *in.AutoSleepEnabled
+	}
+	if in.AutoSleepCron != nil {
+		env.AutoSleepCron = strings.TrimSpace(*in.AutoSleepCron)
+	}
+	if in.AutoWakeCron != nil {
+		env.AutoWakeCron = strings.TrimSpace(*in.AutoWakeCron)
+	}
+	if err := validateEnvironmentAutoSleep(env.IsProduction, env.AutoSleepEnabled, env.AutoSleepCron, env.AutoWakeCron); err != nil {
+		return nil, err
+	}
 	if err := s.validateApprovers(ctx, env); err != nil {
 		return nil, err
 	}
@@ -555,6 +601,19 @@ func validateBuildkitConfig(mode, daemonAddr string) (string, string, error) {
 		return "", "", errx.Validation("buildkit_mode 为 daemon 时必须提供 buildkit_daemon_addr")
 	}
 	return m, addr, nil
+}
+
+func validateEnvironmentAutoSleep(isProduction, autoSleepEnabled bool, sleepCron, wakeCron string) error {
+	if autoSleepEnabled && isProduction {
+		return errx.Validation("生产环境禁止开启定时自动休眠（auto_sleep_enabled）")
+	}
+	if sleepCron != "" && len(strings.Fields(sleepCron)) != 5 {
+		return errx.Validation("auto_sleep_cron 必须为标准 5 段 Cron 表达式（如 0 21 * * 1-5）")
+	}
+	if wakeCron != "" && len(strings.Fields(wakeCron)) != 5 {
+		return errx.Validation("auto_wake_cron 必须为标准 5 段 Cron 表达式（如 30 8 * * 1-5）")
+	}
+	return nil
 }
 
 // validateApprovers 部署审批或回滚审批任一开启都必须有审批人，
@@ -663,7 +722,7 @@ func (s *EnvironmentService) probeEnvironment(ctx context.Context, env *model.En
 		result.ArgoCD = ConnectionComponentResult{OK: false, Message: err.Error()}
 	} else {
 		projName := env.EffectiveArgoCDProject()
-		if _, perr := client.GetProject(ctx, projName); perr != nil {
+		if proj, perr := client.GetProject(ctx, projName); perr != nil {
 			if errors.Is(perr, argocd.ErrEndpointNotFound) && projName == model.DefaultArgoCDProject {
 				result.ArgoCD = ConnectionComponentResult{OK: true, Message: "连接成功", Version: info.Version}
 			} else {
@@ -672,6 +731,12 @@ func (s *EnvironmentService) probeEnvironment(ctx context.Context, env *model.En
 					Message: fmt.Sprintf("ArgoCD AppProject %q 不存在或无访问权限: %v", projName, perr),
 					Version: info.Version,
 				}
+			}
+		} else if destErr := validateArgoProjectDestinations(proj, env); destErr != nil {
+			result.ArgoCD = ConnectionComponentResult{
+				OK:      false,
+				Message: fmt.Sprintf("ArgoCD AppProject %q 目标权限校验未通过: %v", projName, destErr),
+				Version: info.Version,
 			}
 		} else {
 			result.ArgoCD = ConnectionComponentResult{
@@ -857,6 +922,109 @@ func (s *EnvironmentService) ProbeAllEnvironments(ctx context.Context) (probed i
 	}
 	wg.Wait()
 	return int(done.Load()), nil
+}
+
+func validateArgoProjectDestinations(proj map[string]any, env *model.Environment) error {
+	if proj == nil || env == nil {
+		return nil
+	}
+	spec, _ := proj["spec"].(map[string]any)
+	if spec == nil {
+		return nil
+	}
+	rawDests, ok := spec["destinations"].([]any)
+	if !ok || len(rawDests) == 0 {
+		return nil
+	}
+	wantServer := strings.TrimRight(strings.TrimSpace(env.EffectiveArgoCDDestinationServer()), "/")
+	altServer := strings.TrimRight(strings.TrimSpace(env.K8sClusterURL), "/")
+	wantNS := strings.TrimSpace(env.DefaultNamespace)
+
+	serverPermitted := false
+	nsPermitted := false
+	bothPermitted := false
+
+	for _, raw := range rawDests {
+		d, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		srvRule, _ := d["server"].(string)
+		srvRule = strings.TrimRight(strings.TrimSpace(srvRule), "/")
+		nameRule, _ := d["name"].(string)
+		nameRule = strings.TrimSpace(nameRule)
+		nsRule, _ := d["namespace"].(string)
+		nsRule = strings.TrimSpace(nsRule)
+
+		srvOK := false
+		if srvRule != "" {
+			srvOK = matchArgoGlob(srvRule, wantServer) || (altServer != "" && matchArgoGlob(srvRule, altServer))
+		} else if nameRule != "" {
+			srvOK = nameRule == "*" || (wantServer == model.DefaultArgoCDDestinationServer && nameRule == "in-cluster")
+		}
+
+		nsOK := false
+		if wantNS == "" {
+			nsOK = nsRule == "" || !strings.HasPrefix(nsRule, "!")
+		} else {
+			nsOK = matchArgoGlob(nsRule, wantNS)
+		}
+
+		if srvOK {
+			serverPermitted = true
+		}
+		if nsOK {
+			nsPermitted = true
+		}
+		if srvOK && nsOK {
+			bothPermitted = true
+			break
+		}
+	}
+	if bothPermitted {
+		return nil
+	}
+	if !serverPermitted && !nsPermitted {
+		return fmt.Errorf("spec.destinations 既未放行目标集群 Server (%s) 也未放行默认 Namespace (%s)", wantServer, wantNS)
+	}
+	if !serverPermitted {
+		return fmt.Errorf("spec.destinations 未放行目标集群 Server (%s)", wantServer)
+	}
+	return fmt.Errorf("spec.destinations 未放行默认 Namespace (%s)", wantNS)
+}
+
+func matchArgoGlob(pattern, value string) bool {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return false
+	}
+	if strings.HasPrefix(pattern, "!") {
+		return !matchArgoGlobPositive(strings.TrimPrefix(pattern, "!"), value)
+	}
+	return matchArgoGlobPositive(pattern, value)
+}
+
+func matchArgoGlobPositive(pattern, value string) bool {
+	if pattern == "*" {
+		return true
+	}
+	if !strings.Contains(pattern, "*") {
+		return strings.EqualFold(pattern, value)
+	}
+	parts := strings.Split(strings.ToLower(pattern), "*")
+	target := strings.ToLower(value)
+	if !strings.HasPrefix(target, parts[0]) {
+		return false
+	}
+	target = target[len(parts[0]):]
+	for i := 1; i < len(parts)-1; i++ {
+		idx := strings.Index(target, parts[i])
+		if idx < 0 {
+			return false
+		}
+		target = target[idx+len(parts[i]):]
+	}
+	return strings.HasSuffix(target, parts[len(parts)-1])
 }
 
 func validateURL(label string, value string) error {

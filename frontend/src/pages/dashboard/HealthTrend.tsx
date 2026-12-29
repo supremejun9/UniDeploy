@@ -7,7 +7,7 @@ import dayjs from 'dayjs'
 import { useThemeStore } from '../../stores/themeStore'
 import { formatDuration } from '../../utils/format'
 import EmptyState from '../../components/EmptyState'
-import { chartTheme, hexToRgba } from '../../theme/tokens'
+import { chartTheme, colors, hexToRgba } from '../../theme/tokens'
 import { dimTone, gradeTone } from './utils'
 import type { DashboardHealth, DashboardOverview, DashboardTrends, DoraSummary, HealthDimension, TrendPoint } from '../../types/dashboard'
 
@@ -151,7 +151,7 @@ export function HealthPanel({ query, loading }: { query: { data?: DashboardHealt
                   <stop offset="100%" stopColor="var(--ud-primary)" />
                 </linearGradient>
                 <filter id="ud-health-glow" x="-20%" y="-20%" width="140%" height="140%">
-                  <feDropShadow dx="0" dy="2" stdDeviation="2" floodColor="#2563EB" floodOpacity="0.22" />
+                  <feDropShadow dx="0" dy="2" stdDeviation="2" floodColor={colors.primary} floodOpacity="0.22" />
                 </filter>
               </defs>
               {GAUGE_TICKS.map((tk, idx) => (
@@ -515,13 +515,11 @@ export function TrendCard({
       <div ref={chartRef} style={{ width: '100%', flex: 1, minHeight: 220 }} />
       {trendsQuery.isError ? (
         <div className="ud-trend-empty">
-          <span className="ud-trend-empty-t">趋势数据加载失败</span>
+          <EmptyState description="趋势数据加载失败" />
         </div>
       ) : empty ? (
         <div className="ud-trend-empty">
-          <span className="ud-trend-empty-ic">📊</span>
-          <span className="ud-trend-empty-t">暂无趋势数据</span>
-          <span className="ud-trend-empty-s">发起一次构建或部署后自动生成</span>
+          <EmptyState description="暂无趋势数据，发起一次构建或部署后自动生成" />
         </div>
       ) : null}
     </div>

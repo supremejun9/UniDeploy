@@ -14,8 +14,7 @@
 | `alerts.yml` | 14 条业务告警规则（通知积压、平台事件积压/滞留/派发失败、成功率、外部/HTTP 错误率、approved 滞留、Pod 重启、配置漂移、Redis 连通性），compose/k8s 通用 |
 | `alerts-k8s.yml` | 5 条 K8s 专用备份告警（Job 失败、26h 未调度/未成功、absent 守卫），依赖 kube-state-metrics；compose 不加载（否则 absent 守卫持续误报） |
 
-`docker-compose.yml` 已将 prometheus + alertmanager 纳入部署拓扑（R03 告警闭环），
-`docker compose up -d` 即启动完整监控栈。
+`docker-compose.yml`（`builtin-monitoring` profile）与 K8s `deploy/components/monitoring/` 已将 Prometheus + Alertmanager + Grafana（含自动供应数据源与「UniDeploy 总览」仪表盘）纳入内置可插拔监控组件：当 `deploy/unideploy.yaml` 中 `monitoring.external: false`（默认）时，`./deploy/unideployctl.sh install` 自动部署完整监控栈；当 `monitoring.external: true` 时，可按本目录清单对接企业已有 Prometheus / `kube-prometheus-stack`。
 
 ## 快速接入
 
@@ -62,9 +61,9 @@ Operator 每 30 秒按后端 Service 端点抓取，随副本变化自动更新�
 - **令牌文件**：在 Prometheus 所在命名空间准备同值 Secret，只读挂载其 `METRICS_TOKEN` 键为 `/etc/prometheus/metrics_token`，或将 `bearer_token_file` 改成实际挂载路径。跨命名空间不能直接挂载后端的 Secret。
 - **配置格式**：自建 Prometheus 将 `scrape_configs` 下的 job 合并进主配置。Operator 的 `additionalScrapeConfigs` Secret 只接收 YAML job 列表（从 `- job_name: unideploy-backend` 开始），**不是**包含 `global` 或 `scrape_configs` 的完整文件；它不会自动创建令牌挂载或发现所需的 RBAC。
 
-#### 接入方式 3：集群完全没有监控栈
+#### 接入方式 3：集群没有外部监控栈（推荐直接使用内置 `deploy/components/monitoring`）
 
-建议先部署 kube-prometheus-stack（自带 Prometheus + Alertmanager + Operator + 常用告警），一行 Helm：
+若集群尚未部署 `kube-prometheus-stack`，在 `deploy/unideploy.yaml` 保持默认 `monitoring.external: false` 执行 `./deploy/unideployctl.sh install`（或使用 `deploy/overlays/{dev,prod}`），平台会自动部署原生 K8s API 形态的 `unideploy-prometheus`、`unideploy-alertmanager` 与预置数据源/总览大盘的 `unideploy-grafana`（无第三方 CRD 依赖）。如需在集群全局独立安装 `kube-prometheus-stack`，也可使用 Helm：
 
 ```bash
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
@@ -73,7 +72,7 @@ helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
   -n monitoring --create-namespace
 ```
 
-部署后回到接入方式 1。本仓库不交付监控栈部署清单。
+部署后将 `monitoring.external: true` 并回到接入方式 1。
 
 ### 告警规则加载（K8s）
 
@@ -109,7 +108,7 @@ helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
   set -eu
   check_dir=$(mktemp -d)
   trap 'rm -r "$check_dir"' EXIT
-  image=prom/prometheus:v3.14.0@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0
+  image=prom/prometheus:v3.14.0
   cp deploy/prometheus/{prometheus-compose,prometheus-k8s,prometheus-scrape,alerts,alerts-k8s}.yml "$check_dir/"
   printf '%s\n' dummy-token-for-config-check > "$check_dir/metrics_token"
   chmod 0755 "$check_dir"

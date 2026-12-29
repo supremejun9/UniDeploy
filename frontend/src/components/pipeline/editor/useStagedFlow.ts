@@ -1,5 +1,4 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import type { NodeChange, OnDelete, OnEdgesChange, XYPosition } from '@xyflow/react'
 import { makeDagEdge, nextNodeName, specOfItemType, specOfNodeType } from '../dagMeta'
 import {
   insertNodeAtRow,
@@ -20,7 +19,7 @@ import {
   removeNodeBridgingDeps,
   type TopologicalNodeSpec,
 } from './topologicalFlow'
-import type { DagFlowEdge, EditorFlowNode } from './types'
+import type { DagFlowEdge, EditorFlowNode, NodeChange, OnDelete, OnEdgesChange, XYPosition } from './types'
 import type { PipelineNodeType } from '../../../types/pipeline'
 
 /** 业务节点松手提交结果：snap=列内吸附 / move=跨列 / escape=落点在列外弹回 / blocked=与既有连线方向冲突被拒 */

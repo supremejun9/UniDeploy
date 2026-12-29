@@ -6,7 +6,8 @@ import type { ApplicationGitRefs } from '../../../api/applications'
 interface GitRefSelectProps {
   pipelineId?: string
   value?: string
-  onChange: (value: string) => void
+  onChange?: (value: string) => void
+  placeholder?: string
 }
 
 interface RefGroup {
@@ -30,7 +31,7 @@ function buildGroups(refs: ApplicationGitRefs | undefined): RefGroup[] {
 
 /** git_clone 节点的分支/Tag 选择：真实仓库列表分组展示（可搜索、可留空、可手输
  * 任意值）；拉取失败降级为纯文本输入并给出红色提示，不阻塞节点配置 */
-export default function GitRefSelect({ pipelineId, value, onChange }: GitRefSelectProps) {
+export default function GitRefSelect({ pipelineId, value, onChange, placeholder }: GitRefSelectProps) {
   const refsQuery = useQuery({
     queryKey: ['pipeline-git-refs', pipelineId],
     queryFn: () => listPipelineGitRefs(pipelineId!),
@@ -45,9 +46,9 @@ export default function GitRefSelect({ pipelineId, value, onChange }: GitRefSele
       <>
         <Input
           data-testid="prop-clone-ref-input"
-          placeholder="留空走触发参数（TAG → BRANCH → 默认分支）"
+          placeholder={placeholder ?? '留空走触发参数（TAG → BRANCH → 默认分支）'}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => onChange?.(e.target.value)}
         />
         {pipelineId && refsQuery.isError && (
           <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
@@ -64,8 +65,8 @@ export default function GitRefSelect({ pipelineId, value, onChange }: GitRefSele
       style={{ width: '100%' }}
       value={value}
       options={buildGroups(refsQuery.data)}
-      onChange={(v) => onChange(typeof v === 'string' ? v : '')}
-      placeholder="留空走触发参数；支持搜索或输入任意分支"
+      onChange={(v) => onChange?.(typeof v === 'string' ? v : '')}
+      placeholder={placeholder ?? '留空走触发参数；支持搜索或输入任意分支'}
       allowClear
       // AutoComplete 天然允许输入列表外值：过滤仅影响候选展示，不拦截提交。
       // option 含组节点（无 value，恒放行）与叶子节点两种形态，做安全收窄

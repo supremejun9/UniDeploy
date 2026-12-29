@@ -20,9 +20,7 @@ type fakeArgoCD struct {
 	created      map[string]any
 	updated      map[string]any
 	synced       []string
-	rollbackID   int
 	authorized   bool
-	historyJSON  string
 	version404   bool
 	userinfoFail bool
 }
@@ -67,15 +65,11 @@ func newFakeArgoCD(t *testing.T) *fakeArgoCD {
 	mux.HandleFunc("/api/v1/applications/user-service-dev", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			history := "[]"
-			if f.historyJSON != "" {
-				history = f.historyJSON
-			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{
 				"metadata": {"name": "user-service-dev", "resourceVersion": "42"},
 				"spec": {"source": {"repoURL": "old"}},
-				"status": {"health": {"status": "Progressing"}, "sync": {"status": "OutOfSync"}, "history": ` + history + `}
+				"status": {"health": {"status": "Progressing"}, "sync": {"status": "OutOfSync"}, "history": []}
 			}`))
 		case http.MethodPut:
 			body, _ := io.ReadAll(r.Body)
@@ -113,16 +107,6 @@ func newFakeArgoCD(t *testing.T) *fakeArgoCD {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status": "Synced"}`))
 	})
-	mux.HandleFunc("/api/v1/applications/user-service-dev/rollback", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var payload struct {
-			ID int `json:"id"`
-		}
-		_ = json.Unmarshal(body, &payload)
-		f.rollbackID = payload.ID
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{}`))
-	})
 	mux.HandleFunc("/api/v1/applications/user-service-dev/resource-tree", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"nodes": [
@@ -149,7 +133,9 @@ func testSpec() ApplicationSpec {
 }
 
 func TestRenderApplicationManifest(t *testing.T) {
-	manifest, err := RenderApplicationManifest(testSpec())
+	spec := testSpec()
+	spec.Kustomize = true
+	manifest, err := RenderApplicationManifest(spec)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -162,11 +148,13 @@ func TestRenderApplicationManifest(t *testing.T) {
 		"path: \"k8s/dev\"",
 		"server: \"https://k8s-dev.example.com:6443\"",
 		"namespace: \"user-service\"",
-		"value: \"v1.2.3\"",
 	} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("渲染结果缺少 %s:\n%s", want, s)
 		}
+	}
+	if strings.Contains(s, "helm:") {
+		t.Fatalf("纯 Kustomize 模板不应包含 helm 块:\n%s", s)
 	}
 }
 
@@ -184,10 +172,11 @@ func TestCreateApplication(t *testing.T) {
 	if source["repoURL"] != "https://git.example.com/gitops/user-service.git" {
 		t.Fatalf("repoURL 不匹配: %v", source["repoURL"])
 	}
-	params := source["helm"].(map[string]any)["parameters"].([]any)
-	tag := params[0].(map[string]any)["value"]
-	if tag != "v1.2.3" {
-		t.Fatalf("镜像参数不匹配: %v", tag)
+	if _, hasHelm := source["helm"]; hasHelm {
+		t.Fatalf("不应再渲染 legacy helm 块: %v", source)
+	}
+	if got := SpecInfoValue(f.created, "image.tag"); got != "v1.2.3" {
+		t.Fatalf("spec.info image.tag 不匹配: %q", got)
 	}
 }
 
@@ -251,6 +240,7 @@ func TestEnsureApplicationCheckedPatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			SetSpecInfoValue(live, "replicas", "5")
 			meta := live["metadata"].(map[string]any)
 			meta["uid"], meta["resourceVersion"] = "original", "42"
 			if tt.name == "missing version" {
@@ -290,7 +280,7 @@ func TestEnsureApplicationCheckedPatch(t *testing.T) {
 						{"op": "test", "path": "/metadata/uid", "value": "original"},
 						{"op": "test", "path": "/metadata/resourceVersion", "value": ver},
 						{"op": "test", "path": "/spec/project", "value": spec.Project},
-						{"op": "replace", "path": "/spec/source/helm/parameters/0/value", "value": spec.ImageTag},
+						{"op": "replace", "path": "/spec/info/0/value", "value": spec.ImageTag},
 					} {
 						if !maps.Equal(ops[i], want) {
 							t.Errorf("operation %d = %v, want %v", i, ops[i], want)
@@ -313,7 +303,7 @@ func TestEnsureApplicationCheckedPatch(t *testing.T) {
 						if tt.name == "replacement UID" {
 							meta["uid"] = "replacement"
 						}
-						_, _ = upsertHelmParameter(live["spec"].(map[string]any)["source"].(map[string]any), "replicaCount", "7")
+						SetSpecInfoValue(live, "replicas", "7")
 					}
 					patch, err := jsonpatch.DecodePatch([]byte(body["patch"]))
 					if err != nil {
@@ -348,9 +338,9 @@ func TestEnsureApplicationCheckedPatch(t *testing.T) {
 			}))
 			defer server.Close()
 			err = NewClient(server.URL, "test-token").EnsureApplicationChecked(t.Context(), spec, false, func(live, _ map[string]any) (bool, error) {
-				return PatchDeploymentImage(live["spec"].(map[string]any)["source"].(map[string]any), spec.ImageTag, "", 0)
+				return SetSpecInfoValue(live, "image.tag", spec.ImageTag), nil
 			}, func(live map[string]any) error {
-				if HelmParameterValue(live, "image.tag") != spec.ImageTag {
+				if SpecInfoValue(live, "image.tag") != spec.ImageTag {
 					return errors.New("target image missing")
 				}
 				return nil
@@ -367,7 +357,7 @@ func TestEnsureApplicationCheckedPatch(t *testing.T) {
 			if tt.name == "version conflict" || tt.name == "replacement UID" {
 				wantReplicas = "7"
 			}
-			if HelmParameterValue(live, "replicaCount") != wantReplicas || live["status"].(map[string]any)["health"].(map[string]any)["status"] != "Progressing" {
+			if SpecInfoValue(live, "replicas") != wantReplicas || live["status"].(map[string]any)["health"].(map[string]any)["status"] != "Progressing" {
 				t.Error("patch reset replicas or status")
 			}
 		})
@@ -463,7 +453,7 @@ func TestGetVersionFallbackToUserinfoWhenBlocked(t *testing.T) {
 	}
 }
 
-func TestSyncAndRollback(t *testing.T) {
+func TestSyncApplication(t *testing.T) {
 	f := newFakeArgoCD(t)
 	client := NewClient(f.server.URL, "test-token")
 	if err := client.SyncApplication(context.Background(), "user-service-dev"); err != nil {
@@ -472,173 +462,102 @@ func TestSyncAndRollback(t *testing.T) {
 	if len(f.synced) != 1 || f.synced[0] != "Bearer test-token" {
 		t.Fatal("sync 未携带认证")
 	}
-	if err := client.RollbackApplication(context.Background(), "user-service-dev", 5); err != nil {
-		t.Fatalf("rollback: %v", err)
+}
+
+func TestEnsureReplicasIgnoredByWorkloadKind(t *testing.T) {
+	dep := EnsureReplicasIgnored(nil, "Deployment")
+	if len(dep) != 1 || dep[0]["kind"] != "Deployment" {
+		t.Fatalf("Deployment HPA ignore mismatch: %+v", dep)
 	}
-	if f.rollbackID != 5 {
-		t.Fatalf("回滚 history id 不匹配: %d", f.rollbackID)
+	sts := EnsureReplicasIgnored(nil, "StatefulSet")
+	if len(sts) != 1 || sts[0]["kind"] != "StatefulSet" {
+		t.Fatalf("StatefulSet HPA ignore mismatch: %+v", sts)
+	}
+	cj := EnsureReplicasIgnored(nil, "CronJob")
+	if len(cj) != 0 {
+		t.Fatalf("CronJob should not inject /spec/replicas ignoreDifferences: %+v", cj)
 	}
 }
 
-// updateParamHandler 提供带 spec.source.helm.parameters 的应用 GET/PUT 处理器
-func updateParamHandler(t *testing.T, appJSON func() string, onPut func(updated map[string]any)) http.Handler {
-	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/applications/user-service-dev", func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(appJSON()))
-		case http.MethodPut:
-			body, _ := io.ReadAll(r.Body)
-			updated := map[string]any{}
-			_ = json.Unmarshal(body, &updated)
-			if onPut != nil {
-				onPut(updated)
+func TestDeleteApplicationWithCascadeClearsSyncPolicyAndFinalizersWithRetry(t *testing.T) {
+	t.Run("retries 409 and clears both syncPolicy and finalizers before non-cascade delete", func(t *testing.T) {
+		var mu sync.Mutex
+		var puts, deletes int
+		live := map[string]any{
+			"metadata": map[string]any{
+				"name":            "demo-prod",
+				"resourceVersion": "1",
+				"finalizers":      []any{"resources-finalizer.argocd.argoproj.io"},
+			},
+			"spec": map[string]any{
+				"project":    "prod",
+				"syncPolicy": map[string]any{"automated": map[string]any{"prune": true}},
+			},
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.Method {
+			case http.MethodGet:
+				_ = json.NewEncoder(w).Encode(live)
+			case http.MethodPut:
+				puts++
+				if puts == 1 {
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				var updated map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&updated)
+				live = updated
+				_ = json.NewEncoder(w).Encode(live)
+			case http.MethodDelete:
+				deletes++
+				meta, _ := live["metadata"].(map[string]any)
+				spec, _ := live["spec"].(map[string]any)
+				if _, hasFin := meta["finalizers"]; hasFin {
+					t.Errorf("finalizers must be cleared before DELETE")
+				}
+				if _, hasSP := spec["syncPolicy"]; hasSP {
+					t.Errorf("syncPolicy must be cleared before DELETE")
+				}
+				if r.URL.Query().Get("cascade") != "false" {
+					t.Errorf("expected cascade=false, got %s", r.URL.RawQuery)
+				}
+				_, _ = w.Write([]byte(`{}`))
 			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(body)
-		default:
-			w.WriteHeader(http.StatusMethodNotAllowed)
+		}))
+		defer srv.Close()
+
+		if err := NewClient(srv.URL, "tok").DeleteApplicationWithCascade(context.Background(), "demo-prod", "prod", false); err != nil {
+			t.Fatalf("DeleteApplicationWithCascade failed: %v", err)
+		}
+		if puts != 2 || deletes != 1 {
+			t.Fatalf("expected 2 PUTs (with 409 retry) and 1 DELETE, got puts=%d deletes=%d", puts, deletes)
 		}
 	})
-	return mux
-}
 
-func extractParam(t *testing.T, app map[string]any, key string) string {
-	t.Helper()
-	spec := app["spec"].(map[string]any)
-	source := spec["source"].(map[string]any)
-	helm := source["helm"].(map[string]any)
-	for _, p := range helm["parameters"].([]any) {
-		param := p.(map[string]any)
-		if param["name"] == key {
-			return param["value"].(string)
+	t.Run("propagates non-404 error from finalizer removal without calling DELETE", func(t *testing.T) {
+		var deletes int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet:
+				_, _ = w.Write([]byte(`{"metadata":{"name":"demo-prod","finalizers":["resources-finalizer.argocd.argoproj.io"]},"spec":{"project":"prod"}}`))
+			case http.MethodPut:
+				w.WriteHeader(http.StatusForbidden)
+			case http.MethodDelete:
+				deletes++
+			}
+		}))
+		defer srv.Close()
+
+		err := NewClient(srv.URL, "tok").DeleteApplicationWithCascade(context.Background(), "demo-prod", "prod", false)
+		if !errors.Is(err, ErrPermissionDenied) {
+			t.Fatalf("expected ErrPermissionDenied, got %v", err)
 		}
-	}
-	t.Fatalf("未找到参数 %s: %v", key, app)
-	return ""
-}
-
-func TestSetHelmParametersUpdatesExistingKey(t *testing.T) {
-	var putBody map[string]any
-	handler := updateParamHandler(t, func() string {
-		return `{
-			"metadata": {"name": "user-service-dev"},
-			"spec": {"source": {"repoURL": "old", "helm": {"parameters": [
-				{"name": "image.tag", "value": "v1.0.0"},
-				{"name": "replicaCount", "value": "1"}
-			]}}}
-		}`
-	}, func(updated map[string]any) { putBody = updated })
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-
-	client := NewClient(server.URL, "test-token")
-	if err := client.SetHelmParameters(context.Background(), "user-service-dev", map[string]string{"replicaCount": "3"}); err != nil {
-		t.Fatalf("update helm parameter: %v", err)
-	}
-	if got := extractParam(t, putBody, "replicaCount"); got != "3" {
-		t.Fatalf("replicaCount 应更新为 3，实际 %s", got)
-	}
-	if got := extractParam(t, putBody, "image.tag"); got != "v1.0.0" {
-		t.Fatalf("其他参数不应被修改，image.tag=%s", got)
-	}
-}
-
-func TestSetHelmParametersAppendsMissingKey(t *testing.T) {
-	var putBody map[string]any
-	handler := updateParamHandler(t, func() string {
-		return `{
-			"metadata": {"name": "user-service-dev"},
-			"spec": {"source": {"repoURL": "old", "helm": {"parameters": [
-				{"name": "image.tag", "value": "v1.0.0"}
-			]}}}
-		}`
-	}, func(updated map[string]any) { putBody = updated })
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-
-	client := NewClient(server.URL, "test-token")
-	if err := client.SetHelmParameters(context.Background(), "user-service-dev", map[string]string{"replicaCount": "5"}); err != nil {
-		t.Fatalf("update helm parameter: %v", err)
-	}
-	if got := extractParam(t, putBody, "replicaCount"); got != "5" {
-		t.Fatalf("缺失参数应被追加为 5，实际 %s", got)
-	}
-}
-
-func TestSetHelmParametersClampsReplicas(t *testing.T) {
-	var putBody map[string]any
-	handler := updateParamHandler(t, func() string {
-		return `{
-			"metadata": {"name": "user-service-dev"},
-			"spec": {"source": {"helm": {"parameters": [{"name": "replicaCount", "value": "3"}]}}}
-		}`
-	}, func(updated map[string]any) { putBody = updated })
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-
-	client := NewClient(server.URL, "test-token")
-	if err := client.SetHelmParameters(context.Background(), "user-service-dev", map[string]string{"replicaCount": "0"}); err != nil {
-		t.Fatalf("update helm parameter: %v", err)
-	}
-	if got := extractParam(t, putBody, "replicaCount"); got != "1" {
-		t.Fatalf("replicaCount<=0 应兜底为 1，实际 %s", got)
-	}
-}
-
-func TestSetHelmParametersSupportsSources(t *testing.T) {
-	var putBody map[string]any
-	handler := updateParamHandler(t, func() string {
-		return `{
-			"metadata": {"name": "user-service-dev"},
-			"spec": {"sources": [{"helm": {"parameters": [{"name": "replicaCount", "value": "2"}]}}]}
-		}`
-	}, func(updated map[string]any) { putBody = updated })
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-
-	client := NewClient(server.URL, "test-token")
-	if err := client.SetHelmParameters(context.Background(), "user-service-dev", map[string]string{"replicaCount": "4"}); err != nil {
-		t.Fatalf("update helm parameter: %v", err)
-	}
-	sources := putBody["spec"].(map[string]any)["sources"].([]any)
-	params := sources[0].(map[string]any)["helm"].(map[string]any)["parameters"].([]any)
-	if got := params[0].(map[string]any)["value"]; got != "4" {
-		t.Fatalf("spec.sources 中的 replicaCount 应更新为 4，实际 %v", got)
-	}
-}
-
-func TestSetHelmParametersMissingApplication(t *testing.T) {
-	f := newFakeArgoCD(t)
-	client := NewClient(f.server.URL, "test-token")
-	err := client.SetHelmParameters(context.Background(), "missing-app", map[string]string{"replicaCount": "3"})
-	if !errors.Is(err, ErrApplicationNotFound) {
-		t.Fatalf("期望 ErrApplicationNotFound，实际 %v", err)
-	}
-}
-
-func TestRenderUsesReplicaParamKey(t *testing.T) {
-	spec := testSpec()
-	spec.ReplicaParamKey = "replicas"
-	manifest, err := RenderApplicationManifest(spec)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	if !strings.Contains(string(manifest), "name: \"replicas\"") {
-		t.Fatalf("应渲染自定义副本参数键名:\n%s", manifest)
-	}
-	defaultManifest, err := RenderApplicationManifest(testSpec())
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	if !strings.Contains(string(defaultManifest), "name: \"replicaCount\"") {
-		t.Fatalf("默认应渲染 replicaCount:\n%s", defaultManifest)
-	}
-	if spec.ReplicaParamKey != "replicas" {
-		t.Fatal("渲染不应修改调用方的 spec")
-	}
+		if deletes != 0 {
+			t.Fatalf("DELETE must NOT run when finalizer clearing fails, got deletes=%d", deletes)
+		}
+	})
 }
 
 func TestGetVersionAndResourceTree(t *testing.T) {
@@ -720,36 +639,25 @@ func TestApplicationNamePathEscaped(t *testing.T) {
 
 func TestRenderApplicationMapPureGitOps(t *testing.T) {
 	base := testSpec()
-	base.ValuesFiles = []string{"../../apps/demo/values.yaml"}
-	base.UseValuesReplicas = true
+	base.Kustomize = true
 	base.PureGitOps = true
+	base.HPAManaged = true
+	base.WorkloadKind = "StatefulSet"
 
-	// 无 pullSecret 时不渲染 parameters（避免 helm.parameters 覆盖 Git values.yaml）
-	noSecret, err := RenderApplicationMap(base)
+	rendered, err := RenderApplicationMap(base)
 	if err != nil {
 		t.Fatalf("render pure gitops: %v", err)
 	}
-	helm := noSecret["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)
-	if _, exists := helm["parameters"]; exists {
-		t.Fatalf("纯 GitOps 且无拉取凭证时不应渲染 parameters，实际: %+v", helm["parameters"])
+	source := rendered["spec"].(map[string]any)["source"].(map[string]any)
+	if _, exists := source["helm"]; exists {
+		t.Fatalf("纯 GitOps Kustomize 不应渲染 helm 块: %+v", source)
 	}
-	if HelmParameterValue(noSecret, "image.tag") != "" {
-		t.Fatalf("纯 GitOps 不应渲染 image.tag 参数")
+	if SpecInfoValue(rendered, "image.tag") != "" {
+		t.Fatalf("纯 GitOps 不应渲染 spec.info image.tag")
 	}
-
-	// 有 pullSecret 时仅渲染 imagePullSecrets[N].name，依然不含 image.tag
-	withSecret := base
-	withSecret.ImagePullSecret = "unideploy-regcred-demo"
-	withSecret.ImagePullSecretIndex = 1
-	rendered, err := RenderApplicationMap(withSecret)
-	if err != nil {
-		t.Fatalf("render pure gitops with pull secret: %v", err)
-	}
-	if HelmParameterValue(rendered, "image.tag") != "" {
-		t.Fatalf("纯 GitOps 含拉取凭证时也不应渲染 image.tag")
-	}
-	if got := HelmParameterValue(rendered, ImagePullSecretParamKeyAt(1)); got != "unideploy-regcred-demo" {
-		t.Fatalf("期望保留 imagePullSecrets[1].name，实际 %q", got)
+	ig, _ := rendered["spec"].(map[string]any)["ignoreDifferences"].([]map[string]any)
+	if len(ig) != 1 || ig[0]["kind"] != "StatefulSet" {
+		t.Fatalf("HPAManaged StatefulSet 应注入 StatefulSet /spec/replicas 免管: %+v", ig)
 	}
 }
 

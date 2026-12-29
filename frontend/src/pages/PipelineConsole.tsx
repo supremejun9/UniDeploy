@@ -172,7 +172,9 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const noPipeline = axios.isAxiosError(pipeline.error) && pipeline.error.response?.status === 404
   const queryParams = {
     status,
+    ...(search?.trim() ? { search: search.trim() } : {}),
     created_after: createdAfter,
+    ...(createdBefore ? { created_before: createdBefore } : {}),
     application_id: applicationId,
     environment_id: environmentId,
     page,
@@ -610,8 +612,8 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
               padding: '10px 14px',
               marginBottom: 12,
               borderRadius: 8,
-              background: 'var(--ud-bg-subtle, rgba(128,128,128,0.06))',
-              border: '1px solid var(--ud-border-subtle, rgba(128,128,128,0.16))',
+              background: 'var(--ud-bg-subtle)',
+              border: '1px solid var(--ud-border-soft)',
             }}
           >
             <Space size={8} wrap>

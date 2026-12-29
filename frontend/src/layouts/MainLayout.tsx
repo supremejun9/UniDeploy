@@ -66,25 +66,30 @@ function can(ctx: MenuContext, perm: string): boolean {
   return hasPerm(ctx.user, ctx.permissions, perm)
 }
 
-// 路由 → 页面标题（Header 左侧展示）
-const pageTitles: Record<string, string> = {
-  '/dashboard': '仪表盘',
-  '/applications': '应用管理',
-  '/deployments': '部署控制台',
-  '/release-trains': '组合发版单',
-  '/records': '发布记录',
-  '/builds': '构建详情',
-  '/deployments/pending-approvals': '待审批',
-  // DAG 流水线详情族：/dag 前缀只命中编排页，不误吞 /dag-runs（后续以 - 相连）
-  '/pipelines/dag': '流水线编排',
-  '/pipelines/dag-runs': 'DAG 运行详情',
-  '/takeover/tasks': '纳管任务详情',
-  '/takeover/preview': '清单预览',
-  '/takeover': '存量纳管',
-  '/artifacts': '制品管理',
-  '/environments': '环境管理',
-  '/settings': '系统设置',
+interface RouteMetaItem {
+  prefix: string
+  title: string
+  group?: string
 }
+
+// 路由 → 页面标题与分组单一事实源（Header 面包屑、document.title 与屏幕阅读器播报共用；更具体前缀排在前面）
+const ROUTE_META: readonly RouteMetaItem[] = [
+  { prefix: '/deployments/pending-approvals', title: '待审批', group: '治理与制品' },
+  { prefix: '/pipelines/dag-runs', title: 'DAG 运行详情', group: '总览与交付' },
+  { prefix: '/pipelines/dag', title: '流水线编排', group: '总览与交付' },
+  { prefix: '/takeover/tasks', title: '纳管任务详情', group: '治理与制品' },
+  { prefix: '/takeover/preview', title: '清单预览', group: '治理与制品' },
+  { prefix: '/takeover', title: '存量纳管', group: '治理与制品' },
+  { prefix: '/release-trains', title: '组合发版单', group: '总览与交付' },
+  { prefix: '/dashboard', title: '仪表盘', group: '总览与交付' },
+  { prefix: '/applications', title: '应用管理', group: '总览与交付' },
+  { prefix: '/deployments', title: '部署控制台', group: '总览与交付' },
+  { prefix: '/records', title: '发布记录', group: '总览与交付' },
+  { prefix: '/builds', title: '构建详情', group: '总览与交付' },
+  { prefix: '/artifacts', title: '制品管理', group: '治理与制品' },
+  { prefix: '/environments', title: '环境管理', group: '基础设施与系统' },
+  { prefix: '/settings', title: '系统设置', group: '基础设施与系统' },
+]
 
 function buildMenuItems(
   ctx: MenuContext,
@@ -145,8 +150,9 @@ function buildMenuItems(
                 justifyContent: 'center',
                 fontSize: 12,
                 fontWeight: 700,
+                fontVariantNumeric: 'tabular-nums',
                 background: 'color-mix(in srgb, var(--ud-warning) 18%, var(--ud-mix-base))',
-                color: 'var(--ud-warning)',
+                color: 'var(--ud-warning-text)',
                 borderRadius: 999,
               }}
             >
@@ -191,25 +197,20 @@ function buildMenuItems(
   return groups
 }
 
-const ROUTE_GROUP_PREFIXES: ReadonlyArray<readonly [string, string]> = [
-  ['/deployments/pending-approvals', '治理与制品'],
-  ['/artifacts', '治理与制品'],
-  ['/takeover', '治理与制品'],
-  ['/environments', '基础设施与系统'],
-  ['/settings', '基础设施与系统'],
-  ['/dashboard', '总览与交付'],
-  ['/applications', '总览与交付'],
-  ['/deployments', '总览与交付'],
-  ['/release-trains', '总览与交付'],
-  ['/records', '总览与交付'],
-]
+function resolveRouteMeta(pathname: string): RouteMetaItem | null {
+  const normalized = pathname === '/' ? '/dashboard' : pathname
+  if (isDeploymentDetailPath(normalized)) {
+    return { prefix: '/deployments', title: '部署详情', group: '总览与交付' }
+  }
+  return (
+    ROUTE_META.find(
+      ({ prefix }) => normalized === prefix || normalized.startsWith(`${prefix}/`),
+    ) ?? null
+  )
+}
 
 function resolveRouteGroup(pathname: string): string | null {
-  const normalized = pathname === '/' ? '/dashboard' : pathname
-  const hit = ROUTE_GROUP_PREFIXES.find(
-    ([prefix]) => normalized === prefix || normalized.startsWith(`${prefix}/`),
-  )
-  return hit ? hit[1] : null
+  return resolveRouteMeta(pathname)?.group ?? null
 }
 
 const SIDER_COLLAPSE_KEY = 'ud.sider-collapsed'
@@ -237,16 +238,9 @@ const THEME_MENU_ITEMS: MenuProps['items'] = [
 const isDeploymentDetailPath = (pathname: string) =>
   /^\/deployments\/(?!pending-approvals(?:\/|$)|history(?:\/|$))[^/]+$/.test(pathname)
 
-// 路由 → 页面标题（Header 左侧展示）；取最长前缀匹配，详情页归入其列表页标题
+// 路由 → 页面标题（Header 左侧展示）
 function resolveTitle(pathname: string): string {
-  if (isDeploymentDetailPath(pathname)) return '部署详情'
-  let best = ''
-  for (const key of Object.keys(pageTitles)) {
-    if ((pathname === key || pathname.startsWith(`${key}/`)) && key.length > best.length) {
-      best = key
-    }
-  }
-  return pageTitles[best] ?? 'UniDeploy'
+  return resolveRouteMeta(pathname)?.title ?? 'UniDeploy'
 }
 
 // 窄屏判定复用 theme/hooks 的全站唯一断点 hook（<992px）：
@@ -308,27 +302,8 @@ function ControlPlaneStatus() {
   )
 }
 
-// 路由 → 页面名：用于 document.title 与屏幕阅读器导航播报（更具体的路径排在前面）
-const ROUTE_TITLES: ReadonlyArray<readonly [string, string]> = [
-  ['/deployments/pending-approvals', '待审批'],
-  ['/dashboard', '仪表盘'],
-  ['/release-trains', '组合发版单'],
-  ['/applications', '应用管理'],
-  ['/deployments', '部署控制台'],
-  ['/records', '发布记录'],
-  ['/builds', '构建详情'],
-  ['/artifacts', '制品管理'],
-  ['/environments', '环境管理'],
-  ['/pipelines', '流水线'],
-  ['/takeover/tasks', '纳管任务详情'],
-  ['/takeover/preview', '清单预览'],
-  ['/takeover', '存量纳管'],
-  ['/settings', '系统设置'],
-]
-
 function routeTitle(pathname: string): string {
-  if (isDeploymentDetailPath(pathname)) return '部署详情'
-  return ROUTE_TITLES.find(([prefix]) => pathname.startsWith(prefix))?.[1] ?? ''
+  return resolveRouteMeta(pathname)?.title ?? ''
 }
 
 export default function MainLayout() {
@@ -443,6 +418,8 @@ export default function MainLayout() {
   const selectedKey =
     location.pathname === '/' ? '/dashboard' : resolveMenuKey(location.pathname)
   const isMobile = useIsMobile()
+  const isCompactSider = useIsMobile(1340)
+  const siderWidth = isCompactSider ? 196 : 220
   const focusMode = isFocusPath(location.pathname)
   // 运行详情预览为整页沉浸式（无侧栏）：保留返回与「查看编排」作为导航出口
   const hideSider = focusMode && location.pathname.startsWith('/pipelines/dag-runs')
@@ -504,7 +481,7 @@ export default function MainLayout() {
                 <Tag
                   key={r}
                   color={r === 'admin' ? 'gold' : r === 'ops' ? 'purple' : 'blue'}
-                  style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px' }}
+                  style={{ marginInlineEnd: 0, fontSize: 12, lineHeight: '18px' }}
                 >
                   {roleLabels[r] ?? r}
                 </Tag>
@@ -526,7 +503,10 @@ export default function MainLayout() {
   const pageTitle = resolveTitle(location.pathname === '/' ? '/dashboard' : location.pathname)
 
   const brandBlock = (collapsedView: boolean) => (
-    <div className={`ud-sider-brand${collapsedView ? ' ud-sider-brand-collapsed' : ''}`}>
+    <div
+      className={`ud-sider-brand${collapsedView ? ' ud-sider-brand-collapsed' : ''}`}
+      style={!collapsedView && isCompactSider ? { padding: '0 14px' } : undefined}
+    >
       <span className="ud-brand-mark">U</span>
       {!collapsedView && (
         <div style={{ minWidth: 0 }}>
@@ -555,7 +535,11 @@ export default function MainLayout() {
         navigate(key)
         setMobileNavOpen(false)
       }}
-      style={{ background: 'transparent', borderInlineEnd: 'none', paddingInline: 12 }}
+      style={{
+        background: 'transparent',
+        borderInlineEnd: 'none',
+        paddingInline: !inlineCollapsed && isCompactSider ? 8 : 12,
+      }}
     />
   )
 
@@ -590,8 +574,7 @@ export default function MainLayout() {
         </Drawer>
       ) : hideSider ? null : (
         <Sider
-          /* 原型：w-64（256px） */
-          width={256}
+          width={siderWidth}
           collapsedWidth={64}
           collapsed={collapsedView}
           trigger={null}
@@ -637,7 +620,7 @@ export default function MainLayout() {
             zIndex: 100,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
             {/* 顶栏汉堡仅窄屏：打开导航抽屉；桌面折叠控制已移至侧栏底部 */}
             {isMobile && (
               <Button
@@ -651,67 +634,52 @@ export default function MainLayout() {
               />
             )}
             {detailAppId ? (
-              <nav
-                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
-                aria-label="面包屑"
-              >
-                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/applications')}>
+              <nav className="ud-topbar-trail" aria-label="面包屑">
+                <Typography.Link className="ud-topbar-link" onClick={() => navigate('/applications')}>
                   应用管理
                 </Typography.Link>
-                <Typography.Text type="secondary">/</Typography.Text>
-                <Typography.Text strong data-testid="page-title" ellipsis style={{ maxWidth: 320 }}>
+                <span className="ud-topbar-sep" aria-hidden="true">/</span>
+                <Typography.Text strong className="ud-topbar-title" data-testid="page-title" ellipsis style={{ maxWidth: 320 }}>
                   {detailAppData?.name ?? (isLoadingDetail ? '加载中…' : detailAppId.slice(0, 8))}
                 </Typography.Text>
               </nav>
             ) : buildDetailId ? (
-              <nav
-                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
-                aria-label="面包屑"
-              >
-                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/records?tab=builds')}>
+              <nav className="ud-topbar-trail" aria-label="面包屑">
+                <Typography.Link className="ud-topbar-link" onClick={() => navigate('/records?tab=builds')}>
                   发布记录
                 </Typography.Link>
-                <Typography.Text type="secondary">/</Typography.Text>
-                <Typography.Text strong data-testid="page-title">
+                <span className="ud-topbar-sep" aria-hidden="true">/</span>
+                <Typography.Text strong className="ud-topbar-title" data-testid="page-title">
                   构建详情
                 </Typography.Text>
               </nav>
             ) : isDeploymentDetailPath(location.pathname) ? (
-              <nav
-                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
-                aria-label="面包屑"
-              >
-                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/records?tab=deploys')}>
+              <nav className="ud-topbar-trail" aria-label="面包屑">
+                <Typography.Link className="ud-topbar-link" onClick={() => navigate('/records?tab=deploys')}>
                   发布记录
                 </Typography.Link>
-                <Typography.Text type="secondary">/</Typography.Text>
-                <Typography.Text strong data-testid="page-title">
+                <span className="ud-topbar-sep" aria-hidden="true">/</span>
+                <Typography.Text strong className="ud-topbar-title" data-testid="page-title">
                   部署详情
                 </Typography.Text>
               </nav>
             ) : location.pathname === '/takeover/preview' ? (
-              <nav
-                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
-                aria-label="面包屑"
-              >
-                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/takeover')}>
+              <nav className="ud-topbar-trail" aria-label="面包屑">
+                <Typography.Link className="ud-topbar-link" onClick={() => navigate('/takeover')}>
                   存量纳管
                 </Typography.Link>
-                <Typography.Text type="secondary">/</Typography.Text>
-                <Typography.Text strong data-testid="page-title">
+                <span className="ud-topbar-sep" aria-hidden="true">/</span>
+                <Typography.Text strong className="ud-topbar-title" data-testid="page-title">
                   清单预览
                 </Typography.Text>
               </nav>
             ) : location.pathname.startsWith('/takeover/tasks/') ? (
-              <nav
-                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
-                aria-label="面包屑"
-              >
-                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/takeover')}>
+              <nav className="ud-topbar-trail" aria-label="面包屑">
+                <Typography.Link className="ud-topbar-link" onClick={() => navigate('/takeover')}>
                   存量纳管
                 </Typography.Link>
-                <Typography.Text type="secondary">/</Typography.Text>
-                <Typography.Text strong data-testid="page-title">
+                <span className="ud-topbar-sep" aria-hidden="true">/</span>
+                <Typography.Text strong className="ud-topbar-title" data-testid="page-title">
                   纳管任务详情
                 </Typography.Text>
               </nav>
@@ -725,14 +693,14 @@ export default function MainLayout() {
                     </span>
                   </>
                 )}
-                <Typography.Text strong data-testid="page-title">
+                <Typography.Text strong className="ud-topbar-title" data-testid="page-title">
                   {pageTitle}
                 </Typography.Text>
               </div>
             )}
           </div>
           {/* Header 默认继承 56px 行高，会把纯文本按钮撑高溢出；此处收回正常行高 */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, lineHeight: 'normal' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, lineHeight: 'normal', flexShrink: 0 }}>
             <button
               type="button"
               className="ud-cmd-trigger"
@@ -742,7 +710,10 @@ export default function MainLayout() {
               aria-label={`打开全局搜索（${PALETTE_KBD}）`}
             >
               <SearchOutlined />
-              <span className="ud-cmd-trigger-text">搜索或跳转…</span>
+              <span className="ud-cmd-trigger-text">
+                <span className="ud-cmd-trigger-long">搜索或跳转…</span>
+                <span className="ud-cmd-trigger-short">搜索…</span>
+              </span>
               <kbd className="ud-cmd-trigger-kbd">{PALETTE_KBD}</kbd>
             </button>
             {/* 全局上下文：实时通道状态，窄屏只保留圆点 */}

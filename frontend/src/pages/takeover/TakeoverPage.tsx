@@ -414,7 +414,7 @@ function Workbench({ userID }: { userID: string }) {
               <Tag>sidecar</Tag>
             </Tooltip>,
           )
-        if (tags.length === 0) return <span style={{ color: 'var(--ud-text-quaternary, #bfbfbf)' }}>-</span>
+        if (tags.length === 0) return <span style={{ color: 'var(--ud-text-tertiary)' }}>-</span>
         return (
           <Space size={4} wrap>
             {tags}
@@ -467,7 +467,7 @@ function Workbench({ userID }: { userID: string }) {
           <div className="takeover-intro-grid">
             <div className="takeover-intro-cell">
               <b>会做什么</b>
-              <span>读取命名空间与 Deployment，生成待接管列表与模板匹配结果</span>
+              <span>读取命名空间与 Deployment，生成待接管列表与原生 Kustomize 清单预检结果</span>
             </div>
             <div className="takeover-intro-cell">
               <b>不会改什么</b>

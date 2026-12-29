@@ -834,8 +834,7 @@ export default function DeploymentDetailPanel({ deploymentId, onClose, onRecordL
                     <Table<ResourceNode>
                       rowKey={(n) => `${n.kind}/${n.namespace}/${n.name}`}
                       size="small"
-                      tableLayout="fixed"
-                      scroll={{ x: 700 }}
+                      scroll={{ x: 'max-content' }}
                       columns={resourceColumns}
                       dataSource={sortedResources}
                       loading={statusLoading && !status}

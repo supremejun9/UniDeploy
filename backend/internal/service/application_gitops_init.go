@@ -29,6 +29,8 @@ type GreenfieldOptions struct {
 	MemoryLimit     string
 	ServicePort     int32
 	CreateService   bool
+	IngressHost     string
+	IngressClass    string
 	// CloneFromEnvID 非空时从该环境已有清单克隆骨架（CloneEnvManifests）
 	CloneFromEnvID string
 }
@@ -174,7 +176,7 @@ func (s *ApplicationService) initializeEnvGitOps(ctx context.Context, app *model
 	}
 	client := gitlab.NewClient(repo.URL, repo.Token, gitlab.WithRetries(1))
 	dir := kustomize.EnvAppDir(env.Name, app.Name)
-	header := kustomize.HeaderMeta{EnvName: env.Name, Namespace: namespace, AppName: app.Name, WorkloadKind: model.WorkloadKindDeployment, WorkloadName: workload}
+	header := buildEnvHeaderMeta(env, namespace, app.Name, model.WorkloadKindDeployment, workload)
 	image, pullSecret, err := s.envInitialImage(ctx, app, env)
 	if err != nil {
 		return nil, err
@@ -216,12 +218,18 @@ func (s *ApplicationService) initializeEnvGitOps(ctx context.Context, app *model
 		if opts.ServicePort < 0 || opts.ServicePort > 65535 {
 			return nil, errx.Validation("service_port 必须在 1-65535 之间")
 		}
+		ingressHost := strings.TrimSpace(opts.IngressHost)
+		if ingressHost != "" && opts.ServicePort <= 0 {
+			return nil, errx.Validation("配置 ingress_host 时必须指定大于 0 的 service_port")
+		}
+		createSvc := (opts.CreateService || ingressHost != "") && opts.ServicePort > 0
 		files, _, err = kustomize.BuildGreenfieldManifests(kustomize.GreenfieldInput{
 			Header: header, WorkloadName: workload, TargetContainer: container, InitialImage: image,
 			Replicas: replicas, PullSecretName: pullSecret,
 			CPURequest: strings.TrimSpace(opts.CPURequest), MemoryRequest: strings.TrimSpace(opts.MemoryRequest),
 			CPULimit: cpuLimit, MemoryLimit: memLimit,
-			ServicePort: opts.ServicePort, CreateService: opts.CreateService && opts.ServicePort > 0,
+			ServicePort: opts.ServicePort, CreateService: createSvc,
+			IngressHost: ingressHost, IngressClass: strings.TrimSpace(opts.IngressClass),
 		})
 		if err != nil {
 			return nil, errx.Validation("生成 Kustomize 清单失败: " + err.Error())

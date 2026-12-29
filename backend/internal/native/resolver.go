@@ -46,10 +46,12 @@ type EnvSource interface {
 // （如统一在测试 K8s 集群运行构建 Job Pod，实现生产集群 0 特权构建 Pod）。
 // 无环境绑定的存量流水线回退默认客户端（BUILDER_KUBECONFIG / in-cluster）。
 type Resolver struct {
-	def     *Client
-	envs    EnvSource
-	mu      sync.Mutex
-	clients map[string]cachedClient
+	def               *Client
+	envs              EnvSource
+	defaultMode       string
+	defaultDaemonAddr string
+	mu                sync.Mutex
+	clients           map[string]cachedClient
 }
 
 type cachedClient struct {
@@ -61,6 +63,43 @@ type cachedClient struct {
 // envs 为 nil 时仅支持默认集群（等价于直接使用 def）
 func NewResolver(def *Client, envs EnvSource) *Resolver {
 	return &Resolver{def: def, envs: envs, clients: make(map[string]cachedClient)}
+}
+
+// SetDefaultBuildkitOptions 注入平台级默认 BuildKit 执行模式与守护池地址（BUILDKIT_MODE / BUILDKIT_DAEMON_ADDR）；
+// 当环境未绑定或环境自身保持默认 job 模式且未配置独立 daemon 地址时自动回退平台级配置。
+func (r *Resolver) SetDefaultBuildkitOptions(mode, daemonAddr string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.defaultMode = strings.ToLower(strings.TrimSpace(mode))
+	r.defaultDaemonAddr = strings.TrimSpace(daemonAddr)
+	r.mu.Unlock()
+}
+
+func (r *Resolver) fallbackBuildkitOptions(envMode, envDaemonAddr string) (string, string) {
+	if r == nil {
+		return envMode, envDaemonAddr
+	}
+	r.mu.Lock()
+	defMode := r.defaultMode
+	defAddr := r.defaultDaemonAddr
+	r.mu.Unlock()
+
+	envMode = strings.TrimSpace(envMode)
+	envDaemonAddr = strings.TrimSpace(envDaemonAddr)
+	if (envMode == "" || strings.EqualFold(envMode, BuildkitModeJob)) && envDaemonAddr == "" {
+		if defMode != "" || defAddr != "" {
+			if defMode != "" {
+				return defMode, defAddr
+			}
+			return envMode, defAddr
+		}
+	}
+	if strings.EqualFold(envMode, BuildkitModeDaemon) && envDaemonAddr == "" && defAddr != "" {
+		return envMode, defAddr
+	}
+	return envMode, envDaemonAddr
 }
 
 // Default 默认集群客户端（无环境绑定的存量行为）
@@ -163,17 +202,21 @@ func (r *Resolver) Client(ctx context.Context, locator string) (*Client, string,
 }
 
 // ResolveBuildkitOptions 按环境（遵循 build_env_id 转发链）解析构建集群的 BuildKit 执行模式与常驻守护池地址。
+// 当环境未绑定、未配置或保持默认 job 模式且无独立 daemon 地址时，回退平台级默认配置。
 func (r *Resolver) ResolveBuildkitOptions(ctx context.Context, envID string) (mode, daemonAddr string) {
-	if r == nil || r.envs == nil {
+	if r == nil {
 		return "", ""
 	}
 	cur := strings.TrimSpace(envID)
+	if cur == "" || r.envs == nil {
+		return r.fallbackBuildkitOptions("", "")
+	}
 	visited := make(map[string]bool)
 	for cur != "" && !visited[cur] {
 		visited[cur] = true
 		env, err := r.envs.FindByID(ctx, cur)
 		if err != nil || env == nil {
-			return "", ""
+			return r.fallbackBuildkitOptions("", "")
 		}
 		if env.BuildEnvID != nil {
 			next := strings.TrimSpace(*env.BuildEnvID)
@@ -182,9 +225,9 @@ func (r *Resolver) ResolveBuildkitOptions(ctx context.Context, envID string) (mo
 				continue
 			}
 		}
-		return strings.TrimSpace(env.BuildkitMode), strings.TrimSpace(env.BuildkitDaemonAddr)
+		return r.fallbackBuildkitOptions(env.BuildkitMode, env.BuildkitDaemonAddr)
 	}
-	return "", ""
+	return r.fallbackBuildkitOptions("", "")
 }
 
 func clientsetFromKubeconfig(kubeconfig []byte) (kubernetes.Interface, error) {

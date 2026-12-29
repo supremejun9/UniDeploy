@@ -81,7 +81,9 @@ export async function listPipelineRuns(params: {
   pipeline_id?: string
   application_id?: string
   status?: string
+  search?: string
   created_after?: string
+  created_before?: string
   /** 环境过滤：返回归属该环境流水线或经 DAG 部署节点部署到该环境的 run */
   environment_id?: string
   page?: number

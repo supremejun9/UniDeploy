@@ -90,6 +90,16 @@ func (h *ReleaseTrainHandler) Advance(c *gin.Context) {
 	response.OK(c, train)
 }
 
+// Pause POST /api/v1/release-trains/:id/pause
+func (h *ReleaseTrainHandler) Pause(c *gin.Context) {
+	train, err := h.svc.Pause(c.Request.Context(), c.Param("id"), middleware.GetUser(c))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, train)
+}
+
 type RollbackReleaseTrainRequest struct {
 	Reason string `json:"reason"`
 }

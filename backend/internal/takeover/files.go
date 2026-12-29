@@ -127,10 +127,10 @@ type PreviewItem struct {
 	Containers            []string          `json:"containers,omitempty"`
 	PlaintextSensitiveEnv []string          `json:"plaintext_sensitive_env,omitempty"`
 	HPAManaged            bool              `json:"hpa_managed"`
-	DeploymentYAML    string            `json:"deployment_yaml"`
-	KustomizationYAML string            `json:"kustomization_yaml"`
-	Files             map[string]string `json:"files"`
-	RenderedYAML      string            `json:"rendered_yaml"`
+	DeploymentYAML        string            `json:"deployment_yaml"`
+	KustomizationYAML     string            `json:"kustomization_yaml"`
+	Files                 map[string]string `json:"files"`
+	RenderedYAML          string            `json:"rendered_yaml"`
 	// 兼容旧版字段（ChartYAML/MetaYAML 置空，ValuesYAML 映射 kustomization.yaml）
 	Template         string       `json:"template,omitempty"`
 	Confidence       float64      `json:"confidence,omitempty"`

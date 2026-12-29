@@ -17,33 +17,6 @@ spec:
     repoURL: "{{ .RepoURL }}"
     targetRevision: "{{ .TargetRevision }}"
     path: "{{ .Path }}"
-    {{- if .IsHelmMode }}
-    helm:
-      {{- if .ReleaseName }}
-      releaseName: {{ printf "%q" .ReleaseName }}
-      {{- end }}
-      {{- if .ValuesFiles }}
-      valueFiles:
-      {{- range .ValuesFiles }}
-        - {{ printf "%q" . }}
-      {{- end }}
-      {{- end }}
-      {{- if and (not .Takeover) (or (not .PureGitOps) (ne .ImagePullSecret "") (not .UseValuesReplicas)) }}
-      parameters:
-        {{- if not .PureGitOps }}
-        - name: image.tag
-          value: "{{ .ImageTag }}"
-        {{- end }}
-        {{- if .ImagePullSecret }}
-        - name: "imagePullSecrets[{{ .ImagePullSecretIndex }}].name"
-          value: "{{ .ImagePullSecret }}"
-        {{- end }}
-        {{- if not .UseValuesReplicas }}
-        - name: "{{ .ReplicaParamKey }}"
-          value: "{{ .Replicas }}"
-        {{- end }}
-      {{- end }}
-    {{- end }}
   destination:
     server: "{{ .DestinationServer }}"
     namespace: "{{ .DestinationNamespace }}"

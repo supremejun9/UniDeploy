@@ -41,9 +41,19 @@ export async function listAuditLogs(params: AuditLogQuery): Promise<AuditLogList
   return res.data
 }
 
-/** 通过已鉴权会话流式导出全量审计日志 CSV 并触发浏览器下载 */
-export async function exportAuditLogsCsv(): Promise<void> {
-  const blob = await apiGetBlob('/v1/audit-logs/export')
+export type AuditLogExportFilters = Omit<AuditLogQuery, 'page' | 'page_size'>
+
+/** 通过已鉴权会话流式导出审计日志 CSV（支持按当前筛选条件过滤）并触发浏览器下载 */
+export async function exportAuditLogsCsv(filters?: AuditLogExportFilters): Promise<void> {
+  const params = filters
+    ? Object.fromEntries(
+        Object.entries(filters).filter(([, v]) => v !== undefined && v !== ''),
+      )
+    : undefined
+  const blob = await apiGetBlob(
+    '/v1/audit-logs/export',
+    params && Object.keys(params).length > 0 ? { params } : undefined,
+  )
   const filename = `audit-logs-${Date.now()}.csv`
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')

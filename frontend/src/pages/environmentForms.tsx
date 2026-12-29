@@ -628,6 +628,11 @@ interface EnvironmentFormValues extends ApprovalFormValues {
   default_registry_project?: string
   default_namespace?: string
   default_pipeline_template_id?: string
+  auto_archive_git_tag?: boolean
+  archive_git_tag_prefix?: string
+  auto_sleep_enabled?: boolean
+  auto_sleep_cron?: string
+  auto_wake_cron?: string
 }
 
 function EnvironmentFormBody({
@@ -645,6 +650,9 @@ function EnvironmentFormBody({
 }) {
   const isCreate = mode === 'create'
   const buildkitMode = Form.useWatch('buildkit_mode') ?? 'job'
+  const isProduction = Form.useWatch('is_production') ?? false
+  const autoArchiveGitTag = Form.useWatch('auto_archive_git_tag') ?? false
+  const autoSleepEnabled = Form.useWatch('auto_sleep_enabled') ?? false
   const { roleOptions: deployRoleOptions } = useDynamicRoleOptions(active)
   return (
     <>
@@ -859,6 +867,57 @@ function EnvironmentFormBody({
       </Divider>
       <EnvironmentDefaultFields enabled={active} isHost={isHost} />
       <Divider plain orientation="left">
+        发布归档与资源治理（FinOps）
+      </Divider>
+      <Form.Item
+        name="auto_archive_git_tag"
+        label="上线成功后给源码仓补打归档 Git Tag"
+        valuePropName="checked"
+        extra="开启后，每次在该环境发布成功且包含有效源码 Commit 时，自动向源码 GitLab 仓库创建可追溯归档 Tag"
+      >
+        <Switch aria-label="上线成功后给源码仓补打归档 Git Tag" />
+      </Form.Item>
+      {autoArchiveGitTag && (
+        <Form.Item
+          name="archive_git_tag_prefix"
+          label="归档 Git Tag 前缀"
+          extra="自动生成的归档标签格式为 <前缀><环境>-<时间/版本>，默认 release-"
+        >
+          <Input placeholder="如 release- 或 prod-（留空默认 release-）" />
+        </Form.Item>
+      )}
+      {!isHost && !isProduction && (
+        <>
+          <Form.Item
+            name="auto_sleep_enabled"
+            label="非生产定时自动休眠 / 唤醒 (FinOps)"
+            valuePropName="checked"
+            extra="仅非生产 K8s 环境可用：夜间/周末按 Cron 定时将工作负载缩容至 0 释放算力，工作时段自动按原副本数唤醒"
+          >
+            <Switch aria-label="非生产定时自动休眠 / 唤醒" />
+          </Form.Item>
+          {autoSleepEnabled && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <Form.Item
+                name="auto_sleep_cron"
+                label="定时休眠 Cron（5 位表达式）"
+                rules={[{ required: true, message: '请填写定时休眠 Cron 表达式' }]}
+                extra="例如 0 22 * * 1-5（工作日每晚 22:00 缩容至 0）"
+              >
+                <Input placeholder="如 0 22 * * *" />
+              </Form.Item>
+              <Form.Item
+                name="auto_wake_cron"
+                label="定时唤醒 Cron（可选）"
+                extra="例如 0 8 * * 1-5（工作日早 08:00 自动恢复，留空仅手动唤醒）"
+              >
+                <Input placeholder="如 0 8 * * 1-5（可选）" />
+              </Form.Item>
+            </div>
+          )}
+        </>
+      )}
+      <Divider plain orientation="left">
         审批策略
       </Divider>
       <ApprovalFields requireApproval={requireApproval} />
@@ -920,6 +979,17 @@ export function CreateEnvironmentModal({
           values.env_type === 'host' || values.buildkit_mode !== 'daemon'
             ? undefined
             : values.buildkit_daemon_addr?.trim() || undefined,
+        auto_archive_git_tag: Boolean(values.auto_archive_git_tag),
+        ...(values.auto_archive_git_tag && values.archive_git_tag_prefix?.trim()
+          ? { archive_git_tag_prefix: values.archive_git_tag_prefix.trim() }
+          : {}),
+        ...(values.env_type !== 'host' && !values.is_production && values.auto_sleep_enabled
+          ? {
+              auto_sleep_enabled: true,
+              auto_sleep_cron: values.auto_sleep_cron?.trim() || undefined,
+              auto_wake_cron: values.auto_wake_cron?.trim() || undefined,
+            }
+          : { auto_sleep_enabled: false }),
         approval_steps_config: normalizeApprovalChain(values),
       }),
     onSuccess: async () => {
@@ -963,6 +1033,11 @@ export function CreateEnvironmentModal({
           kubeconfig_expires_at: null,
           buildkit_mode: 'job',
           buildkit_daemon_addr: '',
+          auto_archive_git_tag: false,
+          archive_git_tag_prefix: 'release-',
+          auto_sleep_enabled: false,
+          auto_sleep_cron: '',
+          auto_wake_cron: '',
           is_active: true,
           is_production: false,
           require_approval: false,
@@ -975,7 +1050,12 @@ export function CreateEnvironmentModal({
         onValuesChange={(changed: Partial<EnvironmentFormValues>) => {
           // 名称含 prod 时预填生产开关；用户手动拨过开关后不再覆盖
           if (changed.name !== undefined && !form.isFieldTouched('is_production')) {
-            form.setFieldValue('is_production', changed.name.toLowerCase().includes('prod'))
+            const nextProd = changed.name.toLowerCase().includes('prod')
+            form.setFieldValue('is_production', nextProd)
+            if (nextProd) form.setFieldValue('auto_sleep_enabled', false)
+          }
+          if (changed.is_production === true) {
+            form.setFieldValue('auto_sleep_enabled', false)
           }
           // 切换环境类型时清空默认流水线模板，避免 K8s 与 Host 模板错配
           if (changed.env_type !== undefined) {
@@ -1028,6 +1108,11 @@ function envToFormValues(env: Environment): EnvironmentFormValues {
     default_registry_project: env.default_registry_project || undefined,
     default_namespace: env.default_namespace || undefined,
     default_pipeline_template_id: env.default_pipeline_template_id || undefined,
+    auto_archive_git_tag: env.auto_archive_git_tag ?? false,
+    archive_git_tag_prefix: env.archive_git_tag_prefix || 'release-',
+    auto_sleep_enabled: env.is_production ? false : (env.auto_sleep_enabled ?? false),
+    auto_sleep_cron: env.auto_sleep_cron || '',
+    auto_wake_cron: env.auto_wake_cron || '',
     ...approvalFormDefaults(env),
   }
 }
@@ -1097,6 +1182,19 @@ export function EditEnvironmentModal({
         default_registry_project: values.default_registry_project ?? '',
         default_namespace: isHost ? '' : (values.default_namespace ?? ''),
         default_pipeline_template_id: values.default_pipeline_template_id ?? '',
+        auto_archive_git_tag: Boolean(values.auto_archive_git_tag),
+        archive_git_tag_prefix: values.auto_archive_git_tag
+          ? (values.archive_git_tag_prefix?.trim() || 'release-')
+          : '',
+        auto_sleep_enabled: !isHost && !values.is_production ? Boolean(values.auto_sleep_enabled) : false,
+        auto_sleep_cron:
+          !isHost && !values.is_production && values.auto_sleep_enabled
+            ? (values.auto_sleep_cron?.trim() || '')
+            : '',
+        auto_wake_cron:
+          !isHost && !values.is_production && values.auto_sleep_enabled
+            ? (values.auto_wake_cron?.trim() || '')
+            : '',
       }),
     onSuccess: async () => {
       message.success('环境已更新')
@@ -1125,6 +1223,11 @@ export function EditEnvironmentModal({
         layout="vertical"
         autoComplete="off"
         initialValues={env ? envToFormValues(env) : undefined}
+        onValuesChange={(changed: Partial<EnvironmentFormValues>) => {
+          if (changed.is_production === true) {
+            form.setFieldValue('auto_sleep_enabled', false)
+          }
+        }}
         onFinish={(values) => updateMutation.mutate(values)}
         onFinishFailed={({ errorFields }) => {
           if (errorFields[0]) form.scrollToField(errorFields[0].name)

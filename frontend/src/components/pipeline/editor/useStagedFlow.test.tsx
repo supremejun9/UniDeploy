@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
-import type { NodeChange } from '@xyflow/react'
 import { useStagedFlow } from './useStagedFlow'
 import { COL_WIDTH, STAGE_COL_GAP, STAGE_PAD_X, loadStageModel, localYOfRow } from './stageModel'
-import type { EditorFlowNode } from './types'
+import type { EditorFlowNode, NodeChange } from './types'
 import type { PipelineNodeDef } from '../../../types/pipeline'
 
 function def(partial: Partial<PipelineNodeDef>): PipelineNodeDef {

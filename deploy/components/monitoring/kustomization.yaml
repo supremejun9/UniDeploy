@@ -12,6 +12,15 @@ configMapGenerator:
   - name: unideploy-alertmanager-config
     files:
       - alertmanager.yml.example
+  - name: unideploy-grafana-datasource
+    files:
+      - prometheus.yml=grafana-datasource.yml
+  - name: unideploy-grafana-dashboard-provider
+    files:
+      - dashboards.yml=grafana-dashboards.yml
+  - name: unideploy-grafana-dashboards
+    files:
+      - unideploy-overview.json
 
 resources:
   - rbac.yaml

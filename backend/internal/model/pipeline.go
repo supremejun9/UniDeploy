@@ -194,6 +194,9 @@ type Pipeline struct {
 	SourceTemplateID      *string        `gorm:"column:source_template_id;type:uuid" json:"source_template_id,omitempty"`
 	SourceTemplateVersion *int           `gorm:"column:source_template_version" json:"source_template_version,omitempty"`
 	AutoTrigger           bool           `gorm:"column:auto_trigger;default:false" json:"auto_trigger"`
+	AutoTriggerTag        bool           `gorm:"column:auto_trigger_tag;not null;default:false" json:"auto_trigger_tag"`
+	TagFilter             string         `gorm:"column:tag_filter;size:128;not null;default:''" json:"tag_filter,omitempty"`
+	WatchPaths            StringList     `gorm:"column:watch_paths;type:jsonb;not null;default:'[]'" json:"watch_paths,omitempty"`
 	CreatedAt             time.Time      `json:"created_at"`
 	UpdatedAt             time.Time      `json:"updated_at"`
 	DeletedAt             gorm.DeletedAt `gorm:"index" json:"-"`
@@ -225,7 +228,17 @@ func (p *Pipeline) BeforeCreate(tx *gorm.DB) error {
 	if p.Variables == nil {
 		p.Variables = JSONMap{}
 	}
+	if p.WatchPaths == nil {
+		p.WatchPaths = StringSliceToList(nil)
+	}
 	return nil
+}
+
+func StringSliceToList(in []string) StringList {
+	if in == nil {
+		return StringList{}
+	}
+	return StringList(in)
 }
 
 // PipelineNode DAG 节点定义：一条流水线的编排骨架（活数据，可反复编辑）

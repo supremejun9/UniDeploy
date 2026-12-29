@@ -3,14 +3,18 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/safego"
 	"go.uber.org/zap"
 )
 
@@ -96,7 +100,7 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 		return "", nil
 	}
 	wantTag, wantDigest, hasDigest := strings.Cut(record.ImageTag, "@")
-	paramTag := helmSourceParameter(source, "image.tag")
+	paramTag := argocd.SpecInfoValue(live, "image.tag")
 	pureGitOps := record.Target != nil && record.Target.ValuesPath != ""
 	if pureGitOps {
 		if paramTag != "" && paramTag != record.ImageTag && paramTag != wantTag {
@@ -108,7 +112,7 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 	} else if paramTag != record.ImageTag && paramTag != wantTag {
 		return "", nil
 	}
-	repo := helmSourceParameter(source, "image.repository")
+	repo := argocd.SpecInfoValue(live, "image.repository")
 	for _, image := range status.Images {
 		tagged, gotDigest, imgHasDigest := strings.Cut(image, "@")
 		if strings.HasSuffix(tagged, ":"+wantTag) && (repo == "" || imageRepository(tagged) == repo) {
@@ -392,16 +396,155 @@ func (s *DeploymentService) onDeploymentTerminalWithLive(record *model.Deploymen
 	s.publishTerminalEvent(record.ID, record.Status)
 	if record.Status == model.DeploymentStatusSuccess {
 		s.startPostDeployWatch(ctx, record, finishedAt)
+		s.maybeArchiveReleaseGitTag(ctx, record)
 	}
 }
 
-// 接管记录使用当前匹配的绑定命名空间，兼容早期误存应用名的记录；
+// maybeArchiveReleaseGitTag §6.2 开关 ③：当目标环境开启 auto_archive_git_tag 且部署真实收敛为 success 时，
+// 异步（10s 超时，绝不阻塞或影响发布终态）在应用源码仓自动打上 <prefix><env.Name>-<sanitizedImageTag> 归档标签。
+func (s *DeploymentService) maybeArchiveReleaseGitTag(ctx context.Context, record *model.DeploymentRecord) {
+	if record == nil || record.Status != model.DeploymentStatusSuccess || record.CanaryEnabled ||
+		record.ChangeType == model.DeploymentChangeTypeCanary || isConfigChangeDeployment(record) ||
+		strings.TrimSpace(record.ImageTag) == "" {
+		return
+	}
+	if s.applicationSvc == nil || s.applicationSvc.gitlabs == nil {
+		return
+	}
+	env := record.Environment
+	if env == nil && s.envs != nil {
+		env, _ = s.envs.FindByID(ctx, record.EnvironmentID)
+	}
+	if env == nil || !env.AutoArchiveGitTag {
+		return
+	}
+	app := record.Application
+	if app == nil && s.apps != nil {
+		app, _ = s.apps.FindByID(ctx, record.ApplicationID)
+	}
+	if app == nil || strings.TrimSpace(app.GitRepo) == "" {
+		return
+	}
+
+	appCopy := *app
+	envCopy := *env
+	recCopy := *record
+	safego.Go("deployment.archiveGitTag", func() {
+		tagCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.archiveReleaseGitTag(tagCtx, &appCopy, &envCopy, &recCopy); err != nil {
+			logger.L.Warn("上线成功后自动向源码仓补打归档 Git Tag 失败（不影响部署结果）",
+				zap.String("deployment", recCopy.ID),
+				zap.String("app", appCopy.Name),
+				zap.String("env", envCopy.Name),
+				zap.Error(err))
+		}
+	})
+}
+
+func (s *DeploymentService) archiveReleaseGitTag(ctx context.Context, app *model.Application, env *model.Environment, record *model.DeploymentRecord) error {
+	if s.applicationSvc == nil || s.applicationSvc.gitlabs == nil || app == nil || env == nil || record == nil {
+		return nil
+	}
+	appHost := normalizeGitRepoHost(app.GitRepo)
+	if appHost == "" {
+		return fmt.Errorf("应用源码仓地址无法解析主机名: %s", app.GitRepo)
+	}
+	projectPath, err := gitlab.ParseProjectID(app.GitRepo)
+	if err != nil || projectPath == "" {
+		return fmt.Errorf("解析应用源码仓项目路径失败: %w", err)
+	}
+	repos, err := s.applicationSvc.gitlabs.List(ctx, "")
+	if err != nil {
+		return err
+	}
+	var matched *model.GitLabRepo
+	appCanonical := canonicalRepoURL(app.GitRepo)
+	for i := range repos {
+		if strings.TrimSpace(repos[i].Token) == "" {
+			continue
+		}
+		if canonicalRepoURL(repos[i].URL) == appCanonical {
+			matched = &repos[i]
+			break
+		}
+		if matched == nil && normalizeGitRepoHost(repos[i].URL) == appHost {
+			matched = &repos[i]
+		}
+	}
+	if matched == nil {
+		return fmt.Errorf("未找到匹配源码仓主机 %s 的 GitLab 凭据", appHost)
+	}
+
+	prefix := strings.TrimSpace(env.ArchiveGitTagPrefix)
+	if prefix == "" {
+		prefix = "release-"
+	}
+	sanitizedImageTag := sanitizeArchiveGitTagComponent(record.ImageTag)
+	if sanitizedImageTag == "" {
+		return fmt.Errorf("镜像 Tag %q 无法归一化为合法 Git 标签后缀", record.ImageTag)
+	}
+	tagName := prefix + env.Name + "-" + sanitizedImageTag
+	msg := fmt.Sprintf("UniDeploy auto-archive tag for %s deployed to %s (image=%s, deployment=%s)",
+		app.Name, env.Name, record.ImageTag, record.ID)
+
+	client := gitlab.NewClient(matched.URL, matched.Token, gitlab.WithTimeout(8*time.Second), gitlab.WithRetries(1))
+
+	candidateRef := strings.TrimSpace(stringValue(record.TargetRevision))
+	if candidateRef != "" {
+		err := client.CreateTag(ctx, projectPath, tagName, candidateRef, msg)
+		if err == nil || errors.Is(err, gitlab.ErrConflict) {
+			return nil
+		}
+		if !errors.Is(err, gitlab.ErrNotFound) && !errors.Is(err, gitlab.ErrBadRequest) {
+			return err
+		}
+	}
+	proj, err := client.GetProject(ctx, projectPath)
+	if err != nil {
+		return err
+	}
+	defaultRef := strings.TrimSpace(proj.DefaultBranch)
+	if defaultRef == "" {
+		defaultRef = "main"
+	}
+	if err := client.CreateTag(ctx, projectPath, tagName, defaultRef, msg); err != nil && !errors.Is(err, gitlab.ErrConflict) {
+		return err
+	}
+	return nil
+}
+
+func normalizeGitRepoHost(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "https://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(u.Host))
+}
+
+func sanitizeArchiveGitTagComponent(imageTag string) string {
+	raw, _, _ := strings.Cut(strings.TrimSpace(imageTag), "@")
+	var b strings.Builder
+	for _, r := range raw {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return strings.Trim(b.String(), "-.")
+}
+
 // 普通应用优先读落库值，旧记录（namespace 为空）回退应用名。
 func deploymentNamespace(record *model.DeploymentRecord, app *model.Application) string {
-	if record != nil && app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered &&
-		app.Takeover.EnvironmentID == record.EnvironmentID && app.Takeover.ArgoCDApplication == record.ArgoCDApplicationName && app.Takeover.Namespace != "" {
-		return app.Takeover.Namespace
-	}
 	if record != nil && record.Namespace != "" {
 		// 误存应用名的旧记录：毕业把工作负载迁到绑定命名空间后，按毕业绑定解析
 		if record.Target == nil && record.Namespace == app.Name && app.GitOps != nil &&

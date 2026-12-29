@@ -141,8 +141,8 @@ func TestArgoAppOwnedByEnvWithBindingsAndLabels(t *testing.T) {
 	}
 
 	// 2. application_gitops_bindings 精确匹配（无标签存量应用）
-	bindingOwners := map[string]string{
-		"https://argo.shared.internal|custom-argo-app": "env-uat",
+	bindingOwners := map[string]bindingArgoOwner{
+		"https://argo.shared.internal|custom-argo-app": {EnvironmentID: "env-uat", ApplicationName: "real-platform-app"},
 	}
 	boundApp := &argocd.ApplicationSummary{
 		Name:              "custom-argo-app",
@@ -170,14 +170,14 @@ func TestArgoAppManagedByPlatformExcludesExternalApps(t *testing.T) {
 	}
 
 	// 空绑定表（非 nil）：全部外部应用均不纳入
-	emptyBindings := map[string]string{}
+	emptyBindings := map[string]bindingArgoOwner{}
 	if argoAppManagedByPlatform(externalApp, devEnv, nil, emptyBindings) {
 		t.Fatal("未绑定的外部 ArgoCD 应用不应纳入平台漂移统计")
 	}
 
 	// 仅命中本环境绑定记录的应用才放行
-	bindings := map[string]string{
-		"https://argocd.uat.example.com|office-bpm-uat": "env-uat",
+	bindings := map[string]bindingArgoOwner{
+		"https://argocd.uat.example.com|office-bpm-uat": {EnvironmentID: "env-uat", ApplicationName: "office-bpm"},
 	}
 	if argoAppManagedByPlatform(externalApp, devEnv, nil, bindings) {
 		t.Fatal("非管辖外部应用不应归属 dev")
@@ -187,5 +187,29 @@ func TestArgoAppManagedByPlatformExcludesExternalApps(t *testing.T) {
 	}
 	if !argoAppManagedByPlatform(managedApp, uatEnv, nil, bindings) {
 		t.Fatal("绑定在 uat 的平台应用应纳入统计")
+	}
+}
+
+func TestFilterActiveDriftEnvsAndResolvePlatformAppName(t *testing.T) {
+	envs := []model.Environment{
+		{ID: "env-active", Name: "prod", IsActive: true, ArgoCDURL: "https://argo.prod.local"},
+		{ID: "env-disabled", Name: "legacy", IsActive: false, ArgoCDURL: "https://argo.legacy.local"},
+	}
+	active := filterActiveDriftEnvs(envs)
+	if len(active) != 1 || active[0].ID != "env-active" {
+		t.Fatalf("expected only active envs, got %+v", active)
+	}
+
+	bindings := map[string]bindingArgoOwner{
+		"https://argo.prod.local|very-long-app-9f8e7d6c": {
+			EnvironmentID:   "env-active",
+			ApplicationName: "very-long-enterprise-application-name",
+		},
+	}
+	if got := resolvePlatformAppName("very-long-app-9f8e7d6c", &envs[0], bindings); got != "very-long-enterprise-application-name" {
+		t.Fatalf("expected bindingOwners ApplicationName, got %q", got)
+	}
+	if got := resolvePlatformAppName("orders-prod", &envs[0], nil); got != "orders" {
+		t.Fatalf("expected fallback TrimSuffix when bindingOwners is nil, got %q", got)
 	}
 }

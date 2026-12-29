@@ -120,12 +120,8 @@ func seedExistingDeploymentApp(t *testing.T, store *fakeArgoAppStore, appID, env
 func scaleLiveDeployment(t *testing.T, store *fakeArgoAppStore, name string) {
 	t.Helper()
 	live := store.response(name, nil)
-	helm := live["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)
-	helm["parameters"] = []any{
-		map[string]any{"name": "image.tag", "value": argocd.HelmParameterValue(live, "image.tag")},
-		map[string]any{"name": "replicaCount", "value": "5"},
-		map[string]any{"name": "resources.limits.cpu", "value": "500m"},
-	}
+	argocd.SetSpecInfoValue(live, "replicaCount", "5")
+	argocd.SetSpecInfoValue(live, "resources.limits.cpu", "500m")
 	store.put(live)
 }
 
@@ -170,7 +166,7 @@ func assertLiveDeploymentCapacity(t *testing.T, store *fakeArgoAppStore, name, t
 	t.Helper()
 	live := store.response(name, nil)
 	for key, want := range map[string]string{"image.tag": tag, "replicaCount": "5", "resources.limits.cpu": "500m"} {
-		if got := argocd.HelmParameterValue(live, key); got != want {
+		if got := argocd.SpecInfoValue(live, key); got != want {
 			t.Errorf("ArgoCD live 参数 %s = %q，期望 %q", key, got, want)
 		}
 	}
@@ -303,7 +299,7 @@ func TestDeploymentRollback(t *testing.T) {
 			_, gotPatches := store.writeCounts()
 			return gotPatches >= 2
 		})
-		if got := argocd.HelmParameterValue(store.response(name, nil), "image.tag"); got != "v1.2.2" {
+		if got := argocd.SpecInfoValue(store.response(name, nil), "image.tag"); got != "v1.2.2" {
 			t.Fatalf("回滚应将 image.tag 更新为 v1.2.2，实际 %s", got)
 		}
 		if creates, patches := store.writeCounts(); creates != 1 || patches != 2 {

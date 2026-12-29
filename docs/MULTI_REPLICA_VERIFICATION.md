@@ -4,7 +4,7 @@
 > 明确断言（预期输出）、失败判定与回滚方法。不假设操作者熟悉 K8s/Redis，命令均可直接粘贴。
 >
 > 适用形态：K8s 部署（`POD_NAMESPACE` 非空，Lease 选主启用）、backend `replicas>=2`、
-> Redis 已按 `deploy/k8s/redis.yaml` 部署（带密码）。Compose/单实例形态仅适用验证 6 的单实例分支。
+> Redis 已按 `deploy/components/redis/redis.yaml`（内置 1Gi PVC + `Recreate`，或外置企业 Redis）部署并启用密码。Compose/单实例形态仅适用验证 6 的单实例分支。
 >
 > 本手册只覆盖 **k8s 选主租约**（15 s/10 s/2 s）。DAG 运行另有**独立的一套租约**
 > （心跳 10 s / TTL 30 s / `lease_generation` fencing），其跨副本取消、接管与并发重试
@@ -63,7 +63,7 @@ sleep 15
 kubectl -n $NS get lease unideploy-backend-leader -o jsonpath='{.spec.holderIdentity}{"\n"}'
 ```
 
-**断言 2**：holderIdentity 变为**另一个** Pod 名，且期间 GET `/api/v1/healthz`（经 Service）始终 200。
+**断言 2**：holderIdentity 变为**另一个** Pod 名，且期间 GET `/healthz`（经 Service `http://unideploy-backend:8080/healthz`）始终 200。
 E5-2 四轮优雅删除实测：请求零失败、p95 4.1~4.8 ms、端点摘流 +0.41 s、进程退出 +11 s。
 
 **崩溃场景不要用断言 2 判定（E5-2 发现 31）**：进程被 SIGKILL 后 kubelet 约 1 s 重启容器，
@@ -79,18 +79,12 @@ kubectl -n $NS get lease unideploy-backend-leader -o jsonpath='{.spec.renewTime}
 因此**基于 `leaseTransitions` 的「leader 切换次数」告警会漏掉全部崩溃重启**，须另配
 「租约 renewTime 陈旧 > 15 s」与「无 leader」告警。
 
-**已知缺陷（E5-2 发现 30，未修）**：副本一旦**失主但进程未重启**（如宿主机卡顿导致冻结 > 15 s），
-`leader.Run` 只调用一次 `le.Run(ctx)`，返回后不再参选——该副本此后永久是 follower，
-即使另一副本的租约过期也不会接管。现场判定：
+**历史缺陷回归确认（E5-2 发现 30，已于 `091c9610` 修复）**：早期版本失主副本（如宿主机卡顿冻结 > 15 s）不会重新参选；现 `leader.Run` 已内置退避重参选循环，失主副本恢复后会在下一轮租约到期时自动重新参选并接管（实测 17.2 s 接管），无需人工删 Pod：
 
 ```bash
-# 失主副本日志出现 failed to renew lease 后，再无 successfully acquired；
-# 而另一副本 renewTime 空档 >15s 时 holderIdentity 仍不变 → 命中本缺陷
-kubectl -n $NS logs <失主-pod> | grep -E "failed to renew lease|successfully acquired"
+# 验证失主副本在现任 leader 故障后可再次输出 successfully acquired lease
+kubectl -n $NS logs <原失主-pod> | grep -E "failed to renew lease|successfully acquired"
 ```
-
-处置：**重启失主副本**（`kubectl -n $NS delete pod <失主-pod>`）恢复其选主循环；
-根治需改代码（失主后重新参选，或失主即退出进程），修复前不得声称 leader-only 任务具备双副本容错。
 
 **失败判定与排查**：holderIdentity 超过 60s 不变 / 出现两个 Pod 同时输出恢复日志 →
 见 `TROUBLESHOOTING.md`「Lease 选主失败」。
@@ -101,7 +95,7 @@ kubectl -n $NS logs <失主-pod> | grep -E "failed to renew lease|successfully a
 
 ## 验证 2：Redis 分布式锁（GitOps 写互斥）
 
-GitOps 锁 key 为 `gitops:lock:<仓库地址>`（TTL 30s，等待上限 10s）。
+GitOps 锁 key 为 `gitops:lock:<规范化仓库地址>#<分支>`（未指定分支时为 `gitops:lock:<规范化仓库地址>`，TTL 30s，等待上限 10s）。
 
 ```bash
 # 2.1 并发部署两个应用（同一 Git 仓库最严格；不同仓库各自持锁也应互不干扰）
@@ -119,8 +113,8 @@ curl -s -X POST http://<平台地址>/api/v1/deployments \
 ```bash
 # 2.2 主动占锁验证互斥语义（比并发更可控）：手动写入一把 25 秒的锁
 export LOCK_KEY=$(redis-cli -h <redis-host> -a "$REDIS_PASS" --scan --pattern 'gitops:lock:*' | head -1)
-# 若 2.1 后 key 已清理，用应用仓库地址手工构造：
-# export LOCK_KEY="gitops:lock:https://git.example.com/team/<repo>.git"
+# 若 2.1 后 key 已清理，用应用仓库规范化地址（无末尾 .git / 斜杠）+ 分支手工构造：
+# export LOCK_KEY="gitops:lock:https://git.example.com/team/<repo>#main"
 redis-cli -h <redis-host> -a "$REDIS_PASS" SET "$LOCK_KEY" manual-test EX 25
 
 # 立即触发该仓库应用的部署，应在约 10 秒后失败（等待锁超时）
@@ -229,10 +223,10 @@ redis-cli -h <redis-host> -a "$REDIS_PASS" DEL "rl-lock:admin:127.0.0.1" "rl:adm
 ## 验证 5：高可用（杀副本不中断）
 
 ```bash
-# 5.1 起一个持续探活循环（保持运行，观察整个杀 Pod 过程）
+# 5.1 起一个持续探活循环（保持运行，观察整个杀 Pod 过程；集群内或经 port-forward 访问后端 /healthz）
 while true; do
   date +%H:%M:%S; curl -s -o /dev/null -w "healthz=%{http_code} 耗时=%{time_total}s\n" \
-    http://<平台地址>/api/v1/healthz; sleep 1
+    http://<后端Service或本地转发地址>/healthz; sleep 1
 done
 
 # 5.2 另一终端杀掉非 leader 副本（leader 保留，避免后台任务切换叠加变量）
@@ -284,7 +278,7 @@ kubectl -n $NS get pods -l app.kubernetes.io/name=unideploy-backend
 docker stop unideploy-redis
 # 平台存活，日志出现 Warn 降级（WS 票据 fail-closed / 限流降级内存），
 # Prometheus：unideploy_redis_up == 0 → RedisDown 告警（for 1m）触发
-curl -s http://127.0.0.1:8080/api/v1/healthz | grep code   # 断言：code 0，服务不挂
+curl -s http://127.0.0.1:8080/healthz | grep status   # 断言：{"status":"ok"}，服务存活不崩溃（/readyz 按会话策略摘流）
 docker start unideploy-redis
 # 恢复后 unideploy_redis_up 回 1，日志出现 "redis recovered"
 ```

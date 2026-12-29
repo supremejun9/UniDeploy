@@ -199,7 +199,7 @@ jobs:
             https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
           tar -xf /tmp/kubeconform.tar.gz -C /tmp kubeconform
           sudo install /tmp/kubeconform /usr/local/bin/kubeconform
-      - name: kubeconform 校验 K8s 清单（base 与全部 overlays，strict）
+      - name: kubeconform 校验 K8s 清单（base、overlays 与全部独立清单，strict）
         run: |
           mkdir -p /tmp/manifests
           kubectl kustomize deploy/k8s > /tmp/manifests/base.yaml
@@ -207,7 +207,47 @@ jobs:
             name=$(basename "$d")
             kubectl kustomize "$d" > "/tmp/manifests/${name}.yaml"
           done
-          kubeconform -strict -summary /tmp/manifests/ deploy/prometheus/prometheus-pod-discovery.yaml
+          kubeconform -strict -summary \
+            /tmp/manifests/ \
+            deploy/prometheus/prometheus-pod-discovery.yaml \
+            deploy/k8s/native-builder.yaml \
+            deploy/k8s/native-builder-rbac.yaml \
+            deploy/k8s/native-builder-netpol.yaml \
+            deploy/k8s/buildkitd-daemon.yaml \
+            deploy/k8s/target-cluster-rbac.yaml
+      - name: unideployctl 一键部署渲染冒烟（compose / k8s / HTTP-only Ingress）
+        run: |
+          bash -n deploy/unideployctl.sh deploy/prepare-images.sh
+          smoke_dir=$(mktemp -d)
+          trap 'rm -rf "$smoke_dir"' EXIT
+
+          # 1) Compose 模式渲染与 upgrade 幂等复用校验
+          cp deploy/unideploy.yaml.example "$smoke_dir/compose.yaml"
+          printf 'OAUTH2_ENABLED=true\nARGOCD_WEBHOOK_TOKEN=ci-smoke-token\n' > "$smoke_dir/env.local"
+          UNIDEPLOY_SECRETS="$smoke_dir/.secrets" \
+          UNIDEPLOY_ENV_FILE="$smoke_dir/.env" \
+          UNIDEPLOY_ENV_LOCAL="$smoke_dir/env.local" \
+          UNIDEPLOY_TLS_DIR="$smoke_dir/tls" \
+            ./deploy/unideployctl.sh --config "$smoke_dir/compose.yaml" install --render-only
+          grep -q '^ARGOCD_WEBHOOK_TOKEN=ci-smoke-token$' "$smoke_dir/.env"
+          UNIDEPLOY_SECRETS="$smoke_dir/.secrets" \
+          UNIDEPLOY_ENV_FILE="$smoke_dir/.env" \
+          UNIDEPLOY_ENV_LOCAL="$smoke_dir/env.local" \
+          UNIDEPLOY_TLS_DIR="$smoke_dir/tls" \
+            ./deploy/unideployctl.sh --config "$smoke_dir/compose.yaml" upgrade --render-only
+
+          # 2) K8s 模式（含 HTTP-only Ingress tls_secret_name="" 与 .env.local 注入）渲染 + kubeconform strict
+          sed -e 's/^mode: compose/mode: k8s/' \
+              -e 's/tls_secret_name: "unideploy-tls"/tls_secret_name: ""/' \
+              deploy/unideploy.yaml.example > "$smoke_dir/k8s.yaml"
+          UNIDEPLOY_SECRETS="$smoke_dir/.secrets" \
+          UNIDEPLOY_RENDER_DIR="$smoke_dir/rendered" \
+          UNIDEPLOY_ENV_LOCAL="$smoke_dir/env.local" \
+          UNIDEPLOY_TLS_DIR="$smoke_dir/tls" \
+            ./deploy/unideployctl.sh --config "$smoke_dir/k8s.yaml" install --render-only
+          kubectl kustomize "$smoke_dir/rendered/k8s" > "$smoke_dir/rendered-k8s.yaml"
+          kubectl kustomize "$smoke_dir/rendered/native-builder" > "$smoke_dir/rendered-native-builder.yaml"
+          kubeconform -strict -summary "$smoke_dir/rendered-k8s.yaml" "$smoke_dir/rendered-native-builder.yaml"
       - name: kubeconform 负向样例（未知字段必须被 strict 拒绝）
         run: |
           cat > /tmp/negative-deployment.yaml <<'EOF'

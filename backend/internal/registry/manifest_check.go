@@ -120,7 +120,7 @@ func CheckImageManifest(ctx context.Context, imageRef string, cred CredentialPar
 	if err != nil {
 		return false, "", err
 	}
-	client := newRegistryHTTPClient(15 * time.Second)
+	client := newRegistryHTTPClientWithTLS(15*time.Second, cred.InsecureSkipTLSVerify)
 	return checkRegistryV2Manifest(ctx, client, baseURL, repo, reference, user, pass)
 }
 

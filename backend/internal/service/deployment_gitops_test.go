@@ -48,9 +48,10 @@ func TestGitOpsMissingImageSummaryFallsBackToBoundDeployment(t *testing.T) {
 	record := &model.DeploymentRecord{
 		EnvironmentID:         "env",
 		ArgoCDApplicationName: "argo-app",
+		Namespace:             "bound-ns",
 		GitOpsImage:           "registry/app:v2",
 		Target:                &model.DeploymentTarget{WorkloadName: "custom-workload"},
-		Application:           &model.Application{Name: "app", Takeover: &model.TakeoverBinding{EnvironmentID: "env", Namespace: "bound-ns", ArgoCDApplication: "argo-app"}},
+		Application:           &model.Application{Name: "app"},
 	}
 	status := &argocd.ApplicationStatus{Health: "Healthy", Sync: "Synced"}
 	matched, err := matchesDeploymentImage(context.Background(), record, status, env)

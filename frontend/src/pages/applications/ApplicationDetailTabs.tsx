@@ -49,6 +49,7 @@ export interface ApplicationDetailTabsProps {
   activeEnvId?: string
   activeEnvName?: string
   activeEnv?: Environment
+  environments?: Environment[]
   envPermissions?: ApplicationEnvPermissions
   podsBadge: PodsBadge | null
   pods?: PodSummary[]
@@ -80,7 +81,7 @@ function AppScopeBadge() {
     <span
       aria-hidden="true"
       style={{
-        fontSize: 11,
+        fontSize: 12,
         lineHeight: '16px',
         padding: '0 5px',
         borderRadius: 4,
@@ -115,6 +116,7 @@ export default function ApplicationDetailTabs({
   activeEnvId,
   activeEnvName,
   activeEnv,
+  environments,
   envPermissions,
   podsBadge,
   pods,
@@ -321,6 +323,7 @@ export default function ApplicationDetailTabs({
                   key={`${app.id}-${activeEnvId ?? 'all'}`}
                   applicationId={app.id}
                   environmentId={activeEnvId}
+                  environments={environments}
                   envPermissions={envPermissions}
                 />
               )}

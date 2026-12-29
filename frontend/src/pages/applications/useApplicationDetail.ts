@@ -72,6 +72,7 @@ export function useApplicationDetail(id?: string) {
   const environmentsQuery = useQuery({
     queryKey: ['environments-active'],
     queryFn: () => listEnvironments({ is_active: true }),
+    staleTime: 60_000,
   })
 
   const requestedEnv = searchParams.get('env') ?? ''
@@ -161,10 +162,13 @@ export function useApplicationDetail(id?: string) {
     },
   })
 
+  // 与 PodsPanel 共享同一 queryKey（['application-pods', id, envName, undefined]），消除重复 60s Pod 轮询
+  const resolvedPodEnvName = activeEnv?.name ?? envRows[0]?.environment_name ?? ''
   const podsQuery = useQuery({
-    queryKey: ['application-detail-pods', id],
-    queryFn: () => listApplicationPods(id!),
-    enabled: !!id && !isHostEnv,
+    queryKey: ['application-pods', id, resolvedPodEnvName, undefined],
+    queryFn: () =>
+      listApplicationPods(id!, { environment: resolvedPodEnvName, status: undefined }),
+    enabled: !!id && !isHostEnv && resolvedPodEnvName !== '',
     refetchInterval: 60000,
   })
 

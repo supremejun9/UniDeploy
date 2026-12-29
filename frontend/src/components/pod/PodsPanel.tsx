@@ -28,7 +28,9 @@ import EmptyState from '../EmptyState'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
 import PodLogsModal from './PodLogsModal'
 import NetworkTestModal from './NetworkTestModal'
+import { colors } from '../../theme/tokens'
 import type { ApplicationEnvPermissions } from '../../types/application'
+import type { Environment } from '../../types/environment'
 import type { PodSummary } from '../../types/pod'
 import { resolveEnvActionPermission } from '../../utils/envPermissions'
 import './pods-panel.css'
@@ -36,6 +38,7 @@ import './pods-panel.css'
 interface PodsPanelProps {
   applicationId: string
   environmentId?: string
+  environments?: Environment[]
   envPermissions?: ApplicationEnvPermissions
 }
 
@@ -70,10 +73,10 @@ function calcUsagePercent(explicitPercent?: number, usage?: number, limit?: numb
 }
 
 function usageStrokeColor(percent: number | null): string {
-  if (percent == null) return '#1677ff'
-  if (percent >= 95) return '#ff4d4f'
-  if (percent >= 80) return '#fa8c16'
-  return '#1677ff'
+  if (percent == null) return colors.primary
+  if (percent >= 95) return colors.error
+  if (percent >= 80) return colors.warning
+  return colors.primary
 }
 
 type ModalTarget = { kind: 'logs' | 'shell' | 'nettest'; pod: PodSummary }
@@ -89,7 +92,7 @@ function imageTag(image: string): string {
   return idx >= 0 ? lastSegment.slice(idx + 1) : lastSegment
 }
 
-export default function PodsPanel({ applicationId, environmentId, envPermissions }: PodsPanelProps) {
+export default function PodsPanel({ applicationId, environmentId, environments: environmentsProp, envPermissions }: PodsPanelProps) {
   const queryClient = useQueryClient()
   const [environment, setEnvironment] = useState<string>('all')
   const [status, setStatus] = useState<string | undefined>()
@@ -97,16 +100,18 @@ export default function PodsPanel({ applicationId, environmentId, envPermissions
   const [recreatingPodKey, setRecreatingPodKey] = useState<string | null>(null)
 
   const envQuery = useQuery({
-    queryKey: ['environments-options'],
+    queryKey: ['environments-active'],
     queryFn: () => listEnvironments({ is_active: true }),
+    enabled: !environmentsProp,
     staleTime: 60_000,
   })
+  const envList = environmentsProp ?? envQuery.data
 
   // 详情页环境选项卡传入 environmentId 时锁定该环境（等环境列表解析出名称），
   // 只显示本环境 Pod；无环境上下文（独立使用）时保留「全部环境」筛选
   const envName = useMemo(
-    () => (environmentId ? envQuery.data?.find((e) => e.id === environmentId)?.name : undefined),
-    [envQuery.data, environmentId],
+    () => (environmentId ? envList?.find((e) => e.id === environmentId)?.name : undefined),
+    [envList, environmentId],
   )
   const scopedEnvironment = environmentId ? (envName ?? '') : environment
 
@@ -130,8 +135,8 @@ export default function PodsPanel({ applicationId, environmentId, envPermissions
   const canExec = hasPerm(user, permissions, PERM.PodsExec)
   const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const prodEnvs = useMemo(
-    () => new Set((envQuery.data ?? []).filter((e) => e.is_production).map((e) => e.name)),
-    [envQuery.data],
+    () => new Set((envList ?? []).filter((e) => e.is_production).map((e) => e.name)),
+    [envList],
   )
 
   const recreatePodMutation = useMutation({
@@ -144,7 +149,7 @@ export default function PodsPanel({ applicationId, environmentId, envPermissions
       message.success('已安全驱逐该实例，Deployment 正在自动拉起新 Pod')
       await Promise.all([
         podsQuery.refetch(),
-        queryClient.invalidateQueries({ queryKey: ['application-detail-pods', applicationId] }),
+        queryClient.invalidateQueries({ queryKey: ['application-pods', applicationId] }),
         queryClient.invalidateQueries({ queryKey: ['application-runtime-config', applicationId] }),
       ])
     },
@@ -177,6 +182,7 @@ export default function PodsPanel({ applicationId, environmentId, envPermissions
     {
       title: 'Pod 名称',
       dataIndex: 'name',
+      width: 230,
       ellipsis: true,
       render: (name: string, record) => (
         <div style={{ minWidth: 0 }}>
@@ -279,9 +285,9 @@ export default function PodsPanel({ applicationId, environmentId, envPermissions
                 <div data-testid="pod-live-metrics" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   {hasCpu && (
                     <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, lineHeight: '16px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, lineHeight: '16px', fontVariantNumeric: 'tabular-nums' }}>
                         <Typography.Text type="secondary">CPU</Typography.Text>
-                        <Typography.Text className="ud-mono" style={{ fontSize: 11.5 }}>
+                        <Typography.Text className="ud-mono" style={{ fontSize: 12 }}>
                           {cpuText}
                         </Typography.Text>
                       </div>
@@ -298,9 +304,9 @@ export default function PodsPanel({ applicationId, environmentId, envPermissions
                   )}
                   {hasMem && (
                     <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, lineHeight: '16px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, lineHeight: '16px', fontVariantNumeric: 'tabular-nums' }}>
                         <Typography.Text type="secondary">内存</Typography.Text>
-                        <Typography.Text className="ud-mono" style={{ fontSize: 11.5 }}>
+                        <Typography.Text className="ud-mono" style={{ fontSize: 12 }}>
                           {memText}
                         </Typography.Text>
                       </div>
@@ -332,10 +338,16 @@ export default function PodsPanel({ applicationId, environmentId, envPermissions
     {
       title: '重启次数',
       dataIndex: 'restarts',
-      width: 72,
+      width: 76,
       align: 'right',
       render: (n: number) =>
-        n > 0 ? <Typography.Text type="warning">{n}</Typography.Text> : n,
+        n > 0 ? (
+          <Typography.Text type="warning" style={{ fontVariantNumeric: 'tabular-nums' }}>
+            {n}
+          </Typography.Text>
+        ) : (
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{n}</span>
+        ),
     },
     {
       title: '创建时间',
@@ -484,7 +496,7 @@ export default function PodsPanel({ applicationId, environmentId, envPermissions
               onChange={setEnvironment}
               options={[
                 { value: 'all', label: '全部环境' },
-                ...(envQuery.data ?? []).map((env) => ({ value: env.name, label: env.name })),
+                ...(envList ?? []).map((env) => ({ value: env.name, label: env.name })),
               ]}
               placeholder="选择环境"
             />
@@ -514,7 +526,7 @@ export default function PodsPanel({ applicationId, environmentId, envPermissions
         dataSource={pods}
         loading={podsQuery.isLoading}
         tableLayout="fixed"
-        scroll={hasPods ? { x: environmentId ? 960 : 1040 } : undefined}
+        scroll={hasPods ? { x: 1180 } : undefined}
         pagination={{ pageSize: 20, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个 Pod` }}
         locale={{
           emptyText: (

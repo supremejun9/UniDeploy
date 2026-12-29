@@ -75,6 +75,11 @@ func (r *PipelineRepository) Upsert(ctx context.Context, pipeline *model.Pipelin
 		existing.Provider = pipeline.Provider
 		existing.NativeConfig = pipeline.NativeConfig
 		existing.AutoTrigger = pipeline.AutoTrigger
+		existing.AutoTriggerTag = pipeline.AutoTriggerTag
+		existing.TagFilter = pipeline.TagFilter
+		if pipeline.WatchPaths != nil {
+			existing.WatchPaths = pipeline.WatchPaths
+		}
 		if pipeline.Variables != nil {
 			existing.Variables = pipeline.Variables
 		}
@@ -114,7 +119,7 @@ func (r *PipelineRepository) FindByApplicationAndEnv(ctx context.Context, applic
 	return &pipeline, nil
 }
 
-// FindAutoTriggerByRepoURL 找到与仓库 URL 匹配且开启自动触发的流水线
+// FindAutoTriggerByApplicationIDs 找到与仓库 URL 匹配且开启分支自动触发的流水线
 func (r *PipelineRepository) FindAutoTriggerByApplicationIDs(ctx context.Context, applicationIDs []string) ([]model.Pipeline, error) {
 	if len(applicationIDs) == 0 {
 		return nil, nil
@@ -122,6 +127,20 @@ func (r *PipelineRepository) FindAutoTriggerByApplicationIDs(ctx context.Context
 	var pipelines []model.Pipeline
 	if err := r.db.WithContext(ctx).
 		Where("application_id IN ? AND auto_trigger = ?", applicationIDs, true).
+		Find(&pipelines).Error; err != nil {
+		return nil, err
+	}
+	return pipelines, nil
+}
+
+// FindWebhookTriggerableByApplicationIDs 找到开启了分支自动触发（auto_trigger）或 Tag 自动触发（auto_trigger_tag）的流水线。
+func (r *PipelineRepository) FindWebhookTriggerableByApplicationIDs(ctx context.Context, applicationIDs []string) ([]model.Pipeline, error) {
+	if len(applicationIDs) == 0 {
+		return nil, nil
+	}
+	var pipelines []model.Pipeline
+	if err := r.db.WithContext(ctx).
+		Where("application_id IN ? AND (auto_trigger = ? OR auto_trigger_tag = ?)", applicationIDs, true, true).
 		Find(&pipelines).Error; err != nil {
 		return nil, err
 	}

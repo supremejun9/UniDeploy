@@ -196,7 +196,7 @@ export default function TopologicalFlowCanvas({
                                 ? `inset 3.5px 0 0 ${accent}, 0 0 0 3px color-mix(in srgb, var(--ud-primary) 16%, transparent), 0 8px 20px color-mix(in srgb, var(--ud-primary) 10%, transparent)`
                                 : hasIssue
                                   ? `inset 3.5px 0 0 ${accent}, 0 0 0 2px color-mix(in srgb, var(--ud-warning) 18%, transparent)`
-                                  : `inset 3.5px 0 0 ${accent}, var(--ud-shadow-sm, 0 1px 4px rgba(15, 23, 42, 0.05))`,
+                                  : `inset 3.5px 0 0 ${accent}, var(--ud-shadow-card)`,
                             }}
                             onClick={(e) => {
                               e.stopPropagation()

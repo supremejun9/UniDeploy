@@ -9,10 +9,8 @@ import (
 	"strings"
 	"time"
 
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/kustomize"
@@ -29,15 +27,16 @@ var dns1123LabelRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 // ApplicationConfigSecretService 管理应用级 configMapGenerator 配置文件、加密业务 Secret（零入仓）以及 CronJob 手动触发。
 type ApplicationConfigSecretService struct {
-	appSvc         *ApplicationService
-	secrets        *repository.ApplicationSecretRepository
-	apps           *repository.ApplicationRepository
-	envs           *repository.EnvironmentRepository
-	gitopsBindings *repository.ApplicationGitOpsBindingRepository
+	appSvc          *ApplicationService
+	secrets         *repository.ApplicationSecretRepository
+	apps            *repository.ApplicationRepository
+	envs            *repository.EnvironmentRepository
+	gitopsBindings  *repository.ApplicationGitOpsBindingRepository
+	deploySubmitter ConfigChangeSubmitter
 
 	// ApplySecretFn 可注入的 Secret SSA 同步钩子（默认回退 k8s.ApplySecretWithOptions，供单测注入）。
 	ApplySecretFn func(ctx context.Context, kubeconfig []byte, namespace, name string, secretType corev1.SecretType, data map[string][]byte, ownerID string, opts k8s.SecretApplyOptions) error
-	// TriggerCronJobFn 可注入的 CronJob 手动触发钩子（Phase 3.3 装配 Track C1 k8s.TriggerCronJob；未注入时走内置 client-go 兜底）。
+	// TriggerCronJobFn 可注入的 CronJob 手动触发钩子（默认回退 k8s.TriggerCronJobOnce，供单测注入）。
 	TriggerCronJobFn func(ctx context.Context, kubeconfig []byte, namespace, cronJobName, triggeredBy string) (jobName string, err error)
 }
 
@@ -48,6 +47,9 @@ func NewApplicationConfigSecretService(
 	envs *repository.EnvironmentRepository,
 	gitopsBindings *repository.ApplicationGitOpsBindingRepository,
 ) *ApplicationConfigSecretService {
+	if appSvc != nil && secrets != nil {
+		appSvc.SetSecretRepository(secrets)
+	}
 	return &ApplicationConfigSecretService{
 		appSvc:         appSvc,
 		secrets:        secrets,
@@ -55,6 +57,11 @@ func NewApplicationConfigSecretService(
 		envs:           envs,
 		gitopsBindings: gitopsBindings,
 	}
+}
+
+// SetConfigChangeSubmitter 装配审批环境的配置变更单受理器（未显式装配时自动回退 appSvc.configChanges）。
+func (s *ApplicationConfigSecretService) SetConfigChangeSubmitter(c ConfigChangeSubmitter) {
+	s.deploySubmitter = c
 }
 
 func (s *ApplicationConfigSecretService) SetTriggerCronJobFn(fn func(ctx context.Context, kubeconfig []byte, namespace, cronJobName, triggeredBy string) (string, error)) {
@@ -300,7 +307,35 @@ func (s *ApplicationConfigSecretService) GetSecret(ctx context.Context, appID, s
 	return secret, nil
 }
 
+// ApplicationSecretResult 加密业务 Secret 写响应：保留 ApplicationSecret 原有顶层 JSON 字段，
+// 当生产/审批环境开启 attach_env_from 且需补充 envFrom 清单变更时附带 pending_approval 与审批单信息。
+type ApplicationSecretResult struct {
+	*model.ApplicationSecret
+	PendingApproval    bool                    `json:"pending_approval,omitempty"`
+	ConfigDeploymentID string                  `json:"config_deployment_id,omitempty"`
+	Deployment         *model.DeploymentRecord `json:"deployment,omitempty"`
+	RenderedDiff       string                  `json:"rendered_diff,omitempty"`
+}
+
+func mapSecretClusterSyncError(syncErr error) error {
+	if errors.Is(syncErr, k8s.ErrPullSecretOwnedByOther) {
+		return errx.Conflict("集群内已存在归属其他应用的同名 Secret，已拒绝覆盖（Force: false）")
+	}
+	if apierrors.IsForbidden(syncErr) {
+		return errx.Forbidden("目标集群拒绝写入业务 Secret（RBAC 权限不足）: " + syncErr.Error())
+	}
+	return errx.ServiceUnavailableDetail("同步业务 Secret 到目标集群失败: ", syncErr)
+}
+
 func (s *ApplicationConfigSecretService) CreateSecret(ctx context.Context, appID string, in CreateApplicationSecretInput, operator string) (*model.ApplicationSecret, error) {
+	res, err := s.CreateSecretWithResult(ctx, appID, in, operator)
+	if err != nil {
+		return nil, err
+	}
+	return res.ApplicationSecret, nil
+}
+
+func (s *ApplicationConfigSecretService) CreateSecretWithResult(ctx context.Context, appID string, in CreateApplicationSecretInput, operator string) (*ApplicationSecretResult, error) {
 	if s.secrets == nil {
 		return nil, errx.ServiceUnavailable("密钥仓储未装配")
 	}
@@ -357,18 +392,29 @@ func (s *ApplicationConfigSecretService) CreateSecret(ctx context.Context, appID
 	}
 
 	if syncNow {
-		_ = s.syncSecretToCluster(ctx, secret, app, env)
+		if syncErr := s.syncSecretToCluster(ctx, secret, app, env); syncErr != nil {
+			return nil, mapSecretClusterSyncError(syncErr)
+		}
 	}
+	var cfgRes *ConfigChangeResult
 	if attachEnvFrom {
-		s.bestEffortSyncSecretEnvFrom(ctx, app.ID, env, secret.SecretName, true, operator)
+		cfgRes = s.syncSecretEnvFrom(ctx, app.ID, env, secret.SecretName, true, operator)
 	}
 	if refreshed, err := s.secrets.FindByID(ctx, secret.ID); err == nil && refreshed != nil {
-		return refreshed, nil
+		secret = refreshed
 	}
-	return secret, nil
+	return buildApplicationSecretResult(secret, cfgRes), nil
 }
 
 func (s *ApplicationConfigSecretService) UpdateSecret(ctx context.Context, appID, secretID string, in UpdateApplicationSecretInput, operator string) (*model.ApplicationSecret, error) {
+	res, err := s.UpdateSecretWithResult(ctx, appID, secretID, in, operator)
+	if err != nil {
+		return nil, err
+	}
+	return res.ApplicationSecret, nil
+}
+
+func (s *ApplicationConfigSecretService) UpdateSecretWithResult(ctx context.Context, appID, secretID string, in UpdateApplicationSecretInput, operator string) (*ApplicationSecretResult, error) {
 	if s.secrets == nil {
 		return nil, errx.ServiceUnavailable("密钥仓储未装配")
 	}
@@ -413,15 +459,29 @@ func (s *ApplicationConfigSecretService) UpdateSecret(ctx context.Context, appID
 		syncNow = *in.SyncNow
 	}
 	if syncNow {
-		_ = s.syncSecretToCluster(ctx, secret, app, env)
+		if syncErr := s.syncSecretToCluster(ctx, secret, app, env); syncErr != nil {
+			return nil, mapSecretClusterSyncError(syncErr)
+		}
 	}
+	var cfgRes *ConfigChangeResult
 	if attachChanged || secret.AttachEnvFrom {
-		s.bestEffortSyncSecretEnvFrom(ctx, app.ID, env, secret.SecretName, secret.AttachEnvFrom, operator)
+		cfgRes = s.syncSecretEnvFrom(ctx, app.ID, env, secret.SecretName, secret.AttachEnvFrom, operator)
 	}
 	if refreshed, err := s.secrets.FindByID(ctx, secret.ID); err == nil && refreshed != nil {
-		return refreshed, nil
+		secret = refreshed
 	}
-	return secret, nil
+	return buildApplicationSecretResult(secret, cfgRes), nil
+}
+
+func buildApplicationSecretResult(secret *model.ApplicationSecret, cfgRes *ConfigChangeResult) *ApplicationSecretResult {
+	out := &ApplicationSecretResult{ApplicationSecret: secret}
+	if cfgRes != nil {
+		out.PendingApproval = cfgRes.PendingApproval
+		out.ConfigDeploymentID = cfgRes.DeploymentID
+		out.Deployment = cfgRes.Record
+		out.RenderedDiff = cfgRes.RenderedDiff
+	}
+	return out
 }
 
 func (s *ApplicationConfigSecretService) DeleteSecret(ctx context.Context, appID, secretID, operator string) error {
@@ -440,7 +500,7 @@ func (s *ApplicationConfigSecretService) DeleteSecret(ctx context.Context, appID
 	}
 	if secret.AttachEnvFrom && s.envs != nil {
 		if env, eerr := s.envs.FindByID(ctx, secret.EnvironmentID); eerr == nil && env != nil {
-			s.bestEffortSyncSecretEnvFrom(ctx, appID, env, secret.SecretName, false, operator)
+			_ = s.syncSecretEnvFrom(ctx, appID, env, secret.SecretName, false, operator)
 		}
 	}
 	return nil
@@ -464,10 +524,7 @@ func (s *ApplicationConfigSecretService) SyncSecret(ctx context.Context, appID, 
 	syncErr := s.syncSecretToCluster(ctx, secret, app, env)
 	refreshed, _ := s.secrets.FindByID(ctx, secret.ID)
 	if syncErr != nil {
-		if errors.Is(syncErr, k8s.ErrPullSecretOwnedByOther) {
-			return refreshed, errx.Conflict("集群内已存在归属其他应用的同名 Secret，已拒绝覆盖（Force: false）")
-		}
-		return refreshed, errx.ServiceUnavailableDetail("同步业务 Secret 到目标集群失败: ", syncErr)
+		return refreshed, mapSecretClusterSyncError(syncErr)
 	}
 	if refreshed != nil {
 		return refreshed, nil
@@ -534,22 +591,25 @@ func (s *ApplicationConfigSecretService) resolveSecretNamespace(ctx context.Cont
 	return app.DeploymentNamespace()
 }
 
-// bestEffortSyncSecretEnvFrom 在非审批 GitOps 环境下尽力同步 kustomization.yaml 的 SecretRefs。
-func (s *ApplicationConfigSecretService) bestEffortSyncSecretEnvFrom(ctx context.Context, appID string, env *model.Environment, secretName string, attach bool, operator string) {
-	if s.appSvc == nil || env == nil || env.IsHost() || env.IsProduction || env.RequireApproval {
-		return
+// syncSecretEnvFrom 同步 kustomization.yaml 的 SecretRefs（envFrom）：
+//   - 免审批环境：若当前缺少（或需解绑）secretRef，直接提交 GitOps 补丁并触发 ArgoCD 硬刷新；
+//   - 生产/需审批环境（env.IsProduction || env.RequireApproval）：不再静默跳过，
+//     若当前 kustomization.yaml 尚未挂载该 secretRef，自动提交 pending_approval 配置变更单（或返回明确待审批状态），确保审批通过后 Pod 挂载生效。
+func (s *ApplicationConfigSecretService) syncSecretEnvFrom(ctx context.Context, appID string, env *model.Environment, secretName string, attach bool, operator string) *ConfigChangeResult {
+	if s.appSvc == nil || env == nil || env.IsHost() {
+		return nil
 	}
 	t, err := s.appSvc.resolveEnvAppTarget(ctx, appID, env.ID)
 	if err != nil {
-		return
+		return nil
 	}
 	snap, err := readEnvAppDir(ctx, t.client, t.project, t.dir, t.branch)
 	if err != nil {
-		return
+		return nil
 	}
 	sum, err := kustomize.InspectManifests(snap.files, t.binding.EffectiveWorkloadName(t.app.Name), t.binding.TargetContainer)
 	if err != nil {
-		return
+		return nil
 	}
 	var currentRefs []string
 	if tc := targetContainerSummary(sum); tc != nil {
@@ -573,7 +633,7 @@ func (s *ApplicationConfigSecretService) bestEffortSyncSecretEnvFrom(ctx context
 	sort.Strings(nextRefs)
 	sort.Strings(currentRefs)
 	if strings.Join(nextRefs, ",") == strings.Join(currentRefs, ",") {
-		return
+		return nil
 	}
 	kust, _, _, err := kustomize.ApplyPatchUpdate(snap.files, kustomize.PatchUpdateRequest{
 		Header:          t.header(),
@@ -586,20 +646,73 @@ func (s *ApplicationConfigSecretService) bestEffortSyncSecretEnvFrom(ctx context
 	if err != nil {
 		logger.L.Warn("同步 Secret envFrom 补丁失败（已忽略，不影响业务 Secret 下发）",
 			zap.String("app_id", appID), zap.String("env_id", env.ID), zap.String("secret", secretName), zap.Error(err))
-		return
+		return nil
 	}
 	next := make(map[string]string, len(snap.files))
 	for k, v := range snap.files {
 		next[k] = v
 	}
 	next["kustomization.yaml"] = kust
+
+	actionVerb := "attach"
+	if !attach {
+		actionVerb = "detach"
+	}
+	summary := fmt.Sprintf("%s secretRef %s", actionVerb, secretName)
+
+	if env.IsProduction || env.RequireApproval {
+		diff := renderedDiff(t.dir+"/rendered.yaml", snap.files, next)
+		submitter := s.deploySubmitter
+		if submitter == nil && s.appSvc != nil {
+			submitter = s.appSvc.configChanges
+		}
+		if submitter == nil {
+			return &ConfigChangeResult{
+				PendingApproval: true,
+				RenderedDiff:    diff,
+			}
+		}
+		if s.deploySubmitter != nil && s.appSvc.configChanges == nil {
+			rec, serr := submitter.SubmitConfigChange(ctx, ConfigChangeRequest{
+				ApplicationID: t.app.ID,
+				EnvironmentID: t.env.ID,
+				ChangeType:    model.DeploymentChangeTypeConfig,
+				PendingFiles:  pendingFilesFor(t.dir, snap.files, next),
+				BaseCommitSHA: snap.token,
+				RenderedDiff:  diff,
+				Description:   summary,
+				Operator:      operator,
+			})
+			if serr != nil {
+				logger.L.Warn("提交审批环境 Secret envFrom 配置变更单失败",
+					zap.String("app_id", appID), zap.String("env_id", env.ID), zap.String("secret", secretName), zap.Error(serr))
+				return &ConfigChangeResult{PendingApproval: true, RenderedDiff: diff}
+			}
+			return &ConfigChangeResult{
+				PendingApproval: rec.Status == model.DeploymentStatusPendingApproval,
+				DeploymentID:    rec.ID,
+				Record:          rec,
+				RenderedDiff:    diff,
+			}
+		}
+		res, serr := s.appSvc.submitConfigChange(ctx, t, snap, next, snap.token, model.DeploymentChangeTypeConfig, summary, operator)
+		if serr != nil {
+			logger.L.Warn("提交审批环境 Secret envFrom 配置变更单失败",
+				zap.String("app_id", appID), zap.String("env_id", env.ID), zap.String("secret", secretName), zap.Error(serr))
+			return &ConfigChangeResult{PendingApproval: true, RenderedDiff: diff}
+		}
+		return res
+	}
+
 	msg := kustomize.FormatCommitMessage(model.DeploymentChangeTypeConfig, t.env.Name, t.app.Name, "sync secretRef "+secretName, operator)
-	if _, _, err := s.appSvc.commitEnvAppFiles(ctx, t, next, snap.token, msg); err != nil {
+	sha, _, err := s.appSvc.commitEnvAppFiles(ctx, t, next, snap.token, msg)
+	if err != nil {
 		logger.L.Warn("提交 Secret envFrom 补丁失败（已忽略）",
 			zap.String("app_id", appID), zap.String("env_id", env.ID), zap.String("secret", secretName), zap.Error(err))
-		return
+		return nil
 	}
 	s.appSvc.afterEnvAppCommit(ctx, t, next)
+	return &ConfigChangeResult{CommitID: sha, CommitSHA: sha}
 }
 
 func (s *ApplicationConfigSecretService) loadAppAndEnv(ctx context.Context, appID, envID string) (*model.Application, *model.Environment, error) {
@@ -708,47 +821,7 @@ func (s *ApplicationConfigSecretService) TriggerCronJob(ctx context.Context, app
 }
 
 func defaultTriggerCronJob(ctx context.Context, kubeconfig []byte, namespace, cronJobName, triggeredBy string) (string, error) {
-	restCfg, err := k8s.RESTConfigFromCleanKubeconfig(kubeconfig)
-	if err != nil {
-		return "", err
-	}
-	restCfg.Timeout = 15 * time.Second
-	client, err := kubernetes.NewForConfig(restCfg)
-	if err != nil {
-		return "", err
-	}
-	cj, err := client.BatchV1().CronJobs(namespace).Get(ctx, cronJobName, metav1.GetOptions{})
-	if err != nil {
-		return "", err
-	}
-	suffix := fmt.Sprintf("-manual-%d", time.Now().Unix())
-	base := cronJobName
-	if len(base)+len(suffix) > 63 {
-		base = strings.TrimRight(base[:63-len(suffix)], "-")
-	}
-	jobName := base + suffix
-
-	labels := map[string]string{}
-	for k, v := range cj.Spec.JobTemplate.Labels {
-		labels[k] = v
-	}
-	annotations := map[string]string{
-		"cronjob.kubernetes.io/instantiate": "manual",
-		"unideploy.io/triggered-by":         triggeredBy,
-	}
-	for k, v := range cj.Spec.JobTemplate.Annotations {
-		annotations[k] = v
-	}
-	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        jobName,
-			Namespace:   namespace,
-			Labels:      labels,
-			Annotations: annotations,
-		},
-		Spec: *cj.Spec.JobTemplate.Spec.DeepCopy(),
-	}
-	created, err := client.BatchV1().Jobs(namespace).Create(ctx, job, metav1.CreateOptions{})
+	created, err := k8s.TriggerCronJobOnce(ctx, kubeconfig, namespace, cronJobName, triggeredBy)
 	if err != nil {
 		return "", err
 	}

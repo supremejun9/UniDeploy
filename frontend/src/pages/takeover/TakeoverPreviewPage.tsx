@@ -1,5 +1,5 @@
 import './takeover.css'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowLeftOutlined } from '@ant-design/icons'
@@ -90,13 +90,16 @@ export default function TakeoverPreviewPage() {
     })
   }, [previews])
 
-  const isBlocked = (item: TakeoverPreviewItem) =>
-    Boolean(item.error) ||
-    (!effectiveAllowPlaintextEnv && (item.plaintext_sensitive_env?.length ?? 0) > 0)
+  const isBlocked = useCallback(
+    (item: TakeoverPreviewItem) =>
+      Boolean(item.error) ||
+      (!effectiveAllowPlaintextEnv && (item.plaintext_sensitive_env?.length ?? 0) > 0),
+    [effectiveAllowPlaintextEnv],
+  )
 
   const eligiblePreviews = useMemo(
     () => previews.filter((p) => !isBlocked(p)),
-    [previews, effectiveAllowPlaintextEnv],
+    [previews, isBlocked],
   )
 
   const executeMutation = useMutation({

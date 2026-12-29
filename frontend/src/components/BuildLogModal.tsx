@@ -283,7 +283,6 @@ export default function BuildLogModal({
         </Space>
       }
       styles={{
-        mask: { backdropFilter: 'blur(4px)' },
         body: { paddingTop: 12 },
       }}
     >

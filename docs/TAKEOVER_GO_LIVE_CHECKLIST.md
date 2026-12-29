@@ -1,74 +1,64 @@
-# 存量应用接管 · 上线检查清单（Go-Live Checklist）
+# 存量应用导入（接管）· 上线检查清单（Go-Live Checklist）
 
-> 每项含验证方式，由值班运维逐项勾选并署名。全部通过后方可对生产环境执行接管。
+> 每项含验证方式，由值班运维逐项勾选并署名。全部通过后方可对生产环境执行存量应用导入。
 
 ## 1. 基础配置
 
-- [ ] **GitOps 模板仓库已配置（通过界面）**
-  验证：系统设置 → **GitOps 模板仓库** → 已配置模板仓库并点「测试连接」返回成功（项目可达 + 分支存在 + Token 写权限）。
+- [ ] **GitOps 配置仓库已配置并连通（无需任何公共 Helm 模板）**
+  验证：系统设置 → **GitOps 配置仓库** → 已配置 GitLab 仓库（生产环境建议独立配置仓 `gitops-prod` 或独立受控分支）并点击「测试连接」返回成功（项目可达 + 分支存在 + Token 写权限，且已录入 `expires_at` 到期预警时间）。
   负责人：＿＿＿＿ 日期：＿＿＿＿
 
-- [ ] **通用模板已同步至最新版本**
-  验证：GitLab 模板仓库可见 `templates/java-springboot`、`templates/go-generic`、`templates/node-generic`、`templates/generic` 四套 chart（各含 Chart.yaml / values.yaml / templates/）；抽查 `deployment.yaml` 与 `service.yaml` 必须包含最新版接管渲染支持：
-  - `selectorLabels`（`{{- with .Values.selectorLabels }}`）与 `selectorOmitApp`（Rancher workload selector 形态，且 `service.yaml` selector 同步适配）；
-  - `podTemplateName`、`extraPodAnnotations`、`minReadySeconds`、`progressDeadlineSeconds`；
-  - `imagePullSecrets` 消费块与 `_helpers.tpl`。
-  旧 chart 接管带 selector 附加标签或 Rancher 形态的应用会在首次 sync 因 selector immutable 失败。
+- [ ] **目标环境与 ArgoCD 映射已校验**
+  验证：环境管理 → 目标环境的 `argocd_destination_server` 与 `argocd_project`（默认 `default`）已填写，点击「测试连接」确认 K8s API 与 ArgoCD Project/Destination 授权双绿；共享 ArgoCD 多环境场景已确认环境名唯一。
   负责人：＿＿＿＿ 日期：＿＿＿＿
 
-- [ ] **平台权限与目标集群最小 RBAC 已配置**
+- [ ] **平台权限与目标集群最小 RBAC 已就位**
   验证：
-  - 平台侧：以 ops 账号实测在 **接管工作台**（`/takeover`）执行扫描（`environments:view`）与接管（`deployments:create`）可用；以 developer 账号实测 execute 被拒（403）；生产环境接管受显式生产发布权限保护；
-  - 集群侧：目标集群 kubeconfig 已按 `deploy/k8s/target-cluster-rbac.yaml` 授予最小权限，**特别核验 `autoscaling` API 组 `horizontalpodautoscalers` 的 `list` 权限**（`kubectl auth can-i list horizontalpodautoscalers.autoscaling -A` 返回 `yes`），否则执行阶段触发 HPA fail-closed 拦截。
+  - 平台侧：以 `ops` 账号在 **接管工作台**（`/takeover`）实测扫描（`environments:view`）与导入（`deployments:create`）可用；以无发布权限账号实测导入被拒（`403`）；生产环境导入受显式 `is_production` 生产发布权限保护；
+  - 集群侧：目标集群已应用最新 `deploy/k8s/target-cluster-rbac.yaml`，执行 `kubectl auth can-i list horizontalpodautoscalers.autoscaling -A`、`kubectl auth can-i get statefulsets.apps -A`、`kubectl auth can-i get cronjobs.batch -A` 均返回 `yes`，且 `kubectl auth can-i get secrets -A` 返回 `no`（零读 Secret 权限）。
   负责人：＿＿＿＿ 日期：＿＿＿＿
 
-## 2. 测试环境验证
+## 2. 测试/预发环境验证
 
-- [ ] **深度护栏验证 + 手动接管与手工退场闭环已完整走一遍**
-  验证：在测试环境按 [TAKEOVER_OPERATIONS.md](TAKEOVER_OPERATIONS.md) 与 [takeover-manual-verification.md](takeover-manual-verification.md) 完成：
-  - 深度护栏验证：含 HPA 或明文敏感 env（含 URI/JVM 参数）的样本在扫描阶段标示并在执行阶段被明确阻断；无 `autoscaling` list 权限时验证 HPA fail-closed 拦截生效；
-  - 常规接管闭环：「扫描 → 预览 → 执行 → 任务跟踪 → 核对 ArgoCD 差异 → 手动同步」，确认集群 Deployment 规格一致、GitLab 三件套单次原子提交；
-  - 退场与核验：确认批量外部回滚接口返回 `409`（已暂停），对测试样本执行单应用手工退场（`argocd app delete <app> --cascade=false` + 清理 Git 目录），验证集群 Deployment 零中断；若存在历史清理明细，确认原任务只读核验流程可用。
+- [ ] **深度护栏、HPA 兼容与 0 重启导入闭环已完整演练**
+  验证：在测试环境按 [TAKEOVER_OPERATIONS.md](TAKEOVER_OPERATIONS.md) 第 3 节完成 4 类样本验证：
+  - 明文敏感 env（含带口令连接 URI / JVM 参数）样本被阻断级护栏准确拦截；
+  - 带 HPA 的负载自动以 `hpa_managed=true` 导入（`kustomization.yaml` 无静态 `replicas`，ArgoCD 自动注入 `/spec/replicas` `ignoreDifferences`）；
+  - `Deployment` / `StatefulSet` / `CronJob`（及自定义不可变 `selector.matchLabels`）经 `krusty` 首同步零差异校验，写入 `envs/<env>/<app>/` 并同步后，**现网业务 Pod UID 与 `RESTARTS` 计数 100% 零变化（0 重启）**；
+  - 非级联安全退场：删除/解绑应用（或按手工三步拆弹法摘除 Application）后，现网业务 Pod 原样保留零中断。
   负责人：＿＿＿＿ 日期：＿＿＿＿
 
-- [ ] **数据库迁移已执行至最新（含 `0078` / `0079`）**
-  验证：生产库存在 `takeover_tasks` / `takeover_items` / `gitlab_repos` / `application_gitops_bindings` 表；`SELECT max(version) FROM schema_migrations;` 达到 `0079`（共 78 个文件，0050 为历史永久缺号），确认 `0078`（`takeover_items` 归属列转原生 UUID）与 `0079`（GitOps 绑定回填校验）均已落账。
+- [ ] **数据库迁移已执行至 v2.0 最新基线（`0088`）**
+  验证：`SELECT max(version), count(*) FROM schema_migrations;` 返回最大版本 `0088`、总行数 `87`（`0050` 为历史永久缺号）；确认 `0085`～`0088`（`application_gitops_bindings` Kustomize/HPA/异名负载唯一索引、`project_groups`、`application_secrets`、`release_trains` 等）均已落账。
   负责人：＿＿＿＿ 日期：＿＿＿＿
 
 ## 3. 生产准备
 
-- [ ] **存量应用清单已梳理（分批接管计划）**
-  验证：`kubectl get deploy -A` 输出已标注每应用归属（可接管 / 已被 ArgoCD 管理 / 被其它 controller 管理 / 含 HPA 或明文敏感 env 需前置整改）与批次；每批 ≤ 10 个，首批选非核心应用。
+- [ ] **存量工作负载分批导入计划已梳理**
+  验证：`kubectl get deploy,sts,cronjob -A` 输出已标注每项状态（可导入 / 已纳管 / 含 HPA 自动免管 / 含明文敏感 env 需前置整改）及伴生 `Service`/`Ingress`；每批 ≤ 10 个，首批选非核心服务，并已保存导入前 Pod 运行基线快照。
   负责人：＿＿＿＿ 日期：＿＿＿＿
 
-- [ ] **手工退场与应急预案已演练**
-  验证：测试环境完成「接管 → 手工 `--cascade=false` 退场 → 集群 Deployment 原样保留」演练（运维手册第 5 节）；生产值班群已同步退场命令与历史清理只读核验口径。
+- [ ] **非级联退场与应急预案已同步值班群**
+  验证：生产值班群已同步 [TAKEOVER_OPERATIONS.md](TAKEOVER_OPERATIONS.md) §5 非级联拆弹退场命令（严禁对带 finalizer 的历史 Application 直接裸删，必须先置空 `syncPolicy` 与 `finalizers` 再 `--cascade=orphan`）。
   负责人：＿＿＿＿ 日期：＿＿＿＿
 
-- [ ] **监控告警已配置（接管失败率）**
-  验证：值班巡检项含接管任务终态核对；基于 `takeover_tasks` 的失败率告警（阈值建议单批 failed 占比 ≥ 10%）已在监控平台登记或纳入人工巡检清单。
+- [ ] **凭证到期预警与轮换计划已登记**
+  验证：GitLab PAT、镜像仓凭证与目标集群 Kubeconfig 均已登记有效期与负责人，通知渠道测试发送通过。
   负责人：＿＿＿＿ 日期：＿＿＿＿
 
-- [ ] **Token 有效期与轮换计划已登记**
-  验证：GitLab Project Access Token 有效期、负责人、轮换周期已录入值班台账。
-  负责人：＿＿＿＿ 日期：＿＿＿＿
+## 4. 交付文档确认
 
-## 4. 交付
-
-- [ ] **文档已交付给运维团队**
-  验证：以下文档链接已在团队知识库可访问，且运维负责人已确认阅读：
-  - [运维手册](TAKEOVER_OPERATIONS.md)（准备/监控/排查/回滚）
-  - [用户手册·接管章节](USER_GUIDE.md)（含 SOP）
-  - [架构文档](ARCHITECTURE.md)（原理）
-  - [手动验证文档](takeover-manual-verification.md)（回归用）
+- [ ] **最新 v2.0 文档已交付运维团队审阅**
+  - [存量应用导入运维与端到端验证手册](TAKEOVER_OPERATIONS.md)
+  - [用户手册·存量导入章节](USER_GUIDE.md)
+  - [架构文档](ARCHITECTURE.md) 与 [v2.0 升级与无损重纳管方案](V2_ARCHITECTURE_UPGRADE_PLAN.md)
   负责人：＿＿＿＿ 日期：＿＿＿＿
 
 ## 5. 已知运营约束（不阻塞上线）
 
 | 项 | 影响 | 处置与跟进 |
 | --- | --- | --- |
-| 真实生产 GitLab/ArgoCD 环境的手工验证需随首次上线执行 | 依赖本清单第 2 项 | 首次对生产环境执行接管前完成 |
-| 批量外部回滚已暂停（接口返回 409） | 避免误删扩大影响面；单应用退场走 `argocd app delete --cascade=false` 手工操作，历史清理走原任务只读核验 | 长期安全策略，详见运维手册第 5 节 |
-| 仅提供任务级「重试失败应用」（无单项重试按钮） | 单应用重试需触发任务级重试（仅重跑 `failed` 条目，不影响 `success`/`skipped`） | 视后续需求评估 |
+| 批量外部回滚永久停用（接口返回 `409`） | 防止单次误操作批量删除外部资源；退场走平台单应用/单环境非级联解绑或 CLI `--cascade=orphan` | 长期安全基线，见 [TAKEOVER_OPERATIONS.md](TAKEOVER_OPERATIONS.md) §5 |
+| 任务级「重试失败应用」按整批 `failed` 项重跑 | 仅重跑 `failed` 条目，不影响同批 `success` 与 `skipped` 条目 | 符合幂等设计 |
 
 签署（全部通过后）：负责人 ＿＿＿＿ / SRE 审阅 ＿＿＿＿ / 日期 ＿＿＿＿

@@ -3,10 +3,10 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   DeleteOutlined,
-  DeploymentUnitOutlined,
   EyeOutlined,
   FastForwardOutlined,
   MinusCircleOutlined,
+  PauseCircleOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -25,6 +25,7 @@ import {
   Select,
   Space,
   Spin,
+  Switch,
   Table,
   Tag,
   Typography,
@@ -42,6 +43,7 @@ import {
   deleteReleaseTrain,
   getReleaseTrain,
   listReleaseTrains,
+  pauseReleaseTrain,
   rollbackReleaseTrain,
   startReleaseTrain,
 } from '../api/releaseTrains'
@@ -49,6 +51,7 @@ import { PERM, hasPerm } from '../auth/permissions'
 import DisabledWithReason from '../components/DisabledWithReason'
 import EmptyState from '../components/EmptyState'
 import GlassCard from '../components/ui/GlassCard'
+import PageHeader from '../components/ui/PageHeader'
 import { useAuthStore } from '../stores/authStore'
 import { fontMono } from '../theme/tokens'
 import type {
@@ -82,6 +85,7 @@ interface CreateTrainFormValues {
   name: string
   description?: string
   environment_id: string
+  auto_advance?: boolean
   items: Array<{
     application_id?: string
     image_tag: string
@@ -119,6 +123,7 @@ export default function ReleaseTrainsPage() {
   const [page, setPage] = useState(1)
   const [createOpen, setCreateOpen] = useState(false)
   const [selectedTrainId, setSelectedTrainId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [form] = Form.useForm<CreateTrainFormValues>()
 
   const envsQuery = useQuery({
@@ -186,6 +191,7 @@ export default function ReleaseTrainsPage() {
         name: values.name.trim(),
         description: values.description?.trim() || undefined,
         environment_id: values.environment_id,
+        ...(values.auto_advance ? { auto_advance: true } : {}),
         items,
       })
     },
@@ -201,13 +207,17 @@ export default function ReleaseTrainsPage() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => deleteReleaseTrain(id),
+    mutationFn: (id: string) => {
+      setDeletingId(id)
+      return deleteReleaseTrain(id)
+    },
     onSuccess: (_, id) => {
       message.success('组合发版单已删除')
       if (selectedTrainId === id) setSelectedTrainId(null)
       void invalidateReleaseTrains(queryClient)
     },
     onError: (err) => message.error(extractErrorMessage(err)),
+    onSettled: () => setDeletingId(null),
   })
 
   const startMutation = useMutation({
@@ -230,6 +240,15 @@ export default function ReleaseTrainsPage() {
     onError: (err) => message.error(extractErrorMessage(err)),
   })
 
+  const pauseMutation = useMutation({
+    mutationFn: (id: string) => pauseReleaseTrain(id),
+    onSuccess: (updated) => {
+      message.success('已暂停组合发版单自动推进')
+      syncTrainDetail(updated)
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+
   const rollbackMutation = useMutation({
     mutationFn: (id: string) => rollbackReleaseTrain(id),
     onSuccess: (updated) => {
@@ -246,6 +265,7 @@ export default function ReleaseTrainsPage() {
       name: '',
       description: '',
       environment_id: envFilter,
+      auto_advance: false,
       items: [{ application_id: undefined, image_tag: '', wave_order: 1 }],
     })
     setCreateOpen(true)
@@ -293,8 +313,17 @@ export default function ReleaseTrainsPage() {
     {
       title: '状态',
       dataIndex: 'status',
-      width: 110,
-      render: (status: ReleaseTrainStatus) => renderTrainStatus(status),
+      width: 140,
+      render: (status: ReleaseTrainStatus, row) => (
+        <Space size={4} wrap>
+          {renderTrainStatus(status)}
+          {row.auto_advance && (
+            <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+              自动推进
+            </Tag>
+          )}
+        </Space>
+      ),
     },
     {
       title: '当前批次',
@@ -343,7 +372,7 @@ export default function ReleaseTrainsPage() {
                 size="small"
                 danger
                 icon={<DeleteOutlined />}
-                loading={deleteMutation.isPending}
+                loading={deletingId === row.id}
               >
                 删除
               </Button>
@@ -371,6 +400,7 @@ export default function ReleaseTrainsPage() {
     ? (waveGroups.find(([wave]) => wave > detailTrain.current_wave)?.[0] ?? null)
     : null
   const canStart = detailTrain?.status === 'draft' && canCreate
+  const canPause = detailTrain?.status === 'running' && canCreate
   const canAdvance =
     detailTrain &&
     (detailTrain.status === 'running' || detailTrain.status === 'paused') &&
@@ -384,13 +414,9 @@ export default function ReleaseTrainsPage() {
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <GlassCard
-        title={
-          <Space size={8}>
-            <DeploymentUnitOutlined style={{ color: 'var(--ud-primary)' }} />
-            <span>组合发版单（Release Trains）</span>
-          </Space>
-        }
+      <PageHeader
+        title="组合发版单"
+        subtitle="编排多服务按波次（Wave）顺序协同发布、波次自动推进与一键联动回滚"
         extra={
           <Space wrap size={8}>
             <Select
@@ -441,7 +467,8 @@ export default function ReleaseTrainsPage() {
             )}
           </Space>
         }
-      >
+      />
+      <GlassCard>
         {listQuery.isError && (
           <Alert
             type="error"
@@ -461,8 +488,7 @@ export default function ReleaseTrainsPage() {
           loading={listQuery.isLoading}
           dataSource={listQuery.data?.items ?? []}
           columns={columns}
-          tableLayout="fixed"
-          scroll={{ x: 820 }}
+          scroll={{ x: 'max-content' }}
           pagination={{
             current: page,
             pageSize: 20,
@@ -523,12 +549,21 @@ export default function ReleaseTrainsPage() {
               />
             </Form.Item>
           </div>
-          <Form.Item name="description" label="发版说明（可选）">
+          <Form.Item name="description" label="发版说明（可选）" style={{ marginBottom: 12 }}>
             <Input.TextArea
               rows={2}
               maxLength={200}
               placeholder="说明本次多服务协同发布顺序、依赖关系与回滚注意事项"
             />
+          </Form.Item>
+          <Form.Item
+            name="auto_advance"
+            label="波次自动推进"
+            valuePropName="checked"
+            extra="开启后，当前波次全部服务发布成功并通过观察期后自动推进下一波次（运行中可随时一键暂停）"
+            style={{ marginBottom: 14 }}
+          >
+            <Switch aria-label="波次自动推进" />
           </Form.Item>
 
           <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
@@ -712,6 +747,22 @@ export default function ReleaseTrainsPage() {
                       loading={startMutation.isPending}
                     >
                       启动第 1 批
+                    </Button>
+                  </Popconfirm>
+                )}
+                {canPause && (
+                  <Popconfirm
+                    title="确认暂停当前组合发版单？"
+                    description="暂停后正在部署的当前批次不受影响，但不会自动推进下一批次；后续可手动推进恢复。"
+                    okText="暂停发版单"
+                    cancelText="取消"
+                    onConfirm={() => pauseMutation.mutate(detailTrain.id)}
+                  >
+                    <Button
+                      icon={<PauseCircleOutlined />}
+                      loading={pauseMutation.isPending}
+                    >
+                      暂停发版单
                     </Button>
                   </Popconfirm>
                 )}

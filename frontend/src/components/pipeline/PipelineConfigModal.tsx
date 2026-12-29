@@ -13,6 +13,9 @@ export interface PipelineFormValues {
   native_base_image: string
   native_build_credential_ids: string[]
   auto_trigger: boolean
+  auto_trigger_tag?: boolean
+  tag_filter?: string
+  watch_paths?: string[]
 }
 
 const buildCredTypeLabels: Record<string, string> = {
@@ -59,6 +62,8 @@ export default function PipelineConfigModal({
   onEnterCanvas,
 }: PipelineConfigModalProps) {
   const watchedProvider = Form.useWatch('provider', form)
+  const autoTrigger = Form.useWatch('auto_trigger', form)
+  const autoTriggerTag = Form.useWatch('auto_trigger_tag', form)
   const isDag = watchedProvider === 'dag'
 
   return (
@@ -271,9 +276,43 @@ export default function PipelineConfigModal({
           label="Git push 自动触发"
           valuePropName="checked"
           extra="开启后，代码推送到匹配的仓库时自动触发构建（需平台配置 Git Webhook）"
+          style={{ marginTop: 12 }}
         >
           <Switch />
         </Form.Item>
+        <Form.Item
+          name="auto_trigger_tag"
+          label="Git Tag 标签推送自动触发（tag_push）"
+          valuePropName="checked"
+          extra="开启后，仓库新建或推送匹配规则的 Git Tag 时自动触发构建与发版流程"
+        >
+          <Switch aria-label="Git Tag 标签推送自动触发" />
+        </Form.Item>
+        {autoTriggerTag && (
+          <Form.Item
+            name="tag_filter"
+            label="Tag 触发过滤规则（可选）"
+            extra="支持通配符（如 v* 或 release-*），留空表示任意 Tag 推送均触发"
+          >
+            <Input placeholder="如 v* 或 release-*（留空匹配全部 Tag）" />
+          </Form.Item>
+        )}
+        {(autoTrigger || autoTriggerTag) && (
+          <Form.Item
+            name="watch_paths"
+            label="Monorepo 触发路径过滤（可选）"
+            extra="仅当 Git 提交变更命中任一路径规则时才触发流水线（回车添加多条，留空表示全仓变更均触发）"
+          >
+            <Select
+              mode="tags"
+              allowClear
+              tokenSeparators={[',', '\n']}
+              placeholder="如 services/order/** 或 apps/web/**（回车添加）"
+              open={false}
+              suffixIcon={null}
+            />
+          </Form.Item>
+        )}
       </Form>
     </Modal>
   )

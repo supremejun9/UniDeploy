@@ -468,6 +468,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 				trains.GET("/:id", perm.Require(model.PermDeploymentsView), h.ReleaseTrain.Get)
 				trains.DELETE("/:id", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Delete)
 				trains.POST("/:id/start", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Start)
+				trains.POST("/:id/pause", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Pause)
 				trains.POST("/:id/advance", perm.Require(model.PermDeploymentsCreate), h.ReleaseTrain.Advance)
 				trains.POST("/:id/rollback", perm.Require(model.PermDeploymentsRollback), h.ReleaseTrain.Rollback)
 			}
@@ -559,12 +560,6 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			dash.GET("/heatmap", perm.Require(model.PermDeploymentsView), h.Dashboard.Heatmap)
 		}
 
-		// ---- Pod 运维（全局维度：网络探测兜底，需 pods:exec）----
-		pods := authed.Group("/pods")
-		{
-			pods.POST("/:namespace/:name/network-test", perm.Require(model.PermPodsExec), h.Pod.NetworkTest)
-		}
-
 		// ---- 审计日志（settings:view 及以上可查/可导出）----
 		if h.Audit != nil {
 			audit := authed.Group("/audit-logs", perm.Require(model.PermSettingsView))
@@ -608,9 +603,16 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		v1.POST("/open/pipelines/callback", h.Pipeline.OpenCallback)
 	}
 
-	// Git Webhook（GitHub / GitLab push 自动触发构建）：仅配置 GIT_WEBHOOK_SECRET 时启用
-	if h.Pipeline != nil && cfg.GitHook.Secret != "" {
-		v1.POST("/webhooks/git", h.Pipeline.GitWebhook)
+	// Git Webhook（GitHub / GitLab push 与 tag_push 自动触发构建 + GitOps 配置仓即时同步）：仅配置 GIT_WEBHOOK_SECRET 时启用
+	if cfg.GitHook.Secret != "" {
+		if h.Pipeline != nil {
+			v1.POST("/webhooks/git", h.Pipeline.GitWebhook)
+		}
+		if h.Webhook != nil {
+			v1.POST("/webhooks/gitops", h.Webhook.GitOps)
+		} else if h.Pipeline != nil {
+			v1.POST("/webhooks/gitops", h.Pipeline.GitWebhook)
+		}
 	}
 
 	r.NoRoute(func(c *gin.Context) {

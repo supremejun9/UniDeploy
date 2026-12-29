@@ -42,6 +42,8 @@ type PipelineHandler struct {
 	// nativeResolver 按 ExternalRef 环境前缀回源构建集群的解析器（SetNativeResolver 注入，
 	// 优先于 nativeLogs）
 	nativeResolver *native.Resolver
+	// onGitWebhookEvent 可选钩子：收到 Git push / tag_push 事件后通知 GitOps 配置仓同步监听（即时刷新外部 Git 变更）
+	onGitWebhookEvent func(event *webhook.GitPushEvent) bool
 }
 
 func NewPipelineHandler(svc *service.PipelineService, members *service.ApplicationMemberService, gitWebhookSecret string, jenkinsWebhookToken string, openCallbackToken string) *PipelineHandler {
@@ -71,6 +73,11 @@ func (h *PipelineHandler) SetNativeResolver(r *native.Resolver) {
 // SetWSUpgrader 注入带跨域白名单的 WebSocket 升级器（router 组装时调用）
 func (h *PipelineHandler) SetWSUpgrader(upgrader websocket.Upgrader) { h.wsUpgrader = upgrader }
 
+// SetOnGitWebhookEvent 注入 Git Webhook 扩展钩子（用于配置仓推送即时触发部署快照与漂移刷新）。
+func (h *PipelineHandler) SetOnGitWebhookEvent(fn func(event *webhook.GitPushEvent) bool) {
+	h.onGitWebhookEvent = fn
+}
+
 type UpsertPipelineRequest struct {
 	// EnvironmentID 流水线归属环境 ID（按应用 × 环境隔离，缺省兼容历史调用）
 	EnvironmentID string            `json:"environment_id"`
@@ -88,6 +95,9 @@ type UpsertPipelineRequest struct {
 	// 触发构建时渲染为 deps Secret 挂载；空则不挂载（向后兼容）
 	NativeBuildCredentialIDs []string `json:"native_build_credential_ids"`
 	AutoTrigger              bool     `json:"auto_trigger" example:"true"`
+	AutoTriggerTag           bool     `json:"auto_trigger_tag" example:"false"`
+	TagFilter                string   `json:"tag_filter" example:"v*,RC_*"`
+	WatchPaths               []string `json:"watch_paths"`
 	// Variables 流水线全局变量（节点 config 中以 ${KEY} 插值，触发参数优先级更高）；
 	// 字段缺省表示不修改存量变量（向后兼容），传 {} 即清空
 	Variables map[string]string `json:"variables" example:"IMAGE_REF:harbor.local/app:v1"`
@@ -162,13 +172,16 @@ func (h *PipelineHandler) UpsertForApplication(c *gin.Context) {
 		envID = strings.TrimSpace(c.Query("environment_id"))
 	}
 	pipeline, created, err := h.svc.UpsertForApplication(c.Request.Context(), c.Param("id"), service.UpsertPipelineInput{
-		EnvironmentID: envID,
-		Provider:      req.Provider,
-		JenkinsJob:    req.JenkinsJob,
-		JenkinsParams: req.JenkinsParams,
-		NativeConfig:  nativeConfig,
-		AutoTrigger:   req.AutoTrigger,
-		Variables:     inputVariables,
+		EnvironmentID:  envID,
+		Provider:       req.Provider,
+		JenkinsJob:     req.JenkinsJob,
+		JenkinsParams:  req.JenkinsParams,
+		NativeConfig:   nativeConfig,
+		AutoTrigger:    req.AutoTrigger,
+		AutoTriggerTag: req.AutoTriggerTag,
+		TagFilter:      req.TagFilter,
+		WatchPaths:     req.WatchPaths,
+		Variables:      inputVariables,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -608,14 +621,18 @@ func (h *PipelineHandler) GitWebhook(c *gin.Context) {
 		return
 	}
 	triggered := 0
+	gitopsSynced := false
 	if event != nil {
-		runs, err := h.svc.HandleGitPush(c.Request.Context(), event.RepoURLs, event.Branch)
+		runs, err := h.svc.HandleGitWebhook(c.Request.Context(), *event)
 		if err != nil {
 			logger.L.Warn("处理 Git Webhook 失败", zap.Strings("repos", event.RepoURLs), zap.Error(err))
 		}
 		triggered = len(runs)
+		if h.onGitWebhookEvent != nil {
+			gitopsSynced = h.onGitWebhookEvent(event)
+		}
 	}
-	c.JSON(200, gin.H{"code": 0, "message": "accepted", "data": gin.H{"triggered": triggered}})
+	c.JSON(200, gin.H{"code": 0, "message": "accepted", "data": gin.H{"triggered": triggered, "gitops_synced": gitopsSynced}})
 }
 
 // GetRunStages and GetRunStageLog use the same application visibility checks as build logs.

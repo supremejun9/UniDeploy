@@ -42,6 +42,7 @@ export interface ReleaseTrain {
   environment_id: string
   status: ReleaseTrainStatus
   current_wave: number
+  auto_advance?: boolean
   created_by: string
   started_at?: string | null
   finished_at?: string | null
@@ -55,6 +56,7 @@ export interface CreateReleaseTrainPayload {
   name: string
   description?: string
   environment_id: string
+  auto_advance?: boolean
   items: Array<{
     application_id: string
     image_tag: string

@@ -187,6 +187,7 @@ export interface RegistryCredential {
   type: CredentialType
   username: string
   registry_url?: string
+  insecure_skip_tls_verify?: boolean
   region?: string
   project_id?: string
   expires_at?: string | null

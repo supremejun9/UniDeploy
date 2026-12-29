@@ -304,7 +304,7 @@ export default function ExpectedVsActualCard({
   ])
 
   const columns: ColumnsType<CompareRow> = [
-    { title: '项目', dataIndex: 'item', width: 190 },
+    { title: '项目', dataIndex: 'item', width: 164 },
     {
       title: 'GitOps 期望',
       dataIndex: 'expected',
@@ -356,7 +356,7 @@ export default function ExpectedVsActualCard({
     {
       title: '状态',
       dataIndex: 'status',
-      width: 110,
+      width: 92,
       render: (v: RowStatus, row) => (
         <span
           style={{
@@ -404,7 +404,7 @@ export default function ExpectedVsActualCard({
           expectedValuesUnbound ? (
             <span> · 该环境未初始化 GitOps，期望列不可用</span>
           ) : (
-            <span style={{ color: ui.warningText ?? '#d46b08' }}> · GitOps 期望读取失败，无法比对</span>
+            <span style={{ color: ui.warningText }}> · GitOps 期望读取失败，无法比对</span>
           )
         ) : null}
       </div>
@@ -417,8 +417,6 @@ export default function ExpectedVsActualCard({
         rowKey="key"
         columns={columns}
         dataSource={dataSource}
-        // 窄屏不再把「值」列压成一字一行：表格在容器内横向滚动
-        scroll={{ x: 560 }}
         pagination={false}
         rowClassName={(row) => (row.bad ? 'ud-row-bad' : '')}
       />

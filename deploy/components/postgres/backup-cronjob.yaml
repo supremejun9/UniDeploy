@@ -119,6 +119,18 @@ spec:
                     secretKeyRef:
                       name: unideploy-secrets
                       key: S3_ENDPOINT
+                - name: S3_BUCKET_LOOKUP
+                  valueFrom:
+                    secretKeyRef:
+                      name: unideploy-secrets
+                      key: S3_BUCKET_LOOKUP
+                      optional: true
+                - name: S3_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: unideploy-secrets
+                      key: S3_REGION
+                      optional: true
                 - name: AWS_ACCESS_KEY_ID
                   valueFrom:
                     secretKeyRef:
@@ -129,7 +141,7 @@ spec:
                     secretKeyRef:
                       name: unideploy-secrets
                       key: AWS_SECRET_ACCESS_KEY
-              # 脚本独立成 deploy/k8s/db-backup-cronjob.sh（ConfigMap 挂载）：
+              # 脚本唯一同源位于 deploy/components/postgres/db-backup-cronjob.sh（ConfigMap 挂载）：
               # 失败语义与成功记录可单独 shellcheck/回归，见 scripts/tests/test-db-backup-cronjob.sh
               command: ["/bin/sh"]
               args: ["/opt/scripts/db-backup-cronjob.sh"]

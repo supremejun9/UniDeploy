@@ -32,6 +32,7 @@ import { createDeployment, extractWorkloadChangeDetail } from '../../api/deploym
 import { getApplicationPipeline, triggerPipelineBuild } from '../../api/pipelines'
 import { isAdminUser } from '../../auth/permissions'
 import WorkloadChangeConfirmModal from '../../components/deployment/WorkloadChangeConfirmModal'
+import GitRefSelect from '../../components/pipeline/editor/GitRefSelect'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application, ImageTagInfo } from '../../types/application'
 import type { WorkloadChangeDetail } from '../../types/deployment'
@@ -84,18 +85,18 @@ function renderImageCandidateOption(item: ImageTagInfo) {
             {item.tag}
           </Typography.Text>
           {isArtifact && (
-            <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+            <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 12 }}>
               平台制品{item.git_commit ? ` · ${item.git_commit.slice(0, 7)}` : ''}
             </Tag>
           )}
           {isRegistry && (
-            <Tag color="cyan" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+            <Tag color="cyan" style={{ marginInlineEnd: 0, fontSize: 12 }}>
               远端仓库{item.digest ? ` · ${item.digest.replace(/^sha256:/, '').slice(0, 10)}` : ''}
             </Tag>
           )}
         </Space>
         {formattedTime && (
-          <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
+          <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
             {formattedTime}
           </Typography.Text>
         )}
@@ -528,7 +529,7 @@ export default function UnifiedPublishModal({
                 </Typography.Text>
               </div>
             )}
-            <Form.Item name="description" label="本次发布说明（可选）">
+            <Form.Item name="description" label="本次发布说明（可选）" style={{ marginBottom: 4 }}>
               <Input.TextArea
                 rows={2}
                 maxLength={200}
@@ -562,14 +563,19 @@ export default function UnifiedPublishModal({
             <Form.Item
               name="git_ref"
               label="Git 分支 / Tag（可选）"
-              extra="留空默认使用代码仓主分支最新提交"
+              extra="留空默认使用代码仓主分支最新提交；支持下拉搜索或手动输入任意分支/Tag"
+              style={{ marginBottom: 14 }}
             >
-              <Input prefix={<BranchesOutlined />} placeholder="如 main / master / release/v1.0" />
+              <GitRefSelect
+                pipelineId={pipelineQuery.data.id}
+                placeholder="选择或输入分支 / Tag（如 main / master / release/v1.0）"
+              />
             </Form.Item>
             <Form.Item
               name="image_tag"
               label="构建镜像版本号（Tag）"
               rules={[{ required: true, message: '请填写构建镜像 Tag' }]}
+              style={{ marginBottom: 4 }}
             >
               <Input prefix={<TagOutlined />} placeholder="如 v20261222-1200" />
             </Form.Item>

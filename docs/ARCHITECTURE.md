@@ -22,11 +22,11 @@ UniDeploy 在 Jenkins / 原生构建 + ArgoCD 之上封装自服务交付平台�
 flowchart LR
     user["开发者 / 运维 / 审批人"]
     idp["LDAP / OAuth2 IdP"]
-    git["GitLab（模板仓 / GitOps 值仓）"]
-    registry["镜像仓库（Harbor / SWR / 私有 Registry）"]
+    git["GitLab（GitOps 配置仓 envs/<env>/<app>/）"]
+    registry["镜像仓库（Harbor / 华为云 SWR / 私有 Registry）"]
     jenkins["Jenkins（可选构建引擎）"]
     argocd["ArgoCD（部署执行面）"]
-    k8s["目标 K8s 集群（多环境登记）"]
+    k8s["目标 K8s 集群（多环境登记 / 可借用构建池）"]
     notify["钉钉 / 飞书 / 企业微信"]
     subgraph unideploy["UniDeploy 平台"]
         fe["Web UI"]
@@ -36,56 +36,56 @@ flowchart LR
     user -->|"HTTPS"| fe
     user -->|"HTTPS / LDAP / OAuth"| be
     idp -->|"认证联合"| be
-    be -->|"读写模板值 / Webhook"| git
-    be -->|"构建产物拉取 / 凭证下发"| registry
+    be -->|"krusty 校验后读写原生 Kustomize / Webhook"| git
+    be -->|"HEAD Manifest 预检 / crane 跨仓晋升"| registry
     be -->|"触发构建 / 状态回调"| jenkins
     be -->|"创建/更新 Application、同步/轮询状态"| argocd
-    be -->|"资源树 / Pod 日志 / Web 终端 / 原生构建 Job"| k8s
-    argocd -->|"部署目标集群"| k8s
-    be -->|"审批 / 结果通知（outbox 投递）"| notify
+    be -->|"零读 SSA 下发 Secret / Pod 观测与终端 / 原生构建 Job"| k8s
+    argocd -->|"标准三路 Apply + PruneLast"| k8s
+    be -->|"审批 / 观察窗 / 到期预警卡片（outbox 投递）"| notify
 ```
 
-**关键假设**：ArgoCD 与目标集群一一登记；GitLab 既存模板仓也存 values；通知渠道仅出站（平台不接收 IM 指令）。
+**关键假设**：支持单中心共享 ArgoCD 管多非生产环境 + 生产独立 ArgoCD（经 `argocd_destination_server` 与 `argocd_project` 解耦）；GitLab 配置仓按 `envs/<env>/<app>/` 一级环境置顶隔离；通知渠道仅出站。
 
 ## 3. 组件分层（C4-L2/L3）
 
-**图型**：flowchart 组件图。**说明**：backend 31 个内部模块按「接入层 → 业务层 → 执行层 → 数据层」分层，与 `backend/internal/` 目录一一对应。
+**图型**：flowchart 组件图。**说明**：backend 34 个内部模块按「接入层 → 业务层 → 执行层 → 数据层」分层，与 `backend/internal/` 目录一一对应。
 
 ```mermaid
 flowchart TB
-    subgraph access["接入层 handler / middleware / router"]
+    subgraph access["接入层 handler(36) / middleware / router / docs"]
         http["REST API + SSE + WS"]
-        mw["JWT 鉴权 · RBAC · 限流 · 审计 · netguard"]
+        mw["JWT 鉴权 · RBAC · 三级权限 · 限流 · 审计 · netguard"]
     end
-    subgraph biz["业务层 service"]
-        apps["应用 / 环境 / 凭证"]
-        deploy["部署 / 回滚 / 审批"]
-        pipeline["DAG 流水线引擎 + 服务"]
-        take["存量应用接管"]
-        art["制品 / 仓库"]
-        dash["仪表盘 / DORA"]
+    subgraph biz["业务层 service(85) / kustomize / takeover / dashboard"]
+        apps["项目组 / 应用 / 环境 / 加密业务 Secret / 凭证"]
+        deploy["Kustomize 部署 / 配置审批 Diff / 跨仓晋升 / 组合发版单 / 金丝雀"]
+        pipeline["DAG 流水线引擎 + 编排模板"]
+        take["存量负载无损导入（Deployment/StatefulSet/CronJob）"]
+        art["制品 / 主机资源池"]
+        dash["仪表盘 / DORA / 漂移归因与双层回填"]
         authn["用户 / 角色 / Token / LDAP / OAuth"]
-        audit["审计 outbox · 事件 outbox · 通知"]
+        audit["审计 outbox · 事件 outbox · 通知卡片"]
     end
     subgraph exec["执行层"]
-        native["native 构建器（K8s Job）"]
-        bkit["buildkit"]
+        native["native 构建器（Job 模式 / 常驻 buildkitd 池）"]
+        bkit["buildkit（Harbor/SWR 自适应缓存）"]
         gclone["git_clone"]
         shell["shell / ssh_deploy"]
         argo["argocd_deploy"]
-        poller["部署状态轮询 / Webhook / reconciler"]
+        poller["部署轮询 / Webhook / reconciler / 5m 稳定观察窗"]
     end
     subgraph data["数据层"]
-        pg[("PostgreSQL 15（55 迁移）")]
-        redis[("Redis（票据 / 限流 / 锁 / jti 吊销）")]
-        s3[("对象存储（工作区 / 制品 / 备份）")]
+        pg[("PostgreSQL 15（87 迁移，0001~0088）")]
+        redis[("Redis 7（票据 / 限流 / 分支级 GitOps 锁 / jti 吊销）")]
+        s3[("对象存储 S3 / MinIO（工作区 / 制品 / 备份）")]
     end
     subgraph lead["Leader 周期任务（K8s Lease 选主）"]
-        recover["部署/构建恢复 · 孤儿收敛"]
+        recover["部署/构建恢复 · 孤儿收敛 · 观察窗补偿"]
         dagtask["DAG 租约接管 · 审批过期"]
-        outbox["outbox / 事件派发"]
+        outbox["outbox / 事件派发 · 凭证预警 · 定时休眠"]
         gc["保留清理 · 墓碑 GC · 工作区 GC"]
-        rec["终态 reconciler · 环境探活"]
+        rec["终态 reconciler · 环境探活 · 配置快照与外部 Git 溯源"]
     end
 
     http --> mw --> biz
@@ -106,37 +106,43 @@ flowchart TB
 
 **关键假设**：非 K8s 或未配置 Redis 时自动降级单实例；`storage`/`artifact` 两套 S3 客户端分桶（`unideploy-workspace` / `unideploy-artifacts`）。
 
-## 4. 部署链路时序（含目标镜像判定）
+## 4. 部署链路时序（v2.0 原生 Kustomize + 目标镜像收敛 + 观察窗）
 
-**图型**：sequenceDiagram。**说明**：一次生产部署从受理到收敛成功的完整时序；`recordReachedTargetImage` 统一三入口（轮询 / Webhook / reconciler）的目标镜像判定。
+**图型**：sequenceDiagram。**说明**：一次 v2.0 部署（镜像发布或配置变更审批）从预检、审批、`krusty` 试渲染落 Git、零读 SSA 密钥同步到 live 镜像收敛与 5 分钟异步稳定观察窗的完整时序。
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant U as 用户
     participant API as Backend API
+    participant REG as 镜像仓库 (Harbor/SWR)
     participant DB as PostgreSQL
+    participant GIT as GitLab 配置仓
+    participant K as 目标 K8s 集群
     participant AR as ArgoCD
-    participant K as 目标集群
 
-    U->>API: POST /deployments（tag + 原因）
-    API->>DB: 授权校验（显式 is_production 权限）+ 受理落库 + 互斥占用
-    alt 需要审批
-        API->>DB: 建审批单（pending_approval）
-        U->>API: 审批通过（ensureDecidable 守卫）
+    U->>API: POST /deployments（镜像发布 / 配置变更 / 金丝雀）
+    API->>REG: HEAD Manifest 镜像真实存在性预检（防 ImagePullBackOff）
+    API->>API: krusty 内存试渲染 envs/<env>/<app>/ 并生成 YAML Diff
+    API->>DB: 三级权限校验 + 受理落库（含 pending_files / base_commit_sha）
+    alt 生产或需审批环境
+        API->>DB: 建审批单（pending_approval，批准前绝不写 GitLab）
+        U->>API: 审批人核对渲染态 Diff 后批准
     end
     API->>DB: started_at CAS 首启 + 幂等键（dag:<node>:<attempt>）
-    API->>AR: 创建/更新 Application（image.tag 参数）
-    AR->>K: 同步工作负载
-    loop 收敛（三入口共用 recordReachedTargetImage）
-        API->>AR: 轮询 status / 接收 Webhook / reconciler 兜底
-        AR-->>API: spec.image.tag + status.summary.images（live 镜像）
-        Note over API: tag 命中 且 live 镜像含目标 tag 才收敛<br/>旧版本 Healthy 不算成功（发现 41 修复语义）
+    API->>K: 零读权限 SSA 下发 PullSecret / 加密业务 Secret（不落 Git）
+    API->>GIT: 持锁 gitops:lock:<repo>#<branch> 原子提交 envs/<env>/<app>/
+    API->>AR: 创建/更新 Application（path=envs/<env>/<app>，PruneLast=true）并触发 Sync
+    AR->>K: 标准三路合并 Apply 同步工作负载
+    loop 收敛（轮询 / Webhook / reconciler 共用目标镜像与 Commit 判定）
+        API->>AR: 读取 synced revision + status.summary.images
+        Note over API: Git Commit 与目标容器 live 镜像双命中才收敛 success
     end
     alt 收敛成功
-        API->>DB: 终态 success + 事件 deployment.succeeded
+        API->>DB: 终态 success + 事件 deployment.succeeded + 开启 5m post_watch
+        Note over API,K: 异步 5 分钟观察窗监控新 Pod 重启增长 / OOMKilled（异常投递告警）
     else Degraded / 超时
-        API->>DB: 终态 failed（pollTimeout / reconciler）+ 事件 deployment.failed
+        API->>DB: 自动聚合一句话根因诊断 + 终态 failed + 事件 deployment.failed
     end
 ```
 
@@ -252,100 +258,95 @@ flowchart TD
     track -.->|"已绑定环境可直接维护多文件 YAML 与运行配置"| tpl["多文件 Kustomize YAML 面板"]
 ```
 
-**关键假设**：接管失败可重试且不产生第二条 Application；回滚接管应用后模板不可编辑。
+**关键假设**：导入产物与新建应用完全同构（无旧版“毕业”步骤），HPA 关联负载自动以 `hpa_managed=true` 免管 `/spec/replicas` 无损纳管；ArgoCD Application 默认不挂 `resources-finalizer` 保障非级联安全。
 
 ## 9. 数据模型（核心 ER）
 
-**图型**：erDiagram。**说明**：核心表关系（省略字段，只画关系）；迁移至 0068（含按环境 GitOps 绑定）。
+**图型**：erDiagram。**说明**：核心表关系（省略字段，只画关系）；迁移基线 `0001~0088`（共 87 个迁移脚本，`0050` 历史永久缺号）。
 
 ```mermaid
 erDiagram
     users ||--o{ user_identities : "OAuth issuer+subject 绑定"
     users ||--o{ api_tokens : "个人 Token（SHA256 落库）"
-    environments ||--o{ applications : "多环境登记"
-    applications ||--o{ application_gitops_bindings : "应用×环境 GitOps 绑定（0068）"
-    environments ||--o{ application_gitops_bindings : "绑定归属环境（毕业不消失）"
-    applications ||--o{ deployment_records : "发布记录"
-    deployment_records ||--o{ deployment_events : "事件"
-    applications ||--o{ artifacts : "制品（仓库软删同事务收敛）"
+    project_groups ||--o{ project_group_members : "按组批量成员继承（0086）"
+    project_groups ||--o{ applications : "可选业务组归属（ON DELETE SET NULL）"
+    applications ||--o{ application_gitops_bindings : "唯一 GitOps 绑定事实源（0068/0085）"
+    environments ||--o{ application_gitops_bindings : "异名 workload / HPA 免管 / 休眠记忆"
+    applications ||--o{ application_secrets : "AES-256-GCM 加密业务 Secret（0087）"
+    environments ||--o{ application_secrets : "零读 SSA 直推目标集群"
+    applications ||--o{ application_build_configs : "按环境构建配置与模板版本快照（0066/0074）"
+    applications ||--o{ pipelines : "应用×环境流水线（Tag/Monorepo 过滤 0077/0088）"
     pipeline_runs ||--o{ pipeline_run_nodes : "DAG 节点（快照/租约）"
     pipeline_runs ||--o{ pipeline_approvals : "节点审批（终态孤儿收敛）"
-    deployment_records ||--o{ approvals : "部署审批链"
+    applications ||--o{ deployment_records : "镜像/配置变更/金丝雀/外部 Git 记录"
+    deployment_records ||--o{ deployment_approvals : "部署与配置 Diff 审批链"
+    release_trains ||--o{ release_train_items : "多服务分波次组合发版单（0087/0088）"
     audit_logs ||--o{ audit_outbox : "可靠 outbox（dedupe 幂等投递）"
-    platform_events ||--o{ event_deliveries : "SSE / Webhook / 通知"
+    platform_events ||--o{ notification_outbox : "IM 卡片 / 观察窗 / 凭证到期预警"
 ```
 
-**关键假设**：`deployment_records.idempotency_key`（0054）唯一索引支撑创建幂等；`pipeline_runs` 租约三列（0053）支撑单执行者；审计/通知 outbox 均带终态 failed 指标与告警；`application_gitops_bindings`（0068）是 GitOps 配置权威源（应用 × 环境一行，主绑定兜底），毕业 = 绑定保留，仅显式「解除离开」删除本环境绑定。
+**关键假设**：`application_gitops_bindings`（`0085` 移除 `applications.takeover`/`gitops` 双 JSONB 后）为唯一绑定事实源；`application_secrets`（`0087`）只存平台加密库并经 SSA 下发，绝不落 Git；`release_trains`（`0087`/`0088`）编排跨应用波次发布与联动回滚。
 
 ## 10. 部署拓扑（K8s）
 
-**图型**：flowchart 部署图。**说明**：生产推荐形态（`deploy/k8s/` Kustomize）：无状态双副本 + Lease 选主 + 有状态组件单副本 + 构建隔离。
+**图型**：flowchart 部署图。**说明**：`deploy/unideployctl.sh`（`mode: k8s`）或 `deploy/overlays/{dev,prod}` 架构——`unideploy` 无状态核心 Base + `deploy/components/*` 可插拔有状态组件 + `unideploy-builds` 独立构建隔离空间。
 
 ```mermaid
 flowchart TB
-    subgraph cluster["目标 K8s 集群"]
-        ing["Ingress（/api 反代，TLS）"]
-        subgraph app["unideploy 命名空间"]
-            fe["frontend Deployment（Nginx）"]
-            be["backend Deployment ×2<br>grace 40s + preStop 6s + PDB"]
+    subgraph cluster["平台 K8s 集群"]
+        ing["Ingress（/api 反代，支持 TLS 或 HTTP-only）"]
+        subgraph app["unideploy 命名空间（deploy/k8s 无状态核心）"]
+            fe["frontend Deployment ×2（Nginx 非特权 :8080）"]
+            be["backend Deployment ×2..4<br/>grace 40s + preStop 6s + PDB + HPA"]
             lease["Lease 选主（leader 周期任务）"]
-            nb["native-builder（独立 SA/RBAC/NetPol，Token 自动挂载关闭）"]
-            bkc["build CronJob / Job"]
         end
-        subgraph stateful["有状态组件（单副本，E6 决策项）"]
-            pg[("PostgreSQL StatefulSet<br>TLS + hostssl-only")]
-            rd[("Redis")]
-            mn[("MinIO<br>unideploy-workspace / unideploy-artifacts")]
+        subgraph comps["可插拔内置组件（deploy/components/*，external=true 时零创建）"]
+            pg[("PostgreSQL StatefulSet<br/>强制 TLS + backup CronJob")]
+            rd[("Redis Deployment<br/>1Gi PVC + Recreate")]
+            mn[("MinIO StatefulSet<br/>workspace / artifacts")]
+            mon["Prometheus + Alertmanager + Grafana<br/>（自动供应数据源与总览大盘）"]
         end
-        subgraph ops["运维面"]
-            backup["backup CronJob（rclone→S3）"]
-            restore["restore Job（s3:// 恢复）"]
-            np["NetworkPolicy（CNI 需支持，kindnet 不生效）"]
+        subgraph builds["unideploy-builds 命名空间（独立配额与网络围栏）"]
+            bkjob["DAG 构建 Job Pod<br/>（job 模式 / daemon 非特权 buildctl）"]
+            bkd[("可选常驻 buildkitd StatefulSet<br/>50Gi 本地层缓存 PVC")]
         end
-        prom["Prometheus / Alertmanager / Grafana"]
     end
-    users["用户"] --> ing
-    ing --> fe --> be
+    users["用户"] --> ing --> fe --> be
     be --> pg
     be --> rd
     be --> mn
-    be --> nb
-    nb --> bkc
-    backup --> mn
-    restore --> pg
-    prom --> be
+    be --> bkjob
+    bkjob -.->|"daemon 模式 TCP :1234"| bkd
+    bkjob -->|"Presign PUT/GET :9000"| mn
+    mon --> be
 ```
 
-**关键假设**：backend 2 副本起；Postgres/Redis/MinIO 单副本可用性决策在 E6（生产）未闭，UAT 接受；构建 Pod 网络边界需支持 NetworkPolicy 的 CNI。
+**关键假设**：四大内置组件均通过 `unideploy.yaml` 的 `external: false | true` 动态装配；被管理目标业务集群独立部署 `deploy/k8s/target-cluster-rbac.yaml`（`unideploy-system/unideploy-target-operator`）。
 
 ## 11. 部署拓扑（Docker Compose）
 
-**图型**：flowchart 部署图。**说明**：单机形态（`deploy/docker-compose.yml`），适合 UAT/小规模；8 个服务 + 凭证缺省拒绝启动。
+**图型**：flowchart 部署图。**说明**：单机可插拔形态（`deploy/docker-compose.yml` + `unideployctl.sh` `mode: compose`），通过 `COMPOSE_PROFILES` 按需启停四大内置中间件。
 
 ```mermaid
 flowchart TB
-    subgraph compose["docker compose（单机）"]
-        fe80["unideploy-frontend :80"]
-        be8081["unideploy-backend :8081"]
-        mgmt["unideploy-mgmt（管理侧车）"]
-        pg[("postgres :5432<br>TLS hostssl-only")]
-        rd[("redis（requirepass）")]
-        mn[("minio :9000")]
-        prom["prometheus"]
-        am["alertmanager"]
-        graf["grafana"]
+    subgraph compose["Docker Compose（单机可插拔 Profiles）"]
+        fe80["unideploy-frontend :80 (->8080)"]
+        be8080["unideploy-backend :8080 (/healthz)"]
+        subgraph prof["按 external: false 自动激活的 Profiles"]
+            pg[("postgres :5432 (强制 TLS)<br/>+ postgres-backup 定时备份侧车")]
+            rd[("redis :6379 (AOF + requirepass)")]
+            mn[("minio :9000 (独立端口直通 2Gi 工作区)")]
+            mon["prometheus :9090 + alertmanager :9093<br/>+ alertgw :5001 + grafana :3000"]
+        end
     end
-    user["用户"] --> fe80 --> be8081
-    be8081 --> pg
-    be8081 --> rd
-    be8081 --> mn
-    be8081 --- mgmt
-    prom --> be8081
-    prom --- am
-    graf --- prom
+    user["用户"] --> fe80 --> be8080
+    be8080 --> pg
+    be8080 --> rd
+    be8080 --> mn
+    mon --> be8080
 ```
 
-**关键假设**：compose 内置凭证走 `${VAR:?}` 拒绝启动；数据库 TLS 推荐 verify-full；该形态不做 HPA。
+**关键假设**：首次 `unideployctl.sh install` 自动生成 `deploy/.unideploy.secrets` 与 PG TLS 证书，`upgrade` 只读复用机密种子并保留 `deploy/.env.local` 扩展变量；内置 MinIO 严禁走前端 Nginx `/s3/` 子路径反代，统一通过独立端口直通保障 AWS SigV4 签名与 2Gi 工作区上传。
 
 ## 12. 备份恢复与告警链
 
@@ -364,17 +365,17 @@ flowchart LR
 
 **关键假设**：备份与对象存储当前同集群（E3 真异地未达成）；RPO 最坏 24h、无 PITR；清理仅在远端上传确认后执行。
 
-## 13. 模块地图（backend/internal）
+## 13. 模块地图（backend/internal，34 个模块）
 
 | 分层 | 模块 | 职责 |
 |---|---|---|
-| 接入 | `router` `handler` `middleware` `docs` | 路由/处理器、JWT+RBAC+限流+审计、WS 票据、Swagger |
-| 业务 | `service` `dashboard` `takeover` | 部署/审批/回滚/恢复、DORA、存量接管 |
-| 流水线 | `pipeline`（engine/executors）`native` | DAG 引擎、5 种执行器、原生构建 Job 装配 |
-| 集成 | `argocd` `gitops` `gitlab` `jenkins` `k8s` `registry` `webhook` `poller` | 外部系统客户端、状态轮询、Webhook 接收/重放防护 |
-| 数据 | `repository` `model` `storage` `artifact` `artifactmigrate` `reencrypt` | GORM 仓储、S3 双客户端、密钥再加密 |
-| 平台 | `leader` `eventbus` `notification` `metrics` `config` `netguard` `ldap` | 选主、事件总线、通知、指标、配置强校验、SSRF 防护、LDAP |
-| 质量 | `testdb` `testsupport` | 每包独立 schema 测试隔离（ut_<pkg>） |
+| 接入 | `router` `handler` `middleware` `docs` | 路由/处理器（36 个）、JWT+RBAC+三级权限+限流+审计、WS 票据、Swagger |
+| 业务 | `service` `kustomize` `dashboard` `takeover` | 部署/配置审批/跨仓晋升/组合发版单/金丝雀、`krusty` 纯内存渲染引擎、DORA 与漂移治理、存量负载无损导入 |
+| 流水线 | `pipeline`（engine/executors）`native` | DAG 引擎、7 种执行器、原生构建 Job 与常驻 `buildkitd` 守护池客户端装配 |
+| 集成 | `argocd` `gitops` `gitlab` `jenkins` `k8s` `registry` `sshclient` `webhook` `poller` | 外部系统客户端（含华为云 SWR HMAC 与 `crane` 同步、K8s 零读 SSA、SSH 主机部署）、状态轮询、Webhook 接收/重放防护 |
+| 数据 | `repository` `model` `storage` `artifact` `artifactmigrate` `reencrypt` | GORM 仓储（36 个）、S3 双客户端、制品迁移对账、9 表密钥再加密 |
+| 平台 | `leader` `graceful` `eventbus` `notification` `metrics` `config` `netguard` `ldap` | K8s Lease 选主、优雅排空、事件总线、IM 卡片通知、指标、配置强校验、SSRF 防护、LDAP |
+| 质量 | `testdb` | 每包独立 schema 测试隔离（`ut_<pkg>`） |
 
 ## 14. 图索引
 

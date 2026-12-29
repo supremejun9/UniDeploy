@@ -613,7 +613,7 @@ func TestSmokeE2E(t *testing.T) {
 	}
 	waitApplied(rollback.ID)
 	live, err := argocd.NewClient(argoSrv.URL, "fake-argo-token").GetApplicationInProject(t.Context(), argoName, project)
-	if err != nil || argocd.HelmParameterValue(live, "image.tag") != "v1.0.0" {
+	if err != nil || argocd.SpecInfoValue(live, "image.tag") != "v1.0.0" {
 		t.Fatalf("Argo CD 期望镜像未回退到 v1.0.0: %v", err)
 	}
 	webhook("v1.0.0")

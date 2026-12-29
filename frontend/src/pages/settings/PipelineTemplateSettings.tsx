@@ -7,6 +7,7 @@ import {
   CopyOutlined,
   DeleteOutlined,
   EyeOutlined,
+  MoreOutlined,
   PartitionOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -15,10 +16,10 @@ import {
   Button,
   Card,
   Divider,
+  Dropdown,
   Form,
   Input,
   Modal,
-  Popconfirm,
   Select,
   Skeleton,
   Space,
@@ -42,6 +43,7 @@ import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
 import QueryState from '../../components/ui/QueryState'
 import { NODE_TYPE_META } from '../../components/pipeline/dagMeta'
+import { fontMono } from '../../theme/tokens'
 import SettingsSection from './SettingsSection'
 import type { PipelineNodeType } from '../../types/pipeline'
 import type {
@@ -136,7 +138,7 @@ export function TemplateTopologyStrip({ nodes }: { nodes: PipelineTemplateNode[]
               {meta?.label ?? n.node_type}
             </Tag>
             {idx < nodes.length - 1 ? (
-              <ArrowRightOutlined style={{ fontSize: 11, color: 'var(--ud-text-secondary)' }} />
+              <ArrowRightOutlined style={{ fontSize: 12, color: 'var(--ud-text-secondary)' }} />
             ) : null}
           </Space>
         )
@@ -186,6 +188,9 @@ export default function PipelineTemplateSettingsPage() {
   const [previewing, setPreviewing] = useState<PipelineTemplate | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<PipelineTemplate | null>(null)
+  const [togglingId, setTogglingId] = useState<string | null>(null)
+  const [cloningId, setCloningId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [form] = Form.useForm<TemplateFormValues>()
   const watchedNodes = Form.useWatch('nodes', form) as NodeDraft[] | undefined
 
@@ -241,13 +246,16 @@ export default function PipelineTemplateSettingsPage() {
   }
 
   const toggleActiveMutation = useMutation({
-    mutationFn: ({ id, is_active }: { id: string; is_active: boolean }) =>
-      updatePipelineTemplate(id, { is_active }),
+    mutationFn: ({ id, is_active }: { id: string; is_active: boolean }) => {
+      setTogglingId(id)
+      return updatePipelineTemplate(id, { is_active })
+    },
     onSuccess: () => {
       message.success('模板状态已更新')
       invalidate()
     },
     onError: (err) => message.error(extractErrorMessage(err)),
+    onSettled: () => setTogglingId(null),
   })
 
   const saveMutation = useMutation({
@@ -279,7 +287,10 @@ export default function PipelineTemplateSettingsPage() {
   })
 
   const cloneMutation = useMutation({
-    mutationFn: (id: string) => clonePipelineTemplate(id),
+    mutationFn: (id: string) => {
+      setCloningId(id)
+      return clonePipelineTemplate(id)
+    },
     onSuccess: (created) => {
       message.success(`已复制为自定义模板「${created.name}」，可直接编辑节点`)
       invalidate()
@@ -287,15 +298,20 @@ export default function PipelineTemplateSettingsPage() {
       setModalOpen(true)
     },
     onError: (err) => message.error(extractErrorMessage(err)),
+    onSettled: () => setCloningId(null),
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => deletePipelineTemplate(id),
+    mutationFn: (id: string) => {
+      setDeletingId(id)
+      return deletePipelineTemplate(id)
+    },
     onSuccess: () => {
       message.success('模板已删除')
       invalidate()
     },
     onError: (err) => message.error(extractErrorMessage(err)),
+    onSettled: () => setDeletingId(null),
   })
 
   const columns: ColumnsType<PipelineTemplate> = [
@@ -347,7 +363,7 @@ export default function PipelineTemplateSettingsPage() {
         <Switch
           size="small"
           checked={active}
-          loading={toggleActiveMutation.isPending}
+          loading={togglingId === record.id}
           onChange={(checked) => toggleActiveMutation.mutate({ id: record.id, is_active: checked })}
         />
       ),
@@ -362,10 +378,10 @@ export default function PipelineTemplateSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 156,
+      width: 168,
       fixed: 'right',
       render: (_, record) => (
-        <Space size={4}>
+        <Space size={6}>
           <Tooltip title="预览拓扑">
             <Button
               size="small"
@@ -374,15 +390,16 @@ export default function PipelineTemplateSettingsPage() {
               onClick={() => setPreviewing(record)}
             />
           </Tooltip>
-          <Button
-            size="small"
-            icon={<CopyOutlined />}
-            loading={cloneMutation.isPending}
-            onClick={() => cloneMutation.mutate(record.id)}
-          >
-            {record.is_builtin ? '派生' : '复制'}
-          </Button>
-          {!record.is_builtin ? (
+          {record.is_builtin ? (
+            <Button
+              size="small"
+              icon={<CopyOutlined />}
+              loading={cloningId === record.id}
+              onClick={() => cloneMutation.mutate(record.id)}
+            >
+              派生
+            </Button>
+          ) : (
             <>
               <Button
                 size="small"
@@ -393,23 +410,48 @@ export default function PipelineTemplateSettingsPage() {
               >
                 编辑
               </Button>
-              <Popconfirm
-                title={`删除模板「${record.name}」？`}
-                description="删除后不影响已套用该模板的存量流水线"
-                onConfirm={() => deleteMutation.mutate(record.id)}
+              <Dropdown
+                trigger={['click']}
+                menu={{
+                  items: [
+                    {
+                      key: 'clone',
+                      icon: <CopyOutlined />,
+                      label: '复制模板',
+                      disabled: cloningId === record.id,
+                      onClick: () => cloneMutation.mutate(record.id),
+                    },
+                    { type: 'divider' as const },
+                    {
+                      key: 'delete',
+                      danger: true,
+                      icon: <DeleteOutlined />,
+                      label: '删除模板',
+                      disabled: deletingId === record.id,
+                      onClick: () =>
+                        Modal.confirm({
+                          title: `删除模板「${record.name}」？`,
+                          content: '删除后不影响已套用该模板的存量流水线',
+                          okText: '删除',
+                          okButtonProps: { danger: true },
+                          cancelText: '取消',
+                          onOk: () => deleteMutation.mutateAsync(record.id),
+                        }),
+                    },
+                  ],
+                }}
               >
-                <Tooltip title="删除">
-                  <Button
-                    size="small"
-                    danger
-                    icon={<DeleteOutlined />}
-                    aria-label="删除"
-                    loading={deleteMutation.isPending}
-                  />
-                </Tooltip>
-              </Popconfirm>
+                <Button
+                  size="small"
+                  icon={<MoreOutlined />}
+                  aria-label={`更多操作-${record.name}`}
+                  loading={cloningId === record.id || deletingId === record.id}
+                >
+                  更多
+                </Button>
+              </Dropdown>
             </>
-          ) : null}
+          )}
         </Space>
       ),
     },
@@ -478,8 +520,7 @@ export default function PipelineTemplateSettingsPage() {
           columns={columns}
           dataSource={listQuery.data}
           pagination={{ pageSize: 10, showSizeChanger: false }}
-          tableLayout="fixed"
-          scroll={{ x: 760 }}
+          scroll={{ x: 'max-content' }}
         />
       )}
 
@@ -526,7 +567,7 @@ export default function PipelineTemplateSettingsPage() {
                         margin: 0,
                         fontSize: 12,
                         lineHeight: 1.45,
-                        fontFamily: 'var(--ud-font-mono)',
+                        fontFamily: fontMono,
                         whiteSpace: 'pre-wrap',
                         wordBreak: 'normal',
                         overflowWrap: 'break-word',
@@ -701,7 +742,7 @@ export default function PipelineTemplateSettingsPage() {
                           label="节点预设配置（JSON，切换节点类型自动填充默认值）"
                           style={{ marginBottom: 0 }}
                         >
-                          <Input.TextArea rows={3} style={{ fontFamily: 'monospace', fontSize: 12 }} />
+                          <Input.TextArea rows={3} style={{ fontFamily: fontMono, fontSize: 12 }} />
                         </Form.Item>
                       </Card>
                     )

@@ -273,9 +273,10 @@ func gitCloneJobSpec(in gitCloneJobInput) *batchv1.Job {
 					RestartPolicy:                corev1.RestartPolicyNever,
 					AutomountServiceAccountToken: newBoolPtr(false),
 					Containers: []corev1.Container{{
-						Name:    shellContainerName, // main：日志 WS 按该名跟读
-						Image:   in.image,
-						Command: []string{"/bin/sh", "-c", cloneScript(in.cfg)},
+						Name:            shellContainerName, // main：日志 WS 按该名跟读
+						Image:           in.image,
+						ImagePullPolicy: corev1.PullIfNotPresent,
+						Command:         []string{"/bin/sh", "-c", cloneScript(in.cfg)},
 						EnvFrom: []corev1.EnvFromSource{{
 							SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: in.secretName}},
 						}},

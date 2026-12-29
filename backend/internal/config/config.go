@@ -224,6 +224,10 @@ type BuildConfig struct {
 	ResourceProfile string
 	// CacheEnabled 是否默认开启 BuildKit 自适应远端缓存（BUILD_CACHE_ENABLED，默认 true）
 	CacheEnabled bool
+	// BuildkitMode 平台默认 BuildKit 执行模式（BUILDKIT_MODE：job | daemon，默认 job）
+	BuildkitMode string
+	// BuildkitDaemonAddr 平台默认常驻 buildkitd 守护池地址（BUILDKIT_DAEMON_ADDR，如 tcp://buildkitd.unideploy-builds.svc.cluster.local:1234）
+	BuildkitDaemonAddr string
 }
 
 type GitHookConfig struct {
@@ -440,7 +444,7 @@ func Load() *Config {
 		Server: ServerConfig{
 			Port:           getEnvString("SERVER_PORT", "8080"),
 			Mode:           mode,
-			CORSOrigins:    splitCSV(getEnvString("CORS_ORIGINS", "http://localhost:5173")),
+			CORSOrigins:    trimTrailingSlashes(splitCSV(getEnvString("CORS_ORIGINS", "http://localhost:5173"))),
 			DocsEnabled:    getEnvBool("SWAGGER_ENABLED", mode != "release", release),
 			CookieSecure:   getEnvOptionalBool("COOKIE_SECURE", release),
 			TrustedProxies: splitCSV(getEnvString("TRUSTED_PROXIES", "")),
@@ -511,14 +515,16 @@ func Load() *Config {
 			WebhookToken: getEnvString("JENKINS_WEBHOOK_TOKEN", ""),
 		},
 		Build: BuildConfig{
-			Namespace:       getEnvString("BUILD_NAMESPACE", "unideploy-builds"),
-			BuildkitImage:   getEnvString("BUILDKIT_IMAGE", "moby/buildkit:buildx-stable-1-rootless"),
-			AlpineImage:     getEnvString("ALPINE_IMAGE", "alpine:3.20"),
-			GitCloneImage:   getEnvString("GIT_CLONE_IMAGE", "alpine/git:latest"),
-			BuildkitdToml:   getEnvString("BUILDKITD_TOML", ""),
-			TimeoutMinutes:  getEnvInt("BUILD_TIMEOUT_MINUTES", 30, release),
-			ResourceProfile: strings.ToLower(getEnvString("BUILD_RESOURCE_PROFILE", "medium")),
-			CacheEnabled:    getEnvBool("BUILD_CACHE_ENABLED", true, release),
+			Namespace:          getEnvString("BUILD_NAMESPACE", "unideploy-builds"),
+			BuildkitImage:      getEnvString("BUILDKIT_IMAGE", "moby/buildkit:buildx-stable-1-rootless"),
+			AlpineImage:        getEnvString("ALPINE_IMAGE", "alpine:3.20"),
+			GitCloneImage:      getEnvString("GIT_CLONE_IMAGE", "alpine/git:latest"),
+			BuildkitdToml:      getEnvString("BUILDKITD_TOML", ""),
+			TimeoutMinutes:     getEnvInt("BUILD_TIMEOUT_MINUTES", 30, release),
+			ResourceProfile:    strings.ToLower(getEnvString("BUILD_RESOURCE_PROFILE", "medium")),
+			CacheEnabled:       getEnvBool("BUILD_CACHE_ENABLED", true, release),
+			BuildkitMode:       strings.ToLower(getEnvString("BUILDKIT_MODE", "job")),
+			BuildkitDaemonAddr: getEnvString("BUILDKIT_DAEMON_ADDR", ""),
 		},
 		GitHook: GitHookConfig{
 			Secret: getEnvString("GIT_WEBHOOK_SECRET", ""),
@@ -716,6 +722,16 @@ func (c *Config) ValidateS3BucketLookup() error {
 	}
 }
 
+// ValidateBuildkitMode 校验平台默认 BuildKit 执行模式（job / daemon）
+func (c *Config) ValidateBuildkitMode() error {
+	switch strings.ToLower(strings.TrimSpace(c.Build.BuildkitMode)) {
+	case "", "job", "daemon":
+		return nil
+	default:
+		return fmt.Errorf("BUILDKIT_MODE=%q 非法（仅支持 job / daemon）", c.Build.BuildkitMode)
+	}
+}
+
 // ValidateS3Credentials release 模式 S3 凭据非默认/占位值：
 // 未启用 S3 时跳过；启用（制品后端 s3 或配置了工作区桶端点）时弱凭据直接拒绝启动
 func (c *Config) ValidateS3Credentials() error {
@@ -786,6 +802,13 @@ func (c *Config) validate() {
 		}
 		log.Println("警告: " + err.Error() + "，已回退 auto")
 		c.S3.BucketLookup = "auto"
+	}
+	if err := c.ValidateBuildkitMode(); err != nil {
+		if c.IsRelease() {
+			log.Fatal(err)
+		}
+		log.Println("警告: " + err.Error() + "，已回退 job")
+		c.Build.BuildkitMode = "job"
 	}
 	if err := c.ValidateS3Credentials(); err != nil {
 		log.Fatal(err)
@@ -1000,6 +1023,19 @@ func splitCSV(s string) []string {
 	for _, p := range parts {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func trimTrailingSlashes(items []string) []string {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if v := strings.TrimRight(strings.TrimSpace(item), "/"); v != "" {
+			out = append(out, v)
 		}
 	}
 	return out

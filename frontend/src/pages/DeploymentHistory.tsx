@@ -195,7 +195,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
             compact
           />
           {r.canary_enabled && (
-            <Tag color="gold" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px', paddingInline: 5 }}>
+            <Tag color="gold" style={{ marginInlineEnd: 0, fontSize: 12, lineHeight: '18px', paddingInline: 5 }}>
               金丝雀
             </Tag>
           )}

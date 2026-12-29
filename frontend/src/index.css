@@ -59,7 +59,7 @@ html[data-density='comfortable'] body {
   padding-inline-end: 16px;
   border-inline-end: 1px solid var(--ud-border-soft);
   position: sticky;
-  top: 0;
+  top: 16px;
   align-self: flex-start;
 }
 
@@ -145,7 +145,7 @@ html[data-density='comfortable'] body {
   color: var(--ud-text-secondary-hover);
   font-size: 12px;
   font-weight: 650;
-  letter-spacing: 0.08em;
+  letter-spacing: 0;
 }
 
 .ud-dag-page-head h1 {
@@ -551,11 +551,14 @@ html[data-density='comfortable'] body {
 .ud-dag-node-heading > .ud-palette-icon { inline-size: 34px; block-size: 34px; }
 .ud-dag-node-heading .ud-dag-status { margin-block-start: 3px; }
 
-.ud-dag-inspector-label, .ud-dag-dependencies h3 {
+.ud-dag-inspector-label,
+.ud-dag-inspector-section-label,
+.ud-dag-dependencies h3 {
   margin: 0;
   color: var(--ud-text-secondary-hover);
   font-size: 12px;
   font-weight: 700;
+  letter-spacing: 0;
 }
 
 .ud-dag-diagnosis-text p { margin: 4px 0 0; }
@@ -652,7 +655,7 @@ html[data-density='comfortable'] body {
   font-size: 12px;
   font-weight: 600;
   color: var(--ud-text-secondary-hover);
-  letter-spacing: 0.05em;
+  letter-spacing: 0;
 }
 
 /* Collapse 折叠分组：去掉面板内边距，分组标题与列表紧贴卡片节奏 */
@@ -796,7 +799,7 @@ html[data-density='comfortable'] body {
   font-size: 12px;
   font-weight: 600;
   color: var(--ud-text-tertiary);
-  letter-spacing: 0.05em;
+  letter-spacing: 0;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--ud-bg-subtle);
   margin: 16px 0 12px;
@@ -943,7 +946,7 @@ html[data-density='comfortable'] body {
    底边对齐不再参差 */
 .ud-overview-grid {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(360px, 2fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(390px, 1fr);
   gap: 16px;
   align-items: stretch;
 }
@@ -964,7 +967,7 @@ html[data-density='comfortable'] body {
   white-space: nowrap;
 }
 
-@media (max-width: 1199.98px) {
+@media (max-width: 1359.98px) {
   .ud-overview-grid {
     grid-template-columns: 1fr;
   }
@@ -1107,8 +1110,8 @@ html[data-density='comfortable'] body {
 
 /* 胶囊内角标：「生产」琥珀 / 接管状态中性；选中态反白保证蓝底可读 */
 .ud-env-seg-prod {
-  font-size: 10.5px;
-  line-height: 17px;
+  font-size: 12px;
+  line-height: 18px;
   padding: 0 6px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--ud-warning) 14%, transparent);
@@ -1304,7 +1307,7 @@ html[data-density='comfortable'] body {
 
 .ud-log-dock-subject {
   color: var(--ud-text-secondary);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -1344,18 +1347,22 @@ html[data-density='comfortable'] body {
   position: relative;
   flex: 1;
   min-block-size: 120px;
-  background: #0B1220;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #0D1117;
 }
 
-.ud-log-dock-viewer pre { padding: 12px 0 !important; background: #0B1220 !important; }
+.ud-log-dock-viewer pre { padding: 12px 0 !important; background: #0D1117 !important; }
 
 .ud-log-dock-viewer [data-log-row] { padding-inline: 14px; }
 
 .ud-log-dock .ud-log-lineno {
   width: 26px !important;
   margin-inline-end: 12px !important;
-  color: #7C8AA0 !important;
-  background: #0B1220 !important;
+  color: rgba(201, 209, 217, 0.58) !important;
+  background: #0D1117 !important;
 }
 
 .ud-log-ts {
@@ -2052,7 +2059,7 @@ html[data-density='comfortable'] body {
   font-weight: 600;
 }
 
-.ud-dag-page .ud-dag-panel-hint { font-size: 10px; color: var(--ud-text-tertiary); }
+.ud-dag-page .ud-dag-panel-hint { font-size: 12px; color: var(--ud-text-tertiary); font-variant-numeric: tabular-nums; }
 
 /* —— 大纲 —— */
 .ud-dag-page .ud-dag-rail-search { padding: 10px 10px 6px; }
@@ -2095,7 +2102,7 @@ html[data-density='comfortable'] body {
 }
 
 .ud-dag-stage-group-head b { color: var(--ud-text-primary); font-size: 12px; font-weight: 600; }
-.ud-dag-stage-group-count { margin-inline-start: auto; color: var(--ud-text-tertiary); font-size: 10px; }
+.ud-dag-stage-group-count { margin-inline-start: auto; color: var(--ud-text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 .ud-dag-outline-item {
   display: flex;
@@ -2117,9 +2124,9 @@ html[data-density='comfortable'] body {
 .ud-dag-outline-item[aria-pressed='true'] { background: var(--ud-info-soft); border-inline-start-color: var(--ud-primary); }
 .ud-dag-outline-copy { display: flex; flex: 1; flex-direction: column; gap: 1px; min-inline-size: 0; }
 .ud-dag-outline-name { color: var(--ud-text-primary); font-size: 12px; font-weight: 500; }
-.ud-dag-outline-sub { color: var(--ud-text-tertiary); font-size: 9px; line-height: 1.2; }
-.ud-dag-outline-type { color: var(--ud-text-tertiary); font-size: 10px; }
-.ud-dag-outline-status { color: var(--ud-dag-state); font-size: 10px; font-weight: 600; }
+.ud-dag-outline-sub { color: var(--ud-text-tertiary); font-size: 12px; line-height: 1.25; }
+.ud-dag-outline-type { color: var(--ud-text-tertiary); font-size: 12px; }
+.ud-dag-outline-status { color: var(--ud-dag-state); font-size: 12px; font-weight: 600; }
 
 .ud-dag-node-badge {
   display: grid;
@@ -2176,7 +2183,7 @@ html[data-density='comfortable'] body {
   border: 0;
   background: transparent;
   color: var(--ud-text-tertiary);
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -2189,13 +2196,13 @@ html[data-density='comfortable'] body {
 .ud-dag-pill {
   display: inline-flex;
   align-items: center;
-  block-size: 20px;
-  padding: 0 7px;
+  block-size: 22px;
+  padding: 0 8px;
   border: 1px solid var(--ud-border);
   border-radius: 999px;
   background: var(--ud-glass-bg);
   color: var(--ud-text-tertiary);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1;
   white-space: nowrap;
 }
@@ -2258,7 +2265,7 @@ html[data-density='comfortable'] body {
   border-radius: 999px;
   background: var(--ud-node-bg-soft);
   color: var(--ud-text-tertiary);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .ud-dag-page .ud-dag-zoom {
@@ -2458,7 +2465,7 @@ html[data-density='comfortable'] body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #D97706 !important;
+  color: var(--ud-warning-text) !important;
   font-weight: 600;
 }
 .ud-dag-canvas-quickstage {
@@ -2512,7 +2519,7 @@ html[data-density='comfortable'] body {
 .ud-dag-slim-title {
   flex: none;
   font-weight: 600;
-  color: #D97706;
+  color: var(--ud-warning-text);
   white-space: nowrap;
 }
 .ud-dag-slim-items {
@@ -2529,8 +2536,9 @@ html[data-density='comfortable'] body {
   padding: 1px 8px;
   border: 1px solid color-mix(in srgb, var(--ud-warning) 28%, var(--ud-border));
   border-radius: 6px;
-  background: var(--ud-glass-bg);
-  font-size: 11.5px;
+  background: var(--ud-surface-elevated);
+  color: var(--ud-text-primary);
+  font-size: 12px;
 }
 .ud-dag-slim-desc {
   color: var(--ud-text-secondary);
@@ -3397,8 +3405,8 @@ html[data-density='comfortable'] body {
 .ud-dag-card-body .ud-dag-card-deps {
   margin-block-start: 0;
   font-family: var(--ud-font-mono);
-  font-size: 10.5px;
-  line-height: 1.65;
+  font-size: 12px;
+  line-height: 1.55;
 }
 .ud-dag-card-body .ud-dag-card-meta { color: var(--ud-text-secondary); }
 .ud-dag-card-body .ud-dag-card-deps { color: var(--ud-text-tertiary); }
@@ -3476,7 +3484,7 @@ html[data-density='comfortable'] body {
 .ud-dag-page .ud-dag-inspector-with-tabs .ant-form-item .ant-form-item-label > label {
   color: var(--ud-text-tertiary);
   font-size: 12px;
-  letter-spacing: 0.02em;
+  letter-spacing: 0;
 }
 .ud-dag-page .ud-dag-inspector-with-tabs .ant-input,
 .ud-dag-page .ud-dag-inspector-with-tabs .ant-input-affix-wrapper,
@@ -3674,12 +3682,12 @@ html[data-density='comfortable'] body {
 .ud-detail-primary-tabs {
   display: flex;
   align-items: center;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  width: 100%;
   margin-bottom: 14px;
   padding-inline: 4px;
   border-bottom: 1px solid var(--ud-border);
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 
 .ud-detail-primary-tabs::-webkit-scrollbar { display: none; }
@@ -3688,6 +3696,7 @@ html[data-density='comfortable'] body {
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 6px;
   padding: 9px 2px 11px;
   border: none;
@@ -3731,10 +3740,10 @@ html[data-density='comfortable'] body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
+  width: 100%;
   margin-bottom: 12px;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 
 .ud-detail-tabbar::-webkit-scrollbar { display: none; }
@@ -3742,12 +3751,14 @@ html[data-density='comfortable'] body {
 .ud-detail-tabgroup {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 2px;
   padding: 3px;
   border: 1px solid var(--ud-border);
   border-radius: 10px;
   background: var(--ud-bg-subtle);
-  min-width: 0;
+  max-width: 100%;
+  flex: 0 0 auto;
 }
 
 .ud-detail-tabgroup.is-shared { flex: none; }
@@ -3755,8 +3766,9 @@ html[data-density='comfortable'] body {
 .ud-detail-tab {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 6px;
-  padding: 5px 13px;
+  padding: 5px 12px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
@@ -3865,7 +3877,7 @@ html[data-density='comfortable'] body {
 
 .ud-wz-step .s {
   display: block;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 400;
   color: var(--ud-text-tertiary);
 }
@@ -4425,6 +4437,10 @@ html[data-density='comfortable'] body {
   padding: 6px 0;
   border-inline-end: 1px solid var(--ud-border);
   background: var(--ud-bg-faint);
+  position: sticky;
+  top: 16px;
+  align-self: start;
+  max-block-size: calc(100vh - 96px);
   overflow-y: auto;
 }
 
@@ -4446,7 +4462,7 @@ html[data-density='comfortable'] body {
   color: var(--ud-text-secondary);
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0;
 }
 
 .ud-settings-group-wrap:first-child .ud-settings-group {
@@ -4639,6 +4655,10 @@ html[data-density='comfortable'] body {
 
 @media (max-width: 991.98px) {
   .ud-settings-shell { grid-template-columns: 1fr; }
+  .ud-settings-nav {
+    position: static;
+    max-block-size: none;
+  }
 }
 
 .ud-env-tabbar .ud-env-seg::-webkit-scrollbar {
@@ -4718,7 +4738,7 @@ html[data-density='comfortable'] body {
   font-size: 11.5px;
 }
 
-.ud-approval-urgent { color: var(--ud-warning); font-weight: 500; }
+.ud-approval-urgent { color: var(--ud-warning-text); font-weight: 500; }
 .ud-approval-overdue { color: var(--ud-error); font-weight: 500; }
 
 .ud-approval-change {
@@ -4831,12 +4851,25 @@ html[data-density='comfortable'] body {
 
 .ud-applist-toolbar {
   display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 20px;
+  border-bottom: 1px solid var(--ud-border-soft);
+}
+
+.ud-applist-toolbar-top {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 13px 20px;
-  border-bottom: 1px solid var(--ud-border-soft);
+}
+
+.ud-applist-toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .ud-applist-seg {
@@ -5387,7 +5420,7 @@ a.ud-env-pop-row:hover {
   padding: 1px 8px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--ud-warning) 13%, transparent);
-  color: var(--ud-warning);
+  color: var(--ud-warning-text);
   font-size: 12px;
   font-weight: 600;
 }
@@ -5404,8 +5437,8 @@ a.ud-env-pop-row:hover {
 /* 部署控制台：消除已启用 Select 灰底像禁用态的视觉混淆 */
 .ud-deploy-workbench .ant-select:not(.ant-select-disabled) .ant-select-selector,
 .ud-deploy-workbench .ant-input:not(.ant-input-disabled) {
-  background: var(--ud-surface-elevated, var(--ud-surface)) !important;
-  border-color: var(--ud-border-strong, var(--ud-border)) !important;
+  background: var(--ud-surface-elevated) !important;
+  border-color: var(--ud-border-strong) !important;
 }
 .ud-deploy-workbench .ant-select-disabled .ant-select-selector {
   background: var(--ud-bg-subtle) !important;
@@ -5457,13 +5490,13 @@ a.ud-env-pop-row:hover {
 
 /* 暗色模式补齐：DAG / 审批 / 部署 / 记录 */
 :root[data-theme='dark'] .ud-topo-card {
-  background: var(--ud-surface-elevated, #1A2232);
+  background: var(--ud-surface-elevated);
   border-color: var(--ud-border);
 }
 :root[data-theme='dark'] .ud-topo-empty,
 :root[data-theme='dark'] .ud-dag-stage-group,
 :root[data-theme='dark'] .ud-deploy-steps {
-  background: var(--ud-surface, #151C28);
+  background: var(--ud-surface);
   border-color: var(--ud-border);
 }
 :root[data-theme='dark'] .ud-approval-tag,
@@ -5552,9 +5585,13 @@ a.ud-env-pop-row:hover {
   padding: 0;
   border-radius: 14px;
   border: 1px solid var(--ud-border);
-  background: var(--ud-surface-elevated, #FFFFFF);
+  background: var(--ud-surface-elevated);
   box-shadow: 0 12px 32px -6px rgba(15, 23, 42, 0.18);
   overflow: hidden;
+}
+
+:root[data-theme='dark'] .ud-node-picker-popover .ant-popover-inner {
+  box-shadow: 0 12px 32px -6px rgba(0, 0, 0, 0.55);
 }
 
 .ud-node-picker-panel {
@@ -5720,7 +5757,8 @@ a.ud-env-pop-row:hover {
   gap: 6px;
   border: 1px solid var(--ud-border);
   border-radius: 8px;
-  background: var(--ud-surface-elevated, #FFFFFF);
+  background: var(--ud-surface-elevated);
+  color: var(--ud-text-primary);
   font-size: 12px;
 }
 
@@ -5804,7 +5842,7 @@ a.ud-env-pop-row:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px 12px;
   min-block-size: 40px;
   padding: 0 14px;
@@ -5812,17 +5850,36 @@ a.ud-env-pop-row:hover {
   background: var(--ud-bg-faint);
 }
 
-.ud-dag-bottom-dock-left,
-.ud-dag-bottom-dock-right {
+.ud-dag-bottom-dock-left {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ud-dag-bottom-dock-left::-webkit-scrollbar {
+  display: none;
+}
+
+.ud-dag-bottom-dock-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .ud-dag-bottom-node-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-inline-size: 168px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
   padding: 2px 9px;
   border-radius: 7px;
   background: var(--ud-info-soft);
@@ -5830,6 +5887,18 @@ a.ud-env-pop-row:hover {
   font-family: var(--ud-font-mono);
   font-size: 12px;
   font-weight: 600;
+}
+
+.ud-dag-bottom-dock .ud-dag-inspector-tabbar {
+  flex-shrink: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.ud-dag-bottom-dock .ud-dag-inspector-tab {
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 7px 10px;
 }
 
 .ud-dag-bottom-dock-body {

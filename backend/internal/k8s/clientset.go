@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"sync"
 	"time"
 
@@ -31,12 +32,23 @@ func NewClientsetCache() *ClientsetCache {
 	}
 }
 
-// sharedClientsets 包级共享缓存：包内函数仅有 kubeconfig 可作标识，按其 SHA256 作 key。
+// sharedClientsets 包级共享缓存：包内函数仅有 kubeconfig 可作标识，按其 SHA256 hex 作 key。
 var sharedClientsets = NewClientsetCache()
+
+// ClientsetForKubeconfig 返回 kubeconfig 对应的包级共享缓存 clientset（10 分钟 TTL，避免逐次重建 RESTConfig/TLS）。
+func ClientsetForKubeconfig(kubeconfig []byte) (kubernetes.Interface, error) {
+	return sharedClientsets.GetByKubeconfig(kubeconfig)
+}
 
 // newClientset 返回 kubeconfig 对应的共享 clientset（10 分钟 TTL，kubeconfig 变更自动重建）。
 func newClientset(kubeconfig []byte) (kubernetes.Interface, error) {
-	return sharedClientsets.Get(string(kubeconfig), kubeconfig)
+	return sharedClientsets.GetByKubeconfig(kubeconfig)
+}
+
+// GetByKubeconfig 按 kubeconfig SHA256 摘要作为 key 查询或构建缓存 clientset。
+func (c *ClientsetCache) GetByKubeconfig(kubeconfig []byte) (kubernetes.Interface, error) {
+	sum := sha256.Sum256(kubeconfig)
+	return c.Get(hex.EncodeToString(sum[:]), kubeconfig)
 }
 
 // Get 返回 envID 对应的 clientset；kubeconfig 变更或缓存过期时重建。

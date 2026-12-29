@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/unideploy/unideploy/internal/model"
 )
 
@@ -139,5 +141,47 @@ func TestPipelineForBuildOverridesCredentialsAndContextDir(t *testing.T) {
 	gotStr := pipelineForBuild(bare, model.JSONMap{"build_credential_ids": "cred-x, cred-y"})
 	if gotStr.NativeConfig["build_credential_ids"] != "cred-x,cred-y" {
 		t.Errorf("逗号字符串形态应透传，实际 %q", gotStr.NativeConfig["build_credential_ids"])
+	}
+}
+
+func TestPipelineForBuildResourceCacheNodeSelectorAndJobPullPolicy(t *testing.T) {
+	base := &model.Pipeline{ID: "p-opt"}
+	cfg := model.JSONMap{
+		"resource_profile": "large",
+		"disable_cache":    true,
+		"node_selector":    map[string]any{"build-pool": "dedicated", "arch": "amd64"},
+	}
+	if err := validateBuildKitNodeOverrides(cfg); err != nil {
+		t.Fatalf("合法节点覆盖校验不应报错: %v", err)
+	}
+	got := pipelineForBuild(base, cfg)
+	if got.NativeConfig["resource_profile"] != "large" || got.NativeConfig["disable_cache"] != "true" {
+		t.Fatalf("resource_profile/disable_cache 覆盖不符: %+v", got.NativeConfig)
+	}
+	if !strings.Contains(got.NativeConfig["node_selector"], `"build-pool":"dedicated"`) {
+		t.Fatalf("node_selector 序列化不符: %s", got.NativeConfig["node_selector"])
+	}
+	if err := validateBuildKitNodeOverrides(model.JSONMap{"resource_profile": "huge"}); err == nil {
+		t.Fatal("非法 resource_profile 应报错")
+	}
+
+	// 验证 git_clone / shell / ssh_deploy / ssh_probe 的容器 ImagePullPolicy 均为 PullIfNotPresent
+	cloneJob := gitCloneJobSpec(gitCloneJobInput{name: "c1", namespace: "ns", image: "alpine/git:latest", secretName: "s1", cfg: &cloneConfig{depth: 1}})
+	if cloneJob.Spec.Template.Spec.Containers[0].ImagePullPolicy != corev1.PullIfNotPresent {
+		t.Fatal("gitCloneJobSpec ImagePullPolicy 应为 PullIfNotPresent")
+	}
+	shJob := shellJobSpec(shellJobInput{name: "s1", namespace: "ns", image: "alpine:latest", script: "echo ok"})
+	if shJob.Spec.Template.Spec.Containers[0].ImagePullPolicy != corev1.PullIfNotPresent {
+		t.Fatal("shellJobSpec ImagePullPolicy 应为 PullIfNotPresent")
+	}
+	sshJob := sshJobSpec(sshJobInput{name: "ssh1", namespace: "ns", image: "alpine:latest", secretName: "sec", cfg: &sshConfig{host: "10.0.0.1", port: 22, username: "root", authType: "password"}})
+	if sshJob.Spec.Template.Spec.Containers[0].ImagePullPolicy != corev1.PullIfNotPresent {
+		t.Fatal("sshJobSpec ImagePullPolicy 应为 PullIfNotPresent")
+	}
+	probeJob, _, err := SSHProbeResources("probe-1", "ns", "alpine:latest", model.JSONMap{
+		"host": "10.0.0.1", "username": "root", "auth_type": "password", "password": "secret",
+	})
+	if err != nil || probeJob.Spec.Template.Spec.Containers[0].ImagePullPolicy != corev1.PullIfNotPresent {
+		t.Fatalf("SSHProbeResources ImagePullPolicy 应为 PullIfNotPresent, err=%v", err)
 	}
 }

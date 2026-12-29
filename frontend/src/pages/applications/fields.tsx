@@ -66,29 +66,39 @@ export function CodeValue({
 }) {
   if (!value) return <Typography.Text type="secondary">{placeholder}</Typography.Text>
   const ellipsisStyle: CSSProperties = {
-    display: 'inline-block',
-    maxWidth: '100%',
+    minWidth: 0,
+    flex: '1 1 auto',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
-    verticalAlign: 'bottom',
+    fontSize: 13,
   }
   return (
-    <Tooltip title={value} placement="topLeft">
-      <Typography.Text
-        className="ud-mono"
-        copyable={{ icon: <CopyOutlined />, tooltips: ['复制', '已复制'] }}
-        style={{ fontSize: 13, maxWidth: '100%', minWidth: 0, whiteSpace: 'nowrap' }}
-      >
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 4,
+        maxWidth: '100%',
+        minWidth: 0,
+      }}
+    >
+      <Tooltip title={value} placement="topLeft">
         {href ? (
-          <a href={href} target="_blank" rel="noreferrer" style={ellipsisStyle}>
+          <a href={href} target="_blank" rel="noreferrer" className="ud-mono" style={ellipsisStyle}>
             {value}
           </a>
         ) : (
-          <span style={ellipsisStyle}>{value}</span>
+          <span className="ud-mono" style={ellipsisStyle}>
+            {value}
+          </span>
         )}
-      </Typography.Text>
-    </Tooltip>
+      </Tooltip>
+      <Typography.Text
+        copyable={{ text: value, icon: <CopyOutlined />, tooltips: ['复制', '已复制'] }}
+        style={{ flexShrink: 0, fontSize: 13, lineHeight: 1 }}
+      />
+    </span>
   )
 }
 
@@ -102,7 +112,7 @@ export function TextValue({ value, placeholder = '-' }: { value?: string | null;
 export function TimeValue({ value }: { value?: string | null }) {
   if (!value) return <Typography.Text type="secondary">-</Typography.Text>
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: 6 }}>
+    <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: 6, fontVariantNumeric: 'tabular-nums' }}>
       <Typography.Text style={{ fontSize: 13 }}>{dayjs(value).format('YYYY-MM-DD HH:mm')}</Typography.Text>
       <Tooltip title={dayjs(value).format('YYYY-MM-DD HH:mm:ss')}>
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>

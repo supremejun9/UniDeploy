@@ -7,6 +7,7 @@
 | 文档 | 用途 |
 |---|---|
 | [README.md](../../README.md) | 平台总览、快速开始、文档索引 |
+| [docs/V2_ARCHITECTURE_UPGRADE_PLAN.md](../V2_ARCHITECTURE_UPGRADE_PLAN.md) | v2.0 架构重构与 UAT 六步零停机重纳管方案 |
 | [docs/ARCHITECTURE.md](../ARCHITECTURE.md) | 架构与全套架构图（mermaid） |
 | [docs/DEPLOYMENT.md](../DEPLOYMENT.md) | Compose / systemd / K8s 部署与运维 |
 | [docs/PRODUCTION_READINESS_PLAN.md](../PRODUCTION_READINESS_PLAN.md) | 生产就绪总路线图（E1～E7 门槛） |
@@ -29,5 +30,7 @@
 | `E1_E2_DRILL_PLAN.md` | E1/E2 演练执行方案（首次部署前） |
 | `E1_E2_DRILL_RECORD.md` | E1/E2 演练记录（kind 预演，含阶段六 E2-1～E2-5） |
 | `E5_DRILL_RECORD.md` | E5 六阶段演练记录（压测/滚动升级/故障恢复 + 发现 27～44 及修复回归） |
+| `UAT_FRONTEND_AUDIT_2026-12-07.md` | 2026-12-07 UAT 前端全页面审查与交互问题核销记录 |
+| `ui-audit-2026-12-10.md` | 2026-12-10 UI 视觉与窄屏布局走查台账 |
 | `superpowers/plans/` | SDD 执行计划（10 份，2026-10-11～2026-11-12，均已落地） |
 | `superpowers/specs/` | SDD 设计稿（7 份，2026-10-13～2026-11-02，均已实现） |

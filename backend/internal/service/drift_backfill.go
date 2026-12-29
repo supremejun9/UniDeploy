@@ -115,7 +115,7 @@ type driftBackfillPlan struct {
 	renderSeverity string
 }
 
-// resolveDriftBackfillApp 按 ArgoCD 应用名解析本环境已绑定的平台应用；
+// resolveDriftBackfillApp 按 ArgoCD 应用名解析本环境已绑定的平台应用（单次 FindByIDs 批量查询，零 N+1）；
 // 找不到返回 nil（非管辖漂移，不报错——这是合法状态不是异常）
 func (s *ApplicationService) resolveDriftBackfillApp(ctx context.Context, env *model.Environment, argoAppName string) (*model.Application, error) {
 	if s.gitopsBindings != nil {
@@ -123,33 +123,30 @@ func (s *ApplicationService) resolveDriftBackfillApp(ctx context.Context, env *m
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range rows {
-			app, err := s.apps.FindByID(ctx, row.ApplicationID)
-			if err != nil {
-				if errors.Is(err, model.ErrApplicationNotFound) {
-					continue
+		if len(rows) > 0 {
+			idSet := make(map[string]struct{}, len(rows))
+			ids := make([]string, 0, len(rows))
+			for _, row := range rows {
+				if row.ApplicationID != "" {
+					if _, seen := idSet[row.ApplicationID]; !seen {
+						idSet[row.ApplicationID] = struct{}{}
+						ids = append(ids, row.ApplicationID)
+					}
 				}
+			}
+			appByID, err := s.apps.FindByIDs(ctx, ids)
+			if err != nil {
 				return nil, err
 			}
-			if row.ArgoCDApplication == argoAppName || ArgoCDApplicationName(app.Name, env.Name) == argoAppName {
-				return app, nil
+			for _, row := range rows {
+				app := appByID[row.ApplicationID]
+				if app == nil {
+					continue
+				}
+				if row.ArgoCDApplication == argoAppName || ArgoCDApplicationName(app.Name, env.Name) == argoAppName {
+					return app, nil
+				}
 			}
-		}
-	}
-	apps, err := s.apps.FindRegisteredTakeoverByEnvironment(ctx, env.ID)
-	if err != nil {
-		return nil, err
-	}
-	for i := range apps {
-		b := apps[i].Takeover
-		if b == nil {
-			if ArgoCDApplicationName(apps[i].Name, env.Name) == argoAppName {
-				return &apps[i], nil
-			}
-			continue
-		}
-		if b.ArgoCDApplication == argoAppName || ArgoCDApplicationName(apps[i].Name, env.Name) == argoAppName {
-			return &apps[i], nil
 		}
 	}
 	mains, err := s.apps.FindGitOpsByEnvironment(ctx, env.ID)
@@ -229,15 +226,25 @@ func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in Dr
 		return nil, err
 	}
 	plan.t = t
+	workloadKind := t.binding.EffectiveWorkloadKind()
 	workloadName := t.binding.EffectiveWorkloadName(app.Name)
-	live, err := k8s.GetDeployment(ctx, []byte(env.K8sKubeconfig), t.binding.Namespace, workloadName)
-	if err != nil && apierrors.IsNotFound(err) && in.Application != "" && in.Application != workloadName {
-		live, err = k8s.FindDeploymentByInstance(ctx, []byte(env.K8sKubeconfig), t.binding.Namespace, in.Application)
+	var liveWorkload any
+	switch workloadKind {
+	case model.WorkloadKindStatefulSet:
+		liveWorkload, err = k8s.GetStatefulSet(ctx, []byte(env.K8sKubeconfig), t.binding.Namespace, workloadName)
+	case model.WorkloadKindCronJob:
+		liveWorkload, err = k8s.GetCronJob(ctx, []byte(env.K8sKubeconfig), t.binding.Namespace, workloadName)
+	default:
+		dep, derr := k8s.GetDeployment(ctx, []byte(env.K8sKubeconfig), t.binding.Namespace, workloadName)
+		if derr != nil && apierrors.IsNotFound(derr) && in.Application != "" && in.Application != workloadName {
+			dep, derr = k8s.FindDeploymentByInstance(ctx, []byte(env.K8sKubeconfig), t.binding.Namespace, in.Application)
+		}
+		liveWorkload, err = dep, derr
 	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			plan.status = DriftBackfillMissingLive
-			plan.message = fmt.Sprintf("集群中已不存在工作负载 %s/%s，漂移形态超出回填语义（回填只会写入不存在的期望），请先核实工作负载去向", t.binding.Namespace, workloadName)
+			plan.message = fmt.Sprintf("集群中已不存在工作负载 %s/%s（%s），漂移形态超出回填语义（回填只会写入不存在的期望），请先核实工作负载去向", t.binding.Namespace, workloadName, workloadKind)
 			return plan, nil
 		}
 		return nil, errx.ServiceUnavailableDetail("无法读取集群工作负载: ", err)
@@ -255,7 +262,7 @@ func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in Dr
 	}
 	plan.current = ensureYAMLTrailingNewline(beforeYAML)
 
-	nextFiles, rendered, kDiff, berr := kustomize.BackfillDriftManifests(snap.files, live, kustomize.DriftBackfillOptions{
+	nextFiles, rendered, kDiff, berr := kustomize.BackfillDriftWorkloadManifests(snap.files, liveWorkload, kustomize.DriftBackfillOptions{
 		Header:          t.header(),
 		TargetContainer: t.binding.TargetContainer,
 		HPAManaged:      t.binding.HPAManaged,
@@ -327,10 +334,14 @@ func (s *ApplicationService) DriftBackfillPreview(ctx context.Context, in DriftB
 	// 尽力拉取 ArgoCD managed-resources 与 status.resources 的精确字段/资源级差异（失败静默降级，不阻断回填预览）
 	if plan.env != nil {
 		project := plan.env.EffectiveArgoCDProject()
-		if plan.t != nil && plan.t.binding != nil && strings.TrimSpace(plan.t.binding.Project) != "" {
-			project = strings.TrimSpace(plan.t.binding.Project)
+		expectedKind := model.WorkloadKindDeployment
+		if plan.t != nil && plan.t.binding != nil {
+			if strings.TrimSpace(plan.t.binding.Project) != "" {
+				project = strings.TrimSpace(plan.t.binding.Project)
+			}
+			expectedKind = plan.t.binding.EffectiveWorkloadKind()
 		}
-		diffs, pendingSync := s.fetchArgoDriftInspect(ctx, plan.env, in.Application, project)
+		diffs, pendingSync := s.fetchArgoDriftInspect(ctx, plan.env, in.Application, project, expectedKind)
 		if len(diffs) > 0 {
 			out.ArgoDiffDetails = diffs
 		}
@@ -378,11 +389,29 @@ func (s *ApplicationService) AppendDriftIgnoreFields(ctx context.Context, in Dri
 	return s.UpdateGitOpsIgnoreFields(ctx, app.ID, env.ID, in.Fields, true)
 }
 
+func isPrimaryManagedWorkloadKind(kind, group, expectedKind string) bool {
+	if expectedKind != "" {
+		return strings.EqualFold(kind, expectedKind)
+	}
+	switch kind {
+	case model.WorkloadKindDeployment, model.WorkloadKindStatefulSet:
+		return group == "apps" || group == ""
+	case model.WorkloadKindCronJob:
+		return group == "batch" || group == ""
+	default:
+		return false
+	}
+}
+
 // fetchArgoDriftInspect 从 ArgoCD managed-resources 与 Application.status.resources 读取实时差异明细，
 // 并识别应用是否处于「接管待首同步」观察态。
-func (s *ApplicationService) fetchArgoDriftInspect(ctx context.Context, env *model.Environment, argoAppName, project string) ([]DriftFieldDiff, bool) {
+func (s *ApplicationService) fetchArgoDriftInspect(ctx context.Context, env *model.Environment, argoAppName, project string, workloadKind ...string) ([]DriftFieldDiff, bool) {
 	if env == nil || strings.TrimSpace(env.ArgoCDURL) == "" || strings.TrimSpace(argoAppName) == "" {
 		return nil, false
+	}
+	expectedKind := ""
+	if len(workloadKind) > 0 {
+		expectedKind = strings.TrimSpace(workloadKind[0])
 	}
 	client, err := s.driftArgoClient(env)
 	if err != nil || client == nil {
@@ -406,7 +435,7 @@ func (s *ApplicationService) fetchArgoDriftInspect(ctx context.Context, env *mod
 	var chosen *argocd.ManagedResource
 	for i := range resources {
 		r := &resources[i]
-		if r.Kind == "Deployment" && (r.Group == "apps" || r.Group == "") {
+		if isPrimaryManagedWorkloadKind(r.Kind, r.Group, expectedKind) {
 			if r.Modified || chosen == nil {
 				chosen = r
 				if r.Modified {
@@ -421,8 +450,6 @@ func (s *ApplicationService) fetchArgoDriftInspect(ctx context.Context, env *mod
 		if liveRaw == "" {
 			liveRaw = strings.TrimSpace(chosen.LiveState)
 		}
-		// ArgoCD 实际按 NormalizedLiveState vs PredictedLiveState（3-way merge 结果）判定是否 Modified；
-		// 仅当 PredictedLiveState 为空时回退到 TargetState。
 		targetRaw := strings.TrimSpace(chosen.PredictedLiveState)
 		if targetRaw == "" {
 			targetRaw = strings.TrimSpace(chosen.TargetState)
@@ -435,11 +462,9 @@ func (s *ApplicationService) fetchArgoDriftInspect(ctx context.Context, env *mod
 		}
 	}
 	seenResources := map[string]bool{}
-	// 若存在非 Deployment 受管资源（如 Service / Ingress / ConfigMap）本身处于 Modified/缺失态，
-	// 补充展示资源级摘要，避免 Deployment 已 0 差异时用户困惑「为何 ArgoCD 仍 OutOfSync」。
 	for i := range resources {
 		r := &resources[i]
-		if r.Kind == "Deployment" && (r.Group == "apps" || r.Group == "") {
+		if isPrimaryManagedWorkloadKind(r.Kind, r.Group, expectedKind) {
 			continue
 		}
 		liveEmpty := strings.TrimSpace(r.LiveState) == "" || strings.TrimSpace(r.LiveState) == "null"
@@ -453,7 +478,7 @@ func (s *ApplicationService) fetchArgoDriftInspect(ctx context.Context, env *mod
 		label := r.Kind + "/" + r.Name
 		seenResources[label] = true
 		liveDesc := "与 Git 期望不一致"
-		targetDesc := "Git 模板已声明（非 Deployment 资源）"
+		targetDesc := "Git 模板已声明（附属资源）"
 		switch {
 		case liveEmpty && !targetEmpty:
 			liveDesc = "集群未创建（Missing）"
@@ -469,7 +494,6 @@ func (s *ApplicationService) fetchArgoDriftInspect(ctx context.Context, env *mod
 			Ignorable:   false,
 		})
 	}
-	// 兜底检查 Application.status.resources 中仍标记 OutOfSync 的非 Deployment 资源
 	if statusMap, ok := manifest["status"].(map[string]any); ok {
 		if resList, ok := statusMap["resources"].([]any); ok {
 			for _, raw := range resList {
@@ -483,7 +507,7 @@ func (s *ApplicationService) fetchArgoDriftInspect(ctx context.Context, env *mod
 				kind, _ := rm["kind"].(string)
 				group, _ := rm["group"].(string)
 				name, _ := rm["name"].(string)
-				if kind == "" || name == "" || (kind == "Deployment" && (group == "apps" || group == "")) {
+				if kind == "" || name == "" || isPrimaryManagedWorkloadKind(kind, group, expectedKind) {
 					continue
 				}
 				label := kind + "/" + name
@@ -495,7 +519,7 @@ func (s *ApplicationService) fetchArgoDriftInspect(ctx context.Context, env *mod
 					Path:        label,
 					JSONPointer: "resource:" + label,
 					Live:        "ArgoCD 标记为 OutOfSync",
-					Target:      "非 Deployment 附属资源待同步",
+					Target:      "附属资源待同步",
 					Ignorable:   false,
 				})
 			}
@@ -879,117 +903,9 @@ func (s *ApplicationService) DriftBackfillCommit(ctx context.Context, in DriftBa
 	return res, nil
 }
 
-// unifiedLineDiff 轻量行级 diff（unified 风格：变更区两侧各留 3 行上下文，
-// 更长的未变区段折叠为一行省略号）：公共前后缀裁剪 + 中段 LCS，规模超限退化为
-// 整段替换。输出行以 -/+ 开头为变更、其余为上下文，前端 DiffView 直接渲染
+// unifiedLineDiff 复用 kustomize.UnifiedDiff 生成带 3 行上下文的标准 Unified Diff（消除重复 LCS 实现）。
 func unifiedLineDiff(oldStr, newStr string) string {
-	a := strings.Split(strings.TrimRight(oldStr, "\n"), "\n")
-	b := strings.Split(strings.TrimRight(newStr, "\n"), "\n")
-	// 公共前缀
-	pre := 0
-	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
-		pre++
-	}
-	// 公共后缀
-	suf := 0
-	for suf < len(a)-pre && suf < len(b)-pre && a[len(a)-1-suf] == b[len(b)-1-suf] {
-		suf++
-	}
-	midA, midB := a[pre:len(a)-suf], b[pre:len(b)-suf]
-	if len(midA) == 0 && len(midB) == 0 {
-		return ""
-	}
-	raw := make([]string, 0, len(a)+len(b))
-	raw = append(raw, lcsDiffLines(a[:pre], b[:pre])...)
-	raw = append(raw, lcsDiffLines(midA, midB)...)
-	raw = append(raw, lcsDiffLines(a[len(a)-suf:], b[len(b)-suf:])...)
-	return strings.Join(collapseContext(raw), "\n")
-}
-
-// diffContextLines 变更区两侧保留的上下文行数
-const diffContextLines = 3
-
-// collapseContext 折叠超长的连续上下文区段：头尾各留 diffContextLines 行，
-// 中间以一行省略号代替。上下文行保持原文不加前缀，仅以「非 -/+ 开头」识别
-func collapseContext(lines []string) []string {
-	isCtx := func(l string) bool { return !strings.HasPrefix(l, "- ") && !strings.HasPrefix(l, "+ ") }
-	out := make([]string, 0, len(lines))
-	for i := 0; i < len(lines); {
-		if !isCtx(lines[i]) {
-			out = append(out, lines[i])
-			i++
-			continue
-		}
-		j := i
-		for j < len(lines) && isCtx(lines[j]) {
-			j++
-		}
-		run := lines[i:j]
-		if len(run) > diffContextLines*2+1 {
-			out = append(out, run[:diffContextLines]...)
-			out = append(out, "…")
-			out = append(out, run[len(run)-diffContextLines:]...)
-		} else {
-			out = append(out, run...)
-		}
-		i = j
-	}
-	return out
-}
-
-// lcsDiffLines 中段差异：LCS 规模可控时按最长公共子序列交错输出 -/+ 行，
-// 否则整段先删后加（values 文件通常几十到几百行，LCS 即够）
-func lcsDiffLines(a, b []string) []string {
-	n, m := len(a), len(b)
-	if n*m > 1_000_000 {
-		out := make([]string, 0, n+m)
-		for _, l := range a {
-			out = append(out, "- "+l)
-		}
-		for _, l := range b {
-			out = append(out, "+ "+l)
-		}
-		return out
-	}
-	// dp[i][j] = a[i:] 与 b[j:] 的 LCS 长度
-	dp := make([][]int, n+1)
-	for i := range dp {
-		dp[i] = make([]int, m+1)
-	}
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			if a[i] == b[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
-			} else {
-				dp[i][j] = dp[i][j+1]
-			}
-		}
-	}
-	out := make([]string, 0, n+m)
-	i, j := 0, 0
-	for i < n && j < m {
-		switch {
-		case a[i] == b[j]:
-			out = append(out, a[i])
-			i++
-			j++
-		case dp[i+1][j] >= dp[i][j+1]:
-			out = append(out, "- "+a[i])
-			i++
-		default:
-			out = append(out, "+ "+b[j])
-			j++
-		}
-	}
-	for ; i < n; i++ {
-		out = append(out, "- "+a[i])
-	}
-	for ; j < m; j++ {
-		out = append(out, "+ "+b[j])
-	}
-	return out
+	return kustomize.UnifiedDiff("current/rendered.yaml", oldStr, "target/rendered.yaml", newStr)
 }
 
 func ensureYAMLTrailingNewline(s string) string {

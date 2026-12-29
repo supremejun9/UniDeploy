@@ -54,19 +54,28 @@ SSRF 防线：release 模式下解析到私网/回环的仓库端点默认拒绝
 
 ## 高频运行时门禁与网络拦截
 
-### 生产环境 Pod 日志 / 事件 / 终端 / 网络测试返回 403
+### 生产环境 Pod 在线终端 / 网络测试返回 403（只读日志已独立放行）
 
-- **症状**：在标记 `is_production=true` 的环境点击 Pod 日志、诊断事件、Web 终端或应用级网络测试，返回 `403`（「生产环境 Pod … 已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）」）。
-- **原因**：后端默认 `POD_PROD_OPERATIONS_ENABLED=false`，全局保护生产环境免受交互式排障误操作（涵盖 logs / events / exec / network-test 全部四类动作）。
-- **处置**：确认具备变更授权与审计要求后，在后端环境变量显式设置 `POD_PROD_OPERATIONS_ENABLED=true` 并重启服务；变更窗口结束后建议按最小权限原则重新关闭。
+- **症状**：在标记 `is_production=true` 的环境点击 Web 终端（`exec`）或应用级网络探测（`network-test`）及主机 Docker 容器操作，返回 `403`。
+- **原因**：v2.0 已实现**生产排障读写权限分离**——应用维度的生产只读 Pod 日志（含 `--previous` 崩溃日志、`initContainers`）与诊断事件已完全解绑全局开关，具备 `pods:logs` 权限即可查看；而高危在线终端（`exec`）与网络探测（`network-test`）默认关闭（需环境开启 `allow_pod_exec=true` 或全局 `POD_PROD_OPERATIONS_ENABLED=true`，且用户具备 `pods:exec` 权限）。
+- **处置**：优先在「环境管理」仅为需要临时排障的单个环境开启 `允许 Pod 终端`（`allow_pod_exec`）；若需全局放开，可在 `deploy/unideploy.yaml` 设置 `platform.pod_prod_operations_enabled: true` 后执行 `./deploy/unideployctl.sh upgrade`，排障完毕后及时关闭。
 
-### 存量接管被深度护栏阻断（HPA 冲突 / HPA 探测 fail-closed / 明文敏感 env）
+### 存量导入（接管）被深度护栏拦截或 K8s 权限不足
 
 | 报错 / 护栏提示 | 原因 | 处置 |
 | :-- | :-- | :-- |
-| 命中 `HPA 副本管理冲突` | 目标 Deployment 存在关联的 `HorizontalPodAutoscaler`，直接写入静态 `replicas` 会与 HPA 持续拉锯 | 确认是否适合纳管；如需纳管，先调整模板移除静态 replicas 或为 ArgoCD Application 配置忽略 `/spec/replicas` |
-| 扫描提示 `HPA 探测失败`、执行阶段被拦截 | 后端查询 `autoscaling/v2` 与 `autoscaling/v1` 均失败，执行阶段触发 **fail-closed** 保护（典型原因：目标集群 kubeconfig 缺少 `autoscaling` 组 `horizontalpodautoscalers` 的 `list` 权限） | 参照 `deploy/k8s/target-cluster-rbac.yaml` 为目标集群凭据补充 `autoscaling` HPA `list` 权限；用 `kubectl auth can-i list horizontalpodautoscalers.autoscaling -A` 验证通过后重新扫描 |
-| 命中 `明文敏感环境变量`（如 `main/DB_PASSWORD`、`init/JAVA_OPTS`） | 容器或 InitContainer 的 `env.value` 直接明文写了敏感键、带口令的连接 URI（`postgres://user:pass@...`）或 JVM/CLI 内联密码参数（`-D...password=...`），直接反推会导致密钥明文提交进 GitLab | 先在目标集群将敏感值迁移至 K8s Secret，并将 Deployment 改为 `envFrom` / `valueFrom.secretKeyRef` 引用，再重新扫描接管 |
+| 负载带 HPA 标识、导入后副本输入框置灰 | v2.0 已将 HPA 从“阻断”升级为 **自动兼容（`hpa_managed=true`）**：`kustomization.yaml` 自动省略 `replicas` 且 ArgoCD 注入 `/spec/replicas` `ignoreDifferences`，防止与 HPA 抢副本 | 正常设计行为，副本扩缩由集群 HPA 管理，无需人工干预 |
+| 扫描提示 `HPA 探测失败`、执行阶段被拦截 | 后端查询 `autoscaling/v2` 与 `autoscaling/v1` 均失败，执行阶段触发 **fail-closed** 保护（目标集群 kubeconfig 缺少 `autoscaling` 组 `horizontalpodautoscalers` 的 `list` 权限） | 在目标集群应用最新 `deploy/k8s/target-cluster-rbac.yaml`；用 `kubectl auth can-i list horizontalpodautoscalers.autoscaling -A` 验证通过后重扫 |
+| 1-Pod 金丝雀发布或手动立即触发 CronJob 报 `403 Forbidden` | 目标集群 `unideploy-target-operator` 为旧版只读 ClusterRole，缺少 `apps/deployments` 金丝雀写权限或 `batch/jobs` `create` 权限 | 在目标集群重新执行 `kubectl apply -f deploy/k8s/target-cluster-rbac.yaml` 幂等升级 RBAC |
+| 借用目标集群做构建池（`build_env_id`）报 `jobs.batch is forbidden` | 构建集群 `unideploy-builds` 的 `RoleBinding` 未包含 `unideploy-system/unideploy-target-operator` 主体 | 在该构建集群重新执行 `kubectl apply -f deploy/k8s/native-builder-rbac.yaml` |
+| 部署常驻 `buildkitd` 报 `exceeded quota: unideploy-builds-quota, requested: persistentvolumeclaims=1` | 单次 Job 模式默认限制 `persistentvolumeclaims: "0"`，手工 apply `buildkitd-daemon.yaml` 未放宽配额 | 改用 `./deploy/unideployctl.sh install-buildkitd`（自动 patch `persistentvolumeclaims: "2"` 并适配 `storage_class`） |
+| 命中 `明文敏感环境变量`（如 `main/DB_PASSWORD`、`init/JAVA_OPTS`） | 容器或 InitContainer 的 `env.value` 直接明文写了敏感键、带口令的连接 URI（`postgres://user:pass@...`）或 JVM/CLI 内联密码参数（`-D...password=...`） | 先在目标集群将敏感值迁移至 K8s Secret 并改为 `envFrom` / `valueFrom.secretKeyRef` 引用，再重新扫描导入 |
+
+### 纯 HTTP 内网部署登录后立即闪回登录页
+
+- **症状**：账号密码验证返回 200，但浏览器刷新后未携带登录态立即回到登录页。
+- **原因**：当请求经反向代理误判或强制开启 `Secure` Cookie 时，纯 HTTP 地址下浏览器拒绝存储会话 Cookie。
+- **处置**：生产推荐配置 HTTPS；纯 HTTP 内网环境在 `deploy/unideploy.yaml` 设置 `platform.cookie_secure: "false"`（或 `COOKIE_SECURE=false`）后运行 `./deploy/unideployctl.sh upgrade`。
 
 ### 反向代理后多人/全员被登录限流误杀（429）
 
@@ -93,7 +102,7 @@ kubectl -n <ns> logs job/unideploy-db-backup-<id>
 |:--|:--|:--|
 | `pg_dump: error: connection failed` | Postgres 不可达/密码错误 | 查 postgres StatefulSet 状态与 `DB_PASSWORD` Secret；`kubectl exec` 进 backup 镜像 `pg_isready` |
 | `pg_dump: error: server version mismatch` | pg_dump 15 与 PG 服务器大版本不一致 | CronJob 镜像与 PG 大版本必须一致（当前 15），升级 PG 时同步改镜像 |
-| `rclone: ... AccessDenied` / `NoSuchBucket` | S3 凭证/桶名错误 | 核对 `unideploy-secrets` 的 `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `S3_BUCKET` / `S3_ENDPOINT`；MinIO/OSS 需正确的 endpoint |
+| `rclone: ... AccessDenied` / `NoSuchBucket` / `SecondLevelDomainForbidden` | S3 凭证/桶名错误，或阿里云 OSS / 腾讯云 COS 强制 Virtual-Hosted 寻址拒绝了 Path-Style | 核对 `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `S3_BUCKET` / `S3_ENDPOINT`；对接 OSS/COS 时在 `unideploy.yaml` 设 `s3.bucket_lookup: "dns"`（备份脚本会自动设置 `RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE=false`） |
 | `rclone: ... dial tcp ... i/o timeout` | endpoint 不可达/网络策略拦截 | 从 backup Pod 所在网络探测 endpoint 连通性；检查 NetworkPolicy/出网代理 |
 | 请求打到 `<bucket>.s3.amazonaws.com` / `fetching region failed` | S3 客户端没拿到自定义 endpoint，回落 AWS 官方端点（E3 演练用 s5cmd 实测：它只认 `S3_ENDPOINT_URL`，不认平台的 `S3_ENDPOINT`；配了真 AWS 凭据会把内网备份传出去） | 现清单改用 rclone 并在脚本内显式导出 `RCLONE_CONFIG_BACKUP_ENDPOINT`（endpoint 非空时同时设 `PROVIDER=Other` + `FORCE_PATH_STYLE=true`）。核对：`kubectl get cronjob unideploy-db-backup -o yaml \| grep RCLONE_CONFIG_BACKUP_ENDPOINT` 应有命中；自建客户端务必显式传 endpoint，别信默认推断 |
 | `Init:0/1` 长期 `Pulling`，Job 既不 Complete 也不 Failed | 客户端镜像拉不到：s5cmd 只发布在 ghcr（受限网络不通）；MinIO 官方已归档开源 Server/mc 并停止分发（`dl.min.io` 返回 410 Gone，Docker Hub/quay 的 minio 仓库不可匿名拉取，2026-11-15 实测） | 现清单用 `rclone/rclone:1.76.0`（公开维护、静态单二进制）。受限网络须预加载或收入私有仓库；两份清单已加 `activeDeadlineSeconds`（备份 1800s / 恢复 3600s），到点强制 Failed 让 `KubeJobFailed` 能触发 |
@@ -164,7 +173,7 @@ kubectl -n $NS logs deploy/unideploy-backend | grep -iE "lease|leader|forbidden|
 
 ### Redis 锁失效 / 泄漏（GitOps 并发写冲突或部署卡超时）
 
-锁语义：key `gitops:lock:<仓库地址>`，TTL 30s（须大于单次 Git 提交耗时），等待上限 10s（超时报 `ErrLockTimeout`）。持锁进程崩溃时锁在 TTL 到期后自动释放，无永久死锁。
+锁语义：key `gitops:lock:<规范化仓库地址>#<分支>`（未指定分支时为 `gitops:lock:<规范化仓库地址>`），TTL 30s（须大于单次 Git 提交耗时），等待上限 10s（超时报 `ErrLockTimeout`）。按分支细化锁粒度后，使用独立配置分支的各环境并发发布互不阻塞；持锁进程崩溃时锁在 TTL 到期后自动释放。
 
 ```bash
 # 查看当前锁与剩余 TTL
@@ -207,4 +216,4 @@ done
 |:--|:--|:--|
 | 多副本 backend CrashLoopBackOff，日志「多副本部署下 Redis 连接失败，拒绝启动」 | 设计行为：共享语义不可静默丢失 | 先恢复 Redis（`rollout restart deploy/unideploy-redis` 或检查其 PVC/资源），backend 自动恢复；不要通过清空 REDIS_ADDR 绕过 |
 | 指标 `unideploy_redis_up == 0` | backend 连不上 Redis（认证/网络/宕机），或配置了但启动降级 | `redis-cli -a "$REDIS_PASS" ping` 探活；认证错误查两侧密码同源（`unideploy-secrets` 的 `REDIS_PASSWORD`）；告警规则 `RedisDown` 见 `deploy/prometheus/alerts.yml` |
-| K8s prod 更新 `unideploy-redis` 新 Pod 长期 `ContainerCreating`，事件报 `Multi-Attach error for volume` | prod overlay 已为 Redis 挂载 RWO PVC（`unideploy-redis-data`）；若自定义 overlay 遗漏 `strategy.type: Recreate`，默认 RollingUpdate 会先在新节点起新 Pod 争抢同一 RWO 卷导致永久卡死 | 确认 Deployment 已应用 `deploy/overlays/prod/kustomization.yaml` 中的 `strategy: { type: Recreate }`（先终止旧 Pod 释放卷再起新 Pod）；已卡死时可手动删除卡住的旧/新 ReplicaSet Pod 恢复，并同步补齐 `Recreate` 策略 |
+| K8s 更新 `unideploy-redis` 新 Pod 长期 `ContainerCreating`，事件报 `Multi-Attach error for volume` | `deploy/components/redis/redis.yaml` 默认为内置 Redis 挂载 RWO PVC（`unideploy-redis-data`）；若自定义清单遗漏 `strategy.type: Recreate`，默认 RollingUpdate 会先在新节点起新 Pod 争抢同一 RWO 卷导致卡死 | 确认 Deployment 保持 `deploy/components/redis/redis.yaml` 中的 `strategy: { type: Recreate }`（先终止旧 Pod 释放卷再起新 Pod）；已卡死时可手动删除卡住的旧/新 ReplicaSet Pod 恢复 |

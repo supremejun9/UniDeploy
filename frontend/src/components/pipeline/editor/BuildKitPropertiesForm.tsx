@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Form, Input, Select } from 'antd'
+import { Form, Input, Select, Switch } from 'antd'
 import { listBaseImageOptions, listBuildCredentialOptions } from '../../../api/settings'
 import { toUniqueBaseImageSelectOptions } from '../../../utils/baseImageOptions'
 
@@ -44,8 +44,16 @@ export default function BuildKitPropertiesForm({ config, str, setConfig }: Build
         />
       </Form.Item>
       {(str('source') || 'git') === 'upstream' && (
-        <Form.Item label="上游工作区" style={{ marginBottom: 10 }}>
-          <Input value="由上游源码克隆节点产出，构建时自动注入" disabled />
+        <Form.Item
+          label="上游工作区"
+          style={{ marginBottom: 10 }}
+          extra="由上游 git_clone 节点产出工作区并在构建时自动注入"
+        >
+          <Input
+            value="上游克隆节点自动注入"
+            title="由上游源码克隆节点产出，构建时自动注入"
+            disabled
+          />
         </Form.Item>
       )}
       <Form.Item
@@ -146,6 +154,34 @@ export default function BuildKitPropertiesForm({ config, str, setConfig }: Build
           placeholder="留空表示仓库根目录"
           value={str('context_dir')}
           onChange={(e) => setConfig('context_dir', e.target.value)}
+        />
+      </Form.Item>
+      <Form.Item
+        label="构建规格"
+        style={{ marginBottom: 10 }}
+        extra="按编译负载选择 BuildKit 容器 CPU / 内存资源配额"
+      >
+        <Select
+          data-testid="prop-buildkit-resource-profile"
+          value={str('resource_profile') || 'medium'}
+          options={[
+            { value: 'small', label: '轻量 (Small · 1C / 2Gi)' },
+            { value: 'medium', label: '标准 (Medium · 2C / 4Gi)' },
+            { value: 'large', label: '高配 (Large · 4C / 8Gi)' },
+          ]}
+          onChange={(v) => setConfig('resource_profile', v)}
+          style={{ width: '100%' }}
+        />
+      </Form.Item>
+      <Form.Item
+        label="禁用远端构建缓存"
+        style={{ marginBottom: 10 }}
+        extra="开启后携带 --no-cache 全量重新编译镜像层"
+      >
+        <Switch
+          data-testid="prop-buildkit-disable-cache"
+          checked={config.disable_cache === true || str('disable_cache') === 'true'}
+          onChange={(checked) => setConfig('disable_cache', checked)}
         />
       </Form.Item>
     </>

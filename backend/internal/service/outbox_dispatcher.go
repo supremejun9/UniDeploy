@@ -173,8 +173,9 @@ func (d *OutboxDispatcher) loadRecords(ctx context.Context, rows []model.Notific
 	for i := range rows {
 		if rows[i].Topic == model.OutboxTopicPipelineApprovalRequest ||
 			rows[i].Topic == model.OutboxTopicDriftBypass ||
-			rows[i].Topic == model.OutboxTopicPostDeployWatch {
-			continue // 流水线审批/漂移旁路/上线观察窗通知无 UUID 部署记录预载，跳过批量预载
+			rows[i].Topic == model.OutboxTopicPostDeployWatch ||
+			rows[i].Topic == model.OutboxTopicCredentialExpiry {
+			continue // 流水线审批/漂移旁路/上线观察窗/凭证到期预警通知无 UUID 部署记录预载，跳过批量预载
 		}
 		if _, ok := seen[rows[i].DeploymentID]; ok {
 			continue
@@ -208,6 +209,9 @@ func (d *OutboxDispatcher) dispatch(ctx context.Context, row *model.Notification
 	case model.OutboxTopicPostDeployWatch:
 		// 发版后 5 分钟稳定观察窗异常重启/OOM 告警
 		sendErr = d.sendPostDeployWatch(sendCtx, row)
+	case model.OutboxTopicCredentialExpiry:
+		// 基础设施凭证到期预警通知：无部署记录，直接按 payload 渲染企微/飞书/钉钉卡片
+		sendErr = d.sendCredentialExpiry(sendCtx, row)
 	default:
 		logger.L.Warn("未知通知主题，直接标记失败", zap.String("topic", row.Topic), zap.String("id", row.ID))
 		sendErr = context.DeadlineExceeded
@@ -360,4 +364,13 @@ func (d *OutboxDispatcher) sendPostDeployWatch(ctx context.Context, row *model.N
 		zap.String("key", row.DeploymentID),
 	)
 	return nil
+}
+
+func (d *OutboxDispatcher) sendCredentialExpiry(ctx context.Context, row *model.NotificationOutbox) error {
+	var notice notification.CredentialExpiryNotice
+	decodeOutboxPayload(row.Payload, &notice)
+	return d.notifier.Send(ctx, notification.NotificationPayload{
+		Topic:            model.OutboxTopicCredentialExpiry,
+		CredentialExpiry: &notice,
+	})
 }

@@ -30,13 +30,13 @@ flowchart LR
         fe["Web UI (React)"]
         be["Backend (Go, 双副本 + Lease 选主)"]
     end
-    subgraph deps["数据与状态"]
-        pg[("PostgreSQL 15")]
-        rd[("Redis")]
-        s3[("对象存储 S3")]
+    subgraph deps["数据与状态（内置自动创建或外置可插拔）"]
+        pg[("PostgreSQL 15 (强制 TLS)")]
+        rd[("Redis 7 (AOF + PVC)")]
+        s3[("对象存储 S3 / MinIO")]
     end
-    git["GitLab（模板仓 / values）"]
-    registry["镜像仓库"]
+    git["GitLab（GitOps 配置仓 envs/<env>/<app>/）"]
+    registry["镜像仓库（Harbor / 华为云 SWR）"]
     jenkins["Jenkins（可选构建）"]
     argocd["ArgoCD"]
     k8s["目标 K8s 集群"]
@@ -83,28 +83,28 @@ cp deploy/unideploy.yaml.example deploy/unideploy.yaml
 
 ### 本地开发
 
-前置要求：Go 1.25+、Node.js 20+、PostgreSQL 15+。
+前置要求：Go 1.26+、Node.js 20+、PostgreSQL 15+。
 
 ```bash
 # 后端
 cd backend
-cp .env.example .env          # 按需修改数据库与 JWT 配置
-go run ./cmd/server           # 默认 :8080，首次启动自动建表并创建管理员 admin/admin123
-curl http://localhost:8080/healthz
+cp .env.example .env          # 本地与前端 Vite 联调建议将 SERVER_PORT 设为 8081（对齐 vite.config.ts 代理）
+go run ./cmd/server           # 首次启动自动执行内嵌 SQL 迁移并创建管理员 admin/admin123
+curl http://localhost:8081/healthz
 
 # 前端
 cd frontend
 npm install
-npm run dev                   # http://localhost:5173，/api 经 Vite 代理转发到 8080
+npm run dev                   # http://localhost:5173，/api 经 Vite 代理转发到 localhost:8081
 ```
 
 使用 `admin / admin123` 登录（仅开发环境默认值，通过 `INIT_ADMIN_*` 修改）。
 
 ## 技术栈
 
-- **后端**：Go 1.25 / Gin / GORM / PostgreSQL 15+ / golang-jwt v5 / zap / go-redis v9 / client-go（含 leader election）/ Prometheus client
+- **后端**：Go 1.26 / Gin / GORM / PostgreSQL 15+ / `krusty`（纯内存 Kustomize 渲染校验）/ `crane`（无特权跨仓镜像同步）/ golang-jwt v5 / zap / go-redis v9 / client-go（含 leader election）/ Prometheus client
 - **前端**：React 18 / TypeScript 5 / Vite 5 / Ant Design 5 / Zustand / TanStack Query / React Router 6（路由懒加载 + vendor 分包）/ ECharts / xterm.js / EventSource（SSE）
-- **基础设施**：Docker、Kubernetes（backend 双副本 + leader election + PDB）、Redis、GHCR 镜像发布、Prometheus + Alertmanager
+- **基础设施**：Docker Compose（可插拔 Profiles）、Kubernetes（无状态核心 Base + `deploy/components/*` 可插拔有状态组件 + `unideploy-builds` 独立构建池/常驻 `buildkitd`）、Prometheus + Alertmanager + `alertgw` + Grafana
 
 ## 目录结构
 
@@ -112,26 +112,27 @@ npm run dev                   # http://localhost:5173，/api 经 Vite 代理转�
 UniDeploy/
 ├── backend/                      # Go 后端
 │   ├── cmd/server/               # 入口 main.go（装配、优雅退出、leader 任务）
-│   ├── cmd/reencrypt/            # 密钥轮换工具（SECRET_ENCRYPT_KEY 迁移，支持 --dry-run）
-│   ├── internal/                 # 业务实现（argocd/jenkins/k8s/registry/gitlab/takeover/
-│   │                             #   eventbus/poller/leader/dashboard/handler/service/
-│   │                             #   repository/model/router/middleware/metrics 等）
+│   ├── cmd/reencrypt/            # 密钥轮换工具（9 表 SECRET_ENCRYPT_KEY 单事务迁移，支持 --dry-run）
+│   ├── cmd/artifact-migrate/     # 制品存储迁移与 SHA256 对账工具（local -> S3）
+│   ├── internal/                 # 业务实现（34 模块：kustomize/argocd/jenkins/k8s/registry/gitlab/
+│   │                             #   takeover/eventbus/poller/leader/dashboard/handler/service/
+│   │                             #   repository/model/router/middleware/metrics/netguard 等）
 │   ├── pkg/                      # 通用库（crypto/database/errx/jwtx/logger/response/rt/safego）
-│   ├── migrations/0001~0087     # 全量幂等建表与变更脚本（含 v2.0 0085~0087 Kustomize/项目组/加密 Secret/组合发版单；漂移门禁锁定）
+│   ├── migrations/0001~0088     # 87 个幂等迁移脚本（0050 历史缺号；v2.0 0085~0088 含原生 Kustomize/项目组/加密 Secret/组合发版单/定时休眠/Tag 触发）
 │   └── tests/                    # integration（真实 PG + 模拟 K8s/ArgoCD/Jenkins）/ e2e 冒烟
 ├── frontend/                     # React 前端（Vite 构建，src/{api,components,pages,router,stores,types}）
-├── deploy/                       # 部署全套
+├── deploy/                       # 一键部署与基础设施清单
 │   ├── unideploy.yaml.example    # v2.0 唯一主配置模板（mode: compose|k8s + 四大中间件内外置可插拔）
-│   ├── unideployctl.sh           # 一键安装/升级/预检/备份恢复/install-buildkitd 运维脚本
+│   ├── unideployctl.sh           # 全生命周期运维 CLI（preflight/install/upgrade/status/logs/stop/restart/uninstall/backup/restore/offline-bundle/install-buildkitd）
+│   ├── prepare-images.sh         # 基础辅助镜像本地制备（minio / git-curl:v1 / alpine-ssh:v1 / alertgw:local，支持多镜像源回退）
 │   ├── docker-compose.yml        # Compose Profiles（按需启停 builtin-postgres/redis/s3/monitoring）
-│   ├── components/               # K8s 可插拔有状态组件（postgres/redis/minio/monitoring）
-│   ├── k8s/                      # Kustomize 无状态核心 Base + 独立 native-builder / buildkitd-daemon / target-cluster-rbac
-│   ├── overlays/{dev,prod}       # 环境差异化配置（prod 含 HPA 与监控）
-│   ├── prometheus/ alertmanager/ # 抓取配置 + 告警规则（promtool 校验进 CI）
-│   └── macos/                    # launchd 集群路由刷新
-├── scripts/                      # check-go-coverage.sh / db-backup 回归脚本等
-├── docs/                         # 产品、架构（V2_ARCHITECTURE_UPGRADE_PLAN.md）与运维文档（见下方索引）
-│   └── archive/                  # 已完成记录归档（演练记录/评审结论/SDD 计划，只留痕不维护）
+│   ├── components/               # K8s 可插拔有状态组件（postgres/redis/minio/monitoring，含 Redis PVC 与 Grafana 自动供应）
+│   ├── k8s/                      # Kustomize 无状态核心 Base + 独立 native-builder* / buildkitd-daemon / target-cluster-rbac
+│   ├── overlays/{dev,prod}       # 环境差异化配置（prod 含 HPA）
+│   └── prometheus/ alertmanager/ # 抓取配置 + 告警规则（promtool 校验进 CI）
+├── scripts/                      # check-go-coverage.sh / db-backup / test-db-backup-cronjob.sh 等
+└── docs/                         # 产品、架构（V2_ARCHITECTURE_UPGRADE_PLAN.md）与运维文档（见下方索引）
+    └── archive/                  # 已完成记录归档（演练记录/评审结论/SDD 计划，只留痕不维护）
 ```
 
 ## 文档索引
@@ -150,9 +151,8 @@ UniDeploy/
 | [docs/DAG_NODE_REFERENCE.md](docs/DAG_NODE_REFERENCE.md) | DAG 节点 config 字段参考（7 种节点） |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 开发与提交规范、测试约定 |
 | [frontend/DESIGN.md](frontend/DESIGN.md) | 前端设计规范：令牌、组件、暗色、测试坑 |
-| [docs/TAKEOVER_OPERATIONS.md](docs/TAKEOVER_OPERATIONS.md) | 存量接管运维手册 |
-| [docs/TAKEOVER_GO_LIVE_CHECKLIST.md](docs/TAKEOVER_GO_LIVE_CHECKLIST.md) | 接管上线检查清单 |
-| [docs/takeover-manual-verification.md](docs/takeover-manual-verification.md) | 接管手动验证手册 |
+| [docs/TAKEOVER_OPERATIONS.md](docs/TAKEOVER_OPERATIONS.md) | 存量应用导入（接管）运维与端到端手动验证手册 |
+| [docs/TAKEOVER_GO_LIVE_CHECKLIST.md](docs/TAKEOVER_GO_LIVE_CHECKLIST.md) | 存量应用导入上线检查清单 |
 | [docs/MULTI_REPLICA_VERIFICATION.md](docs/MULTI_REPLICA_VERIFICATION.md) | 多副本部署验证操作手册 |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 故障排查手册 |
 | [docs/RESTORE_DRILL.md](docs/RESTORE_DRILL.md) | 备份恢复演练记录（季度持续追加） |
@@ -160,7 +160,6 @@ UniDeploy/
 | [docs/PLATFORM_SNAPSHOT.md](docs/PLATFORM_SNAPSHOT.md) | 平台全景快照（模块/迁移/端点/指标/测试矩阵） |
 | [docs/PIPELINE_DAG_DESIGN.md](docs/PIPELINE_DAG_DESIGN.md) | 流水线 DAG 设计（已实现） |
 | [docs/api-token-example.md](docs/api-token-example.md) | 个人 API Token 调用示例 |
-| [docs/application-template-values.md](docs/application-template-values.md) | 部署模板 values 编辑说明 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
 | [docs/archive/](docs/archive/) | 已完成记录归档（演练/评审/SDD 计划，只留痕） |
 | [backend/internal/docs/](backend/internal/docs/) | Swagger 生成的 OpenAPI 规范（随代码提交） |
@@ -188,8 +187,8 @@ cd backend && swag init -g cmd/server/main.go -o internal/docs --parseDependency
 | 分组 | 代表端点 |
 | --- | --- |
 | 认证 | `POST /api/v1/login`、`/api/v1/auth/oauth2/*`、`GET /api/v1/ws-ticket` |
-| 应用 | `GET|POST /api/v1/applications`、`GET|PUT|DELETE /api/v1/applications/:id`、`GET .../environments/:envId/preflight`、`POST .../environments`、`POST .../pods/:namespace/:name/network-test` |
-| 部署 | `POST /api/v1/deployments`、`GET .../:id/status`、`POST .../:id/{sync,rollback}` |
+| 应用与配置 | `GET|POST /api/v1/applications`、`GET|PUT|DELETE /api/v1/applications/:id`、`GET .../environments/:envId/preflight`、`POST .../environments`、`/api/v1/applications/:id/environments/:envId/{configs,secrets}`、`/api/v1/project-groups` |
+| 部署与发版单 | `POST /api/v1/deployments`、`GET .../:id/status`、`POST .../:id/{sync,rollback,promote}`、`/api/v1/release-trains` |
 | 审批 | `GET /api/v1/approvals/pending`、`GET .../:id/approval`、`POST .../approval/{approve,reject}` |
 | 流水线 | `POST /api/v1/pipelines/:id/build`、`GET /api/v1/pipeline-runs/:id/{status,logs}` |
 | 仪表盘 | `GET /api/v1/dashboard/{overview,trends,environments,activity,dora,drift}` |
@@ -203,12 +202,12 @@ cd backend && swag init -g cmd/server/main.go -o internal/docs --parseDependency
 
 - 密码 bcrypt 哈希；**短效 JWT + jti 会话吊销**：登出即 401、续期轮换、禁用/改密按策略全量吊销，Redis 故障鉴权 fail-closed（503）；WS 票据同口径校验
 - OAuth2 以 issuer + subject 唯一绑定外部身份，同名不串号、改名不新建账号；**LDAP 软删防复活**：管理员软删的 LDAP 账号在同步与登录链路均不会自动重建复活
-- 敏感字段（kubeconfig / ArgoCD Token / LDAP 密码 / 通知 secret / Jenkins Token / 华为云 SK / DAG 节点凭证与 `webhook_url`）AES-256-GCM 加密落库，接口不回显；密钥轮换用 `cmd/reencrypt`（支持 dry-run，单事务回写）
-- RBAC（24 权限点）+ 应用成员归属双层：非成员对应用维度全链路接口统一 404（不泄露存在性）；生产部署/回滚按显式权限判定，未知角色默认拒绝；普通登录用户可通过轻量搜索目录 `GET /api/v1/users/options` 按关键词检索成员/审批人（不暴露全量用户管理信息）
+- 敏感字段（环境 kubeconfig / ArgoCD Token、GitLab Token、镜像与构建凭证、部署主机密码/私钥、应用业务加密 Secret、系统设置 LDAP/通知密钥、DAG 节点凭证与 `webhook_url` 共 **9 张表**）全部 AES-256-GCM 加密落库，接口只写不回显；业务 Secret 严禁入 Git，经目标集群零读权限 SSA（`FieldManager: unideploy-app-<appID>`, `Force: false`）直推；密钥轮换用 `cmd/reencrypt`（支持 `--dry-run`，单事务原子回写）
+- RBAC（24 权限点）+ 项目组继承/应用成员归属 + 环境级控版角色三层权限矩阵：非成员对应用维度全链路接口统一 404（不泄露存在性）；生产部署/回滚按显式权限判定，未知角色默认拒绝；普通登录用户可通过轻量搜索目录 `GET /api/v1/users/options` 按关键词检索成员/审批人（不暴露全量用户管理信息）
 - 登录限流：账号 + IP 双维度，5 次失败锁 15 分钟；配置 Redis 后多副本共享；反向代理后部署必须配置 `TRUSTED_PROXIES`（逗号分隔可信代理 IP/CIDR），避免所有人共享代理 IP 触发误限流
 - 出站外呼统一 `netguard` 三段校验（入口 / 重定向 / 拨号）：内网、回环、云元数据、CGNAT、DNS rebinding 全拒绝；内网自建镜像仓库经 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true` 放行，内网出站 Webhook 经 `OUTBOUND_WEBHOOK_ALLOWLIST` 按最小 CIDR/IP/主机名精准放行
 - release 模式配置强校验：DB TLS sslmode、S3 凭证、`DB_PASSWORD` / `INIT_ADMIN_PASSWORD` / `JWT_SECRET` / `METRICS_TOKEN` / `REDIS_PASSWORD` 弱默认或占位值、`JWT_TTL > 24h`、`OAUTH2_ISSUER` 缺失、通知 Webhook 非 `https://`、`OUTBOUND_WEBHOOK_ALLOWLIST` 非法条目，以及非法 bool/int/duration 环境变量一律 fail-fast 拒绝启动
-- 生产环境 Pod 运维操作（日志 / 事件诊断 / 终端 / 网络测试）默认全局禁用（`POD_PROD_OPERATIONS_ENABLED=true` 开启）
+- 生产环境 Pod 读写权限分离：只读日志（含 `--previous` 崩溃日志、`initContainers`）与诊断事件按 RBAC `pods:logs` 放行；高危在线终端（`exec`）与网络探测（`network-test`）默认全局关闭，需显式开启环境 `allow_pod_exec` 或全局 `POD_PROD_OPERATIONS_ENABLED=true` 并具备 `pods:exec` 权限
 - 审计走可靠 outbox（请求内同步入队、幂等投递、退避补派、积压指标），覆盖 30+ 写路由（含失败操作）与 API Token 首次使用；提供 Web 审查页与防 CSV 公式注入导出；保留天数可配
 - 所有 Webhook / 回调令牌恒时比较，未配置一律 401；Webhook 投递按投递 ID 重放防护；OAuth2 state 防 CSRF
 
@@ -227,8 +226,8 @@ cd frontend && npm run lint && npm test && npm run build
 - schema 漂移门禁：同一模型分别跑 SQL 迁移与 GORM AutoMigrate，逐表比对，漂移即 CI 失败
 - e2e 冒烟（`backend/tests/e2e`）：进程内全链路 登录 → 构建 → 审批 → 部署 → 回滚，纳入发布门禁
 - 前端：Vitest 单测（91 文件 / 776 用例）+ Playwright 冒烟（`frontend/e2e`）
-- CI（`.github/workflows/ci.yml`）：gofmt / golangci-lint / go vet / govulncheck / trivy / `-race` 默认并行测试 / 漂移比对 / 覆盖率门禁 / promtool 与 `kubeconform -strict`（全 overlay + 负向样例）/ 前端 lint+test+build / npm audit 阻断；E2E 门禁通过后 `main` 才构建推送 GHCR 镜像
-- 当前基线（2026-12-21）：后端 36 包单测 + 全量集成测试 + `-race` 并行全绿；前端 91 文件 / 776 用例 / tsc / eslint 0 错误
+- CI（`.github/workflows/ci.yml`）：gofmt / golangci-lint / go vet / govulncheck / trivy / `-race` 默认并行测试 / 漂移比对 / 覆盖率门禁 / promtool、`kubeconform -strict`（全 overlay + 5 份独立 K8s 清单 + `unideployctl.sh --render-only` 渲染冒烟 + 负向样例）与备份脚本 32 项回归 / 前端 lint+test+build / npm audit 阻断；E2E 门禁通过后 `main` 才构建推送 GHCR 镜像
+- 当前基线（v2.0.0，迁移 `0001~0088`）：后端全包单测 + 全量集成测试 + `-race` 并行全绿；前端 Vitest + tsc + eslint 0 错误
 
 ## 数据库迁移
 
@@ -248,6 +247,7 @@ cd frontend && npm run lint && npm test && npm run build
 
 ## 路线图
 
-- **UAT 投产**（当前优先）：真实环境部署冒烟 → 接入应用；口径见 [docs/UAT_LAUNCH_PLAN.md](docs/UAT_LAUNCH_PLAN.md)
-- **生产上线**：E2 企业 CA → E3 真异地备份 → E4 告警送达 → E5 发现 36 闭环 → E6 有状态组件决策 → E7 变更窗口；见 [docs/PRODUCTION_READINESS_PLAN.md](docs/PRODUCTION_READINESS_PLAN.md)
-- 发布演进（生产后）：Git 发布主路径、镜像 digest 锁定、环境晋升 promote、Git revert 回滚、金丝雀/蓝绿（Argo Rollouts）、PR 预览环境
+- **v2.0 已落地**：原生 Kustomize GitOps（`envs/<env>/<app>/` + `krusty` 试渲染）、跨仓 `crane` 同步晋升与 Digest 校验、生产配置变更审批 Diff、加密业务 Secret 零读 SSA、轻量 1-Pod 金丝雀、多服务组合发版单（Release Train）、非生产定时自动休眠（FinOps）、常驻 `buildkitd` 守护池及 `unideployctl.sh` 双形态一键部署；方案见 [docs/V2_ARCHITECTURE_UPGRADE_PLAN.md](docs/V2_ARCHITECTURE_UPGRADE_PLAN.md)
+- **UAT 重装与无损重纳管**：按 [docs/V2_ARCHITECTURE_UPGRADE_PLAN.md](docs/V2_ARCHITECTURE_UPGRADE_PLAN.md) §10.3 六步零停机手册切换；双线口径见 [docs/UAT_LAUNCH_PLAN.md](docs/UAT_LAUNCH_PLAN.md)
+- **生产环境收口**：E2 企业 CA → E3 真异地对象存储 → E6 有状态组件可用性决策；见 [docs/PRODUCTION_READINESS_PLAN.md](docs/PRODUCTION_READINESS_PLAN.md)
+- **后续演进**：基于流量网关的渐进式蓝绿/权重金丝雀（Argo Rollouts）、PR 临时预览环境

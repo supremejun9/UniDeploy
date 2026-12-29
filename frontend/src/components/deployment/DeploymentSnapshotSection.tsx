@@ -100,6 +100,7 @@ export default function DeploymentSnapshotSection({ snapshot }: DeploymentSnapsh
     {
       title: '容器与镜像',
       key: 'containers',
+      minWidth: 260,
       render: (_, pod) => {
         const list = pod.containers ?? []
         if (list.length === 0) return '-'
@@ -114,7 +115,7 @@ export default function DeploymentSnapshotSection({ snapshot }: DeploymentSnapsh
                 {c.image && (
                   <Typography.Text
                     type="secondary"
-                    style={{ fontFamily: fontMono, fontSize: 11.5, wordBreak: 'break-all' }}
+                    style={{ fontFamily: fontMono, fontSize: 12, wordBreak: 'break-all' }}
                   >
                     {c.image}
                   </Typography.Text>
@@ -148,7 +149,8 @@ export default function DeploymentSnapshotSection({ snapshot }: DeploymentSnapsh
     {
       title: '快照日志',
       key: 'log',
-      width: 100,
+      width: 104,
+      fixed: 'right',
       align: 'right',
       render: (_, pod) => {
         const hasLog = podLogs.some((item) => item.pod === pod.name)

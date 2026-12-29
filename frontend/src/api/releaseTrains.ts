@@ -47,6 +47,11 @@ export async function advanceReleaseTrain(id: string): Promise<ReleaseTrain> {
   return res.data
 }
 
+export async function pauseReleaseTrain(id: string): Promise<ReleaseTrain> {
+  const res = await apiPost<ReleaseTrain>(`/v1/release-trains/${id}/pause`)
+  return res.data
+}
+
 export async function rollbackReleaseTrain(id: string): Promise<ReleaseTrain> {
   const res = await apiPost<ReleaseTrain>(`/v1/release-trains/${id}/rollback`)
   return res.data

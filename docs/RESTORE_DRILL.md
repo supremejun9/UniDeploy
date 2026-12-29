@@ -221,18 +221,18 @@
 
 ---
 
-## 下轮季度演练基线提示（2026-12-21 更新）
+## 下轮季度演练基线提示（2026-12-29 v2.0.0 更新）
 
-> 以上演练一～演练四为历史实测原始记录，原值保留不篡改。后续按季度开展新一轮恢复演练时，请对齐以下最新 `master`（v1.4.0）库结构基线：
+> 以上演练一～演练四为历史实测原始记录，原值保留不篡改。后续按季度开展新一轮恢复演练时，请对齐以下最新 **v2.0.0（`0088` 基线）** 库结构与运维工具：
 
-- **最新候选基线**：`master`（`d10a1e82`，v1.4.0）；
-- **迁移版本总数**：最新迁移号已推进至 **`0079`**，全量共 **78 个迁移文件**（其中 `0050` 为历史永久缺号，详见 `backend/migrations/README.md`，`schema_migrations` 计为 78 行，二次重启期望 `applied=0 skipped=78`）；
-- **表结构变更核对点（0073～0079）**：
-  - `0073`：`deployment_records` 新增 `error_message` 列；
-  - `0074`：新增 **`build_template_versions`** 表（演练逐表核对时需纳入该表）；
-  - `0075`：已删除零引用历史死表 **`credentials`**（总表数核对基线相应减 1，不要误判缺表）；
-  - `0076`：`roles(name)` 与 `artifact_repositories(name)` 改为 `WHERE deleted_at IS NULL` 部分唯一索引；
-  - `0077`：流水线按「应用 × 环境」独立拆分（`pipelines.environment_id`）；
-  - `0078`：`takeover_items` 的 `application_id` / `environment_id` 升级为原生 `UUID`（未登记语义为 `NULL`）；
-  - `0079`：`application_gitops_bindings` 幂等回填校验完成。
-- **K8s prod 额外核查**：prod overlay 中 `unideploy-redis` 已启用 PVC（`unideploy-redis-data`）与 `strategy: Recreate`，若恢复演练涉及整命名空间重建，需同步确认 Redis PVC 与策略就位。
+- **最新正式基线**：`v2.0.0`（迁移 `0001`～`0088`）；
+- **迁移版本总数**：最新迁移号已推进至 **`0088`**，全量共 **87 个迁移文件**（其中 `0050` 为历史永久缺号，详见 `backend/migrations/README.md`，`schema_migrations` 计为 87 行，二次重启期望 `applied=0 skipped=87`）；
+- **一键捆绑备份/恢复演练入口**：除 K8s `restore-job.yaml` 与 `scripts/db-backup/` 外，新增 `./deploy/unideployctl.sh backup`（自动将 PostgreSQL custom dump、`deploy/.unideploy.secrets` 与 `SHA256SUMS` 捆绑打包）及 `./deploy/unideployctl.sh restore <bundle.tar.gz> --yes`（恢复前自动暂停 `unideploy-backend` 释放连接锁）；
+- **表结构变更核对点（`0073`～`0088`）**：
+  - `0074` / `0075`：新增 `build_template_versions`，已移除历史死表 `credentials`；
+  - `0080` / `0081`：新增 **`deploy_hosts`**（部署主机池）与 **`pipeline_templates`**（DAG 编排模板库）；
+  - `0085`（v2.0 去 Helm 化）：`applications` 已移除旧 `takeover` / `gitops` / `graduation_attempted_at` 列，`application_gitops_bindings` 为唯一绑定事实源，`notification_outbox.deployment_id` 拓宽为 `VARCHAR(255)`；
+  - `0086`：新增 **`project_groups`** 与 **`project_group_members`** 两张项目组授权表；
+  - `0087`：新增 **`application_secrets`**（AES-256-GCM 加密业务 Secret，演练恢复后须核验旧 `SECRET_ENCRYPT_KEY` 可正常解密下发）、**`release_trains`** 与 **`release_train_items`** 组合发版单表；
+  - `0088`：扩充环境定时休眠（`auto_sleep_*`）、归档 Git Tag、流水线 `tag_push` / Monorepo `watch_paths` 与镜像仓 `insecure_skip_tls_verify`。
+- **K8s 内置组件核查**：`deploy/components/redis/redis.yaml` 现已默认启用 1Gi PVC（`unideploy-redis-data`）与 `strategy: Recreate`，`deploy/components/postgres/` 承载内置 PG StatefulSet 与备份 CronJob。

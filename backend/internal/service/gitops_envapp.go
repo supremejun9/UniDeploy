@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"sort"
 	"strings"
@@ -15,9 +16,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
+	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/kustomize"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"golang.org/x/sync/errgroup"
+	"k8s.io/client-go/kubernetes"
 )
 
 // ApplicationValues 应用在指定环境的 GitOps Kustomize 目录读视图（GET /template-values）。
@@ -107,13 +111,79 @@ type envAppTarget struct {
 }
 
 func (t *envAppTarget) header() kustomize.HeaderMeta {
-	return kustomize.HeaderMeta{
-		EnvName:      t.env.Name,
-		Namespace:    t.binding.Namespace,
-		AppName:      t.app.Name,
-		WorkloadKind: t.binding.EffectiveWorkloadKind(),
-		WorkloadName: t.binding.EffectiveWorkloadName(t.app.Name),
+	return buildEnvHeaderMeta(
+		t.env,
+		t.binding.Namespace,
+		t.app.Name,
+		t.binding.EffectiveWorkloadKind(),
+		t.binding.EffectiveWorkloadName(t.app.Name),
+	)
+}
+
+// buildEnvHeaderMeta 从环境元数据派生带真实环境显示名与集群标识的 YAML 横幅上下文（消除硬编码 default-cluster）。
+func buildEnvHeaderMeta(env *model.Environment, namespace, appName, workloadKind, workloadName string) kustomize.HeaderMeta {
+	envName := ""
+	envDisplay := ""
+	clusterName := ""
+	if env != nil {
+		envName = strings.TrimSpace(env.Name)
+		switch {
+		case env.IsProduction:
+			envDisplay = "生产环境"
+		case strings.EqualFold(envName, "dev") || strings.HasPrefix(strings.ToLower(envName), "dev-"):
+			envDisplay = "开发环境"
+		case strings.EqualFold(envName, "test") || strings.EqualFold(envName, "qa") || strings.EqualFold(envName, "sit") ||
+			strings.HasPrefix(strings.ToLower(envName), "test-"):
+			envDisplay = "测试环境"
+		case strings.EqualFold(envName, "uat") || strings.EqualFold(envName, "staging") || strings.EqualFold(envName, "pre") ||
+			strings.HasPrefix(strings.ToLower(envName), "uat-") || strings.HasPrefix(strings.ToLower(envName), "staging-"):
+			envDisplay = "预发环境"
+		case envName != "":
+			envDisplay = "非生产环境"
+		}
+		clusterName = deriveClusterNameFromEnv(env)
 	}
+	return kustomize.HeaderMeta{
+		EnvName:      envName,
+		EnvDisplay:   envDisplay,
+		ClusterName:  clusterName,
+		Namespace:    namespace,
+		AppName:      appName,
+		WorkloadKind: workloadKind,
+		WorkloadName: workloadName,
+	}
+}
+
+func deriveClusterNameFromEnv(env *model.Environment) string {
+	if env == nil {
+		return ""
+	}
+	extractHost := func(raw string) string {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return ""
+		}
+		if !strings.Contains(trimmed, "://") {
+			trimmed = "https://" + trimmed
+		}
+		u, err := url.Parse(trimmed)
+		if err != nil || strings.TrimSpace(u.Host) == "" {
+			return ""
+		}
+		return strings.TrimSpace(u.Host)
+	}
+	if h := extractHost(env.K8sClusterURL); h != "" {
+		return h
+	}
+	if dest := strings.TrimSpace(env.ArgoCDDestinationServer); dest != "" && !strings.Contains(dest, "kubernetes.default") {
+		if h := extractHost(dest); h != "" {
+			return h
+		}
+	}
+	if name := strings.TrimSpace(env.Name); name != "" {
+		return name + "-cluster"
+	}
+	return ""
 }
 
 func (t *envAppTarget) requiresApproval() bool {
@@ -241,13 +311,18 @@ type envAppSnapshot struct {
 
 const maxEnvAppFileSize = 1 << 20
 
-// readEnvAppDir 读取 envs/<env>/<app>/ 目录下全部顶层 YAML 以及 configs/* 受管配置文件。
+// readEnvAppDir 读取 envs/<env>/<app>/ 目录下全部顶层 YAML 以及 configs/* 受管配置文件（有界并发 limit=5 消除串行 RTT 叠加）。
 func readEnvAppDir(ctx context.Context, c *gitlab.Client, project, dir, ref string) (*envAppSnapshot, error) {
 	nodes, err := c.ListTreeEntries(ctx, project, dir, ref)
 	if err != nil {
 		return nil, err
 	}
-	snap := &envAppSnapshot{files: map[string]string{}, versions: map[string]string{}}
+	type fileTask struct {
+		relPath  string
+		fullPath string
+		isConfig bool
+	}
+	tasks := make([]fileTask, 0, len(nodes))
 	hasConfigsDir := false
 	for _, n := range nodes {
 		if n.Type == "tree" && path.Base(n.Path) == "configs" {
@@ -261,19 +336,7 @@ func readEnvAppDir(ctx context.Context, c *gitlab.Client, project, dir, ref stri
 		if !isEnvAppYAMLName(name) {
 			continue
 		}
-		f, err := c.GetFile(ctx, project, path.Join(dir, name), ref)
-		if err != nil {
-			return nil, err
-		}
-		content, err := f.DecodedContent()
-		if err != nil {
-			return nil, errx.Validation("GitLab 文件 " + name + " 无法解码")
-		}
-		if len(content) > maxEnvAppFileSize {
-			return nil, errx.Validation("文件 " + name + " 超过 1 MiB，暂不支持在线编辑")
-		}
-		snap.files[name] = content
-		snap.versions[name] = strings.TrimSpace(f.LastCommitID)
+		tasks = append(tasks, fileTask{relPath: name, fullPath: path.Join(dir, name)})
 	}
 	if hasConfigsDir {
 		cfgNodes, cerr := c.ListTreeEntries(ctx, project, path.Join(dir, "configs"), ref)
@@ -289,23 +352,48 @@ func readEnvAppDir(ctx context.Context, c *gitlab.Client, project, dir, ref stri
 				continue
 			}
 			relPath := "configs/" + cfgName
-			f, ferr := c.GetFile(ctx, project, path.Join(dir, relPath), ref)
+			tasks = append(tasks, fileTask{relPath: relPath, fullPath: path.Join(dir, relPath), isConfig: true})
+		}
+	}
+	if len(tasks) == 0 {
+		return nil, gitlab.ErrNotFound
+	}
+	snap := &envAppSnapshot{
+		files:    make(map[string]string, len(tasks)),
+		versions: make(map[string]string, len(tasks)),
+	}
+	var mu sync.Mutex
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(5)
+	for _, task := range tasks {
+		task := task
+		g.Go(func() error {
+			f, ferr := c.GetFile(gctx, project, task.fullPath, ref)
 			if ferr != nil {
-				return nil, ferr
+				return ferr
 			}
 			content, derr := f.DecodedContent()
 			if derr != nil {
-				return nil, errx.Validation("GitLab 配置文件 " + relPath + " 无法解码")
+				if task.isConfig {
+					return errx.Validation("GitLab 配置文件 " + task.relPath + " 无法解码")
+				}
+				return errx.Validation("GitLab 文件 " + task.relPath + " 无法解码")
 			}
 			if len(content) > maxEnvAppFileSize {
-				return nil, errx.Validation("配置文件 " + relPath + " 超过 1 MiB")
+				if task.isConfig {
+					return errx.Validation("配置文件 " + task.relPath + " 超过 1 MiB")
+				}
+				return errx.Validation("文件 " + task.relPath + " 超过 1 MiB，暂不支持在线编辑")
 			}
-			snap.files[relPath] = content
-			snap.versions[relPath] = strings.TrimSpace(f.LastCommitID)
-		}
+			mu.Lock()
+			snap.files[task.relPath] = content
+			snap.versions[task.relPath] = strings.TrimSpace(f.LastCommitID)
+			mu.Unlock()
+			return nil
+		})
 	}
-	if len(snap.files) == 0 {
-		return nil, gitlab.ErrNotFound
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 	snap.token = dirVersionToken(snap.versions)
 	return snap, nil
@@ -380,11 +468,14 @@ func normalizeEnvAppFiles(files map[string]string) (map[string]string, error) {
 	return out, nil
 }
 
-// renderGate 写入 GitLab 前的 krusty 门禁：契约校验 + 内存试渲染。
+// renderGate 写入 GitLab 前的 krusty 门禁：契约校验 + 内存试渲染 + Post-Krusty K8s 语义校验。
 func renderGate(files map[string]string) (*kustomize.RenderResult, error) {
 	rendered, err := kustomize.RenderInMemory(files, true)
 	if err != nil {
 		return nil, errx.Validation("Kustomize 试渲染未通过: " + err.Error())
+	}
+	if err := kustomize.LintRenderedManifests(rendered); err != nil {
+		return nil, errx.Validation("Kubernetes 清单语义校验未通过: " + err.Error())
 	}
 	return rendered, nil
 }
@@ -517,6 +608,45 @@ func envAppCommitActions(dir string, cur *envAppSnapshot, next map[string]string
 	return actions
 }
 
+// enrichManifestSummaryFromLiveK8s 当 Git 清单未包含 service.yaml / ingress.yaml（存量应用仅收编工作负载）时，
+// 在 1.5s 超时预算内非阻塞地从目标集群实时补充匹配 selector/工作负载名的 Service 与 Ingress 访问入口。
+func (s *ApplicationService) enrichManifestSummaryFromLiveK8s(ctx context.Context, t *envAppTarget, sum *kustomize.ManifestSummary) {
+	if sum == nil || t == nil || t.env == nil || t.env.IsHost() || strings.TrimSpace(t.env.K8sKubeconfig) == "" {
+		return
+	}
+	if len(sum.Services) > 0 && len(sum.Ingresses) > 0 {
+		return
+	}
+	liveCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+
+	var (
+		client kubernetes.Interface
+		err    error
+	)
+	if s.clientsets != nil {
+		client, err = s.clientsets.Get(t.env.ID, []byte(t.env.K8sKubeconfig))
+	} else {
+		client, err = k8s.ClientsetForKubeconfig([]byte(t.env.K8sKubeconfig))
+	}
+	if err != nil || client == nil {
+		return
+	}
+	svcs, ings := k8s.DiscoverWorkloadAccessEntries(
+		liveCtx,
+		client,
+		t.binding.Namespace,
+		t.binding.EffectiveWorkloadName(t.app.Name),
+		sum.PodLabels,
+	)
+	if len(sum.Services) == 0 && len(svcs) > 0 {
+		sum.Services = kustomize.SummarizeServices(svcs)
+	}
+	if len(sum.Ingresses) == 0 && len(ings) > 0 {
+		sum.Ingresses = kustomize.SummarizeIngresses(ings)
+	}
+}
+
 // deploymentConfigFromSummary 由 krusty 渲染摘要派生结构化部署配置（副本数 + 容器成对 request/limit）。
 func deploymentConfigFromSummary(sum *kustomize.ManifestSummary) *model.ApplicationDeploymentConfig {
 	if sum == nil {
@@ -552,6 +682,7 @@ func (s *ApplicationService) GetValues(ctx context.Context, id, envID string) (*
 	if err != nil {
 		out.DeploymentConfigError = "Kustomize 清单无法渲染，请检查 YAML: " + err.Error()
 	} else {
+		s.enrichManifestSummaryFromLiveK8s(ctx, t, sum)
 		out.ManifestSummary = sum
 		out.RenderedYAML = sum.RenderedYAML
 		out.DeploymentConfig = deploymentConfigFromSummary(sum)
@@ -831,6 +962,15 @@ func (s *ApplicationService) targetEnvAppTarget(ctx context.Context, appID strin
 		}
 	}
 	env := &model.Environment{Name: envName}
+	if s.envs != nil {
+		if binding.EnvironmentID != "" {
+			if found, eerr := s.envs.FindByID(ctx, binding.EnvironmentID); eerr == nil && found != nil {
+				env = found
+			}
+		} else if found, eerr := s.envs.FindByName(ctx, envName); eerr == nil && found != nil {
+			env = found
+		}
+	}
 	return &envAppTarget{app: app, env: env, binding: binding, client: c, project: project, repoURL: target.RepoURL, branch: target.Revision, dir: target.Path}, nil
 }
 

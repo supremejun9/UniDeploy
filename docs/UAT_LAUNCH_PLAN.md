@@ -20,7 +20,7 @@
 
 ### 2.2 部署与运维门槛
 
-- UAT 环境按 `docs/DEPLOYMENT.md` 安装成功，冒烟链路通过：登录 → 环境/凭据 → Git 连接 → 构建 → 部署 → 回滚 → 审计可见。**装机的第一步先跑 `deploy/prepare-images.sh` 制备私有镜像**（unideploy/minio retag 与 git-curl 执行器镜像，见 DEPLOYMENT.md §2.1），否则 `up --build` 报 `pull access denied`。
+- UAT 环境按 `docs/DEPLOYMENT.md` 使用 `cp deploy/unideploy.yaml.example deploy/unideploy.yaml && ./deploy/unideployctl.sh install` 一键安装成功（离线机先跑 `./deploy/unideployctl.sh offline-bundle --load`；联网机自动调用 `deploy/prepare-images.sh` 制备 `minio` / `git-curl:v1` / `alpine-ssh:v1` / `alertgw:local`），冒烟链路通过：登录 → 环境/凭据 → Git 连接 → 构建 → Kustomize 部署（`envs/<env>/<app>/`） → 回滚 → 审计可见。
 - 数据库备份 CronJob 启用（PVC 或对象存储），至少一轮恢复演练通过（`docs/RESTORE_DRILL.md` 演练二口径可复用）。
 - 监控指标可查看、告警规则加载通过（`promtool check` 口径）；告警送达实际值班端可延后（E4）。
 - 每次变更记录：操作者、版本、时间、回滚命令。非正式窗口，但记录不可缺。
@@ -86,7 +86,8 @@
 | 日期 | 版本 | 提交 | 说明 |
 |---|---|---|---|
 | 2026-11-27 | v1.3.0-rc.9 | `11c7a278` | MR !19/!21 合入后部署 |
-| 2026-12-03 | v1.3.0-rc.10 | `886c42f3` | MR !23/!24 合入 master：多绑定模型（毕业不消失）、跨环境接管 Pod 按部署位置聚合、解除离开二次确认、首页环境下拉级联与默认 20 条、DAG 默认源与部署目标写死；UAT 已部署并核验（迁移 skipped=67，前端产物含新筛选文案） |
+| 2026-12-21 | v1.4.0 | `d10a1e82` | S1～S13 全量收口（迁移 `0073`～`0079`）、三层漂移治理、E4 企微真实告警送达与 E7 变更窗口/恢复演练闭环 |
+| 2026-12-29 | **v2.0.0** | `0088` 基线 | 原生 Kustomize GitOps（`envs/<env>/<app>/` + `krusty`）、加密业务 Secret 零读 SSA、跨仓 `crane` 晋升、1-Pod 金丝雀、组合发版单、定时休眠与 `unideployctl.sh` 一键部署；UAT 存量业务切换按 [V2_ARCHITECTURE_UPGRADE_PLAN.md](V2_ARCHITECTURE_UPGRADE_PLAN.md) §10.3 六步零停机 SOP 执行 |
 
 2026-12-03 状态校正：
 

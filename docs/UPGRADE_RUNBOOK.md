@@ -4,7 +4,7 @@
 
 ## 0. 关键事实（决定流程形态）
 
-- 迁移 SQL **内嵌在二进制/镜像里**，与代码版本严格配套——「回滚镜像」必须回滚到当时配套的旧镜像，旧镜像不会执行新迁移，但**迁移是前向的**：已经应用到新版本（当前最新 `0079`，共 78 个迁移文件，其中 `0050` 为历史永久缺号，详见 `backend/migrations/README.md`，**勿因缺号误判漏执行**）的库不能被旧版本"降级"。
+- 迁移 SQL **内嵌在二进制/镜像里**，与代码版本严格配套——「回滚镜像」必须回滚到当时配套的旧镜像，旧镜像不会执行新迁移，但**迁移是前向的**：已经应用到新版本（当前 v2.0 最新 `0088`，共 **87 个迁移文件**，其中 `0050` 为历史永久缺号，详见 `backend/migrations/README.md`，**勿因缺号误判漏执行**）的库不能被旧版本"降级"。
 - 迁移幂等、单事务原子（`CONCURRENTLY` 索引文件走词法安全非事务切分路径）；多副本由 advisory lock 串行；迁移失败进程 Fatal，K8s 重启重试。
 - 版本回滚 = **恢复升级前备份 + 回滚镜像**（或接受新迁移保留、仅回滚应用镜像——仅当新迁移对旧代码无害时，须逐版本判断）。
 - 配置强校验：升级引入的新必填配置（如新增 `METRICS_TOKEN` 类）会让 release 直接拒启——**先看 CHANGELOG「安全/新增」节确认新增必填项，再动镜像**。
@@ -22,21 +22,32 @@
 ## 2. 备份（升级窗口第一步，必做）
 
 ```bash
-# compose：手动触发三脚本（backup → verify → restore 验证到隔离库）
-# k8s：等待/触发 backup CronJob 一轮，确认 last_remote_success 刷新
+# 推荐（Compose / K8s 统一入口）：将 PostgreSQL dump 与 deploy/.unideploy.secrets 加密种子捆绑打包并生成 SHA256SUMS
+./deploy/unideployctl.sh backup
+
+# 或手动触发验证：
+#   compose：执行 scripts/db-backup/ 三脚本（backup → verify → restore 验证到隔离库）
+#   k8s：触发 CronJob unideploy-db-backup 一轮，确认 last_local_success / last_remote_success 刷新
 ```
 
-- 备份验证到"恢复进隔离库且行数一致"（[RESTORE_DRILL.md](RESTORE_DRILL.md) 口径）才算有效备份点；只有 dump 文件不算。
-- 记录恢复点（dump 文件名 / S3 对象 / sha256）。
+- 备份必须**同时包含当时的 `SECRET_ENCRYPT_KEY`**（`unideployctl.sh backup` 自动捆绑 `.unideploy.secrets`），并验证到"恢复进隔离库且行数一致"（[RESTORE_DRILL.md](RESTORE_DRILL.md) 口径）才算有效备份点。
+- 记录恢复点（bundle / dump 文件名 / S3 对象 / sha256）。
 
 ## 3. 升级执行（按形态）
 
-### 3.1 Docker Compose
+### 3.1 `unideployctl.sh` 一键平滑升级（Docker Compose / K8s 推荐）
 
 ```bash
 cd /opt/unideploy/app && git fetch && git checkout <目标 tag/commit>
-cd deploy && docker compose up -d --build
-docker compose logs -f unideploy-backend   # 观察：迁移 applied=N skipped=M → 服务就绪
+
+# Compose 模式：若使用源码现场构建（image_tag: local）附加 --build；离线机先执行 offline-bundle --load 后直接 upgrade
+./deploy/unideployctl.sh upgrade --build
+
+# K8s 模式：先在 deploy/unideploy.yaml 更新 platform.image_tag 为目标版本标签，再执行 upgrade
+# （严格只读保留 deploy/.unideploy.secrets，自动合并 deploy/.env.local 扩展变量并滚动更新）
+./deploy/unideployctl.sh upgrade
+./deploy/unideployctl.sh status
+./deploy/unideployctl.sh logs unideploy-backend
 ```
 
 ### 3.2 原生 systemd
@@ -84,7 +95,19 @@ kubectl -n unideploy logs deploy/unideploy-backend | grep -E 'applied=|migrat'
 | `0078`（`takeover_items` 归属列转原生 UUID） | 先释放非空/默认约束并清洗历史空串/非法值为 `NULL`，再将 `application_id`/`environment_id` 转为原生 `UUID`。如原表有异常脏数据会被规范化为 `NULL`（未登记语义）；此变更同样属于前向结构升级，回滚需走备份恢复。 |
 | `0079`（GitOps 绑定回填校验） | 幂等复跑 `0068` 的守卫式回填，确保所有 `applications.gitops` 主绑定均在 `application_gitops_bindings` 存在对应行；本版本保留 `applications.gitops` 列作为回退读源，不删列。 |
 | **K8s prod Redis PVC + Recreate** | `deploy/overlays/prod` 将 `unideploy-redis` 卷从 `emptyDir` 改为 `PersistentVolumeClaim`（`unideploy-redis-data`）并设定 `strategy.type: Recreate`。首次 apply 会触发 Redis 短暂重建（先杀旧 Pod 再挂载 RWO 卷起新 Pod），请确认集群存在可用默认 StorageClass（或按需在 `redis-pvc.yaml` 指定 `storageClassName`），避免在业务高峰无窗口直接 apply。 |
-| **新增/收紧的环境变量核查** | 升级前对照 `deploy/.env.example` 与 [DEPLOYMENT.md](DEPLOYMENT.md)「生产配置强校验」逐项核对：`JWT_SECRET` / `METRICS_TOKEN` / `REDIS_PASSWORD` 不得为弱值或占位符；`JWT_TTL <= 24h`；反向代理部署补配 `TRUSTED_PROXIES`；内网 Harbor 补配 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true`；内网通知/回调补配 `OUTBOUND_WEBHOOK_ALLOWLIST`；按需显式设置 `ARTIFACTS_ENABLED`、`SSH_DEPLOY_ENABLED`、`POD_PROD_OPERATIONS_ENABLED`（默认均为 `false`）；接入 `alertgw` 时配置 `ALERTGW_SHARED_TOKEN`；目标集群 K8s RBAC 补齐 `autoscaling` HPA `list` 权限（见 `deploy/k8s/target-cluster-rbac.yaml`），否则存量接管执行阶段将 fail-closed 阻断。 |
+| **新增/收紧的环境变量核查** | 升级前对照 `deploy/unideploy.yaml.example`（及 `backend/.env.example`）与 [DEPLOYMENT.md](DEPLOYMENT.md)「生产配置强校验」逐项核对：`JWT_SECRET` / `METRICS_TOKEN` / `REDIS_PASSWORD` 不得为弱值或占位符；`JWT_TTL <= 24h`；反向代理部署补配 `TRUSTED_PROXIES`；内网 Harbor 补配 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true`；内网通知/回调补配 `OUTBOUND_WEBHOOK_ALLOWLIST`；自定义扩展环境变量（`OAUTH2_*`、`BUILDKITD_TOML`、`ARGOCD_WEBHOOK_TOKEN` 等）放入 `deploy/.env.local` 跨升级持久化；目标集群 K8s RBAC 应用最新 `deploy/k8s/target-cluster-rbac.yaml`。 |
+
+### 3.6 跨 0080～0088（v1.4.0 → v2.0.0）去 Helm 化大版本升级专项注意事项
+
+**高危警告**：从 `v1.4.0`（公共 Helm 模板 `templates/*` + `apps/<env>/<app>/values.yaml`）升级至 `v2.0.0`（原生 Kustomize `envs/<env>/<app>/`）包含**不可逆 DDL 与 GitOps 仓库目录契约切换**，**严禁在未拆除非级联 ArgoCD Application 的情况下直接原地滚动升级后端或直接清空旧 GitLab 仓库**！
+
+1. **不可逆结构迁移（`0085_v2_gitops_foundation.sql`）**：
+   - `0085` 执行 `ALTER TABLE applications DROP COLUMN IF EXISTS takeover, DROP COLUMN IF EXISTS gitops, DROP COLUMN IF EXISTS graduation_attempted_at`，彻底移除旧版双 JSONB 列与毕业状态机，仅保留 `application_gitops_bindings` 为唯一事实源，并将 `notification_outbox.deployment_id` 拓宽为 `VARCHAR(255)`；
+   - `0086`～`0088` 新增 `project_groups`、`project_group_members`、`application_secrets`、`release_trains`、`release_train_items` 等表及定时休眠、归档 Git Tag、Tag/Monorepo 流水线触发、镜像仓自签 TLS 等列；
+   - 一旦执行 `0085` 之后若需回退 `v1.4.0`，**必须使用升级前备份包执行 `./deploy/unideployctl.sh restore <bundle.tar.gz> --yes` 恢复数据库与密钥种子**，绝不可仅回退后端镜像。
+2. **现网真实业务 100% 零中断、零 Pod 重启切换 SOP（必读）**：
+   - 若旧环境已纳管现网运行业务负载（如 UAT 切换或存量平台迁移），**必须严格遵循 [V2_ARCHITECTURE_UPGRADE_PLAN.md](V2_ARCHITECTURE_UPGRADE_PLAN.md) §10.3「UAT 下线旧平台、清库重装与真实业务无损重纳管完整操作手册」的 4 条红线与 6 步拆弹顺序**（先停旧 `unideploy-backend` → 三步物理拆弹法置空 `syncPolicy` 与 `finalizers` 后 `--cascade=orphan` 摘除旧 ArgoCD Application → 反查 0 引用后再切换/清空 GitLab 配置仓 → 仅清理业务负载顶层旧追踪标签、不动 `spec.template` 与 `unideploy-regcred-*` → 部署 v2.0 并以首同步零差异 0 重启重新导入）；
+   - 同步在被管理目标集群更新 `kubectl apply -f deploy/k8s/target-cluster-rbac.yaml`（补齐零读 Secret SSA、1-Pod 金丝雀 `apps/deployments` 写权限与 CronJob 手动触发 `batch/jobs create` 权限），在构建集群更新 `kubectl apply -f deploy/k8s/native-builder-rbac.yaml`（含 `unideploy-target-operator` 借用构建主体）。
 
 ## 4. 回滚
 
@@ -98,12 +121,12 @@ kubectl -n unideploy logs deploy/unideploy-backend | grep -E 'applied=|migrat'
 
 ## 5. 升级后验证（冒烟清单）
 
-1. `curl /healthz` 与前端首页 200；
-2. 迁移日志 `applied=N skipped=M` 与预期一致（当前最新迁移 `0079`，全量共 **78 个文件**，因 `0050` 为历史永久缺号，全量已应用时 `skipped=78`）；二次重启 `applied=0 skipped=78`；
-3. 登录 → 环境 test-connection → 构建一次 → 部署一次（目标镜像收敛）→ 回滚一次；
+1. `./deploy/unideployctl.sh status`、`curl /healthz`、`/readyz` 与前端首页 200；
+2. 迁移日志 `applied=N skipped=M` 与预期一致（当前最新迁移 `0088`，全量共 **87 个文件**，因 `0050` 为历史永久缺号，全量已应用时 `skipped=87`）；二次重启 `applied=0 skipped=87`；
+3. 登录 → 环境 test-connection → 构建一次 → 部署一次（`envs/<env>/<app>/` Kustomize 提交 + 目标镜像收敛）→ 回滚一次（核对 `krusty` Diff 预览）；
 4. SSE/事件：部署页实时状态刷新；Webhook 订阅端收到 `deployment.succeeded`（验签）；
-5. 监控：`/metrics` 200（有 METRICS_TOKEN）、Grafana 面板有新数据点、无新告警 firing；
-6. 备份 CronJob 下一轮正常 Complete。
+5. 监控：`/metrics` 200（带 `METRICS_TOKEN`）、Grafana 面板有新数据点、无新告警 firing；
+6. 备份 CronJob / `postgres-backup` 侧车或 `./deploy/unideployctl.sh backup` 正常产出非空归档。
 
 ## 6. 留痕模板
 
@@ -111,8 +134,8 @@ kubectl -n unideploy logs deploy/unideploy-backend | grep -E 'applied=|migrat'
 日期/操作者：
 升级版本：A (<sha>) → B (<sha>)
 新增必填配置：
-迁移范围：<旧版本>..<新版本>（applied=N；当前最新迁移 0079，共 78 个文件含 0050 历史缺号）
-备份点：<对象/sha256>
+迁移范围：<旧版本>..<新版本>（applied=N；当前最新迁移 0088，共 87 个文件含 0050 历史缺号）
+备份点：<bundle.tar.gz 或 dump 对象 / sha256>
 冒烟结果：
 回滚预案是否 rehearse：
 ```

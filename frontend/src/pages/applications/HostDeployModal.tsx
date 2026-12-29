@@ -180,7 +180,7 @@ export default function HostDeployModal({
       open={open}
       title={
         <Space>
-          <RocketOutlined style={{ color: '#1677ff' }} />
+          <RocketOutlined style={{ color: 'var(--ud-primary)' }} />
           <span>发起 Docker 主机部署{env ? `（${env.name}）` : ''}</span>
         </Space>
       }
