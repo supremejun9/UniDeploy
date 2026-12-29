@@ -275,17 +275,17 @@ it('多绑定应用切换到非主绑定环境时展示该环境的 GitOps 配�
 })
 
 describe('应用仓库编辑', () => {
-  it.each(['普通应用', '接管应用'])('%s 可以进入构建流程、应用设置和概览实例区', async (kind) => {
+  it.each(['普通应用', '接管应用'])('%s 可以进入流水线、配置与密钥、应用设置和概览实例区', async (kind) => {
     show(kind === '普通应用' ? { ...app, takeover: undefined } : app)
-    const pipelineTab = await screen.findByRole('tab', { name: /^构建流程/ })
+    const pipelineTab = await screen.findByRole('tab', { name: /^流水线/ })
     expect(pipelineTab).not.toHaveAttribute('aria-disabled', 'true')
     await userEvent.click(pipelineTab)
     expect(
       await screen.findByText(kind === '普通应用' ? '流水线面板 app-1' : '流水线面板 app-1 @env-1'),
     ).toBeInTheDocument()
-    // 部署配置收敛在「应用设置 → 部署配置」子页签：按环境读写 values 文件
-    await userEvent.click(screen.getByRole('tab', { name: /^应用设置/ }))
-    await userEvent.click(await screen.findByRole('tab', { name: /^部署配置/ }))
+    // 部署清单收敛在「配置与密钥 → 部署清单 (YAML)」子页签：按环境读写 Kustomize 文件
+    await userEvent.click(screen.getByRole('tab', { name: /^配置与密钥/ }))
+    await userEvent.click(await screen.findByRole('tab', { name: /^部署清单/ }))
     expect(
       await screen.findByText(kind === '普通应用' ? '部署配置面板' : '部署配置面板 @env-1(env-1)'),
     ).toBeInTheDocument()
@@ -298,10 +298,10 @@ describe('应用仓库编辑', () => {
 
   it('接管应用构建后的部署使用普通控制台入口', async () => {
     show()
-    await userEvent.click(await screen.findByRole('tab', { name: /^构建流程/ }))
+    await userEvent.click(await screen.findByRole('tab', { name: /^流水线/ }))
     expect(screen.getByRole('button', { name: '打开部署控制台' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '打开 GitOps 发布' })).not.toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: /^构建流程/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /^流水线/ })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('接管应用在环境区按环境编辑构建配置（镜像仓库 + Dockerfile）', async () => {
@@ -363,7 +363,8 @@ describe('应用仓库编辑', () => {
 
   it.each(['普通应用', '接管应用'])('%s 可以添加或修改源码仓库（仅 git_repo）', async (kind) => {
     show(kind === '普通应用' ? { ...app, takeover: undefined } : app)
-    await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
+    await userEvent.click(await screen.findByRole('button', { name: '更多操作' }))
+    await userEvent.click(await screen.findByText('编辑应用'))
     await userEvent.type(
       screen.getByRole('textbox', { name: '源码 Git 仓库地址' }),
       'https://git.example/source.git',
@@ -378,7 +379,8 @@ describe('应用仓库编辑', () => {
 
   it('编辑应用表单不再包含镜像仓库与 Dockerfile 字段（改在环境构建配置维护）', async () => {
     show()
-    await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
+    await userEvent.click(await screen.findByRole('button', { name: '更多操作' }))
+    await userEvent.click(await screen.findByText('编辑应用'))
     expect(screen.queryByLabelText('镜像仓库类型')).not.toBeInTheDocument()
     expect(screen.queryByRole('radio', { name: '仓库内文件' })).not.toBeInTheDocument()
     expect(await screen.findByText(/镜像仓库与 Dockerfile 按环境独立配置/)).toBeInTheDocument()
@@ -391,7 +393,8 @@ describe('应用仓库编辑', () => {
     useAuthStore.getState().setPermissions(['applications:view'])
     show()
     await screen.findByText('存量纳管')
-    expect(screen.queryByRole('button', { name: /编辑应用/ })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(screen.queryByText('编辑应用')).not.toBeInTheDocument()
   })
 })
 
@@ -419,7 +422,7 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
       </QueryClientProvider>,
     )
     await screen.findByText('存量纳管')
-    await userEvent.click(screen.getByRole('tab', { name: /^构建流程/ }))
+    await userEvent.click(screen.getByRole('tab', { name: /^流水线/ }))
     expect(search).toContain('tab=pipeline')
     await userEvent.click(screen.getByRole('tab', { name: /^概览与实例/ }))
     expect(search).not.toContain('tab=')
@@ -605,8 +608,8 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     ])
     show(crossEnvApp)
     await screen.findByText('存量纳管')
-    await userEvent.click(screen.getByRole('tab', { name: /^应用设置/ }))
-    await userEvent.click(await screen.findByRole('tab', { name: /^部署配置/ }))
+    await userEvent.click(screen.getByRole('tab', { name: /^配置与密钥/ }))
+    await userEvent.click(await screen.findByRole('tab', { name: /^部署清单/ }))
     expect(await screen.findByText(/部署配置面板 @env-1/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '把草稿标记为脏' }))
     // 未保存时切环境：弹确认，取消后仍留在 dev
@@ -1078,7 +1081,7 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     expect(await screen.findByText('主机概览卡片 docker-demo')).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: /^概览与实例/ })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: /^发布记录/ })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: /^构建流程/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^流水线/ })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: /^应用设置/ })).toBeInTheDocument()
     // 概览页直接展示 Docker 容器面板，无需额外切换
     expect(await screen.findByText('Docker 容器面板 app-1 env-host')).toBeInTheDocument()

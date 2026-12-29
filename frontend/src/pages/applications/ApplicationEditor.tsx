@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { EditOutlined, InfoCircleOutlined, SettingOutlined } from '@ant-design/icons'
 import { Alert, Button, Form, Input, Modal, Select, Space, Typography, message } from 'antd'
@@ -119,6 +119,19 @@ export default function ApplicationEditor({
     },
   })
 
+  useEffect(() => {
+    if (!open || !hideTrigger) return
+    mutation.reset()
+    form.resetFields()
+    const initial: EditValues = {
+      git_repo: app.git_repo,
+      project_id: app.project_id ?? undefined,
+    }
+    form.setFieldsValue(initial)
+    setOriginalRepository(repositoryPayload(initial))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, hideTrigger, app.id, app.git_repo, app.project_id])
+
   const prepareAndOpen = () => {
     mutation.reset()
     form.resetFields()
@@ -145,17 +158,6 @@ export default function ApplicationEditor({
       <Modal
         title="编辑应用全局元数据"
         open={open}
-        afterOpenChange={(visible) => {
-          if (visible && hideTrigger) {
-            mutation.reset()
-            const initial: EditValues = {
-              git_repo: app.git_repo,
-              project_id: app.project_id ?? undefined,
-            }
-            form.setFieldsValue(initial)
-            setOriginalRepository(repositoryPayload(initial))
-          }
-        }}
         width={620}
         styles={{ body: { maxHeight: '65vh', overflowY: 'auto' } }}
         okText="保存"
@@ -218,7 +220,7 @@ export default function ApplicationEditor({
               showIcon
               style={{ ...alertRadius, marginTop: 14 }}
               message={`各环境运行配额与部署清单已独立拆分${environmentName ? `（当前环境：${environmentName}）` : ''}`}
-              description="副本数、Request/Limit 配额、环境变量与探针请在环境「运行配置」抽屉管理（生产环境自动走配置变更审批）；完整原生 K8s YAML 请前往「部署配置」页签。"
+              description="副本数、Request/Limit 配额、环境变量与探针请在环境「运行配置」抽屉管理（生产环境自动走配置变更审批）；完整原生 K8s YAML 请前往「配置与密钥 → 部署清单 (YAML)」页签。"
               action={
                 <Space direction="vertical" size={6}>
                   {onOpenRuntimeConfig && (

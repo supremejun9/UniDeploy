@@ -264,7 +264,8 @@ describe('DetailHeader v2.0 头部交互、滚动重启与访问入口', () => {
       ],
     })
 
-    await user.click(screen.getByTestId('header-sleep-btn'))
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByTestId('header-sleep-btn'))
     const sleepDialog = await screen.findByRole('dialog')
     expect(sleepDialog).toHaveTextContent('副本数缩容至 0')
     await user.click(within(sleepDialog).getByRole('button', { name: '确认休眠停机' }))

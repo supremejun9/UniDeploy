@@ -476,25 +476,42 @@ export default function DetailHeader({
     onError: (err) => message.error(extractErrorMessage(err)),
   })
 
+  const sleepDisabledReason = isHpaManaged
+    ? '已启用 HPA，不支持休眠停机'
+    : !scalePerm.allowed
+      ? scalePerm.reason
+      : ''
+
   const moreItems = [
     ...(isCompactActions
       ? [
           {
             key: 'console-logs',
-            label: isHostEnv ? 'Docker 日志' : '控制台日志',
+            label: isHostEnv ? 'Docker 日志' : '日志',
             icon: <FileTextOutlined aria-hidden="true" />,
             onClick: onOpenLogs,
           },
-          ...(canEditBase
-            ? [
-                {
-                  key: 'edit-app',
-                  label: '编辑应用',
-                  icon: <EditOutlined aria-hidden="true" />,
-                  onClick: () => setEditAppOpen(true),
-                },
-              ]
-            : []),
+        ]
+      : []),
+    ...(!isSleeping && canShowSleepBtn
+      ? [
+          {
+            key: 'sleep',
+            icon: <PauseCircleOutlined aria-hidden="true" />,
+            disabled: isHpaManaged || !scalePerm.allowed,
+            label: (
+              <span data-testid="header-sleep-btn">
+                休眠停机
+                {sleepDisabledReason ? (
+                  <span style={{ color: ui.textTertiary, fontSize: 12 }}>（{sleepDisabledReason}）</span>
+                ) : null}
+              </span>
+            ),
+            onClick: () => {
+              setScaleReason('')
+              setScaleModalAction('sleep')
+            },
+          },
         ]
       : []),
     ...(!isHostEnv
@@ -541,13 +558,31 @@ export default function DetailHeader({
           },
         ]
       : []),
-    ...(argocdUrl
+    ...(canEditBase || argocdUrl
       ? [
           {
-            key: 'argocd',
-            label: '在 ArgoCD 中打开',
-            onClick: () => window.open(argocdUrl, '_blank', 'noopener'),
+            type: 'divider' as const,
+            key: 'meta-divider',
           },
+          ...(canEditBase
+            ? [
+                {
+                  key: 'edit-app',
+                  label: '编辑应用',
+                  icon: <EditOutlined aria-hidden="true" />,
+                  onClick: () => setEditAppOpen(true),
+                },
+              ]
+            : []),
+          ...(argocdUrl
+            ? [
+                {
+                  key: 'argocd',
+                  label: '在 ArgoCD 中打开',
+                  onClick: () => window.open(argocdUrl, '_blank', 'noopener'),
+                },
+              ]
+            : []),
         ]
       : []),
     ...(!isHostEnv && activeEnvId
@@ -767,11 +802,29 @@ export default function DetailHeader({
         style={{
           paddingTop: 14,
           borderTop: '1px solid var(--ud-border-soft)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '8px 16px',
         }}
       >
-      <Space size={8} wrap>
-        {!deployPerm.allowed ? (
-          <DisabledWithReason reason={deployPerm.reason}>
+        <Space size={8} wrap align="center">
+          {!deployPerm.allowed ? (
+            <DisabledWithReason reason={deployPerm.reason}>
+              <Button
+                type="primary"
+                icon={
+                  <span aria-hidden="true">
+                    <RocketOutlined />
+                  </span>
+                }
+                disabled
+              >
+                发布
+              </Button>
+            </DisabledWithReason>
+          ) : (
             <Button
               type="primary"
               icon={
@@ -779,179 +832,158 @@ export default function DetailHeader({
                   <RocketOutlined />
                 </span>
               }
-              disabled
+              onClick={() => {
+                if (onOpenPublish) {
+                  onOpenPublish()
+                  return
+                }
+                if (isHostEnv && onOpenPipeline) {
+                  onOpenPipeline()
+                  return
+                }
+                const sp = new URLSearchParams({ application: app.id })
+                if (environmentId) sp.set('env', environmentId)
+                navigate(`/deployments?${sp.toString()}`)
+              }}
             >
               发布
             </Button>
-          </DisabledWithReason>
-        ) : (
-          <Button
-            type="primary"
-            icon={
-              <span aria-hidden="true">
-                <RocketOutlined />
-              </span>
-            }
-            onClick={() => {
-              if (onOpenPublish) {
-                onOpenPublish()
-                return
-              }
-              if (isHostEnv && onOpenPipeline) {
-                onOpenPipeline()
-                return
-              }
-              const sp = new URLSearchParams({ application: app.id })
-              if (environmentId) sp.set('env', environmentId)
-              navigate(`/deployments?${sp.toString()}`)
-            }}
-          >
-            发布
-          </Button>
-        )}
-        {canPromote && (
-          <Tooltip title="将当前环境已验证的镜像直接发布到其他环境（如 dev → uat），跳过重新构建">
-            <Button
-              icon={<SendOutlined />}
-              data-testid="header-promote-btn"
-              onClick={() => {
-                promoteForm.resetFields()
-                if (defaultPromoteTargetId) {
-                  promoteForm.setFieldValue('target_environment_id', defaultPromoteTargetId)
-                }
-                setPromoteProdConfirmed(false)
-                setPromoteCrossRegistry(false)
-                setPromoteOpen(true)
-              }}
-            >
-              晋升
-            </Button>
-          </Tooltip>
-        )}
-        {!isHostEnv && onOpenRuntimeConfig && (
-          !editConfigPerm.allowed ? (
-            <DisabledWithReason reason={editConfigPerm.reason}>
-              <Button icon={<SettingOutlined />} disabled>
-                运行配置
-              </Button>
-            </DisabledWithReason>
-          ) : (
-            <Button icon={<SettingOutlined />} onClick={onOpenRuntimeConfig}>
-              运行配置
-            </Button>
-          )
-        )}
-        {isSleeping ? (
-          !scalePerm.allowed ? (
-            <DisabledWithReason reason={scalePerm.reason}>
-              <Button icon={<PlayCircleOutlined />} disabled>
-                恢复运行
-              </Button>
-            </DisabledWithReason>
-          ) : (
-            <Button
-              icon={<PlayCircleOutlined />}
-              data-testid="header-wake-btn"
-              onClick={() => {
-                setScaleReason('')
-                setScaleModalAction('wake')
-              }}
-            >
-              恢复运行
-            </Button>
-          )
-        ) : canShowSleepBtn ? (
-          isHpaManaged ? (
-            <DisabledWithReason reason="该环境已启用 HPA 自动扩缩容，不支持休眠停机">
-              <Button icon={<PauseCircleOutlined />} disabled>
-                休眠停机
-              </Button>
-            </DisabledWithReason>
-          ) : !scalePerm.allowed ? (
-            <DisabledWithReason reason={scalePerm.reason}>
-              <Button icon={<PauseCircleOutlined />} disabled>
-                休眠停机
-              </Button>
-            </DisabledWithReason>
-          ) : (
-            <Button
-              icon={<PauseCircleOutlined />}
-              data-testid="header-sleep-btn"
-              onClick={() => {
-                setScaleReason('')
-                setScaleModalAction('sleep')
-              }}
-            >
-              休眠停机
-            </Button>
-          )
-        ) : null}
-        {isCronJob && activeEnvId && (
-          !deployPerm.allowed ? (
-            <DisabledWithReason reason={deployPerm.reason}>
-              <Button icon={<ThunderboltOutlined />} disabled data-testid="trigger-cronjob-btn">
-                立即触发一次 Job
-              </Button>
-            </DisabledWithReason>
-          ) : (
-            <Tooltip title="基于当前 CronJob 模板立即创建并运行一个一次性 Kubernetes Job">
+          )}
+          {canPromote && (
+            <Tooltip title="将当前环境已验证的镜像直接发布到其他环境（如 dev → uat），跳过重新构建">
               <Button
-                icon={<ThunderboltOutlined />}
-                data-testid="trigger-cronjob-btn"
-                loading={triggerCronJobMutation.isPending}
-                onClick={() => triggerCronJobMutation.mutate()}
-              >
-                立即触发一次 Job
-              </Button>
-            </Tooltip>
-          )
-        )}
-        {!isHostEnv && activeEnvId && (
-          !restartPerm.allowed ? (
-            <DisabledWithReason reason={restartPerm.reason}>
-              <Button icon={<SyncOutlined />} disabled>
-                滚动重启
-              </Button>
-            </DisabledWithReason>
-          ) : (
-            <Tooltip
-              title={
-                requiresRestartApproval
-                  ? '生产/审批环境将生成滚动重启审批单'
-                  : '更新 restartedAt 时间戳安全滚动重建当前环境 Pod'
-              }
-            >
-              <Button
-                icon={<SyncOutlined />}
+                icon={<SendOutlined />}
+                data-testid="header-promote-btn"
                 onClick={() => {
-                  setRestartReason('')
-                  setRestartOpen(true)
+                  promoteForm.resetFields()
+                  if (defaultPromoteTargetId) {
+                    promoteForm.setFieldValue('target_environment_id', defaultPromoteTargetId)
+                  }
+                  setPromoteProdConfirmed(false)
+                  setPromoteCrossRegistry(false)
+                  setPromoteOpen(true)
                 }}
               >
-                滚动重启
+                晋升
               </Button>
             </Tooltip>
-          )
-        )}
-        {!isCompactActions && (
-          <Button icon={<FileTextOutlined />} onClick={onOpenLogs}>
-            {isHostEnv ? 'Docker 日志' : '控制台日志'}
-          </Button>
-        )}
-        <ApplicationEditor
-          app={app}
-          environmentId={environmentId}
-          environmentName={environmentName}
-          onOpenDeploymentConfig={onOpenDeploymentConfig}
-          onOpenRuntimeConfig={onOpenRuntimeConfig}
-          hideTrigger={isCompactActions}
-          externalOpen={editAppOpen}
-          onExternalOpenChange={setEditAppOpen}
-        />
-        <Dropdown menu={{ items: moreItems }} trigger={['click']}>
-          <Button icon={<DownOutlined />} aria-label="更多操作" />
-        </Dropdown>
-      </Space>
+          )}
+          {isSleeping && (
+            !scalePerm.allowed ? (
+              <DisabledWithReason reason={scalePerm.reason}>
+                <Button icon={<PlayCircleOutlined />} disabled>
+                  恢复运行
+                </Button>
+              </DisabledWithReason>
+            ) : (
+              <Button
+                icon={<PlayCircleOutlined />}
+                data-testid="header-wake-btn"
+                onClick={() => {
+                  setScaleReason('')
+                  setScaleModalAction('wake')
+                }}
+              >
+                恢复运行
+              </Button>
+            )
+          )}
+          {!isHostEnv && (onOpenRuntimeConfig || activeEnvId) ? (
+            <span
+              aria-hidden="true"
+              style={{
+                display: 'inline-block',
+                width: 1,
+                height: 18,
+                background: 'var(--ud-border)',
+                marginInline: 2,
+              }}
+            />
+          ) : null}
+          {!isHostEnv && onOpenRuntimeConfig && (
+            !editConfigPerm.allowed ? (
+              <DisabledWithReason reason={editConfigPerm.reason}>
+                <Button icon={<SettingOutlined />} disabled>
+                  运行配置
+                </Button>
+              </DisabledWithReason>
+            ) : (
+              <Button icon={<SettingOutlined />} onClick={onOpenRuntimeConfig}>
+                运行配置
+              </Button>
+            )
+          )}
+          {isCronJob && activeEnvId && (
+            !deployPerm.allowed ? (
+              <DisabledWithReason reason={deployPerm.reason}>
+                <Button icon={<ThunderboltOutlined />} disabled data-testid="trigger-cronjob-btn">
+                  立即触发一次 Job
+                </Button>
+              </DisabledWithReason>
+            ) : (
+              <Tooltip title="基于当前 CronJob 模板立即创建并运行一个一次性 Kubernetes Job">
+                <Button
+                  icon={<ThunderboltOutlined />}
+                  data-testid="trigger-cronjob-btn"
+                  loading={triggerCronJobMutation.isPending}
+                  onClick={() => triggerCronJobMutation.mutate()}
+                >
+                  立即触发一次 Job
+                </Button>
+              </Tooltip>
+            )
+          )}
+          {!isHostEnv && activeEnvId && (
+            !restartPerm.allowed ? (
+              <DisabledWithReason reason={restartPerm.reason}>
+                <Button icon={<SyncOutlined />} disabled>
+                  滚动重启
+                </Button>
+              </DisabledWithReason>
+            ) : (
+              <Tooltip
+                title={
+                  requiresRestartApproval
+                    ? '生产/审批环境将生成滚动重启审批单'
+                    : '更新 restartedAt 时间戳安全滚动重建当前环境 Pod'
+                }
+              >
+                <Button
+                  icon={<SyncOutlined />}
+                  onClick={() => {
+                    setRestartReason('')
+                    setRestartOpen(true)
+                  }}
+                >
+                  滚动重启
+                </Button>
+              </Tooltip>
+            )
+          )}
+        </Space>
+
+        <Space size={8} wrap align="center">
+          {!isCompactActions && (
+            <Button icon={<FileTextOutlined />} onClick={onOpenLogs}>
+              {isHostEnv ? 'Docker 日志' : '日志'}
+            </Button>
+          )}
+          <ApplicationEditor
+            app={app}
+            environmentId={environmentId}
+            environmentName={environmentName}
+            onOpenDeploymentConfig={onOpenDeploymentConfig}
+            onOpenRuntimeConfig={onOpenRuntimeConfig}
+            hideTrigger
+            externalOpen={editAppOpen}
+            onExternalOpenChange={setEditAppOpen}
+          />
+          <Dropdown menu={{ items: moreItems }} trigger={['click']} placement="bottomRight">
+            <Button aria-label="更多操作">
+              更多 <DownOutlined style={{ fontSize: 11, marginInlineStart: 2 }} />
+            </Button>
+          </Dropdown>
+        </Space>
       </div>
 
       <Modal

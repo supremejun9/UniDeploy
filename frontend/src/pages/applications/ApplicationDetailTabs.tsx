@@ -153,18 +153,19 @@ export default function ApplicationDetailTabs({
   const topActiveKey =
     tab === 'overview' || tab === 'pods' || tab === 'docker'
       ? 'overview'
-      : tab === 'deployments'
-        ? 'deployments'
-        : tab === 'pipeline'
-          ? 'pipeline'
-          : !isHostEnv && tab === 'configfiles'
-            ? 'configfiles'
-            : !isHostEnv && tab === 'secrets'
-              ? 'secrets'
-              : 'settings'
+      : tab === 'pipeline'
+        ? 'pipeline'
+        : tab === 'deployments'
+          ? 'deployments'
+          : !isHostEnv && (tab === 'configfiles' || tab === 'secrets' || tab === 'deployconf')
+            ? 'config'
+            : 'settings'
+
+  const configSubKey =
+    tab === 'secrets' || tab === 'deployconf' ? tab : 'configfiles'
 
   const settingsSubKey =
-    tab === 'deployconf' || tab === 'members' || (artifactsEnabled && tab === 'artifacts')
+    (isHostEnv && tab === 'deployconf') || tab === 'members' || (artifactsEnabled && tab === 'artifacts')
       ? tab
       : 'buildconf'
 
@@ -176,6 +177,59 @@ export default function ApplicationDetailTabs({
       ) : null}
     </span>
   )
+
+  const configSubItems: TabItem[] = !isHostEnv
+    ? [
+        {
+          key: 'configfiles',
+          label: <span>配置文件 (ConfigMap)</span>,
+          children: (
+            <GlassCard>
+              <ConfigFilesPanel
+                key={`${app.id}-${activeEnvId ?? 'none'}`}
+                app={app}
+                environmentId={activeEnvId}
+                environmentName={activeEnvName}
+                envPermissions={envPermissions}
+              />
+            </GlassCard>
+          ),
+        },
+        {
+          key: 'secrets',
+          label: <span>加密密钥 (Secret)</span>,
+          children: (
+            <GlassCard>
+              <BusinessSecretsPanel
+                key={`${app.id}-${activeEnvId ?? 'none'}`}
+                app={app}
+                environmentId={activeEnvId}
+                environmentName={activeEnvName}
+                envPermissions={envPermissions}
+              />
+            </GlassCard>
+          ),
+        },
+        {
+          key: 'deployconf',
+          label: <span>部署清单 (YAML)</span>,
+          children: (
+            <GlassCard>
+              <DeploymentTemplatePanel
+                key={`${app.id}-${activeEnvId}`}
+                app={app}
+                environmentId={activeEnvId}
+                environmentName={activeEnvName}
+                env={activeEnv}
+                envPermissions={envPermissions}
+                onDirtyChange={onDeployDraftDirtyChange}
+                onOpenRuntimeConfig={onOpenRuntimeConfig}
+              />
+            </GlassCard>
+          ),
+        },
+      ]
+    : []
 
   const settingsSubItems: TabItem[] = [
     {
@@ -194,35 +248,26 @@ export default function ApplicationDetailTabs({
         </GlassCard>
       ),
     },
-    {
-      key: 'deployconf',
-      label: <span>部署配置</span>,
-      children: (
-        <GlassCard>
-          {isHostEnv ? (
-            <HostDeployConfigPanel
-              key={`${app.id}-${activeEnvId}`}
-              app={app}
-              environmentId={activeEnvId}
-              environmentName={activeEnvName}
-              onDirtyChange={onDeployDraftDirtyChange}
-              onOpenPipeline={() => onSwitchTab('pipeline')}
-            />
-          ) : (
-            <DeploymentTemplatePanel
-              key={`${app.id}-${activeEnvId}`}
-              app={app}
-              environmentId={activeEnvId}
-              environmentName={activeEnvName}
-              env={activeEnv}
-              envPermissions={envPermissions}
-              onDirtyChange={onDeployDraftDirtyChange}
-              onOpenRuntimeConfig={onOpenRuntimeConfig}
-            />
-          )}
-        </GlassCard>
-      ),
-    },
+    ...(isHostEnv
+      ? [
+          {
+            key: 'deployconf',
+            label: <span>部署配置</span>,
+            children: (
+              <GlassCard>
+                <HostDeployConfigPanel
+                  key={`${app.id}-${activeEnvId}`}
+                  app={app}
+                  environmentId={activeEnvId}
+                  environmentName={activeEnvName}
+                  onDirtyChange={onDeployDraftDirtyChange}
+                  onOpenPipeline={() => onSwitchTab('pipeline')}
+                />
+              </GlassCard>
+            ),
+          },
+        ]
+      : []),
     {
       key: 'members',
       label: (
@@ -333,6 +378,22 @@ export default function ApplicationDetailTabs({
       ),
     },
     {
+      key: 'pipeline',
+      label: <span>流水线</span>,
+      children:
+        topActiveKey === 'pipeline' ? (
+          <GlassCard>
+            <PipelinePanel
+              key={`${app.id}-${activeEnvId ?? 'default'}`}
+              applicationId={app.id}
+              applicationName={app.name}
+              environmentId={activeEnvId}
+              environmentName={activeEnvName}
+            />
+          </GlassCard>
+        ) : null,
+    },
+    {
       key: 'deployments',
       label: <span>发布记录</span>,
       children:
@@ -361,54 +422,39 @@ export default function ApplicationDetailTabs({
           </GlassCard>
         ),
     },
-    {
-      key: 'pipeline',
-      label: <span>构建流程</span>,
-      children:
-        topActiveKey === 'pipeline' ? (
-          <GlassCard>
-            <PipelinePanel
-              key={`${app.id}-${activeEnvId ?? 'default'}`}
-              applicationId={app.id}
-              applicationName={app.name}
-              environmentId={activeEnvId}
-              environmentName={activeEnvName}
-            />
-          </GlassCard>
-        ) : null,
-    },
     ...(!isHostEnv
       ? [
           {
-            key: 'configfiles',
-            label: <span>配置文件</span>,
+            key: 'config',
+            label: <span>配置与密钥</span>,
             children:
-              topActiveKey === 'configfiles' ? (
-                <GlassCard>
-                  <ConfigFilesPanel
-                    key={`${app.id}-${activeEnvId ?? 'none'}`}
-                    app={app}
-                    environmentId={activeEnvId}
-                    environmentName={activeEnvName}
-                    envPermissions={envPermissions}
-                  />
-                </GlassCard>
-              ) : null,
-          },
-          {
-            key: 'secrets',
-            label: <span>加密 Secret</span>,
-            children:
-              topActiveKey === 'secrets' ? (
-                <GlassCard>
-                  <BusinessSecretsPanel
-                    key={`${app.id}-${activeEnvId ?? 'none'}`}
-                    app={app}
-                    environmentId={activeEnvId}
-                    environmentName={activeEnvName}
-                    envPermissions={envPermissions}
-                  />
-                </GlassCard>
+              topActiveKey === 'config' ? (
+                <div>
+                  <div
+                    role="tablist"
+                    aria-label="配置与密钥子项"
+                    className="ud-detail-tabbar"
+                    style={{ marginBottom: 12 }}
+                  >
+                    <div role="presentation" className="ud-detail-tabgroup">
+                      {configSubItems.map((sub) => {
+                        const active = configSubKey === sub.key
+                        return (
+                          <button
+                            key={sub.key}
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => onSwitchTab(sub.key)}
+                            className={active ? 'ud-detail-tab is-active' : 'ud-detail-tab'}
+                          >
+                            {sub.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                  {configSubItems.find((s) => s.key === configSubKey)?.children}
+                </div>
               ) : null,
           },
         ]
@@ -467,7 +513,11 @@ export default function ApplicationDetailTabs({
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => onSwitchTab(t.key === 'settings' ? 'buildconf' : t.key)}
+              onClick={() =>
+                onSwitchTab(
+                  t.key === 'settings' ? 'buildconf' : t.key === 'config' ? 'configfiles' : t.key,
+                )
+              }
               className={active ? 'ud-detail-primary-tab is-active' : 'ud-detail-primary-tab'}
             >
               {t.label}
