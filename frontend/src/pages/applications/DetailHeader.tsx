@@ -216,7 +216,13 @@ export default function DetailHeader({
   ]
   const branch = binding?.revision
 
-  const commitSha = latestDeployment?.git_commit_sha || latestDeployment?.target_revision
+  const isHexCommitSha = (v?: string | null) => Boolean(v && /^[0-9a-f]{7,40}$/i.test(v.trim()))
+  const commitSha = (
+    (isHexCommitSha(latestDeployment?.git_commit_sha) ? latestDeployment?.git_commit_sha : undefined) ||
+    (envDeployments ?? []).find((d) => isHexCommitSha(d.git_commit_sha))?.git_commit_sha ||
+    latestDeployment?.git_commit_sha ||
+    latestDeployment?.target_revision
+  )?.trim()
   const commitUrl = commitSha ? gitCommitUrl(app.git_repo, commitSha) : undefined
 
   // 回滚目标候选项：优先取本环境「除当前最新记录外的历史成功版本」（即真正的上一稳定版），

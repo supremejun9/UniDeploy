@@ -329,4 +329,37 @@ describe('ExpectedVsActualCard', () => {
     expect(screen.queryByText('50m / 100m')).not.toBeInTheDocument()
     expect(screen.queryByText('不一致', { exact: false })).not.toBeInTheDocument()
   })
+
+  it('应用休眠缩容至 0/0 且无 Pod 时，镜像行展示「已休眠」而非误报红色「不一致」', () => {
+    const app = { default_replicas: 1 } as Application
+    const rows: ApplicationRuntimeConfig[] = [
+      {
+        environment_id: 'env-1',
+        environment_name: 'uat',
+        namespace: 'demo',
+        desired_replicas: 0,
+        ready_replicas: 0,
+        containers: [{ name: 'demo', cpu_request: '100m', cpu_limit: '200m', memory_request: '128Mi', memory_limit: '256Mi' }],
+        not_found: false,
+      },
+    ]
+    render(
+      <ExpectedVsActualCard
+        app={app}
+        rows={rows}
+        latestDeployment={{ image_tag: '1.31-alpine-appuser', status: 'success' } as DeploymentRecord}
+        pods={[]}
+        expectedConfig={{
+          replicas: 0,
+          containers: [{ name: 'demo', cpu_request: '100m', cpu_limit: '200m', memory_request: '128Mi', memory_limit: '256Mi' }],
+        }}
+        expectedImageTag="1.31-alpine-appuser"
+        loading={false}
+        updatedAt={0}
+      />,
+    )
+    expect(screen.getByText('已休眠（0 实例）')).toBeInTheDocument()
+    expect(screen.getByText('● 已休眠')).toBeInTheDocument()
+    expect(screen.queryByText('不一致', { exact: false })).not.toBeInTheDocument()
+  })
 })

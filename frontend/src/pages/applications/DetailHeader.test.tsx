@@ -53,6 +53,7 @@ function renderHeader(
     environmentId?: string
     environmentName?: string
     environments?: Environment[]
+    envDeployments?: DeploymentRecord[]
     manifestSummary?: ManifestSummary | null
     envRows?: ApplicationRuntimeConfig[]
     envPermissions?: ApplicationEnvPermissions
@@ -371,6 +372,49 @@ describe('DetailHeader v2.0 头部交互、滚动重启与访问入口', () => {
     )
     expect(screen.getByText('main')).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'main' })).not.toBeInTheDocument()
+  })
+
+  it('金丝雀中止等无 git_commit_sha 的最新记录，优先回退本环境最近真实 Git Commit SHA 而非显示分支名', () => {
+    const canaryAborted = {
+      id: 'dep-canary',
+      application_id: 'a1',
+      environment_id: 'env-dev',
+      image_tag: 'v1.0.0',
+      status: 'success',
+      canary_enabled: true,
+      canary_status: 'aborted',
+      git_commit_sha: '',
+      target_revision: 'master',
+      operator: 'admin',
+      created_at: '2026-12-29T02:47:00Z',
+    } as DeploymentRecord
+    const realGitDeploy = {
+      id: 'dep-git',
+      application_id: 'a1',
+      environment_id: 'env-dev',
+      image_tag: 'v1.0.0',
+      status: 'success',
+      git_commit_sha: 'abf0d3299887766554433221100aabbccddeeff0',
+      target_revision: 'master',
+      operator: 'admin',
+      created_at: '2026-12-29T02:45:00Z',
+    } as DeploymentRecord
+
+    renderHeader(
+      app({ git_repo: 'https://git.example.com/team/app-a.git' }),
+      canaryAborted,
+      {
+        environmentId: 'env-dev',
+        environmentName: 'dev',
+        envDeployments: [canaryAborted, realGitDeploy],
+        environments: [{ id: 'env-dev', name: 'dev', is_production: false } as Environment],
+      },
+    )
+    expect(screen.getByRole('link', { name: 'abf0d32' })).toHaveAttribute(
+      'href',
+      'https://git.example.com/team/app-a/-/commit/abf0d3299887766554433221100aabbccddeeff0',
+    )
+    expect(screen.queryByText('master')).not.toBeInTheDocument()
   })
 
   it('更多菜单「解绑此环境」提示保留集群 Pod 并调用 unbindApplicationEnvironment，受限按钮用 DisabledWithReason 解释原因', async () => {
