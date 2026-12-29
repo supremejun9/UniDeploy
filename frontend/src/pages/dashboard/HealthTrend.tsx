@@ -205,7 +205,9 @@ export function HealthPanel({ query, loading }: { query: { data?: DashboardHealt
                     <span className="ud-health-dim-name">{d.label}</span>
                     {d.detail ? <em className="ud-health-dim-detail">{d.detail}</em> : null}
                     {d.value != null && d.sample != null && d.sample > 0 && d.sample < 5 ? (
-                      <em className="ud-health-dim-detail">样本不足，不计入总分</em>
+                      <em className="ud-health-dim-detail" title="样本不足（少于 5 次），暂不计入总分">
+                        样本不足
+                      </em>
                     ) : null}
                   </span>
                   <b className={`ud-health-dim-val is-${tone}`}>
@@ -425,7 +427,6 @@ export function TrendCard({
           fontSize: 11,
           margin: 10,
           hideOverlap: true,
-          showMaxLabel: true,
         },
       },
       yAxis: {
