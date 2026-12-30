@@ -57,9 +57,9 @@ html[data-theme='dark'] .ud-portal-root {
   --p-ink-secondary: #a1a1aa;
   --p-ink-muted: #71717a;
   --p-ink-faint: #52525b;
-  --p-accent: #38bdf8;
-  --p-accent-soft: rgba(56, 189, 248, 0.1);
-  --p-accent-border: rgba(56, 189, 248, 0.28);
+  --p-accent: #60a5fa;
+  --p-accent-soft: rgba(59, 130, 246, 0.14);
+  --p-accent-border: rgba(96, 165, 250, 0.32);
   --p-btn-ink-bg: #fafafa;
   --p-btn-ink-fg: #09090b;
   --p-btn-ink-hover: #e4e4e7;
@@ -114,15 +114,23 @@ html[data-theme='dark'] .ud-portal-root {
   flex-shrink: 0;
 }
 
-.ud-brand-mark {
+.ud-portal-root .ud-portal-mark {
   width: 28px;
   height: 28px;
-  border-radius: 7px;
-  background: var(--p-btn-ink-bg);
-  color: var(--p-btn-ink-fg);
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--ud-primary, #2563eb), var(--ud-primary-secondary, #1d4ed8));
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
+}
+
+.ud-portal-root .ud-portal-mark.is-sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
 }
 
 .ud-brand-name {

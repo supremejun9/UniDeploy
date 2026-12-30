@@ -1170,6 +1170,14 @@ export default function HomePage() {
         <div className="ud-footer-grid">
           <div>
             <div className="ud-brand" style={{ marginBottom: 10 }}>
+              <span className="ud-portal-mark is-sm" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 36 36" fill="none">
+                  <path
+                    d="M11 9v10.5a7 7 0 0 0 14 0V9h-3.8v10.5a3.2 3.2 0 0 1-6.4 0V9Z"
+                    fill="currentColor"
+                  />
+                </svg>
+              </span>
               <span className="ud-brand-name">UniDeploy</span>
               <span className="ud-brand-ver">{PORTAL_APP_VERSION}</span>
             </div>

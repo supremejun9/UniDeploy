@@ -56,11 +56,12 @@ export default function PortalNavbar({ showDocsSearch = false }: PortalNavbarPro
         <div className="ud-nav-inner">
           <div className="ud-nav-left">
             <Link to="/home" className="ud-brand" aria-label="UniDeploy 产品主页">
-              <span className="ud-brand-mark" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                  <polygon points="12 2 22 7.5 22 16.5 12 22 2 16.5 2 7.5 12 2" />
-                  <polyline points="2 7.5 12 13 22 7.5" />
-                  <line x1="12" y1="22" x2="12" y2="13" />
+              <span className="ud-portal-mark" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 36 36" fill="none">
+                  <path
+                    d="M11 9v10.5a7 7 0 0 0 14 0V9h-3.8v10.5a3.2 3.2 0 0 1-6.4 0V9Z"
+                    fill="currentColor"
+                  />
                 </svg>
               </span>
               <span className="ud-brand-name">UniDeploy</span>
