@@ -598,8 +598,47 @@ func (s *ApplicationService) adoptEnvWorkload(ctx context.Context, app *model.Ap
 	if insp.ManagedByLabel {
 		return nil, errx.Conflict(fmt.Sprintf("Deployment %s/%s 已被 ArgoCD 或其他平台纳管，不能原地收编", namespace, workload))
 	}
+	expectedArgoApp := kustomize.ArgoCDApplicationName(app.Name, env.Name)
+	safeSvcs := insp.Services
+	safeIngs := insp.Ingresses
+	if in.IncludeServices || in.IncludeIngresses {
+		svcSet := make(map[string]bool, len(insp.Services)+1)
+		filteredSvcs := make([]*corev1.Service, 0, len(insp.Services))
+		for _, svc := range insp.Services {
+			if svc == nil {
+				continue
+			}
+			svcSet[svc.Name] = true
+			if in.IncludeServices {
+				if reason := k8s.ExternalManagementConflict(svc.ObjectMeta, expectedArgoApp); reason != "" {
+					return nil, errx.Conflict(fmt.Sprintf("伴生 Service %s/%s 无法导入：%s", svc.Namespace, svc.Name, reason))
+				}
+				filteredSvcs = append(filteredSvcs, svc)
+			}
+		}
+		if len(svcSet) == 0 {
+			svcSet[workload] = true
+		}
+		safeSvcs = filteredSvcs
+		if in.IncludeIngresses {
+			filteredIngs := make([]*networkingv1.Ingress, 0, len(insp.Ingresses))
+			for _, ing := range insp.Ingresses {
+				if ing == nil {
+					continue
+				}
+				if reason := k8s.ExternalManagementConflict(ing.ObjectMeta, expectedArgoApp); reason != "" {
+					return nil, errx.Conflict(fmt.Sprintf("伴生 Ingress %s/%s 无法导入：%s", ing.Namespace, ing.Name, reason))
+				}
+				if exclusive, others := k8s.IngressExclusiveToServices(ing, svcSet); !exclusive && len(others) > 0 {
+					return nil, errx.Validation(fmt.Sprintf("伴生 Ingress %s/%s 为多服务共享网关（同时指向 %s），禁止单应用接管；请取消勾选「同步导入伴生 Ingress」后重试", ing.Namespace, ing.Name, strings.Join(others, "、")))
+				}
+				filteredIngs = append(filteredIngs, ing)
+			}
+			safeIngs = filteredIngs
+		}
+	}
 	discovered := &takeover.DiscoveredDeployment{
-		Deployment: insp.Deployment, Services: insp.Services, Ingresses: insp.Ingresses,
+		Deployment: insp.Deployment, Services: safeSvcs, Ingresses: safeIngs,
 		Info: takeover.ScannedDeployment{Name: workload, Namespace: namespace, HPAManaged: insp.HPAManaged, HasHPA: insp.HPAManaged},
 	}
 	files, err := takeover.GenerateFilesWithOptions(discovered, takeover.BrownfieldFileOptions{

@@ -89,8 +89,12 @@ export default function OnboardEnvironmentModal({
   const [ingressClass, setIngressClass] = useState<string>('')
   const [selectedWorkloadKey, setSelectedWorkloadKey] = useState<string>('')
   const [targetContainer, setTargetContainer] = useState<string>('')
-  const [includeServices, setIncludeServices] = useState<boolean>(true)
-  const [includeIngresses, setIncludeIngresses] = useState<boolean>(true)
+  const [includeServices, setIncludeServices] = useState<boolean>(false)
+  const [includeIngresses, setIncludeIngresses] = useState<boolean>(false)
+  const [workloadKeyword, setWorkloadKeyword] = useState<string>('')
+  const [workloadNsFilter, setWorkloadNsFilter] = useState<string | undefined>(undefined)
+  const [onlyUnmanaged, setOnlyUnmanaged] = useState<boolean>(true)
+  const [workloadPage, setWorkloadPage] = useState<number>(1)
 
   const preflightQuery = useQuery({
     queryKey: ['application-env-preflight', app.id, targetEnv?.id ?? ''],
@@ -107,10 +111,52 @@ export default function OnboardEnvironmentModal({
     (preflight?.allow_create_namespace ?? targetEnv?.allow_create_namespace) !== false
 
   const existingWorkloads = useMemo(() => normalizeWorkloads(preflight), [preflight])
+
+  // 按与当前应用的匹配度排序：同名未纳管 → 相似名称未纳管 → 其他未纳管 → 已纳管
+  const sortedWorkloads = useMemo(() => {
+    const appLower = app.name.toLowerCase()
+    const score = (w: ExistingClusterWorkload): number => {
+      const wLower = w.name.toLowerCase()
+      if (!w.managed && w.name === app.name) return 0
+      if (!w.managed && (wLower.includes(appLower) || appLower.includes(wLower))) return 1
+      if (!w.managed) return 2
+      if (w.name === app.name) return 3
+      return 4
+    }
+    return [...existingWorkloads].sort((a, b) => {
+      const diff = score(a) - score(b)
+      if (diff !== 0) return diff
+      if (a.namespace !== b.namespace) return a.namespace.localeCompare(b.namespace)
+      return a.name.localeCompare(b.name)
+    })
+  }, [existingWorkloads, app.name])
+
   const unmanagedWorkloads = useMemo(
-    () => existingWorkloads.filter((w) => !w.managed),
-    [existingWorkloads],
+    () => sortedWorkloads.filter((w) => !w.managed),
+    [sortedWorkloads],
   )
+
+  const workloadNamespaceOptions = useMemo(() => {
+    const set = new Set<string>()
+    for (const w of sortedWorkloads) {
+      if (w.namespace) set.add(w.namespace)
+    }
+    return [...set].sort().map((ns) => ({ label: ns, value: ns }))
+  }, [sortedWorkloads])
+
+  const filteredWorkloads = useMemo(() => {
+    const kw = workloadKeyword.trim().toLowerCase()
+    return sortedWorkloads.filter((w) => {
+      if (onlyUnmanaged && w.managed) return false
+      if (workloadNsFilter && w.namespace !== workloadNsFilter) return false
+      if (!kw) return true
+      return (
+        w.name.toLowerCase().includes(kw) ||
+        w.namespace.toLowerCase().includes(kw) ||
+        w.images.some((img) => img.toLowerCase().includes(kw))
+      )
+    })
+  }, [sortedWorkloads, onlyUnmanaged, workloadNsFilter, workloadKeyword])
 
   // 计算可克隆的已绑定 K8s 环境（默认推荐 targetEnv.promote_from_env_id 或最近一个上游环境如 uat）
   const cloneCandidates = useMemo(() => {
@@ -150,7 +196,11 @@ export default function OnboardEnvironmentModal({
     setIngressHost('')
     setIngressClass('')
 
-    // 智能探测同名未纳管负载 → 自动推荐场景 B（0 重启原地收编）
+    // 智能探测同名或相似未纳管负载 → 自动推荐场景 B（0 重启原地收编）并置顶选中
+    setWorkloadKeyword('')
+    setWorkloadNsFilter(undefined)
+    setOnlyUnmanaged(true)
+    setWorkloadPage(1)
     const sameNameWorkload = unmanagedWorkloads.find((w) => w.name === app.name)
     const firstUnmanaged = sameNameWorkload ?? unmanagedWorkloads[0]
     if (sameNameWorkload || preflight.status === 'existing_workload') {
@@ -166,8 +216,8 @@ export default function OnboardEnvironmentModal({
         firstUnmanaged.containers.find((c) => c === app.name) ??
         (firstUnmanaged.containers.length === 1 ? firstUnmanaged.containers[0] : firstUnmanaged.containers[0] ?? '')
       setTargetContainer(defaultContainer)
-      setIncludeServices(firstUnmanaged.has_service)
-      setIncludeIngresses(firstUnmanaged.has_ingress)
+      setIncludeServices(false)
+      setIncludeIngresses(false)
     } else {
       setSelectedWorkloadKey('')
       setTargetContainer('')
@@ -187,8 +237,8 @@ export default function OnboardEnvironmentModal({
     const defaultContainer =
       w.containers.find((c) => c === app.name) ?? (w.containers[0] ?? '')
     setTargetContainer(defaultContainer)
-    setIncludeServices(w.has_service)
-    setIncludeIngresses(w.has_ingress)
+    setIncludeServices(false)
+    setIncludeIngresses(false)
   }
 
   const namespaceOptions = useMemo(() => {
@@ -305,16 +355,33 @@ export default function OnboardEnvironmentModal({
     {
       title: '工作负载 / 命名空间',
       key: 'name',
-      width: 200,
-      render: (_, r) => (
-        <div>
-          <Space size={4} wrap>
-            <Typography.Text strong>{r.name}</Typography.Text>
-            {r.name === app.name ? <Tag color="cyan">同名</Tag> : <Tag>异名</Tag>}
-          </Space>
-          <div style={{ fontSize: 12, color: 'var(--ud-text-secondary)' }}>ns: {r.namespace}</div>
-        </div>
-      ),
+      width: 220,
+      render: (_, r) => {
+        const isExact = r.name === app.name
+        const isSimilar =
+          !isExact &&
+          (r.name.toLowerCase().includes(app.name.toLowerCase()) ||
+            app.name.toLowerCase().includes(r.name.toLowerCase()))
+        return (
+          <div>
+            <Space size={4} wrap>
+              <Typography.Text strong>{r.name}</Typography.Text>
+              {isExact ? (
+                <Tag color="green" style={{ marginInlineEnd: 0 }}>
+                  同名精准匹配
+                </Tag>
+              ) : isSimilar ? (
+                <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                  相似名称
+                </Tag>
+              ) : (
+                <Tag style={{ marginInlineEnd: 0 }}>异名</Tag>
+              )}
+            </Space>
+            <div style={{ fontSize: 12, color: 'var(--ud-text-secondary)' }}>ns: {r.namespace}</div>
+          </div>
+        )
+      },
     },
     {
       title: '当前镜像',
@@ -650,14 +717,66 @@ export default function OnboardEnvironmentModal({
               ) : (
                 <Space direction="vertical" style={{ width: '100%' }} size={12}>
                   <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                    支持选择同名或异名未纳管 Deployment（实际负载名将写入绑定表 <Typography.Text code>workload_name</Typography.Text>）：
+                    同名与相似未纳管 Deployment 已自动置顶，也可筛选绑定其他异名负载（将写入 <Typography.Text code>workload_name</Typography.Text>）：
                   </Typography.Text>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                    }}
+                  >
+                    <Space size={8} wrap>
+                      <Input.Search
+                        allowClear
+                        size="small"
+                        style={{ width: 220 }}
+                        placeholder="搜索工作负载名 / 镜像..."
+                        value={workloadKeyword}
+                        onChange={(e) => {
+                          setWorkloadKeyword(e.target.value)
+                          setWorkloadPage(1)
+                        }}
+                      />
+                      <Select
+                        allowClear
+                        size="small"
+                        style={{ width: 150 }}
+                        placeholder="按命名空间筛选"
+                        value={workloadNsFilter}
+                        onChange={(v) => {
+                          setWorkloadNsFilter(v)
+                          setWorkloadPage(1)
+                        }}
+                        options={workloadNamespaceOptions}
+                      />
+                      <Checkbox
+                        checked={onlyUnmanaged}
+                        onChange={(e) => {
+                          setOnlyUnmanaged(e.target.checked)
+                          setWorkloadPage(1)
+                        }}
+                      >
+                        仅看未纳管
+                      </Checkbox>
+                    </Space>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      当前显示 {filteredWorkloads.length} / 共 {existingWorkloads.length} 项
+                    </Typography.Text>
+                  </div>
                   <Table<ExistingClusterWorkload>
                     size="small"
-                    pagination={{ pageSize: 5, hideOnSinglePage: true }}
+                    pagination={{
+                      current: workloadPage,
+                      pageSize: 5,
+                      hideOnSinglePage: true,
+                      onChange: (p) => setWorkloadPage(p),
+                    }}
                     rowKey={(r) => `${r.namespace}/${r.name}`}
                     columns={workloadColumns}
-                    dataSource={existingWorkloads}
+                    dataSource={filteredWorkloads}
                     rowSelection={{
                       type: 'radio',
                       selectedRowKeys: selectedWorkloadKey ? [selectedWorkloadKey] : [],
@@ -728,22 +847,27 @@ export default function OnboardEnvironmentModal({
                         />
                       </div>
 
-                      <Space size={16} wrap>
-                        <Checkbox
-                          checked={includeServices}
-                          disabled={!selectedWorkload.has_service}
-                          onChange={(e) => setIncludeServices(e.target.checked)}
-                        >
-                          同步导入伴生 Service{!selectedWorkload.has_service ? '（未探测到）' : ''}
-                        </Checkbox>
-                        <Checkbox
-                          checked={includeIngresses}
-                          disabled={!selectedWorkload.has_ingress}
-                          onChange={(e) => setIncludeIngresses(e.target.checked)}
-                        >
-                          同步导入伴生 Ingress{!selectedWorkload.has_ingress ? '（未探测到）' : ''}
-                        </Checkbox>
-                      </Space>
+                      <div>
+                        <Space size={16} wrap>
+                          <Checkbox
+                            checked={includeServices}
+                            disabled={!selectedWorkload.has_service}
+                            onChange={(e) => setIncludeServices(e.target.checked)}
+                          >
+                            同步导入伴生 Service{!selectedWorkload.has_service ? '（未探测到）' : ''}
+                          </Checkbox>
+                          <Checkbox
+                            checked={includeIngresses}
+                            disabled={!selectedWorkload.has_ingress}
+                            onChange={(e) => setIncludeIngresses(e.target.checked)}
+                          >
+                            同步导入伴生 Ingress{!selectedWorkload.has_ingress ? '（未探测到）' : ''}
+                          </Checkbox>
+                        </Space>
+                        <Typography.Text type="secondary" style={{ fontSize: 11.5, display: 'block', marginTop: 4 }}>
+                          默认仅收编工作负载以降低对现网路由/共享网关的影响；可按需勾选，也可后续在「部署清单 (YAML)」页安全补录。
+                        </Typography.Text>
+                      </div>
                     </div>
                   )}
                 </Space>

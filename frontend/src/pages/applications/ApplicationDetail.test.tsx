@@ -917,7 +917,7 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
         workload_name: 'office-bpm-prod',
         workload_kind: 'Deployment',
         target_container: 'office-bpm-core',
-        include_services: true,
+        include_services: false,
         include_ingresses: false,
       }),
     )
