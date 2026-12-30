@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -16,15 +16,12 @@ import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import { fontMono } from '../theme/tokens'
 
-// 登录页特性 chips（品牌叙事区）
-const featureChips = ['DAG 流水线编排', '生产审批门禁', 'GitOps 漂移回填', 'DORA 效能度量']
-
-// 品牌区四段交付闭环展示：如实呈现平台核心能力，不伪造运行流水号或在线状态
-const DELIVERY_LOOP_STAGES = [
-  { step: '01', title: '构建归档', tech: 'BuildKit / CI', tone: 'is-build' },
-  { step: '02', title: '变更门禁', tech: 'SLA 审批把关', tone: 'is-gate' },
-  { step: '03', title: '编排发布', tech: 'K8s / 主机同步', tone: 'is-deploy' },
-  { step: '04', title: '漂移收敛', tech: 'Live → Git 回填', tone: 'is-drift' },
+// 视窗顶栏四拍实时节拍轨（与下方光纤彗星脉冲同频）
+const RELAY_STEPS = [
+  { key: 's1', label: '01 构建', cls: 'is-s1' },
+  { key: 's2', label: '02 门禁', cls: 'is-s2' },
+  { key: 's3', label: '03 编排', cls: 'is-s3' },
+  { key: 's4', label: '04 回填', cls: 'is-s4' },
 ] as const
 
 // 展示版本号：构建时可用 VITE_APP_VERSION 覆盖，默认跟随发布版本
@@ -52,6 +49,36 @@ export default function LoginPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [remember, setRemember] = useState(() => !!localStorage.getItem(REMEMBER_KEY))
   const redirectTimerRef = useRef<number | null>(null)
+  const brandRef = useRef<HTMLDivElement | null>(null)
+
+  const handleBrandMouseMove = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const el = brandRef.current
+    if (!el) return
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return
+    }
+    const rect = el.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const x = e.clientX - rect.left
+    const y = e.clientY - rect.top
+    const nx = (x / rect.width - 0.5) * 2
+    const ny = (y / rect.height - 0.5) * 2
+    el.style.setProperty('--mx', `${x.toFixed(1)}px`)
+    el.style.setProperty('--my', `${y.toFixed(1)}px`)
+    el.style.setProperty('--px-back', `${(-nx * 3.5).toFixed(1)}px`)
+    el.style.setProperty('--py-back', `${(-ny * 3.5).toFixed(1)}px`)
+    el.style.setProperty('--px-front', `${(nx * 8.5).toFixed(1)}px`)
+    el.style.setProperty('--py-front', `${(ny * 8.5).toFixed(1)}px`)
+  }
+
+  const handleBrandMouseLeave = () => {
+    const el = brandRef.current
+    if (!el) return
+    el.style.setProperty('--px-back', '0px')
+    el.style.setProperty('--py-back', '0px')
+    el.style.setProperty('--px-front', '0px')
+    el.style.setProperty('--py-front', '0px')
+  }
 
   useEffect(() => {
     document.title = '登录 · UniDeploy'
@@ -117,70 +144,264 @@ export default function LoginPage() {
 
   return (
     <div className="login-root">
-      {/* 左侧品牌叙事区：深色科技感面板（窄屏自动收起为紧凑顶栏） */}
-      <div className="login-brand">
-        <div className="login-brand-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+      {/* 左侧深海极光暗夜交互画布：双层 3D 视差 DAG 交付闭环视窗（窄屏自动收起为紧凑顶栏） */}
+      <div
+        ref={brandRef}
+        className="login-brand"
+        onMouseMove={handleBrandMouseMove}
+        onMouseLeave={handleBrandMouseLeave}
+      >
+        <div className="login-aurora-tl" aria-hidden="true" />
+        <div className="login-aurora-br" aria-hidden="true" />
+        <div className="login-star-dots" aria-hidden="true" />
+        <div className="login-fine-grid" aria-hidden="true" />
+        <div className="login-cursor-spotlight" aria-hidden="true" />
+
+        <div className="login-brand-header login-stagger-1">
+          <div className="login-brand-identity">
             <span className="ud-brand-mark">U</span>
-            <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
-              <span style={{ fontWeight: 700, color: 'var(--ud-on-brand)', letterSpacing: 0.8 }}>UniDeploy</span>
-              <span
-                style={{
-                  fontSize: 11,
-                  color: 'rgba(255,255,255,0.55)',
-                  fontFamily: fontMono,
-                  letterSpacing: 1.8,
-                  textTransform: 'uppercase',
-                }}
-              >
+            <div className="login-brand-name">
+              <span className="login-brand-wordmark">UniDeploy</span>
+              <span className="login-brand-sub" style={{ fontFamily: fontMono }}>
                 Cloud Native CD
               </span>
             </div>
           </div>
+          <span className="login-engine-pill">
+            <span className="login-engine-dot" aria-hidden="true" />
+            <span>GitOps Closed-Loop</span>
+          </span>
           <span className="login-version login-version-mobile">{APP_VERSION}</span>
         </div>
 
         <div className="login-brand-body">
-          {/* 真实交付闭环能力卡 */}
-          <div className="login-loop-card">
-            <div className="login-pipeline-head">
-              <span className="login-pipeline-id">DELIVERY CLOSED-LOOP</span>
-              <span className="login-pipeline-badge">GitOps · 全链路可追溯</span>
-            </div>
-            <div className="login-loop-grid">
-              {DELIVERY_LOOP_STAGES.map((s) => (
-                <div key={s.step} className={`login-loop-step ${s.tone}`}>
-                  <span className="login-loop-num">{s.step}</span>
-                  <div className="login-loop-copy">
-                    <strong>{s.title}</strong>
-                    <small>{s.tech}</small>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <Typography.Title level={2} className="login-brand-title" style={{ lineHeight: 1.28, marginBottom: 10 }}>
+          {/* 主张置顶：大字标题 + 凝练定位 */}
+          <div className="login-hero login-stagger-2">
+            <Typography.Title level={2} className="login-brand-title">
               让每一次发布
               <br />
               <span className="login-slogan-accent">优雅且可控</span>
             </Typography.Title>
-            <Typography.Text type="secondary" style={{ fontSize: 12.5, lineHeight: 1.65, display: 'block' }}>
-              整合 Kubernetes、ArgoCD、BuildKit 与主机编排，提供从构建归档、生产门禁到漂移回填的云原生交付闭环。
+            <Typography.Text type="secondary" className="login-hero-desc">
+              整合 Kubernetes、ArgoCD、BuildKit 与主机编排，提供从制品归档、生产门禁到漂移回填的云原生交付闭环。
             </Typography.Text>
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            {featureChips.map((chip) => (
-              <span key={chip} className="ud-chip">
-                {chip}
-              </span>
-            ))}
+          {/* 双平面 3D 视差舞台：后景 1px 流光边 DAG 拓扑主窗 + 右下前景悬浮漂移自动收敛卡 */}
+          <div className="login-showcase-stage login-stagger-3">
+            <div className="login-parallax-back login-border-beam">
+              <div className="login-dag-window">
+                <div className="login-window-bar">
+                  <div className="login-window-title">
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      aria-hidden="true"
+                    >
+                      <circle cx="6" cy="6" r="3" />
+                      <circle cx="18" cy="6" r="3" />
+                      <circle cx="18" cy="18" r="3" />
+                      <path d="M9 6h6" />
+                      <path d="M9 6c3 0 3 12 6 12" />
+                    </svg>
+                    <span>delivery-closed-loop</span>
+                  </div>
+
+                  <div className="login-step-rail" aria-hidden="true">
+                    {RELAY_STEPS.map((s) => (
+                      <span key={s.key} className={`login-step-pill ${s.cls}`}>
+                        {s.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="login-dag-viewport">
+                  <div className="login-dag-stage">
+                    <svg
+                      viewBox="0 0 510 204"
+                      className="login-dag-svg"
+                      role="img"
+                      aria-label="交付闭环拓扑：构建归档、变更门禁、K8s 与主机编排、漂移自动收敛回填"
+                    >
+                      {/* 1. 静态暗底光纤轨道 */}
+                      <path d="M 142 82 L 176 82" className="login-fiber-base" />
+                      <path d="M 316 82 C 334 82, 334 39, 352 39" className="login-fiber-base" />
+                      <path d="M 316 82 C 334 82, 334 125, 352 125" className="login-fiber-base" />
+                      <path d="M 492 39 Q 503 39 503 52 L 503 204" className="login-fiber-base is-bus" />
+                      <path d="M 492 125 Q 503 125 503 138 L 503 204" className="login-fiber-base is-bus" />
+                      <path
+                        d="M 252 186 L 87 186 Q 71 186 71 170 L 71 114"
+                        className="login-fiber-return-base"
+                      />
+
+                      {/* 2. 四拍动态单彗星流光脉冲 */}
+                      <path
+                        d="M 142 82 L 176 82"
+                        pathLength={100}
+                        className="login-fiber-comet is-c1"
+                      />
+                      <path
+                        d="M 316 82 C 334 82, 334 39, 352 39"
+                        pathLength={100}
+                        className="login-fiber-comet is-c2-k8s"
+                      />
+                      <path
+                        d="M 316 82 C 334 82, 334 125, 352 125"
+                        pathLength={100}
+                        className="login-fiber-comet is-c2-host"
+                      />
+                      <path
+                        d="M 492 39 Q 503 39 503 52 L 503 204"
+                        pathLength={100}
+                        className="login-fiber-comet is-c3"
+                      />
+                      <path
+                        d="M 492 125 Q 503 125 503 138 L 503 204"
+                        pathLength={100}
+                        className="login-fiber-comet is-c3"
+                      />
+                      <path
+                        d="M 252 186 L 87 186 Q 71 186 71 170 L 71 114"
+                        pathLength={100}
+                        className="login-fiber-comet is-c4"
+                      />
+
+                      {/* 3. 精工双环光纤端口（Socket Ports） */}
+                      <circle cx="142" cy="82" r="4" className="login-socket is-blue" />
+                      <circle cx="142" cy="82" r="1.6" fill="#60a5fa" />
+                      <circle cx="71" cy="112" r="4" className="login-socket is-violet" />
+                      <circle cx="71" cy="112" r="1.6" fill="#c084fc" />
+
+                      <circle cx="176" cy="82" r="4" className="login-socket is-amber" />
+                      <circle cx="176" cy="82" r="1.6" fill="#fbbf24" />
+                      <circle cx="316" cy="82" r="4" className="login-socket is-amber" />
+                      <circle cx="316" cy="82" r="1.6" fill="#fbbf24" />
+
+                      <circle cx="352" cy="39" r="4" className="login-socket is-emerald" />
+                      <circle cx="352" cy="39" r="1.6" fill="#34d399" />
+                      <circle cx="492" cy="39" r="3.5" className="login-socket is-violet" />
+
+                      <circle cx="352" cy="125" r="4" className="login-socket is-sky" />
+                      <circle cx="352" cy="125" r="1.6" fill="#38bdf8" />
+                      <circle cx="492" cy="125" r="3.5" className="login-socket is-violet" />
+
+                      <text x="114" y="178" className="login-return-caption">
+                        ↺ GitOps 声明式回填闭环
+                      </text>
+                    </svg>
+
+                    {/* 节点 01：构建归档 */}
+                    <div className="login-dag-node is-n1">
+                      <div className="login-node-icon is-blue" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                          <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+                          <line x1="12" y1="22.08" x2="12" y2="12" />
+                        </svg>
+                      </div>
+                      <div className="login-node-copy">
+                        <strong>构建归档</strong>
+                        <small>BuildKit / CI</small>
+                      </div>
+                    </div>
+
+                    {/* 节点 02：变更门禁 */}
+                    <div className="login-dag-node is-n2">
+                      <div className="login-node-icon is-amber" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                          <path d="m9 12 2 2 4-4" />
+                        </svg>
+                      </div>
+                      <div className="login-node-copy">
+                        <strong>变更门禁</strong>
+                        <small>SLA 审批把关</small>
+                      </div>
+                    </div>
+
+                    {/* 节点 03A：K8s 编排 */}
+                    <div className="login-dag-node is-n3-k8s">
+                      <div className="login-node-icon is-emerald" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <circle cx="12" cy="12" r="3" />
+                          <path d="M12 3v6" />
+                          <path d="M12 15v6" />
+                          <path d="m4.2 7.5 5.2 3" />
+                          <path d="m14.6 13.5 5.2 3" />
+                        </svg>
+                      </div>
+                      <div className="login-node-copy">
+                        <strong>K8s 编排</strong>
+                        <small className="is-emerald-text">ArgoCD 同步</small>
+                      </div>
+                    </div>
+
+                    {/* 节点 03B：主机同步 */}
+                    <div className="login-dag-node is-n3-host">
+                      <div className="login-node-icon is-sky" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <rect x="2" y="3" width="20" height="7" rx="2" />
+                          <rect x="2" y="14" width="20" height="7" rx="2" />
+                          <circle cx="6" cy="6.5" r="1" />
+                          <circle cx="6" cy="17.5" r="1" />
+                        </svg>
+                      </div>
+                      <div className="login-node-copy">
+                        <strong>主机同步</strong>
+                        <small>批次滚动编排</small>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 主窗底栏：左置半宽能力区，右侧留给前景悬浮卡专属泊位，零文字遮挡 */}
+                <div className="login-window-foot">
+                  <div className="login-foot-metrics">
+                    <span className="login-foot-metric">
+                      <i className="is-blue" aria-hidden="true" />
+                      DAG 编排
+                    </span>
+                    <span className="login-foot-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="login-foot-metric">
+                      <i className="is-emerald" aria-hidden="true" />
+                      DORA 效能度量
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 前景平面：04 漂移自动收敛悬浮毛玻璃卡（反向更大视差形成真实双层 3D 景深） */}
+            <div className="login-parallax-front login-stagger-4">
+              <div className="login-drift-toast">
+                <div className="login-node-icon is-violet is-lg" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M3 12a9 9 0 0 1 15-6.7L21 8" />
+                    <path d="M21 3v5h-5" />
+                    <path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
+                    <path d="M3 21v-5h5" />
+                  </svg>
+                </div>
+                <div className="login-drift-copy">
+                  <div className="login-drift-head">
+                    <strong>漂移自动收敛</strong>
+                    <span className="login-drift-tag">Live → Git</span>
+                  </div>
+                  <small>集群实态巡检与声明清单双向回填</small>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
-        <div className="login-footer">
+        <div className="login-footer login-stagger-4">
           <div className="login-security-meta">
             <SafetyCertificateOutlined />
             <span>HttpOnly 会话保护 · RBAC 细粒度鉴权</span>
@@ -189,8 +410,10 @@ export default function LoginPage() {
         </div>
       </div>
 
-      {/* 右侧表单区：跟随浅/暗主题 */}
+      {/* 右侧表单区：跟随浅/暗主题，加入微弱天光晕染与精工细节呼应 */}
       <div className="login-panel">
+        <div className="login-panel-ambient" aria-hidden="true" />
+
         <div className="login-theme-bar">
           <Button
             type="text"
@@ -205,12 +428,16 @@ export default function LoginPage() {
           </Button>
         </div>
 
-        <div className="login-form-col">
-          <div style={{ marginBottom: 24 }}>
-            <Typography.Title level={3} style={{ marginBottom: 6 }}>
+        <div className="login-form-col login-stagger-2">
+          <div className="login-form-head">
+            <div className="login-console-badge">
+              <span className="login-console-dot" aria-hidden="true" />
+              <span>CONSOLE ACCESS</span>
+            </div>
+            <Typography.Title level={3} className="login-form-title">
               控制台登录
             </Typography.Title>
-            <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+            <Typography.Text type="secondary" className="login-form-subtitle">
               请输入您的账号凭证进入 UniDeploy 工作台
             </Typography.Text>
           </div>
@@ -260,12 +487,12 @@ export default function LoginPage() {
                 autoComplete="current-password"
               />
             </Form.Item>
-            <Form.Item style={{ marginBottom: 20 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Form.Item style={{ marginBottom: 22 }}>
+              <div className="login-remember-row">
                 <Checkbox checked={remember} onChange={(e) => setRemember(e.target.checked)}>
-                  <span style={{ fontSize: 12 }}>记住账号</span>
+                  <span style={{ fontSize: 12.5 }}>记住账号</span>
                 </Checkbox>
-                <span style={{ fontSize: 11.5, color: 'var(--ud-text-tertiary)' }}>仅记住本机用户名</span>
+                <span className="login-session-hint">仅记住本机用户名</span>
               </div>
             </Form.Item>
             <Form.Item style={{ marginBottom: 12 }}>
@@ -284,7 +511,22 @@ export default function LoginPage() {
                     <CheckOutlined /> 登录成功，正在进入控制台
                   </>
                 ) : (
-                  '登 录'
+                  <span className="login-submit-inner">
+                    <span>登 录</span>
+                    <svg
+                      className="login-btn-arrow"
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      aria-hidden="true"
+                    >
+                      <path d="M5 12h14" />
+                      <path d="m12 5 7 7-7 7" />
+                    </svg>
+                  </span>
                 )}
               </Button>
             </Form.Item>
@@ -292,7 +534,7 @@ export default function LoginPage() {
 
           {publicConfig?.oauth2_enabled && (
             <>
-              <Divider plain style={{ margin: '12px 0' }}>
+              <Divider plain style={{ margin: '14px 0' }}>
                 <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary)' }}>或使用企业身份认证</span>
               </Divider>
               <Button block href={oauth2LoginURL} className="login-sso-btn">
@@ -301,15 +543,10 @@ export default function LoginPage() {
             </>
           )}
 
-          <div
-            style={{
-              textAlign: 'center',
-              fontSize: 12,
-              color: 'var(--ud-text-tertiary)',
-              marginTop: 36,
-            }}
-          >
-            UniDeploy Cloud Native Delivery Platform
+          <div className="login-copyright">
+            <span className="login-copyright-line" aria-hidden="true" />
+            <span>UniDeploy Cloud Native Delivery Platform</span>
+            <span className="login-copyright-line" aria-hidden="true" />
           </div>
         </div>
       </div>

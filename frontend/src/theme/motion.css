@@ -1116,29 +1116,131 @@
   color: var(--ud-text-secondary);
 }
 
-/* ---- 登录页：左深色交付闭环叙事面板 + 右主题自适应表单 ---- */
+/* ---- 登录页（方案 B Pro）：左深海极光双层 3D 视差 DAG 交付闭环画布 + 右质感对齐表单 ---- */
 .login-root {
   display: flex;
   min-height: 100vh;
   min-height: 100dvh;
   overflow-x: hidden;
+  background: var(--ud-bg-page);
 }
 
 .login-brand {
-  flex: 1.08;
+  flex: 0 0 50%;
+  max-width: 50%;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 40px 48px;
+  padding: 42px 52px;
   position: relative;
   z-index: 1;
   overflow: hidden;
-  border-right: 1px solid rgba(255, 255, 255, 0.06);
-  background:
-    radial-gradient(ellipse 65% 52% at 20% 14%, rgba(37, 99, 235, 0.3), transparent),
-    radial-gradient(ellipse 50% 45% at 85% 85%, rgba(16, 185, 129, 0.14), transparent),
-    linear-gradient(180deg, #030816 0%, #0f172a 100%);
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(180deg, #030816 0%, #091122 54%, #0e172a 100%);
 }
+
+/* 双极光错相缓慢呼吸视差层 */
+.login-aurora-tl,
+.login-aurora-br {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+  filter: blur(36px);
+}
+
+.login-aurora-tl {
+  top: -112px;
+  left: -96px;
+  width: 520px;
+  height: 480px;
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.34) 0%, rgba(37, 99, 235, 0) 70%);
+  animation: ud-aurora-tl 14s ease-in-out infinite;
+}
+
+.login-aurora-br {
+  bottom: -128px;
+  right: -80px;
+  width: 500px;
+  height: 440px;
+  background: radial-gradient(
+    circle,
+    rgba(16, 185, 129, 0.19) 0%,
+    rgba(14, 165, 233, 0.08) 48%,
+    transparent 72%
+  );
+  animation: ud-aurora-br 18s ease-in-out infinite;
+}
+
+@keyframes ud-aurora-tl {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.85; }
+  50% { transform: translate3d(30px, 20px, 0) scale(1.1); opacity: 1; }
+}
+
+@keyframes ud-aurora-br {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.75; }
+  50% { transform: translate3d(-26px, -22px, 0) scale(1.12); opacity: 1; }
+}
+
+.login-star-dots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.11) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 80% 70% at 38% 28%, #000 22%, transparent 84%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 70% at 38% 28%, #000 22%, transparent 84%);
+}
+
+.login-fine-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.05) 1px, transparent 1px);
+  background-size: 36px 36px;
+  mask-image: radial-gradient(ellipse 82% 72% at 50% 48%, #000 25%, transparent 86%);
+  -webkit-mask-image: radial-gradient(ellipse 82% 72% at 50% 48%, #000 25%, transparent 86%);
+}
+
+.login-cursor-spotlight {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(
+    460px circle at var(--mx, 360px) var(--my, 430px),
+    rgba(96, 165, 250, 0.12),
+    transparent 70%
+  );
+}
+
+.login-brand > .login-brand-header,
+.login-brand > .login-brand-body,
+.login-brand > .login-footer {
+  position: relative;
+  z-index: 1;
+}
+
+/* 编排式丝滑弹簧入场 */
+@keyframes ud-login-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 15px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.login-stagger-1 { animation: ud-login-enter 0.55s cubic-bezier(0.16, 1, 0.3, 1) 0.02s both; }
+.login-stagger-2 { animation: ud-login-enter 0.6s cubic-bezier(0.16, 1, 0.3, 1) 0.09s both; }
+.login-stagger-3 { animation: ud-login-enter 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.17s both; }
+.login-stagger-4 { animation: ud-login-enter 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.25s both; }
 
 .login-brand-header {
   display: flex;
@@ -1147,242 +1249,695 @@
   gap: 12px;
 }
 
+.login-brand-identity {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+
+.login-brand-name {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.22;
+}
+
+.login-brand-wordmark {
+  font-size: 16px;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: 0.4px;
+}
+
+.login-brand-sub {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.55);
+  letter-spacing: 1.8px;
+  text-transform: uppercase;
+  margin-top: 2px;
+}
+
+.login-engine-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-family: var(--ud-font-mono);
+  font-size: 11.5px;
+  color: #cbd5e1;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.login-engine-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
+  animation: ud-dot-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes ud-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
 .login-version-mobile {
   display: none;
 }
 
+/* 居中主视觉区：消除原版偏左空黑 */
 .login-brand-body {
-  margin: auto 0;
+  margin: auto;
   display: flex;
   flex-direction: column;
-  gap: 26px;
-  max-width: 460px;
+  gap: 28px;
+  width: 100%;
+  max-width: 556px;
+  padding: 24px 0;
 }
 
-.login-brand::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px);
-  background-size: 24px 24px;
-  mask-image: radial-gradient(ellipse 75% 65% at 25% 15%, #000 25%, transparent 80%);
-  -webkit-mask-image: radial-gradient(ellipse 75% 65% at 25% 15%, #000 25%, transparent 80%);
-}
-
-.login-brand > * {
-  position: relative;
-  z-index: 1;
-}
-
-.login-brand .login-brand-title.ant-typography {
-  color: #fafafa;
-}
-
-.login-brand .ant-typography.ant-typography-secondary {
-  color: rgba(255, 255, 255, 0.55) !important;
-}
-
-.login-brand .ud-chip {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.14);
-  color: rgba(255, 255, 255, 0.72);
-}
-
-/* chips 前缀：indigo 方点替代 ◉ 字符 */
-.login-brand .ud-chip::before {
-  content: '';
-  display: inline-block;
-  width: 5px;
-  height: 5px;
-  border-radius: 1px;
-  background: #818cf8;
-  margin-right: 7px;
-  vertical-align: 2px;
-}
-
-/* 蓝紫渐变高光浮层（左上缓慢呼吸） */
-.login-brand::after {
-  content: '';
-  position: absolute;
-  top: -80px;
-  left: -80px;
-  width: 380px;
-  height: 380px;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 0;
-  background: radial-gradient(circle, rgba(37, 99, 235, 0.22), transparent 70%);
-  filter: blur(40px);
-  animation: ud-login-glow 4s ease-in-out infinite;
-}
-
-@keyframes ud-login-glow {
-  0%, 100% { opacity: 0.35; }
-  50% { opacity: 0.8; }
-}
-
-/* 四段交付闭环能力卡（构建 → 门禁 → 部署 → 收敛） */
-.login-loop-card {
-  max-width: 440px;
-  padding: 16px 18px;
+.login-hero {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  background: rgba(15, 23, 42, 0.78);
-  border: 1px solid rgba(51, 65, 85, 0.85);
-  border-radius: 16px;
-  backdrop-filter: blur(8px);
-  box-shadow: 0 20px 40px rgba(2, 6, 23, 0.45);
 }
 
-.login-pipeline-head {
+.login-brand .login-brand-title.ant-typography {
+  margin: 0;
+  font-size: clamp(30px, 2.5vw, 38px);
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: -0.022em;
+  color: #ffffff;
+}
+
+@keyframes ud-slogan-shimmer {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+.login-slogan-accent {
+  background: linear-gradient(92deg, #60a5fa 0%, #38bdf8 36%, #34d399 72%, #60a5fa 100%);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: ud-slogan-shimmer 9s ease-in-out infinite;
+}
+
+.login-brand .login-hero-desc.ant-typography.ant-typography-secondary {
+  display: block;
+  max-width: 496px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: rgba(203, 213, 225, 0.76) !important;
+}
+
+/* ==================== 双平面 3D 视差 DAG 拓扑主舞台 ==================== */
+.login-showcase-stage {
+  position: relative;
+  padding-bottom: 16px;
+}
+
+.login-parallax-back {
+  transform: translate3d(var(--px-back, 0px), var(--py-back, 0px), 0);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.login-parallax-front {
+  position: absolute;
+  right: -10px;
+  bottom: -6px;
+  z-index: 20;
+  transform: translate3d(var(--px-front, 0px), var(--py-front, 0px), 0);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+/* 1px 边缘环绕流光（Border Beam） */
+@keyframes ud-spin-beam {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+.login-border-beam {
+  position: relative;
+  padding: 1px;
+  border-radius: 18px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.17);
+  box-shadow:
+    0 28px 60px -14px rgba(2, 6, 23, 0.72),
+    0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.login-border-beam::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 185%;
+  height: 185%;
+  pointer-events: none;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 285deg,
+    rgba(96, 165, 250, 0.6) 326deg,
+    rgba(52, 211, 153, 0.9) 348deg,
+    transparent 360deg
+  );
+  animation: ud-spin-beam 10s linear infinite;
+}
+
+.login-dag-window {
+  position: relative;
+  z-index: 1;
+  border-radius: 17px;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgba(13, 21, 39, 0.95) 0%, rgba(7, 12, 24, 0.97) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(16px);
+}
+
+.login-window-bar {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding-bottom: 10px;
-  border-bottom: 1px solid rgba(51, 65, 85, 0.75);
-  font-size: 11.5px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  background: rgba(15, 23, 42, 0.55);
+  border-bottom: 1px solid rgba(51, 65, 85, 0.6);
 }
 
-.login-pipeline-id {
-  color: rgba(148, 163, 184, 0.92);
+.login-window-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-family: var(--ud-font-mono);
-  letter-spacing: 0.06em;
+  font-size: 12px;
   font-weight: 600;
+  color: #e2e8f0;
 }
 
-.login-pipeline-badge {
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  background: rgba(37, 99, 235, 0.18);
-  border: 1px solid rgba(96, 165, 250, 0.28);
-  color: #93c5fd;
+.login-window-title svg {
+  color: #60a5fa;
+  flex-shrink: 0;
 }
 
-.login-loop-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 9px;
+/* 顶栏四阶段实时节拍轨 */
+.login-step-rail {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.7);
+  border: 1px solid rgba(30, 41, 59, 0.9);
+  font-family: var(--ud-font-mono);
+  font-size: 10.5px;
 }
 
-.login-loop-step {
+.login-step-pill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+@keyframes ud-step-1 {
+  0%, 22%, 97%, 100% { color: #ffffff; border-color: rgba(96, 165, 250, 0.6); background: rgba(37, 99, 235, 0.32); }
+  26%, 94% { color: #64748b; border-color: transparent; background: transparent; }
+}
+@keyframes ud-step-2 {
+  0%, 23%, 49%, 100% { color: #64748b; border-color: transparent; background: transparent; }
+  26%, 46% { color: #fde68a; border-color: rgba(251, 191, 36, 0.45); background: rgba(245, 158, 11, 0.2); }
+}
+@keyframes ud-step-3 {
+  0%, 48%, 74%, 100% { color: #64748b; border-color: transparent; background: transparent; }
+  51%, 71% { color: #a7f3d0; border-color: rgba(52, 211, 153, 0.45); background: rgba(16, 185, 129, 0.2); }
+}
+@keyframes ud-step-4 {
+  0%, 72%, 98%, 100% { color: #64748b; border-color: transparent; background: transparent; }
+  75%, 95% { color: #ddd6fe; border-color: rgba(167, 139, 250, 0.5); background: rgba(139, 92, 246, 0.24); }
+}
+
+.login-step-pill.is-s1 { animation: ud-step-1 9.6s ease-in-out infinite; }
+.login-step-pill.is-s2 { animation: ud-step-2 9.6s ease-in-out infinite; }
+.login-step-pill.is-s3 { animation: ud-step-3 9.6s ease-in-out infinite; }
+.login-step-pill.is-s4 { animation: ud-step-4 9.6s ease-in-out infinite; }
+
+/* DAG 画布：等比百分比锁定，任何分辨率下端口与卡片边框 0 偏移 */
+.login-dag-viewport {
+  padding: 18px 22px 10px;
+  background: rgba(6, 11, 23, 0.65);
+}
+
+.login-dag-stage {
+  position: relative;
+  width: 100%;
+  max-width: 510px;
+  aspect-ratio: 510 / 204;
+  margin: 0 auto;
+}
+
+.login-dag-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.login-fiber-base {
+  stroke: rgba(148, 163, 184, 0.22);
+  stroke-width: 1.6;
+  fill: none;
+}
+
+.login-fiber-base.is-bus {
+  stroke: rgba(148, 163, 184, 0.2);
+  stroke-width: 1.5;
+}
+
+.login-fiber-return-base {
+  stroke: rgba(139, 92, 246, 0.26);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 4;
+  fill: none;
+}
+
+/* 四拍单彗星光纤脉冲（9.6s 完整闭环） */
+@keyframes ud-comet-1 {
+  0%, 14% { stroke-dashoffset: 26; opacity: 0; }
+  16% { opacity: 1; }
+  28% { stroke-dashoffset: -102; opacity: 1; }
+  30%, 100% { stroke-dashoffset: -102; opacity: 0; }
+}
+@keyframes ud-comet-2 {
+  0%, 38% { stroke-dashoffset: 26; opacity: 0; }
+  40% { opacity: 1; }
+  53% { stroke-dashoffset: -102; opacity: 1; }
+  55%, 100% { stroke-dashoffset: -102; opacity: 0; }
+}
+@keyframes ud-comet-3 {
+  0%, 62% { stroke-dashoffset: 26; opacity: 0; }
+  64% { opacity: 1; }
+  77% { stroke-dashoffset: -102; opacity: 1; }
+  79%, 100% { stroke-dashoffset: -102; opacity: 0; }
+}
+@keyframes ud-comet-4 {
+  0%, 81% { stroke-dashoffset: 24; opacity: 0; }
+  83% { opacity: 1; }
+  97% { stroke-dashoffset: -102; opacity: 1; }
+  99%, 100% { stroke-dashoffset: -102; opacity: 0; }
+}
+
+.login-fiber-comet {
+  fill: none;
+  stroke-linecap: round;
+}
+.login-fiber-comet.is-c1 {
+  stroke: #60a5fa;
+  stroke-width: 2.6;
+  stroke-dasharray: 26 200;
+  animation: ud-comet-1 9.6s ease-in-out infinite;
+}
+.login-fiber-comet.is-c2-k8s {
+  stroke: #34d399;
+  stroke-width: 2.6;
+  stroke-dasharray: 24 200;
+  animation: ud-comet-2 9.6s ease-in-out infinite;
+}
+.login-fiber-comet.is-c2-host {
+  stroke: #38bdf8;
+  stroke-width: 2.4;
+  stroke-dasharray: 24 200;
+  animation: ud-comet-2 9.6s ease-in-out infinite;
+}
+.login-fiber-comet.is-c3 {
+  stroke: #a78bfa;
+  stroke-width: 2.4;
+  stroke-dasharray: 22 200;
+  animation: ud-comet-3 9.6s ease-in-out infinite;
+}
+.login-fiber-comet.is-c4 {
+  stroke: #c084fc;
+  stroke-width: 2.5;
+  stroke-dasharray: 22 200;
+  animation: ud-comet-4 9.6s ease-in-out infinite;
+}
+
+.login-socket {
+  fill: #0b1326;
+  stroke-width: 1.5;
+}
+.login-socket.is-blue { stroke: #60a5fa; }
+.login-socket.is-amber { stroke: #fbbf24; }
+.login-socket.is-emerald { stroke: #34d399; }
+.login-socket.is-sky { stroke: #38bdf8; }
+.login-socket.is-violet { stroke: #a78bfa; }
+
+.login-return-caption {
+  fill: rgba(196, 181, 253, 0.72);
+  font-family: var(--ud-font-mono);
+  font-size: 10.5px;
+}
+
+/* 精工阳极玻璃节点卡 */
+.login-dag-node {
+  position: absolute;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 11px;
-  border-radius: 10px;
-  background: rgba(30, 41, 59, 0.65);
-  border: 1px solid rgba(71, 85, 105, 0.5);
+  padding: 0 11px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(22, 33, 58, 0.92) 0%, rgba(13, 20, 37, 0.96) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 10px 24px -8px rgba(2, 6, 23, 0.65);
+  transition: transform 0.22s var(--ud-easing);
 }
 
-.login-loop-num {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  font-family: var(--ud-font-mono);
-  font-size: 11px;
-  font-weight: 700;
+.login-dag-node:hover {
+  transform: translateY(-2px);
+}
+
+/* 百分比坐标严格对齐 510 × 204 画布 */
+.login-dag-node.is-n1 {
+  left: 0%;
+  top: calc(52 / 204 * 100%);
+  width: calc(142 / 510 * 100%);
+  height: calc(60 / 204 * 100%);
+  border: 1px solid rgba(96, 165, 250, 0.25);
+  animation: ud-node-1 9.6s ease-in-out infinite;
+}
+
+.login-dag-node.is-n2 {
+  left: calc(176 / 510 * 100%);
+  top: calc(52 / 204 * 100%);
+  width: calc(140 / 510 * 100%);
+  height: calc(60 / 204 * 100%);
+  border: 1px solid rgba(251, 191, 36, 0.25);
+  animation: ud-node-2 9.6s ease-in-out infinite;
+}
+
+.login-dag-node.is-n3-k8s {
+  left: calc(352 / 510 * 100%);
+  top: calc(10 / 204 * 100%);
+  width: calc(140 / 510 * 100%);
+  height: calc(58 / 204 * 100%);
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  animation: ud-node-3 9.6s ease-in-out infinite;
+}
+
+.login-dag-node.is-n3-host {
+  left: calc(352 / 510 * 100%);
+  top: calc(96 / 204 * 100%);
+  width: calc(140 / 510 * 100%);
+  height: calc(58 / 204 * 100%);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  animation: ud-node-3 9.6s ease-in-out infinite;
+}
+
+@keyframes ud-node-1 {
+  0%, 19%, 97%, 100% {
+    border-color: rgba(96, 165, 250, 0.82);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 24px -4px rgba(59, 130, 246, 0.45);
+  }
+  25%, 94% {
+    border-color: rgba(96, 165, 250, 0.22);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 24px -8px rgba(2, 6, 23, 0.65);
+  }
+}
+@keyframes ud-node-2 {
+  0%, 23%, 49%, 100% { border-color: rgba(251, 191, 36, 0.22); }
+  27%, 43% {
+    border-color: rgba(251, 191, 36, 0.82);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 24px -4px rgba(245, 158, 11, 0.4);
+  }
+}
+@keyframes ud-node-3 {
+  0%, 48%, 74%, 100% { border-color: rgba(52, 211, 153, 0.24); }
+  52%, 68% {
+    border-color: rgba(52, 211, 153, 0.85);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 26px -4px rgba(16, 185, 129, 0.44);
+  }
+}
+
+.login-node-icon {
+  width: 31px;
+  height: 31px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  background: rgba(59, 130, 246, 0.18);
+}
+
+.login-node-icon.is-lg {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+
+.login-node-icon.is-blue {
+  background: rgba(59, 130, 246, 0.15);
+  border: 1px solid rgba(96, 165, 250, 0.3);
   color: #93c5fd;
 }
-
-.login-loop-step.is-gate .login-loop-num {
-  background: rgba(245, 158, 11, 0.18);
+.login-node-icon.is-amber {
+  background: rgba(245, 158, 11, 0.15);
+  border: 1px solid rgba(251, 191, 36, 0.3);
   color: #fcd34d;
 }
-
-.login-loop-step.is-deploy .login-loop-num {
-  background: rgba(16, 185, 129, 0.18);
+.login-node-icon.is-emerald {
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(52, 211, 153, 0.3);
   color: #6ee7b7;
 }
-
-.login-loop-step.is-drift .login-loop-num {
+.login-node-icon.is-sky {
+  background: rgba(14, 165, 233, 0.15);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #7dd3fc;
+}
+.login-node-icon.is-violet {
   background: rgba(139, 92, 246, 0.2);
+  border: 1px solid rgba(167, 139, 250, 0.35);
   color: #c4b5fd;
 }
 
-.login-loop-copy {
+.login-node-copy {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
 }
 
-.login-loop-copy strong {
+.login-node-copy strong {
   font-size: 12.5px;
   font-weight: 600;
+  line-height: 1.2;
   color: #f1f5f9;
+  white-space: nowrap;
 }
 
-.login-loop-copy small {
-  font-size: 11px;
-  color: rgba(148, 163, 184, 0.88);
+.login-node-copy small {
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: #94a3b8;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* 标语渐变强调（优雅且可控） */
-.login-slogan-accent {
-  background: linear-gradient(90deg, #60a5fa, #34d399);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+.login-node-copy small.is-emerald-text {
+  color: rgba(110, 231, 183, 0.88);
 }
 
-.login-security-meta {
+/* 主窗左置半宽底栏 */
+.login-window-foot {
+  padding: 11px 20px;
+  background: rgba(2, 6, 23, 0.72);
+  border-top: 1px solid rgba(30, 41, 59, 0.85);
+  display: flex;
+  align-items: center;
+}
+
+.login-foot-metrics {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  color: rgba(148, 163, 184, 0.78);
+  gap: 10px;
+  font-family: var(--ud-font-mono);
+  font-size: 11.5px;
+  color: rgba(203, 213, 225, 0.85);
+}
+
+.login-foot-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.login-foot-metric i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+}
+
+.login-foot-metric i.is-blue { background: #60a5fa; }
+.login-foot-metric i.is-emerald { background: #34d399; }
+
+.login-foot-sep {
+  color: #475569;
+}
+
+/* 前景悬浮卡：04 漂移自动收敛 */
+@keyframes ud-drift-toast {
+  0%, 71%, 98%, 100% {
+    border-color: rgba(139, 92, 246, 0.34);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 24px 48px -10px rgba(2, 6, 23, 0.82);
+  }
+  76%, 92% {
+    border-color: rgba(167, 139, 250, 0.92);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      0 28px 54px -8px rgba(2, 6, 23, 0.9),
+      0 0 30px -4px rgba(139, 92, 246, 0.48);
+  }
+}
+
+.login-drift-toast {
+  width: 278px;
+  padding: 11px 15px;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  background: linear-gradient(145deg, rgba(22, 32, 58, 0.95) 0%, rgba(11, 17, 33, 0.98) 100%);
+  border: 1px solid rgba(139, 92, 246, 0.34);
+  backdrop-filter: blur(18px);
+  animation: ud-drift-toast 9.6s ease-in-out infinite;
+}
+
+.login-drift-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.login-drift-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.login-drift-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.login-drift-tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-family: var(--ud-font-mono);
+  font-size: 10.5px;
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  white-space: nowrap;
+}
+
+.login-drift-copy small {
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .login-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-top: 14px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  gap: 12px;
+  padding-top: 15px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.login-security-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: rgba(148, 163, 184, 0.85);
+}
+
+.login-security-meta .anticon {
+  color: #60a5fa;
+  font-size: 14px;
 }
 
 .login-version {
   font-family: var(--ud-font-mono);
   font-size: 12px;
-  color: rgba(148, 163, 184, 0.6);
+  color: rgba(148, 163, 184, 0.7);
 }
 
-/* 右侧表单区：跟随主题（浅色纯白 / 暗色页面底），与左侧深色叙事面板区分 */
+/* ==================== 右侧表单工作区：天光晕染 + 细节呼应 ==================== */
 .login-panel {
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 32px 48px;
+  padding: 36px 56px;
   background: var(--ud-bg-page);
   position: relative;
+  overflow: hidden;
   z-index: 1;
+}
+
+.login-panel-ambient {
+  position: absolute;
+  top: -96px;
+  right: -96px;
+  width: 480px;
+  height: 360px;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: blur(48px);
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.07), transparent 70%);
+}
+
+:root[data-theme='dark'] .login-panel-ambient {
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.14), transparent 70%);
 }
 
 .login-theme-bar {
   position: absolute;
-  top: 20px;
-  right: 24px;
+  top: 24px;
+  right: 28px;
+  z-index: 2;
 }
 
 .login-theme-btn.ant-btn {
   color: var(--ud-text-secondary);
   font-size: 12px;
   border-radius: 999px;
-  padding-inline: 12px;
+  padding-inline: 13px;
+  height: 30px;
   border: 1px solid var(--ud-border);
   background: var(--ud-bg-faint);
 }
@@ -1394,8 +1949,54 @@
 }
 
 .login-form-col {
-  width: 384px;
+  position: relative;
+  z-index: 2;
+  width: 388px;
   max-width: 100%;
+}
+
+.login-form-head {
+  margin-bottom: 26px;
+}
+
+.login-console-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  margin-bottom: 10px;
+  border-radius: 6px;
+  font-family: var(--ud-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ud-primary-text);
+  background: rgba(37, 99, 235, 0.07);
+  border: 1px solid rgba(37, 99, 235, 0.16);
+}
+
+:root[data-theme='dark'] .login-console-badge {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(96, 165, 250, 0.26);
+}
+
+.login-console-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ud-primary);
+}
+
+.login-panel .login-form-title.ant-typography {
+  margin: 0 0 6px;
+  font-size: 27px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.login-form-subtitle {
+  font-size: 13px;
 }
 
 .login-error-alert.ant-alert {
@@ -1409,17 +2010,36 @@
   color: var(--ud-text-secondary);
 }
 
-/* 输入框与按钮统一 42px 高度与 12px 圆角 */
+.login-remember-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.login-session-hint {
+  font-size: 12px;
+  color: var(--ud-text-tertiary);
+}
+
+/* 输入框与按钮统一 44px 高度与 12px 圆角 */
 .login-form .ant-input-affix-wrapper,
 .login-form > .ant-form-item .ant-input {
   background: var(--ud-bg-faint) !important;
   border-color: var(--ud-border);
   border-radius: 12px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
 }
 
 .login-form .ant-input-affix-wrapper {
-  height: 42px;
+  height: 44px;
   padding: 0 14px;
+}
+
+.login-form .ant-input-affix-wrapper .ant-input-prefix {
+  color: var(--ud-text-tertiary);
+  margin-inline-end: 10px;
+  transition: color 0.2s ease;
 }
 
 .login-form .ant-input-affix-wrapper > input.ant-input,
@@ -1431,18 +2051,89 @@
   border-radius: 0 !important;
 }
 
+.login-form .ant-input-affix-wrapper:focus-within {
+  background: var(--ud-glass-bg) !important;
+  border-color: var(--ud-primary);
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.11);
+}
+
+.login-form .ant-input-affix-wrapper:focus-within .ant-input-prefix {
+  color: var(--ud-primary);
+}
+
 .login-submit-btn.ant-btn,
 .login-sso-btn.ant-btn {
-  height: 42px;
+  height: 44px;
   border-radius: 12px;
   font-weight: 600;
   font-size: 14px;
 }
 
-.login-form .ant-input-affix-wrapper:focus-within {
-  background: var(--ud-glass-bg) !important;
-  border-color: var(--ud-primary);
-  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.1);
+.login-submit-btn.ant-btn-primary:not(:disabled):not(.login-submit-success) {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, #3474f6 0%, #2563eb 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 1px 2px rgba(15, 23, 42, 0.1),
+    0 10px 22px -6px rgba(37, 99, 235, 0.44);
+}
+
+.login-submit-btn.ant-btn-primary:not(:disabled):not(.login-submit-success)::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -120%;
+  width: 65%;
+  height: 100%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24), transparent);
+  transform: skewX(-20deg);
+  transition: left 0.65s var(--ud-easing);
+}
+
+.login-submit-btn.ant-btn-primary:not(:disabled):not(.login-submit-success):hover::after {
+  left: 155%;
+}
+
+.login-submit-btn.ant-btn-primary:not(:disabled):not(.login-submit-success):hover {
+  background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 14px 28px -6px rgba(37, 99, 235, 0.56);
+  transform: translateY(-1px);
+}
+
+.login-submit-inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.login-btn-arrow {
+  opacity: 0.9;
+  transition: transform 0.2s var(--ud-easing);
+}
+
+.login-submit-btn.ant-btn-primary:not(:disabled):hover .login-btn-arrow {
+  transform: translateX(3px);
+}
+
+.login-copyright {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ud-text-tertiary);
+  margin-top: 34px;
+}
+
+.login-copyright-line {
+  width: 28px;
+  height: 1px;
+  background: var(--ud-border);
 }
 
 /* 登录面板文字色显式绑定主题令牌：替代 antd 默认色，避免样式注入前的黑字贴黑底，
@@ -1950,6 +2641,21 @@
 /* ---- 登录页窄屏：上下堆叠、整体滚动 ----
    必须置于本文件登录基础样式之后：index.css 的同类媒体查询会被这里的规则覆盖。
    面板改 flex:none 按内容撑高，避免 flex:1 + 居中 + overflow:hidden 裁掉表单顶部。 */
+@media (max-width: 1200px) and (min-width: 992px) {
+  .login-brand {
+    padding: 32px 28px;
+  }
+
+  .login-step-rail {
+    display: none;
+  }
+
+  .login-drift-toast {
+    width: 244px;
+    padding: 9px 12px;
+  }
+}
+
 @media (max-width: 991.98px) {
   .login-root {
     flex-direction: column;
@@ -1960,14 +2666,15 @@
 
   .login-brand {
     flex: none;
-    padding: 20px 24px;
+    max-width: 100%;
+    padding: 18px 24px;
     border-right: none;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   }
 
   .login-brand-body,
   .login-footer,
-  .login-brand .login-pipeline-card {
+  .login-engine-pill {
     display: none;
   }
 
@@ -1977,7 +2684,7 @@
 
   .login-panel {
     flex: none;
-    padding: 32px 24px 40px;
+    padding: 36px 24px 44px;
     justify-content: flex-start;
     overflow: visible;
   }
