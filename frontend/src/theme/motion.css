@@ -1116,7 +1116,14 @@
   color: var(--ud-text-secondary);
 }
 
-/* ---- 登录页（融合精修版）：54:46 黄金分栏 · 冷石板蓝+翡翠绿闭环 DAG · 对称底栏分段式主题切换 ---- */
+/* ---- 登录页（融合精修版）：48:52 黄金分栏 · 冷石板蓝+翡翠绿闭环 DAG · 对称底栏分段式主题切换 ---- */
+.login-root,
+.login-root *,
+.login-root *::before,
+.login-root *::after {
+  box-sizing: border-box;
+}
+
 .login-root {
   display: flex;
   min-height: 100vh;
@@ -1126,12 +1133,12 @@
 }
 
 .login-brand {
-  flex: 0 0 54%;
-  max-width: 54%;
+  flex: 0 0 48%;
+  max-width: 48%;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 40px 54px;
+  padding: 40px 48px;
   position: relative;
   z-index: 1;
   overflow: hidden;
@@ -1879,7 +1886,7 @@
   border: 1px solid rgba(71, 85, 105, 0.65);
 }
 
-/* ==================== 右侧表单工作区（46%）：对称底栏 + 分段式主题切换 ==================== */
+/* ==================== 右侧表单工作区（52%）：整体左移更贴近视觉中心 + 对称底栏 ==================== */
 .login-panel {
   flex: 1;
   display: flex;
@@ -2651,6 +2658,12 @@
 /* ---- 登录页窄屏：上下堆叠、整体滚动 ----
    必须置于本文件登录基础样式之后：index.css 的同类媒体查询会被这里的规则覆盖。
    面板改 flex:none 按内容撑高，避免 flex:1 + 居中 + overflow:hidden 裁掉表单顶部。 */
+@media (min-width: 1440px) {
+  .login-panel {
+    padding: 40px 78px 40px 46px;
+  }
+}
+
 @media (max-width: 1200px) and (min-width: 992px) {
   .login-brand,
   .login-panel {
