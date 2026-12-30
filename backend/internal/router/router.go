@@ -250,6 +250,11 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.PUT("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.UpdateJenkinsConfig)
 			settings.POST("/jenkins/test", perm.Require(model.PermSettingsManage), h.Setting.TestJenkinsConfig)
 
+			// ---- DevSecOps 安全扫描集成（墨菲安全 / SonarQube / CodeQL / MonkeyCode，settings:manage）----
+			settings.GET("/security-scanners", perm.Require(model.PermSettingsManage), h.Setting.GetSecurityScanners)
+			settings.PUT("/security-scanners", perm.Require(model.PermSettingsManage), h.Setting.UpdateSecurityScanners)
+			settings.POST("/security-scanners/test", perm.Require(model.PermSettingsManage), h.Setting.TestSecurityScanner)
+
 			// ---- GitLab 仓库接入配置（配置仓等，settings:*）----
 			settings.GET("/gitlab/repos", perm.Require(model.PermSettingsView), h.GitLabRepo.List)
 			settings.POST("/gitlab/repos", perm.Require(model.PermSettingsManage), h.GitLabRepo.Create)
@@ -307,6 +312,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 
 		// ---- 流水线配置基础镜像下拉（轻量选项，登录即可读取）----
 		authed.GET("/settings/base-image-options", h.BaseImage.ListOptions)
+
+		// ---- 流水线画布与触发弹窗安全扫描摘要（轻量脱敏状态，登录即可读取）----
+		authed.GET("/settings/security-scanners-summary", h.Setting.GetSecurityScannersSummary)
 
 		// ---- 应用表单构建模板下拉（轻量选项含参数 schema，登录即可读取）----
 		if h.BuildTemplate != nil {
@@ -477,8 +485,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			}
 		}
 
-		// ---- 存量接管（scan: environments:view；写操作: deployments:create）----
-		takeover := authed.Group("/takeover")
+		// ---- 存量接管（全局集群级工作台：仅限 ops/admin 或 environments:manage，再叠加各动作细粒度权限）----
+		takeover := authed.Group("/takeover", perm.RequireOpsOrPerm(model.PermEnvironmentsManage))
 		{
 			takeover.POST("/items/:itemID/register", perm.Require(model.PermApplicationsCreate), h.Takeover.RegisterApplication)
 			takeover.POST("/items/:itemID/sync", perm.Require(model.PermDeploymentsCreate), h.Takeover.SyncItem)
@@ -527,6 +535,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		}
 		// 统一待审批中心：分页列举 DAG 节点审批单（复用 approvals:view）
 		authed.GET("/pipeline-approvals", perm.Require(model.PermApprovalsView), h.PipelineApproval.List)
+		// DAG 节点 SARIF 2.1.0 静态扫描报告鉴权流式下载（持久化于制品对象存储，应用成员可见）
+		authed.GET("/pipeline-run-nodes/:id/sarif", perm.Require(model.PermPipelinesView), h.Pipeline.DownloadNodeSarif)
 
 		// ---- 制品库（artifacts:*）----
 		repos := authed.Group("/artifact-repositories")

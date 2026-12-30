@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -273,6 +274,30 @@ func (c *Client) PresignPutObject(ctx context.Context, key string) (string, erro
 // PresignGetObjectTTL 同 PresignGetObject，但允许调用方指定 TTL
 func (c *Client) PresignGetObjectTTL(ctx context.Context, key string, ttl time.Duration) (string, error) {
 	return c.presign(ctx, http.MethodGet, key, ttl)
+}
+
+// GetObject 流式读取指定对象及字节大小（供平台后端鉴权代理下载持久化 SARIF 报告，避免浏览器直连内网 MinIO）
+func (c *Client) GetObject(ctx context.Context, key string) (io.ReadCloser, int64, error) {
+	if c.disabled {
+		return nil, 0, ErrDisabled
+	}
+	if err := validateKey(key); err != nil {
+		return nil, 0, err
+	}
+	obj, err := c.mc.GetObject(ctx, c.bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, 0, fmt.Errorf("打开对象失败: %w", err)
+	}
+	stat, err := obj.Stat()
+	if err != nil {
+		_ = obj.Close()
+		var resp minio.ErrorResponse
+		if errors.As(err, &resp) && resp.Code == "NoSuchKey" {
+			return nil, 0, fmt.Errorf("报告对象不存在或已过期: %s", key)
+		}
+		return nil, 0, fmt.Errorf("读取对象元数据失败: %w", err)
+	}
+	return obj, stat.Size, nil
 }
 
 // ValidateObjectKey 对象键白名单校验（runs/<uuid>/<文件名>）

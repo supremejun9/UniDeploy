@@ -92,6 +92,9 @@ export default function BuildLogDrawer({
       )
     ) : null
 
+  const statusRef = useRef(status)
+  statusRef.current = status
+
   const poll = useCallback(async () => {
     if (pollingRef.current) return
     pollingRef.current = true
@@ -111,7 +114,8 @@ export default function BuildLogDrawer({
           offsetRef.current = result.next
         }
       }
-      if (result.status !== status) {
+      if (result.status !== statusRef.current) {
+        statusRef.current = result.status
         setStatus(result.status)
         onRunUpdate({ ...run, status: result.status })
       }
@@ -120,7 +124,7 @@ export default function BuildLogDrawer({
     } finally {
       pollingRef.current = false
     }
-  }, [run, status, onRunUpdate, appendLines, replaceLines])
+  }, [run, onRunUpdate, appendLines, replaceLines])
 
   useEffect(() => {
     offsetRef.current = 0

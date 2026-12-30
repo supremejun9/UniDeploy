@@ -1,4 +1,4 @@
-import { apiBaseUrl, apiGet, apiPost, apiPut } from './client'
+import { apiBaseUrl, apiGet, apiGetBlob, apiPost, apiPut } from './client'
 import axios from 'axios'
 
 import type { Paged } from '../types/api'
@@ -42,6 +42,35 @@ export function extractTriggerFailure(error: unknown): TriggerFailureData | null
     return candidate as TriggerFailureData
   }
   return null
+}
+
+/** 识别上一轮发布仅剩投产后旁路安全扫描时的 409 抢占提示负载 */
+export interface PostScanConflictDetail {
+  can_supersede_post_scan: boolean
+  active_run_id?: string
+}
+
+export function extractPostScanConflict(error: unknown): PostScanConflictDetail | null {
+  if (!axios.isAxiosError(error) || error.response?.status !== 409) return null
+  const detail = (error.response.data as { detail?: unknown } | undefined)?.detail
+  if (!detail || typeof detail !== 'object') return null
+  const candidate = detail as Partial<PostScanConflictDetail>
+  if (candidate.can_supersede_post_scan === true) {
+    return {
+      can_supersede_post_scan: true,
+      active_run_id: typeof candidate.active_run_id === 'string' ? candidate.active_run_id : undefined,
+    }
+  }
+  return null
+}
+
+/** 构造 DAG 运行节点的 CodeQL SARIF 2.1.0 报告鉴权下载链接 */
+export function buildNodeSarifDownloadUrl(nodeRunId: string): string {
+  return `${apiBaseUrl}/v1/pipeline-run-nodes/${encodeURIComponent(nodeRunId)}/sarif`
+}
+
+export async function downloadNodeSarif(nodeRunId: string): Promise<Blob> {
+  return apiGetBlob(`/v1/pipeline-run-nodes/${encodeURIComponent(nodeRunId)}/sarif`)
 }
 
 export async function getApplicationPipeline(

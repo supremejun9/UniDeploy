@@ -1,6 +1,19 @@
-import { ClockCircleOutlined, DeploymentUnitOutlined, ExclamationCircleFilled, FileTextOutlined, LinkOutlined, RadarChartOutlined } from '@ant-design/icons'
-import { Button } from 'antd'
+import { useState } from 'react'
+import {
+  ClockCircleOutlined,
+  DeploymentUnitOutlined,
+  DownloadOutlined,
+  ExclamationCircleFilled,
+  ExportOutlined,
+  FileTextOutlined,
+  LinkOutlined,
+  RadarChartOutlined,
+  SafetyCertificateOutlined,
+} from '@ant-design/icons'
+import { Button, Tag, message } from 'antd'
 import { useNavigate } from 'react-router-dom'
+import { downloadNodeSarif } from '../../../api/pipelines'
+import { extractErrorMessage } from '../../../api/client'
 import { metaOfNode, NODE_STATUS_STYLE } from '../dagMeta'
 import { translateFailureCategory } from '../../ui/statusMeta'
 import { formatDuration } from '../../../utils/format'
@@ -11,9 +24,42 @@ const statusHint: Record<PipelineNodeRunStatus, string> = {
   pending: '节点尚未开始执行。',
   running: '节点正在执行，状态会实时更新。',
   success: '节点已执行完成。',
+  warning: '节点已完成，检出旁路安全或代码质量风险（告警放行，不阻断部署）。',
   failed: '平台未记录结构化失败原因，可查看节点日志。',
   skipped: '本次运行未执行该节点。',
   aborted: '本次运行中，该节点已中止。',
+}
+
+interface ParsedSarifSummary {
+  total: number
+  error: number
+  warning: number
+  note: number
+  findings?: Array<{
+    rule_id: string
+    level: string
+    title: string
+    location?: string
+  }>
+}
+
+function parseSarifSummary(raw: unknown): ParsedSarifSummary | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<ParsedSarifSummary>
+    if (typeof parsed.total === 'number') {
+      return {
+        total: parsed.total,
+        error: Number(parsed.error ?? 0),
+        warning: Number(parsed.warning ?? 0),
+        note: Number(parsed.note ?? 0),
+        findings: Array.isArray(parsed.findings) ? parsed.findings : [],
+      }
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return null
 }
 
 /** 过滤后端默认兜底套话，避免在紧凑诊断卡里占 2 行废话 */
@@ -46,9 +92,48 @@ export default function RunInspector({ node, stepNumber, upstream, downstream, t
   onApprovalChanged: () => void
 }) {
   const navigate = useNavigate()
+  const [downloadingSarif, setDownloadingSarif] = useState(false)
   const meta = node ? metaOfNode(node.node_type, node.config_snapshot) : null
   const Icon = meta?.icon
   const detail = node?.status === 'failed' ? node.failure_detail : null
+  const outputs = node?.outputs ?? {}
+  const skipReason = typeof outputs.__skip_reason === 'string' ? outputs.__skip_reason : ''
+  const sarifKey = typeof outputs.SARIF_ARTIFACT_KEY === 'string' ? outputs.SARIF_ARTIFACT_KEY : ''
+  const sarifSummary = parseSarifSummary(outputs.ISSUE_SUMMARY_JSON)
+  const codeqlIssueCount =
+    typeof outputs.CODEQL_ISSUE_COUNT === 'string' && outputs.CODEQL_ISSUE_COUNT !== ''
+      ? Number(outputs.CODEQL_ISSUE_COUNT)
+      : sarifSummary?.total ?? null
+  const sonarUrl = typeof outputs.SONAR_DASHBOARD_URL === 'string' ? outputs.SONAR_DASHBOARD_URL : ''
+  const sonarKey = typeof outputs.SONAR_PROJECT_KEY === 'string' ? outputs.SONAR_PROJECT_KEY : ''
+  const sonarGate = typeof outputs.SONAR_QUALITY_GATE === 'string' ? outputs.SONAR_QUALITY_GATE : ''
+  const murphyUrl = typeof outputs.MURPHYSEC_REPORT_URL === 'string' ? outputs.MURPHYSEC_REPORT_URL : ''
+  const monkeyUrl = typeof outputs.MONKEYCODE_REPORT_URL === 'string' ? outputs.MONKEYCODE_REPORT_URL : ''
+  const monkeyTaskId = typeof outputs.MONKEYCODE_TASK_ID === 'string' ? outputs.MONKEYCODE_TASK_ID : ''
+  const hasSecurityReport = Boolean(
+    sarifKey || codeqlIssueCount !== null || sonarUrl || murphyUrl || monkeyUrl || monkeyTaskId,
+  )
+
+  const handleDownloadSarif = async () => {
+    if (!node) return
+    setDownloadingSarif(true)
+    try {
+      const blob = await downloadNodeSarif(node.id)
+      const url = window.URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${node.node_name}-${node.id.slice(0, 8)}.sarif`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.URL.revokeObjectURL(url)
+      message.success('SARIF 2.1.0 扫描报告已开始下载')
+    } catch (err) {
+      message.error(`下载 SARIF 报告失败：${extractErrorMessage(err)}`)
+    } finally {
+      setDownloadingSarif(false)
+    }
+  }
   const actionableSuggestion =
     detail?.suggestion && !GENERIC_SUGGESTION_RE.test(detail.suggestion.trim())
       ? detail.suggestion
@@ -92,7 +177,107 @@ export default function RunInspector({ node, stepNumber, upstream, downstream, t
                 <p className="ud-run-diag-line"><strong>建议：</strong>{actionableSuggestion}</p>
               )}
             </div>
-          ) : <p className="ud-dag-node-note" data-testid="run-node-diagnosis">{statusHint[node.status]}</p>}
+          ) : (
+            <p className="ud-dag-node-note" data-testid="run-node-diagnosis">
+              {node.status === 'skipped' && skipReason ? `条件直通跳过：${skipReason}` : statusHint[node.status]}
+            </p>
+          )}
+          {hasSecurityReport && (
+            <div className="ud-sec-report-card" data-testid="run-security-report">
+              <div className="ud-sec-report-head">
+                <SafetyCertificateOutlined aria-hidden="true" />
+                <span>安全与质量扫描产出</span>
+              </div>
+              {codeqlIssueCount !== null && (
+                <div className="ud-sec-report-pills">
+                  <Tag color={codeqlIssueCount > 0 ? 'warning' : 'success'}>
+                    CodeQL 检出 {codeqlIssueCount} 项
+                  </Tag>
+                  {sarifSummary && sarifSummary.error > 0 && (
+                    <Tag color="error">高危/错误 ×{sarifSummary.error}</Tag>
+                  )}
+                  {sarifSummary && sarifSummary.warning > 0 && (
+                    <Tag color="warning">告警 ×{sarifSummary.warning}</Tag>
+                  )}
+                  {sarifSummary && sarifSummary.note > 0 && (
+                    <Tag>提示 ×{sarifSummary.note}</Tag>
+                  )}
+                </div>
+              )}
+              {sonarKey && (
+                <div className="ud-sec-report-meta">
+                  <span>Sonar 标识：<code>{sonarKey}</code></span>
+                  {sonarGate && (
+                    <Tag color={sonarGate === 'OK' ? 'success' : 'warning'} style={{ marginInlineStart: 6 }}>
+                      门禁 {sonarGate}
+                    </Tag>
+                  )}
+                </div>
+              )}
+              {monkeyTaskId && (
+                <div className="ud-sec-report-meta">
+                  MonkeyCode 任务 ID：<code>{monkeyTaskId.slice(0, 16)}</code>
+                </div>
+              )}
+              {sarifSummary?.findings && sarifSummary.findings.length > 0 && (
+                <ul className="ud-sec-findings-list">
+                  {sarifSummary.findings.slice(0, 5).map((f, idx) => (
+                    <li key={`${f.rule_id}-${idx}`}>
+                      <strong>{f.title}</strong>
+                      {f.location && <span className="ud-mono">{f.location}</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="ud-sec-report-links">
+                {sarifKey && (
+                  <Button
+                    size="small"
+                    type="primary"
+                    ghost
+                    icon={<DownloadOutlined />}
+                    loading={downloadingSarif}
+                    onClick={() => void handleDownloadSarif()}
+                  >
+                    下载 SARIF 报告
+                  </Button>
+                )}
+                {sonarUrl && (
+                  <Button
+                    size="small"
+                    icon={<ExportOutlined />}
+                    href={sonarUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    SonarQube 看板
+                  </Button>
+                )}
+                {murphyUrl && (
+                  <Button
+                    size="small"
+                    icon={<ExportOutlined />}
+                    href={murphyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    墨菲安全报告
+                  </Button>
+                )}
+                {monkeyUrl && (
+                  <Button
+                    size="small"
+                    icon={<ExportOutlined />}
+                    href={monkeyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    MonkeyCode AI 审计
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
           <dl className="ud-dag-facts">
             <div><dt>执行耗时</dt><dd><ClockCircleOutlined aria-hidden="true" /> {node.duration_seconds == null ? '—' : formatDuration(node.duration_seconds)}</dd></div>
             {stepNumber ? <div><dt>执行步骤</dt><dd>步骤 {stepNumber}</dd></div> : null}

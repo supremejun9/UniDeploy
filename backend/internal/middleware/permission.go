@@ -51,3 +51,26 @@ func (g *PermissionGuard) Has(c *gin.Context, perm string) bool {
 	ok, err := g.svc.HasPermission(c.Request.Context(), user.ID, perm)
 	return err == nil && ok
 }
+
+// RequireOpsOrPerm 运维工作台专用门禁：仅放行 admin、ops 或显式持有 fallbackPerm（如 environments:manage）的角色
+func (g *PermissionGuard) RequireOpsOrPerm(fallbackPerm string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		user := GetUser(c)
+		if user.IsOpsOrAdmin() {
+			c.Next()
+			return
+		}
+		ok, err := g.svc.HasPermission(c.Request.Context(), user.ID, fallbackPerm)
+		if err != nil {
+			logger.L.Error("权限校验失败",
+				zap.String("user_id", user.ID), zap.String("perm", fallbackPerm), zap.Error(err))
+			response.Fail(c, errx.Internal("权限校验服务暂不可用，请稍后重试"))
+			return
+		}
+		if ok {
+			c.Next()
+			return
+		}
+		response.Fail(c, errx.Forbidden("该操作仅限运维、管理员或具备环境管理权限的角色执行"))
+	}
+}

@@ -31,6 +31,10 @@ import type {
   PipelineTemplateTargetEnvType,
   PullSecretRepushResult,
   ResourceReferencesResult,
+  SecurityScannerTestResult,
+  SecurityScannerTestTarget,
+  SecurityScannersSettings,
+  SecurityScannersSummary,
   SSHAuthType,
 } from '../types/setting'
 import type { Role } from '../types/role'
@@ -134,6 +138,37 @@ export async function testJenkinsConnection(
   payload: Partial<JenkinsConfig> = {},
 ): Promise<{ ok: boolean; message: string }> {
   const res = await apiPost<{ ok: boolean; message: string }>('/v1/settings/jenkins/test', payload)
+  return res.data
+}
+
+// ---- DevSecOps 安全扫描集成全局配置 ----
+
+export async function getSecurityScannersSettings(): Promise<SecurityScannersSettings> {
+  const res = await apiGet<SecurityScannersSettings>('/v1/settings/security-scanners')
+  return res.data
+}
+
+export async function updateSecurityScannersSettings(
+  payload: SecurityScannersSettings,
+): Promise<SecurityScannersSettings> {
+  const res = await apiPut<SecurityScannersSettings>('/v1/settings/security-scanners', payload)
+  return res.data
+}
+
+export async function testSecurityScannerConnection(
+  target: SecurityScannerTestTarget,
+  settings?: SecurityScannersSettings,
+): Promise<SecurityScannerTestResult> {
+  const res = await apiPost<SecurityScannerTestResult>(
+    '/v1/settings/security-scanners/test',
+    { target, settings },
+    { timeout: 25000 },
+  )
+  return res.data
+}
+
+export async function getSecurityScannersSummary(): Promise<SecurityScannersSummary> {
+  const res = await apiGet<SecurityScannersSummary>('/v1/settings/security-scanners-summary')
   return res.data
 }
 

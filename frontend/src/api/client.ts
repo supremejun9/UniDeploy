@@ -42,7 +42,24 @@ export function extractErrorMessage(error: unknown): string {
 }
 
 client.interceptors.response.use(
-  (response) => response.data,
+  (response) => {
+    const body = response.data
+    if (
+      response.config.responseType !== 'blob' &&
+      body &&
+      typeof body === 'object' &&
+      'code' in body &&
+      typeof (body as { code?: unknown }).code === 'number' &&
+      (body as { code: number }).code !== 0
+    ) {
+      const msg =
+        typeof (body as { message?: unknown }).message === 'string' && (body as { message: string }).message
+          ? (body as { message: string }).message
+          : '请求返回业务错误码'
+      return Promise.reject(new Error(msg))
+    }
+    return body
+  },
   (error) => {
     if (axios.isAxiosError(error) && error.response?.status === 401) {
       useAuthStore.getState().logout()

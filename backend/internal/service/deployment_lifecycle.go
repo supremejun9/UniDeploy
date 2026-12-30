@@ -13,7 +13,7 @@ import (
 )
 
 func (s *DeploymentService) authorize(ctx context.Context, env *model.Environment, user middleware.CurrentUser) error {
-	if !env.IsProduction {
+	if !env.IsProduction || user.IsSystemActor() {
 		return nil
 	}
 	switch {
@@ -61,7 +61,7 @@ func (s *DeploymentService) hasPermFailClosed(ctx context.Context, user middlewa
 //   - 自定义角色默认拒绝：显式持有 deployments:rollback 且回滚审批开启时允许发起；
 //     PermissionService 未装配或查询失败 fail-closed
 func (s *DeploymentService) authorizeRollback(ctx context.Context, env *model.Environment, user middleware.CurrentUser) error {
-	if !env.IsProduction || user.HasRole(model.RoleAdmin) || user.HasRole(model.RoleOps) {
+	if !env.IsProduction || user.IsSystemActor() || user.HasRole(model.RoleAdmin) || user.HasRole(model.RoleOps) {
 		return nil
 	}
 	if user.HasRole(model.RoleDeveloper) {

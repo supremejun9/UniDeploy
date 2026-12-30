@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
 	"regexp"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/poller"
 	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/storage"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
@@ -72,6 +74,8 @@ type PipelineService struct {
 	replayWg sync.WaitGroup
 	// sshDeployDisabled S8 特性开关：为 true 时拒绝新建 ssh_deploy 节点（保留历史存量回看）
 	sshDeployDisabled bool
+	// reportStore 持久化安全报告对象存储（S3_BUCKET_ARTIFACTS，供 CodeQL SARIF 报告归档与流式下载）
+	reportStore *storage.Client
 }
 
 func NewPipelineService(
@@ -353,4 +357,38 @@ func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationI
 		return nil, false, err
 	}
 	return saved, created, nil
+}
+
+// SetReportStore 注入持久化安全扫描报告对象存储客户端（S3_BUCKET_ARTIFACTS）
+func (s *PipelineService) SetReportStore(store *storage.Client) {
+	s.reportStore = store
+}
+
+// OpenRunNodeSarif 打开指定运行节点归档的 CodeQL SARIF 2.1.0 报告流及下载文件名
+func (s *PipelineService) OpenRunNodeSarif(ctx context.Context, nodeRunID string) (io.ReadCloser, int64, string, error) {
+	if s.reportStore == nil || !s.reportStore.Enabled() {
+		return nil, 0, "", errx.ServiceUnavailable("平台未启用制品对象存储，无法下载 SARIF 报告")
+	}
+	node, err := s.GetRunNode(ctx, nodeRunID)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	key, _ := node.Outputs["SARIF_ARTIFACT_KEY"].(string)
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil, 0, "", errx.NotFound("该节点未产出可下载的 SARIF 扫描报告")
+	}
+	if err := storage.ValidateObjectKey(key); err != nil {
+		return nil, 0, "", errx.Validation("SARIF 报告对象引用非法")
+	}
+	reader, size, err := s.reportStore.GetObject(ctx, key)
+	if err != nil {
+		return nil, 0, "", errx.NotFound("SARIF 报告不存在或已被清理")
+	}
+	safeNode := regexp.MustCompile(`[^A-Za-z0-9._-]+`).ReplaceAllString(node.NodeName, "-")
+	if safeNode == "" {
+		safeNode = "codeql"
+	}
+	filename := safeNode + "-" + node.ID[:8] + ".sarif"
+	return reader, size, filename, nil
 }

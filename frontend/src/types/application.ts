@@ -480,6 +480,8 @@ export interface ApplicationEnvPermissions {
   deploy_reason?: string
   can_edit_config?: boolean
   edit_config_reason?: string
+  can_edit_secrets?: boolean
+  edit_secrets_reason?: string
   can_restart?: boolean
   restart_reason?: string
   can_scale?: boolean
@@ -498,6 +500,7 @@ export interface ApplicationEnvPermissions {
   deploy?: ActionPermission
   rollback?: ActionPermission
   edit_config?: ActionPermission
+  edit_secrets?: ActionPermission
   restart?: ActionPermission
   scale?: ActionPermission
   unbind?: ActionPermission

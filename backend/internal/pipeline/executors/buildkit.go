@@ -72,9 +72,14 @@ func parseBuildSource(cfg model.JSONMap, vars map[string]string) (*buildSource, 
 	case "", buildSourceGit:
 		return &buildSource{mode: buildSourceGit}, nil
 	case buildSourceUpstream:
-		key := vars["WORKSPACE_REF"]
+		// 优先消费上游 java_compile 产出的编译后工作区 COMPILED_WORKSPACE_REF（已含 target/*.jar 且完成权限归一化），
+		// 未接入 java_compile 时平滑回退 git_clone 的原始源码工作区 WORKSPACE_REF
+		key := strings.TrimSpace(vars["COMPILED_WORKSPACE_REF"])
 		if key == "" {
-			return nil, fmt.Errorf("源码来源为上游节点，但未获取到 WORKSPACE_REF（请确认上游 git_clone 节点已成功执行并产出该变量）")
+			key = strings.TrimSpace(vars["WORKSPACE_REF"])
+		}
+		if key == "" {
+			return nil, fmt.Errorf("源码来源为上游节点，但未获取到 COMPILED_WORKSPACE_REF 或 WORKSPACE_REF（请确认上游 git_clone / java_compile 节点已成功执行）")
 		}
 		if err := storage.ValidateObjectKey(key); err != nil {
 			return nil, fmt.Errorf("上游工作区引用非法: %w", err)

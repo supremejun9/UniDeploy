@@ -12,6 +12,7 @@ import { PERM, hasPerm } from '../../../auth/permissions'
 import { useAuthStore } from '../../../stores/authStore'
 import BuildKitPropertiesForm from './BuildKitPropertiesForm'
 import GitRefSelect from './GitRefSelect'
+import SecurityScanPropertiesForm from './SecurityScanPropertiesForm'
 import SshDeployPropertiesForm from './SshDeployPropertiesForm'
 import VariableInsertButton from './VariableInsertButton'
 import type { UpstreamVarItem } from './upstreamVariables'
@@ -473,7 +474,28 @@ export default function PropertiesPanel({
                 style={{ width: '100%' }}
               />
             </Form.Item>
+            <Form.Item
+              label="保留脱敏 .git 元数据"
+              style={{ marginBottom: 10 }}
+              extra="开启后打包前自动剥离 OAuth 凭证保留提交历史，供下游 SonarQube SCM Blame 归因代码作者"
+            >
+              <Switch
+                checked={str('include_git_dir') === 'true' || config.include_git_dir === true}
+                onChange={(v) => setConfig('include_git_dir', v ? 'true' : '')}
+              />
+            </Form.Item>
           </>
+        )}
+        {(selected.data.nodeType === 'java_compile' ||
+          selected.data.nodeType === 'murphysec_scan' ||
+          selected.data.nodeType === 'codeql_scan' ||
+          selected.data.nodeType === 'sonarqube_scan') && (
+          <SecurityScanPropertiesForm
+            nodeType={selected.data.nodeType}
+            config={config}
+            str={str}
+            setConfig={setConfig}
+          />
         )}
         {selected.data.nodeType === 'buildkit' && (
           <BuildKitPropertiesForm config={config} str={str} setConfig={setConfig} />

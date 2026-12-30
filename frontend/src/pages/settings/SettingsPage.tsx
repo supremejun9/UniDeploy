@@ -12,6 +12,7 @@ import PageHeader from '../../components/ui/PageHeader'
 import NotificationSettingsPage from './NotificationSettings'
 import LDAPSettingsPage from './LDAPSettings'
 import JenkinsSettingsPage from './JenkinsSettings'
+import SecurityScannerSettingsPage from './SecurityScannerSettings'
 import PlatformSettingsPage from './PlatformSettings'
 import CredentialSettingsPage from './CredentialSettings'
 import BuildCredentialSettingsPage from './BuildCredentialSettings'
@@ -134,6 +135,7 @@ export default function SettingsPage() {
           { key: 'platform', label: '平台设置', group: '通用', children: <PlatformSettingsPage /> },
           { key: 'ldap', label: 'LDAP 配置', group: '认证与集成', children: <LDAPSettingsPage /> },
           { key: 'jenkins', label: 'Jenkins 配置', group: '认证与集成', children: <JenkinsSettingsPage /> },
+          { key: 'security-scanners', label: '安全扫描集成', group: '认证与集成', children: <SecurityScannerSettingsPage /> },
           { key: 'gitlab', label: 'GitOps 配置仓库', group: '认证与集成', children: <GitLabRepoSettingsPage /> },
           { key: 'credentials', label: '镜像凭证', group: '构建与制品', children: <CredentialSettingsPage /> },
           { key: 'build-credentials', label: '构建凭证', group: '构建与制品', children: <BuildCredentialSettingsPage /> },

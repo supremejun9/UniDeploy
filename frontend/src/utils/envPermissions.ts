@@ -4,6 +4,7 @@ export type EnvPermissionActionKey =
   | 'deploy'
   | 'rollback'
   | 'edit_config'
+  | 'edit_secrets'
   | 'restart'
   | 'scale'
   | 'unbind'
@@ -26,6 +27,7 @@ const FLAT_FIELD_MAP: Record<
   deploy: { allowedKey: 'can_deploy', reasonKey: 'deploy_reason' },
   rollback: { allowedKey: 'can_rollback', reasonKey: 'rollback_reason' },
   edit_config: { allowedKey: 'can_edit_config', reasonKey: 'edit_config_reason' },
+  edit_secrets: { allowedKey: 'can_edit_secrets', reasonKey: 'edit_secrets_reason' },
   restart: { allowedKey: 'can_restart', reasonKey: 'restart_reason' },
   scale: { allowedKey: 'can_scale', reasonKey: 'scale_reason' },
   unbind: { allowedKey: 'can_unbind', reasonKey: 'unbind_reason' },
@@ -54,6 +56,12 @@ export function resolveEnvActionPermission(
       return {
         allowed: flatAllowed,
         reason: (typeof flatReason === 'string' && flatReason) || fallbackReason,
+      }
+    }
+    if (action === 'edit_secrets' && typeof perms.can_edit_config === 'boolean') {
+      return {
+        allowed: perms.can_edit_config,
+        reason: perms.edit_config_reason || fallbackReason,
       }
     }
   }

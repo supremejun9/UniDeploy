@@ -125,7 +125,7 @@ cp deploy/unideploy.yaml.example deploy/unideploy.yaml
 ./deploy/unideployctl.sh upgrade [--build]         # 拉取新代码/新镜像后只读复用机密种子平滑升级（--build 强制从本地源码重编）
 ```
 
-首次启动后端会自动执行内嵌 SQL 迁移建表（默认 `DB_AUTO_MIGRATE=false`、`DB_MIGRATE_ENABLED=true`，按 `schema_migrations` 顺序应用全部 87 个脚本至 `0088`）并创建初始管理员（初始强随机口令见 `deploy/.unideploy.secrets` 中的 `INIT_ADMIN_PASSWORD`）。
+首次启动后端会自动执行内嵌 SQL 迁移建表（默认 `DB_AUTO_MIGRATE=false`、`DB_MIGRATE_ENABLED=true`，按 `schema_migrations` 顺序应用全部 89 个脚本至 `0090`）并创建初始管理员（初始强随机口令见 `deploy/.unideploy.secrets` 中的 `INIT_ADMIN_PASSWORD`）。
 
 ### 4. 验证
 
@@ -634,7 +634,7 @@ cd ../frontend && npm ci && npm run build && sudo cp -r dist/* /var/www/unideplo
   - 按 `schema_migrations` 版本表比对文件名前缀版本号，只执行未应用文件；重复启动跳过已应用版本，幂等；
   - 每文件单事务原子应用：DDL 与版本记录同事务提交，失败整体回滚、版本不落库，不存在半执行状态，重启自动重放（迁移脚本全部 `IF NOT EXISTS` / `IF EXISTS` 幂等）；
   - 含 `CREATE INDEX CONCURRENTLY`（不锁写，如 0033~0036、0045~0048、0076）的文件不能进事务块，执行器自动对该类文件走**词法安全 SQL 语句切分器**（`pkg/database/sql_split.go`，正确识别字符串、注释与 dollar-quote 内的分号，不会错切）逐语句非事务执行，并在完成后校验索引 `indisvalid`；
-  - **0050 历史缺号说明**：迁移号 `0049` 之后直接为 `0051`（`0050` 为历史永久缺号，从未发布，详见 `backend/migrations/README.md`）。截至 v2.0 最新 `0088` 全量共 **87 个迁移文件**，migrator 按文件实际版本号升序执行，缺号属正常现象且禁止手工回填 `0050`；
+  - **0050 历史缺号说明**：迁移号 `0049` 之后直接为 `0051`（`0050` 为历史永久缺号，从未发布，详见 `backend/migrations/README.md`）。截至 v2.0 最新 `0090` 全量共 **89 个迁移文件**，migrator 按文件实际版本号升序执行，缺号属正常现象且禁止手工回填 `0050`；
   - Postgres advisory lock 互斥（try-lock 轮询）：滚动更新双副本同时启动时后到者等待先到者完成，不会并发竞争；
   - 存量库（AutoMigrate 或人工 psql 已建表、无版本表）首次接管会重放全部历史 SQL：幂等不等于无数据变更，0015 会按名称回填生产环境标记、0028 会回填接管同步状态、0049 会清理无效审批配置。升级前必须备份并在数据库副本演练，核对这些回填及唯一约束能否应用；不得盲目补录全部版本绕过接管；
   - 迁移失败进程 Fatal 退出（K8s 重启重试），schema 未就绪不起服务。K8s startupProbe 提供约 660 秒启动窗口，覆盖迁移执行器 10 分钟预算；启动探针通过前不执行存活/就绪探针。

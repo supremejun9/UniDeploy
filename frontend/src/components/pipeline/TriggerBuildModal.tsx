@@ -1,16 +1,20 @@
-import { DownOutlined } from '@ant-design/icons'
-import { Button, Form, Input, Modal, Select, Space } from 'antd'
+import { DownOutlined, SafetyCertificateOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { Alert, Button, Form, Input, Modal, Select, Space, Switch, Tag } from 'antd'
 import type { FormInstance } from 'antd'
 import type { ApplicationGitRefs } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
-import { ui } from '../../theme/tokens'
-import type { Pipeline } from '../../types/pipeline'
+import { radius, ui } from '../../theme/tokens'
+import type { Pipeline, PipelineNodeDef } from '../../types/pipeline'
 import type { ParamPair } from './panelParamUtils'
 
 export interface TriggerFormValues {
-  /** 分支 / Tag 选择：非空时自动以 TAG 参数传给 Jenkins */
+  /** 分支 / Tag 选择：非空时自动以 TAG 参数传给 Jenkins / DAG */
   branch_tag?: string
   params: ParamPair[]
+  skip_security_scan?: boolean
+  run_component_scan?: boolean
+  enable_codeql_scan?: 'auto' | 'true' | 'false'
+  run_sonarqube_scan?: boolean
 }
 
 // 分支/Tag 下拉选项：Tag 与分支分组展示，同名条目以 Tag 优先（构建场景更常用）
@@ -40,6 +44,7 @@ interface TriggerBuildModalProps {
   /** Form 实例由 Panel 持有：打开前 setFieldsValue、失败时读取 params 回填 run */
   form: FormInstance<TriggerFormValues>
   pipeline?: Pipeline
+  dagNodes?: PipelineNodeDef[]
   gitRefs: ApplicationGitRefs | undefined
   gitRefsFetching: boolean
   gitRefsError: unknown
@@ -52,6 +57,7 @@ export default function TriggerBuildModal({
   open,
   form,
   pipeline,
+  dagNodes,
   gitRefs,
   gitRefsFetching,
   gitRefsError,
@@ -60,6 +66,15 @@ export default function TriggerBuildModal({
   onSubmit,
 }: TriggerBuildModalProps) {
   const gitRefGroups = buildGitRefGroups(gitRefs)
+  const skipAllWatch = Form.useWatch('skip_security_scan', form)
+  const hasMurphySec = Boolean(dagNodes?.some((n) => n.node_type === 'murphysec_scan'))
+  const hasCodeQL = Boolean(dagNodes?.some((n) => n.node_type === 'codeql_scan' || n.node_type === 'java_compile'))
+  const hasSonarQube = Boolean(dagNodes?.some((n) => n.node_type === 'sonarqube_scan'))
+  const hasAnySecurityNode = pipeline?.provider === 'dag' && (hasMurphySec || hasCodeQL || hasSonarQube)
+  const codeqlAutoBranches = dagNodes
+    ?.map((n) => (typeof n.config?.auto_enable_branches === 'string' ? n.config.auto_enable_branches.trim() : ''))
+    .find(Boolean)
+
   return (
     <Modal
       title="触发构建"
@@ -70,7 +85,7 @@ export default function TriggerBuildModal({
       okText="触发"
       cancelText="取消"
       destroyOnHidden
-      width={560}
+      width={580}
     >
       <p style={{ color: ui.textTertiary }}>
         {pipeline?.provider === 'dag'
@@ -104,6 +119,81 @@ export default function TriggerBuildModal({
             notFoundContent={gitRefsFetching ? '加载中' : '暂无可选分支/Tag'}
           />
         </Form.Item>
+        {hasAnySecurityNode && (
+          <div
+            style={{
+              padding: '12px 14px',
+              marginBottom: 16,
+              borderRadius: radius.control,
+              border: ui.border,
+              background: 'var(--ud-bg-faint)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <Space size={6}>
+                <SafetyCertificateOutlined style={{ color: 'var(--ud-primary)' }} />
+                <strong style={{ fontSize: 13 }}>安全与代码质量扫描选项</strong>
+                <Tag color="blue" style={{ marginInlineEnd: 0 }}>DevSecOps</Tag>
+              </Space>
+              <Space size={6}>
+                <ThunderboltOutlined style={{ color: 'var(--ud-warning)' }} />
+                <span style={{ fontSize: 12, color: ui.textSecondary }}>紧急发布跳过扫描</span>
+                <Form.Item name="skip_security_scan" valuePropName="checked" noStyle>
+                  <Switch size="small" />
+                </Form.Item>
+              </Space>
+            </div>
+            {skipAllWatch ? (
+              <Alert
+                type="warning"
+                showIcon
+                message="已开启紧急发布通道：本次运行将自动直通跳过全部安全与代码质量扫描节点，仅执行编译、构建与部署。"
+              />
+            ) : (
+              <div style={{ display: 'grid', gap: 8 }}>
+                {hasMurphySec && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
+                    <span>墨菲安全开源依赖扫描 (SCA)</span>
+                    <Form.Item name="run_component_scan" valuePropName="checked" initialValue={true} noStyle>
+                      <Switch size="small" checkedChildren="开启" unCheckedChildren="跳过" />
+                    </Form.Item>
+                  </div>
+                )}
+                {hasCodeQL && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, fontSize: 13 }}>
+                    <span>
+                      CodeQL 深度安全审计
+                      {codeqlAutoBranches && (
+                        <small style={{ display: 'block', fontSize: 11, color: ui.textTertiary }}>
+                          自动分支规则：{codeqlAutoBranches}
+                        </small>
+                      )}
+                    </span>
+                    <Form.Item name="enable_codeql_scan" initialValue="auto" noStyle>
+                      <Select
+                        size="small"
+                        style={{ width: 176 }}
+                        options={[
+                          { value: 'auto', label: '按分支策略自动决定' },
+                          { value: 'true', label: '本次强制开启' },
+                          { value: 'false', label: '本次跳过（快速构建）' },
+                        ]}
+                      />
+                    </Form.Item>
+                  </div>
+                )}
+                {hasSonarQube && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
+                    <span>SonarQube 代码质量分析</span>
+                    <Form.Item name="run_sonarqube_scan" valuePropName="checked" initialValue={true} noStyle>
+                      <Switch size="small" checkedChildren="开启" unCheckedChildren="跳过" />
+                    </Form.Item>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         <Form.Item label="覆盖参数" style={{ marginBottom: 0 }}>
           <Form.List name="params">
             {(fields, { add, remove }) => (

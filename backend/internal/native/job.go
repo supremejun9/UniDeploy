@@ -347,6 +347,8 @@ func validateInput(in BuildInput) error {
 		switch {
 		case m.Key == "":
 			return fmt.Errorf("DependencyMount.Key 不能为空")
+		case hasDotDotSegment(m.MountPath):
+			return fmt.Errorf("DependencyMount.MountPath 不允许 .. 路径段: %s", m.MountPath)
 		case !strings.HasPrefix(m.MountPath, "/home/user/"):
 			return fmt.Errorf("DependencyMount.MountPath 必须位于 /home/user/ 下（镜像内用户为 uid 1000）: %s", m.MountPath)
 		}

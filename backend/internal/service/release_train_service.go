@@ -1026,17 +1026,10 @@ func (s *ReleaseTrainService) cancelActiveTrainDeployment(ctx context.Context, d
 		if appErr.HTTPStatus == 409 && strings.Contains(appErr.Message, "终态") {
 			return nil
 		}
-		// 联动回滚已校验发版单可见性与回滚权限，若单个 approved 子单因非本人审批被拒，以系统管理员身份释放锁
+		// 联动回滚已校验发版单可见性与回滚权限，若单个 approved 子单因非本人审批被拒，以显式系统身份释放锁（不伪造人工 admin）
 		if appErr.HTTPStatus == 403 {
-			sysUser := middleware.CurrentUser{
-				ID:       user.ID,
-				Username: user.Username,
-				Role:     model.RoleAdmin,
-				Roles:    []string{model.RoleAdmin},
-			}
-			if sysUser.Username == "" {
-				sysUser.Username = "system:release-train"
-			}
+			sysUser := middleware.NewSystemActor("system:release-train", user.Username)
+			sysUser.ID = user.ID
 			if _, serr := s.deploySvc.CancelDeployment(ctx, deploymentID, sysUser); serr == nil {
 				return nil
 			} else if errors.As(serr, &appErr) && appErr.HTTPStatus == 409 && strings.Contains(appErr.Message, "终态") {
@@ -1204,26 +1197,14 @@ func (s *ReleaseTrainService) casUpdateRunningTrain(
 }
 
 func (s *ReleaseTrainService) resolveAutoAdvanceOperator(ctx context.Context, createdBy string) middleware.CurrentUser {
-	username := strings.TrimSpace(createdBy)
-	if username == "" {
-		username = "system:release-train"
-	}
+	sysActor := middleware.NewSystemActor("system:release-train", createdBy)
 	if db := s.db(); db != nil && strings.TrimSpace(createdBy) != "" {
 		var u model.User
-		if err := db.WithContext(ctx).Where("username = ?", username).First(&u).Error; err == nil && u.ID != "" {
-			return middleware.CurrentUser{
-				ID:       u.ID,
-				Username: u.Username,
-				Role:     model.RoleAdmin,
-				Roles:    []string{model.RoleAdmin},
-			}
+		if err := db.WithContext(ctx).Where("username = ?", strings.TrimSpace(createdBy)).First(&u).Error; err == nil && u.ID != "" {
+			sysActor.ID = u.ID
 		}
 	}
-	return middleware.CurrentUser{
-		Username: username,
-		Role:     model.RoleAdmin,
-		Roles:    []string{model.RoleAdmin},
-	}
+	return sysActor
 }
 
 func mapDeploymentStatusToTrainItemStatus(depStatus string) string {

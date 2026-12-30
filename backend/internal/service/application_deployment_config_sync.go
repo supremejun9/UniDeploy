@@ -295,12 +295,15 @@ func (s *ApplicationService) detectAndRecordExternalGitChange(ctx context.Contex
 				DurationSeconds:       &zero,
 			}
 			if cerr := s.deploys.Create(ctx, rec); cerr != nil {
-				logger.WithCtx(ctx).Warn("补写外部 Git 变更溯源记录失败",
-					zap.String("application", t.app.Name),
-					zap.String("environment", t.env.Name),
-					zap.String("commit_sha", latestSHA),
-					zap.Error(cerr))
-				return
+				errText := strings.ToLower(cerr.Error())
+				if !strings.Contains(errText, "duplicate key") && !strings.Contains(errText, "23505") && !strings.Contains(errText, "unique constraint") {
+					logger.WithCtx(ctx).Warn("补写外部 Git 变更溯源记录失败",
+						zap.String("application", t.app.Name),
+						zap.String("environment", t.env.Name),
+						zap.String("commit_sha", latestSHA),
+						zap.Error(cerr))
+					return
+				}
 			}
 		}
 	}

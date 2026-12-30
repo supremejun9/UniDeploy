@@ -60,6 +60,10 @@ export interface PipelineRun {
   failure_detail?: PipelineFailureDetail | null
   /** 目标环境快照：触发时按编排部署节点定死；纯构建 run 为空 */
   environment_ids?: string[]
+  /** 是否存在旁路安全/质量告警节点（对齐 Jenkins UNSTABLE） */
+  has_warning?: boolean
+  /** 旁路告警节点数量 */
+  warning_count?: number
   created_at: string
   updated_at: string
   pipeline?: Pipeline | null
@@ -116,7 +120,11 @@ export interface UpsertPipelinePayload {
 export type PipelineNodeType =
   | 'shell'
   | 'git_clone'
+  | 'java_compile'
   | 'buildkit'
+  | 'murphysec_scan'
+  | 'codeql_scan'
+  | 'sonarqube_scan'
   | 'argocd_deploy'
   | 'ssh_deploy'
   | 'notify'
@@ -157,6 +165,7 @@ export type PipelineNodeRunStatus =
   | 'pending'
   | 'running'
   | 'success'
+  | 'warning'
   | 'failed'
   | 'skipped'
   | 'aborted'

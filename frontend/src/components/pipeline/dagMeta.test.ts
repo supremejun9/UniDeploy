@@ -34,8 +34,13 @@ describe('nextNodeName', () => {
 })
 
 describe('节点库分类', () => {
-  it('三个分类：基础任务/构建与测试/部署，条目 key 唯一', () => {
-    expect(PALETTE_GROUPS.map((g) => g.title)).toEqual(['基础任务', '构建与测试', '部署'])
+  it('四个分类：基础任务/构建与测试/安全与质量 (DevSecOps)/部署，条目 key 唯一', () => {
+    expect(PALETTE_GROUPS.map((g) => g.title)).toEqual([
+      '基础任务',
+      '构建与测试',
+      '安全与质量 (DevSecOps)',
+      '部署',
+    ])
     const keys = PALETTE_GROUPS.flatMap((g) => g.items).map((i) => i.key)
     expect(new Set(keys).size).toBe(keys.length)
   })
@@ -93,12 +98,34 @@ describe('节点库分类', () => {
   })
 
   it('全部后端节点类型都有展示元数据与默认 config', () => {
-    const types: PipelineNodeType[] = ['shell', 'git_clone', 'buildkit', 'argocd_deploy', 'ssh_deploy', 'notify', 'approval']
+    const types: PipelineNodeType[] = [
+      'shell',
+      'git_clone',
+      'java_compile',
+      'buildkit',
+      'murphysec_scan',
+      'codeql_scan',
+      'sonarqube_scan',
+      'argocd_deploy',
+      'ssh_deploy',
+      'notify',
+      'approval',
+    ]
     for (const t of types) {
       expect(NODE_TYPE_META[t]).toBeTruthy()
       expect(NODE_TYPE_META[t].label).not.toBe('')
       expect(NODE_TYPE_META[t].defaultConfig).toBeTypeOf('object')
     }
+  })
+
+  it('DevSecOps 扫描节点规格与前缀完备，默认策略均为旁路告警 advisory', () => {
+    expect(specOfNodeType('java_compile')).toMatchObject({ type: 'java_compile', prefix: 'javac' })
+    expect(specOfNodeType('murphysec_scan')).toMatchObject({ type: 'murphysec_scan', prefix: 'murphysec' })
+    expect(specOfNodeType('codeql_scan')).toMatchObject({ type: 'codeql_scan', prefix: 'codeql' })
+    expect(specOfNodeType('sonarqube_scan')).toMatchObject({ type: 'sonarqube_scan', prefix: 'sonarqube' })
+    expect(NODE_TYPE_META.murphysec_scan.defaultConfig.policy).toBe('advisory')
+    expect(NODE_TYPE_META.codeql_scan.defaultConfig.policy).toBe('advisory')
+    expect(NODE_TYPE_META.sonarqube_scan.defaultConfig.policy).toBe('advisory')
   })
 
   it('ssh_deploy 预填常用镜像变量与端口映射，拖入即可执行', () => {
@@ -142,6 +169,7 @@ describe('节点元数据与状态样式完备性', () => {
       'pending',
       'running',
       'success',
+      'warning',
       'failed',
       'skipped',
       'aborted',
@@ -152,6 +180,7 @@ describe('节点元数据与状态样式完备性', () => {
     expect(NODE_STATUS_STYLE.skipped.dashed).toBe(true)
     expect(NODE_STATUS_STYLE.running.spinning).toBe(true)
     expect(NODE_STATUS_STYLE.failed.dashed).toBe(false)
+    expect(NODE_STATUS_STYLE.warning.text).toBe('告警放行')
   })
 
   it('状态样式色值全部派生自 pipelineStatus token', () => {
@@ -159,6 +188,7 @@ describe('节点元数据与状态样式完备性', () => {
       pending: 'pending',
       running: 'running',
       success: 'success',
+      warning: 'warning',
       failed: 'failed',
       skipped: 'skipped',
       aborted: 'aborted',
@@ -178,6 +208,7 @@ describe('节点元数据与状态样式完备性', () => {
     expect(NODE_STATUS_STYLE.skipped.breathing).toBe(false)
     expect(NODE_STATUS_STYLE.running.breathing).toBe(false)
     expect(NODE_STATUS_STYLE.success.breathing).toBe(false)
+    expect(NODE_STATUS_STYLE.warning.breathing).toBe(false)
     expect(NODE_STATUS_STYLE.failed.breathing).toBe(false)
     expect(NODE_STATUS_STYLE.aborted.breathing).toBe(false)
   })
@@ -197,7 +228,11 @@ describe('节点元数据与状态样式完备性', () => {
   it('节点类型色与 token 一一对应（锚定映射）', () => {
     expect(NODE_TYPE_META.shell.color).toBe(pipelineNodeTypes.shell)
     expect(NODE_TYPE_META.git_clone.color).toBe(pipelineNodeTypes.gitClone)
+    expect(NODE_TYPE_META.java_compile.color).toBe(pipelineNodeTypes.javaCompile)
     expect(NODE_TYPE_META.buildkit.color).toBe(pipelineNodeTypes.buildkit)
+    expect(NODE_TYPE_META.murphysec_scan.color).toBe(pipelineNodeTypes.murphysec)
+    expect(NODE_TYPE_META.codeql_scan.color).toBe(pipelineNodeTypes.codeql)
+    expect(NODE_TYPE_META.sonarqube_scan.color).toBe(pipelineNodeTypes.sonarqube)
     expect(NODE_TYPE_META.argocd_deploy.color).toBe(pipelineNodeTypes.argocd)
     expect(NODE_TYPE_META.ssh_deploy.color).toBe(pipelineNodeTypes.ssh)
     expect(NODE_TYPE_META.notify.color).toBe(pipelineNodeTypes.notify)
@@ -230,6 +265,9 @@ describe('nodeSummary（节点卡片执行摘要）', () => {
     expect(nodeSummary('ssh_deploy', { host: '192.168.1.10', container_name: 'my-app' })).toBe('192.168.1.10 · my-app')
     expect(nodeSummary('ssh_deploy', { container_name: 'my-app' })).toBe('my-app')
     expect(nodeSummary('ssh_deploy', {})).toBeUndefined()
+    expect(nodeSummary('murphysec_scan', { policy: 'advisory', projects_name: 'payment' })).toBe('旁路告警 · payment')
+    expect(nodeSummary('codeql_scan', { policy: 'enforcing', auto_enable_branches: 'master' })).toBe('阻断门禁 · master')
+    expect(nodeSummary('sonarqube_scan', { policy: 'advisory', project_type: 'java' })).toBe('旁路告警 · Java')
   })
 })
 

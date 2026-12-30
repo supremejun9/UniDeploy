@@ -123,6 +123,11 @@ func TestRouterFullAuditCoverageAndV2RouteContracts(t *testing.T) {
 		http.MethodPost + " /api/v1/release-trains/:id/advance",
 		http.MethodPost + " /api/v1/release-trains/:id/rollback",
 		http.MethodPost + " /api/v1/webhooks/gitops",
+		http.MethodGet + " /api/v1/settings/security-scanners",
+		http.MethodPut + " /api/v1/settings/security-scanners",
+		http.MethodPost + " /api/v1/settings/security-scanners/test",
+		http.MethodGet + " /api/v1/settings/security-scanners-summary",
+		http.MethodGet + " /api/v1/pipeline-run-nodes/:id/sarif",
 	} {
 		if !registered[mustExist] {
 			t.Errorf("expected v2.0 route %q to be registered", mustExist)

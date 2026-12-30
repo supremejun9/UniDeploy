@@ -53,7 +53,7 @@ const runLabels: Record<PipelineRunStatus, string> = {
   pending: '等待执行', running: '运行中', success: '运行成功', failed: '运行失败', aborted: '运行已中止',
 }
 const progressStates = [
-  ['success', '成功'], ['failed', '失败'], ['skipped', '跳过'], ['running', '运行中'], ['pending', '等待'], ['aborted', '中止'],
+  ['success', '成功'], ['warning', '告警'], ['failed', '失败'], ['skipped', '跳过'], ['running', '运行中'], ['pending', '等待'], ['aborted', '中止'],
 ] as const
 
 export type RunFlowNode = Node<RunNodeData, 'runNode'>
@@ -61,7 +61,7 @@ export type RunStageFlowNode = StageFlowNode
 export type RunViewNode = RunFlowNode | RunStageFlowNode
 
 const isTerminalNodeStatus = (s: PipelineNodeRunStatus): boolean =>
-  s === 'success' || s === 'failed' || s === 'skipped' || s === 'aborted'
+  s === 'success' || s === 'warning' || s === 'failed' || s === 'skipped' || s === 'aborted'
 
 /** SSE 状态覆盖项：带接收时刻，用于与轮询快照按时间先后裁决 */
 export interface StatusOverride {
@@ -452,7 +452,15 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
   }, [models, logNodeId])
   const run = runQuery.data
   const counts = useMemo(() => {
-    const values: Record<PipelineNodeRunStatus, number> = { pending: 0, running: 0, success: 0, failed: 0, skipped: 0, aborted: 0 }
+    const values: Record<PipelineNodeRunStatus, number> = {
+      pending: 0,
+      running: 0,
+      success: 0,
+      warning: 0,
+      failed: 0,
+      skipped: 0,
+      aborted: 0,
+    }
     for (const view of views) values[view.status]++
     return values
   }, [views])
@@ -604,9 +612,19 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
             )}
             <strong>运行详情</strong>
           </nav>
-          <span className="ud-dag-run-status" data-status={run?.status} data-testid="run-status">
+          <span
+            className="ud-dag-run-status"
+            data-status={run?.status === 'success' && (run.has_warning || counts.warning > 0) ? 'warning' : run?.status}
+            data-testid="run-status"
+          >
             {runIcon}
-            {run ? runLabels[run.status] : runError ? '运行状态未知' : '加载运行状态'}
+            {run
+              ? run.status === 'success' && (run.has_warning || counts.warning > 0)
+                ? '运行完成 · 含安全告警'
+                : runLabels[run.status]
+              : runError
+                ? '运行状态未知'
+                : '加载运行状态'}
           </span>
           <span className="ud-dag-run-id ud-mono" title={runId}>{runId.slice(0, 12)}</span>
           <div className="ud-dag-topbar-meta">
@@ -790,6 +808,7 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp,
                   </div>
                   <div className="ud-run-legend" aria-hidden="true">
                     <span><i data-status="success" />成功</span>
+                    <span><i data-status="warning" />告警</span>
                     <span><i data-status="running" />运行中</span>
                     <span><i data-status="failed" />失败</span>
                     <span><i data-status="pending" />等待/跳过</span>

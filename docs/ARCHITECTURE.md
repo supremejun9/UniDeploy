@@ -76,7 +76,7 @@ flowchart TB
         poller["部署轮询 / Webhook / reconciler / 5m 稳定观察窗"]
     end
     subgraph data["数据层"]
-        pg[("PostgreSQL 15（87 迁移，0001~0088）")]
+        pg[("PostgreSQL 15（89 迁移，0001~0090）")]
         redis[("Redis 7（票据 / 限流 / 分支级 GitOps 锁 / jti 吊销）")]
         s3[("对象存储 S3 / MinIO（工作区 / 制品 / 备份）")]
     end
@@ -262,7 +262,7 @@ flowchart TD
 
 ## 9. 数据模型（核心 ER）
 
-**图型**：erDiagram。**说明**：核心表关系（省略字段，只画关系）；迁移基线 `0001~0088`（共 87 个迁移脚本，`0050` 历史永久缺号）。
+**图型**：erDiagram。**说明**：核心表关系（省略字段，只画关系）；迁移基线 `0001~0090`（共 89 个迁移脚本，`0050` 历史永久缺号）。
 
 ```mermaid
 erDiagram

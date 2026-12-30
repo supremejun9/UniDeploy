@@ -72,13 +72,17 @@ func (s *CredentialExpiryScanner) ScanOnce(ctx context.Context) (int, error) {
 			continue
 		}
 
+		expLoc, locErr := time.LoadLocation("Asia/Shanghai")
+		if locErr != nil {
+			expLoc = time.FixedZone("UTC+8", 8*3600)
+		}
 		payload := model.JSONValue{
 			"resource_type":   credentialCategoryLabel(item.Category),
 			"kind":            item.Category,
 			"credential_id":   item.ID,
 			"sub_type":        item.SubType,
 			"name":            item.Name,
-			"expires_at":      item.ExpiresAt.In(now.Location()).Format("2006-01-02 15:04"),
+			"expires_at":      item.ExpiresAt.In(expLoc).Format("2006-01-02 15:04") + " (UTC+8)",
 			"days_remaining":  item.DaysRemaining,
 			"expired":         item.Expired,
 			"idempotency_key": idemKey,

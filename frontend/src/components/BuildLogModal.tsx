@@ -17,7 +17,7 @@ import { BUILD_STATUS_TEXT } from './ui/statusMeta'
 import { ui } from '../theme/tokens'
 
 /** 终态集合：进入终态后头部显示「已结束（日志快照）」 */
-const TERMINAL_STATUSES = new Set(['success', 'failed', 'aborted', 'skipped', 'rollback'])
+const TERMINAL_STATUSES = new Set(['success', 'warning', 'failed', 'aborted', 'skipped', 'rollback'])
 /** 默认关键行高亮：常量引用避免每次渲染触发 LogViewer 行重算 */
 const DEFAULT_HIGHLIGHT_KEYWORDS = ['SUCCESS', '构建完成']
 

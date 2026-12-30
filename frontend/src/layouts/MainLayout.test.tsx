@@ -9,7 +9,10 @@ import { useThemeStore } from '../stores/themeStore'
 import * as deploymentsApi from '../api/deployments'
 import * as pipelinesApi from '../api/pipelines'
 
-vi.mock('../api/auth', () => ({ logout: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('../api/auth', () => ({
+  logout: vi.fn().mockResolvedValue(undefined),
+  fetchProfile: vi.fn().mockResolvedValue(null),
+}))
 vi.mock('../api/applications', () => ({
   getApplication: vi.fn().mockRejectedValue(new Error('应用不存在')),
   listApplicationOptions: vi.fn().mockResolvedValue([]),

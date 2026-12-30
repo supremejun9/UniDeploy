@@ -28,7 +28,7 @@ interface NodeLogDrawerProps {
 const RECONNECT_DELAY_MS = 3000
 /** 错误行高亮关键词：常量引用，避免日志流式更新时重复扫描 */
 const ERROR_KEYWORDS = ['error', 'failed', '失败', '异常', 'exception', 'traceback', 'fatal']
-const TERMINAL_STATUSES = new Set(['success', 'failed', 'aborted', 'skipped'])
+const TERMINAL_STATUSES = new Set(['success', 'warning', 'failed', 'aborted', 'skipped'])
 
 /**
  * 节点日志面板：在运行页右侧 Dock 内展示，统一走节点 WS（后端对终态节点回放 log_snapshot，

@@ -44,7 +44,7 @@ export const queryKeys = {
   },
   releaseTrains: {
     all: ['release-trains'] as const,
-    detail: (id: string) => ['release-train', id] as const,
+    detail: (id: string) => ['release-trains', 'detail', id] as const,
   },
   baseImages: {
     all: ['base-images'] as const,

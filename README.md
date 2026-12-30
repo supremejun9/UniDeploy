@@ -118,7 +118,7 @@ UniDeploy/
 │   │                             #   takeover/eventbus/poller/leader/dashboard/handler/service/
 │   │                             #   repository/model/router/middleware/metrics/netguard 等）
 │   ├── pkg/                      # 通用库（crypto/database/errx/jwtx/logger/response/rt/safego）
-│   ├── migrations/0001~0088     # 87 个幂等迁移脚本（0050 历史缺号；v2.0 0085~0088 含原生 Kustomize/项目组/加密 Secret/组合发版单/定时休眠/Tag 触发）
+│   ├── migrations/0001~0090     # 89 个幂等迁移脚本（0050 历史缺号；v2.0 0085~0090 含原生 Kustomize/项目组/加密 Secret/组合发版单/DevSecOps 安全扫描）
 │   └── tests/                    # integration（真实 PG + 模拟 K8s/ArgoCD/Jenkins）/ e2e 冒烟
 ├── frontend/                     # React 前端（Vite 构建，src/{api,components,pages,router,stores,types}）
 ├── deploy/                       # 一键部署与基础设施清单
@@ -227,7 +227,7 @@ cd frontend && npm run lint && npm test && npm run build
 - e2e 冒烟（`backend/tests/e2e`）：进程内全链路 登录 → 构建 → 审批 → 部署 → 回滚，纳入发布门禁
 - 前端：Vitest 单测（103 文件 / 813+ 用例）+ Playwright 冒烟（`frontend/e2e`）
 - CI（`.github/workflows/ci.yml`）：gofmt / golangci-lint / go vet / govulncheck / trivy / `-race` 默认并行测试 / 漂移比对 / 覆盖率门禁 / promtool、`kubeconform -strict`（全 overlay + 5 份独立 K8s 清单 + `unideployctl.sh --render-only` 渲染冒烟 + 负向样例）与备份脚本 32 项回归 / 前端 lint+test+build / npm audit 阻断；E2E 门禁通过后 `main` 才构建推送 GHCR 镜像
-- 当前基线（v2.0.0，迁移 `0001~0088`）：后端全包单测 + 全量集成测试 + `-race` 并行全绿；前端 Vitest + tsc + eslint 0 错误
+- 当前基线（v2.0.0，迁移 `0001~0090`）：后端全包单测 + 全量集成测试 + `-race` 并行全绿；前端 Vitest + tsc + eslint 0 错误
 
 ## 数据库迁移
 

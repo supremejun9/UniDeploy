@@ -200,6 +200,26 @@ func (m *memStore) SaveNodeOutputs(_ context.Context, nodeRunID uuid.UUID, outpu
 	return errors.New("run node 不存在")
 }
 
+func (m *memStore) SkipNodePassThrough(_ context.Context, nodeRunID uuid.UUID, reason string, finishedAt time.Time, _ RunLease) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, rn := range m.runNodes {
+		for _, n := range rn {
+			if n.ID == nodeRunID.String() {
+				n.Status = model.NodeStatusSkipped
+				n.FinishedAt = &finishedAt
+				n.Outputs = model.JSONMap{
+					"__skip_mode":   "pass_through",
+					"__skip_reason": reason,
+				}
+				m.events = append(m.events, sinkEvent{nodeRunID: nodeRunID, status: model.NodeStatusSkipped})
+				return nil
+			}
+		}
+	}
+	return errors.New("run node 不存在")
+}
+
 func (m *memStore) FinishRun(_ context.Context, runID uuid.UUID, status string, _ RunLease) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -207,6 +227,14 @@ func (m *memStore) FinishRun(_ context.Context, runID uuid.UUID, status string, 
 	if run.CancelRequested {
 		status = model.PipelineRunStatusAborted
 	}
+	warnCount := 0
+	for _, rn := range m.runNodes[runID] {
+		if rn.Status == model.NodeStatusWarning {
+			warnCount++
+		}
+	}
+	run.HasWarning = warnCount > 0
+	run.WarningCount = warnCount
 	run.Status = status
 	run.CancelRequested = false
 	return status, nil
@@ -220,8 +248,10 @@ func (m *memStore) PrepareRunRetry(_ context.Context, runID uuid.UUID) (bool, er
 		return false, nil
 	}
 	run.Status = model.PipelineRunStatusRunning
+	run.HasWarning = false
+	run.WarningCount = 0
 	for _, rn := range m.runNodes[runID] {
-		if rn.Status != model.NodeStatusSuccess {
+		if rn.Status != model.NodeStatusSuccess && rn.Status != model.NodeStatusWarning {
 			rn.Status = model.NodeStatusPending
 			rn.Attempt++
 		}

@@ -491,13 +491,13 @@ export default function HomePage() {
     ) {
       return
     }
-    const id = window.setInterval(() => {
+    const id = window.setTimeout(() => {
       setWbView((cur) => {
         const idx = WORKBENCH_ORDER.indexOf(cur)
         return WORKBENCH_ORDER[(idx + 1) % WORKBENCH_ORDER.length]
       })
     }, 5500)
-    return () => window.clearInterval(id)
+    return () => window.clearTimeout(id)
   }, [autoCycle, wbHover, wbView])
 
   useEffect(() => {

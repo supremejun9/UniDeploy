@@ -14,6 +14,26 @@ func WorkspaceObjectKey(runID, nodeRunID uuid.UUID) string {
 	return "runs/" + runID.String() + "/ws-" + nodeRunID.String() + ".tar.gz"
 }
 
+// CompiledWorkspaceObjectKey java_compile 节点编译后工作区对象键（存于临时工作区桶，run 成功后自动回收）
+func CompiledWorkspaceObjectKey(runID, nodeRunID uuid.UUID) string {
+	return "runs/" + runID.String() + "/compiled-ws-" + nodeRunID.String() + ".tar.gz"
+}
+
+// CodeQLDatabaseObjectKey java_compile 节点采集的 CodeQL 数据库压缩包对象键（存于临时工作区桶）
+func CodeQLDatabaseObjectKey(runID, nodeRunID uuid.UUID) string {
+	return "runs/" + runID.String() + "/codeql-db-" + nodeRunID.String() + ".tar.gz"
+}
+
+// BytecodeObjectKey codeql_scan 投产后独立编译模式导出的字节码包对象键（存于临时工作区桶，供下游 SonarQube 消费）
+func BytecodeObjectKey(runID, nodeRunID uuid.UUID) string {
+	return "runs/" + runID.String() + "/bytecode-" + nodeRunID.String() + ".tar.gz"
+}
+
+// SarifArtifactObjectKey codeql_scan 产出的 SARIF 2.1.0 报告对象键（存于持久化制品桶 S3_BUCKET_ARTIFACTS）
+func SarifArtifactObjectKey(runID, nodeRunID uuid.UUID) string {
+	return "runs/" + runID.String() + "/sarif-" + nodeRunID.String() + ".sarif"
+}
+
 // WorkspaceRunPrefix run 工作区对象前缀：回收按前缀删除本次运行全部节点的产物
 func WorkspaceRunPrefix(runID uuid.UUID) string {
 	return "runs/" + runID.String() + "/"

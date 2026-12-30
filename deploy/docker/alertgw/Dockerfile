@@ -11,6 +11,8 @@ COPY go.mod main.go ./
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /alertgw .
 
 FROM ${ALPINE_IMAGE}
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 alertgw
 COPY --from=build /alertgw /alertgw
+USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["/alertgw"]

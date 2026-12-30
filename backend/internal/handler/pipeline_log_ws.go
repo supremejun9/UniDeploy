@@ -43,7 +43,8 @@ func nodeContainers(nodeType string) []string {
 	switch nodeType {
 	case model.NodeTypeBuildKit:
 		return []string{logSourceGit, logSourceBuildkit}
-	case model.NodeTypeShell, model.NodeTypeGitClone, model.NodeTypeSSHDeploy:
+	case model.NodeTypeShell, model.NodeTypeGitClone, model.NodeTypeSSHDeploy,
+		model.NodeTypeJavaCompile, model.NodeTypeMurphySecScan, model.NodeTypeCodeQLScan, model.NodeTypeSonarQubeScan:
 		return []string{logSourceMain}
 	}
 	return nil

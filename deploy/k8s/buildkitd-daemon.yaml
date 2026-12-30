@@ -60,7 +60,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: buildkitd
-          image: moby/buildkit:v0.16.0
+          image: moby/buildkit:buildx-stable-1
           imagePullPolicy: IfNotPresent
           args:
             - "--addr"

@@ -28,6 +28,21 @@ export default function FeatureRoute({
     )
   }
 
+  if (featuresQuery.isError && !featuresQuery.data) {
+    return (
+      <Result
+        status="warning"
+        title="功能开关状态加载失败"
+        subTitle="网络连接波动或服务暂时不可用，请点击重试。"
+        extra={
+          <Button type="primary" loading={featuresQuery.isFetching} onClick={() => void featuresQuery.refetch()}>
+            重试加载
+          </Button>
+        }
+      />
+    )
+  }
+
   const features = featuresQuery.data ?? DEFAULT_PLATFORM_FEATURES
 
   if (!features[feature]) {

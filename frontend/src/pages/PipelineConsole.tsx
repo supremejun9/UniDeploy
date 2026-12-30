@@ -196,33 +196,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     // 有 ID 但名称缺失：应用已被删除，给出可定位的短 ID，而不是笼统的「未知应用」
     return id ? `已删除应用 · ${id.slice(0, 8)}` : '未知应用'
   }
-  const items = useMemo(() => {
-    const q = search?.trim().toLowerCase()
-    const beforeMs = createdBefore && dayjs(createdBefore).isValid() ? dayjs(createdBefore).valueOf() : null
-    if (!q && beforeMs == null) return rawItems
-    return rawItems.filter((run) => {
-      if (beforeMs != null && dayjs(run.created_at).valueOf() > beforeMs) return false
-      if (!q) return true
-      const buildRef = run.jenkins_build_id > 0 ? `#${run.jenkins_build_id}` : run.id
-      const appLabel =
-        run.pipeline?.application?.name ||
-        run.application_name ||
-        (run.pipeline?.application_id && appNameById.get(run.pipeline.application_id)) ||
-        ''
-      const haystack = [
-        appLabel,
-        buildRef,
-        run.triggered_by,
-        run.parameters?.TAG,
-        run.parameters?.IMAGE_TAG,
-        run.failure_detail?.summary,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-      return haystack.includes(q)
-    })
-  }, [rawItems, search, createdBefore, appNameById])
+  const items = rawItems
 
   const statsSummary = useMemo(() => {
     const successCnt = items.filter((r) => r.status === 'success').length

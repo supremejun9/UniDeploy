@@ -57,7 +57,7 @@ export default function TakeoverPreviewPage() {
   const [targetContainers, setTargetContainers] = useState<Record<string, string>>({})
 
   const { data: environments, isLoading: envsLoading } = useQuery({
-    queryKey: ['environments-active-preview'],
+    queryKey: ['environments-active'],
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: !!envId,
   })

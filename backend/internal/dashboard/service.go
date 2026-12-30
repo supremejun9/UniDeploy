@@ -201,11 +201,21 @@ func (s *Service) cachedOverview() *OverviewResult {
 	return nil
 }
 
+func dashboardReportLocation() *time.Location {
+	loc, err := time.LoadLocation(reportTimeZone)
+	if err != nil {
+		return time.FixedZone("CST", 8*3600)
+	}
+	return loc
+}
+
 func (s *Service) overview(ctx context.Context) (*OverviewResult, error) {
 	result := &OverviewResult{}
-	startOfDay := time.Now().UTC().Truncate(24 * time.Hour)
-	startOfYesterday := startOfDay.Add(-24 * time.Hour)
-	thirtyDaysAgo := time.Now().UTC().Add(-30 * 24 * time.Hour)
+	loc := dashboardReportLocation()
+	nowLocal := time.Now().In(loc)
+	startOfDay := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
+	startOfYesterday := startOfDay.AddDate(0, 0, -1)
+	thirtyDaysAgo := nowLocal.Add(-30 * 24 * time.Hour)
 
 	var deployStats, buildStats overviewTableStats
 	// 每表一条聚合 SQL：单请求连接占用峰值 3（原 9 路并行会打满 25 连接池），
@@ -653,7 +663,10 @@ func (s *Service) Trends(ctx context.Context, days int) (*TrendsResult, error) {
 	if days > 30 {
 		days = 30
 	}
-	start := time.Now().UTC().AddDate(0, 0, -(days - 1)).Truncate(24 * time.Hour)
+	loc := dashboardReportLocation()
+	nowLocal := time.Now().In(loc)
+	todayLocal := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
+	start := todayLocal.AddDate(0, 0, -(days - 1))
 	deployments, err := s.trendCounts(ctx, "deployment_records", start, days)
 	if err != nil {
 		return nil, err
@@ -672,7 +685,7 @@ func (s *Service) trendCounts(ctx context.Context, table string, start time.Time
 	}
 	if err := s.db.WithContext(ctx).
 		Table(table).
-		Select("TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS count").
+		Select("TO_CHAR(created_at AT TIME ZONE '"+reportTimeZone+"', 'YYYY-MM-DD') AS day, COUNT(*) AS count").
 		Where("created_at >= ?", start).
 		Group("day").
 		Scan(&rows).Error; err != nil {

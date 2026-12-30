@@ -145,6 +145,19 @@ export default function ArtifactsPage() {
   }, [repos, repoParam])
   const selectedRepoId = selectedRepo?.id ?? null
 
+  useEffect(() => {
+    if (
+      repoParam &&
+      repos.length > 0 &&
+      selectedRepo &&
+      selectedRepo.id !== repoParam &&
+      selectedRepo.name !== repoParam
+    ) {
+      updateUrlParams({ repo: selectedRepo.id, page: 1 })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repoParam, repos, selectedRepo])
+
   const artifactsQuery = useQuery({
     queryKey: ['repository-artifacts', selectedRepoId, page, pageSize, search],
     queryFn: () => listArtifacts(selectedRepoId!, { page, page_size: pageSize, search }),

@@ -17,6 +17,7 @@ import {
   Button,
   Dropdown,
   Form,
+  Modal,
   Skeleton,
   Space,
   Table,
@@ -29,6 +30,7 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import {
   getApplicationPipeline,
+  extractPostScanConflict,
   extractTriggerFailure,
   listPipelineNodes,
   listPipelineRuns,
@@ -212,8 +214,16 @@ export default function PipelinePanel({
     switch (nodeType) {
       case 'git_clone':
         return '拉取代码'
+      case 'java_compile':
+        return 'Java 编译'
       case 'buildkit':
         return '构建镜像'
+      case 'murphysec_scan':
+        return '墨菲安全'
+      case 'codeql_scan':
+        return 'CodeQL 审计'
+      case 'sonarqube_scan':
+        return 'SonarQube'
       case 'argocd_deploy':
         return '发布到 K8s'
       case 'ssh_deploy':
@@ -336,11 +346,27 @@ export default function PipelinePanel({
     },
   })
 
+  const buildTriggerParams = (values: TriggerFormValues, extra?: Record<string, string>) => {
+    const params = pairsToRecord(values.params)
+    if (values.branch_tag) params.TAG = values.branch_tag
+    if (values.skip_security_scan) {
+      params.SKIP_SECURITY_SCAN = 'true'
+    } else {
+      if (values.run_component_scan === false) params.RUN_COMPONENT_SCAN = 'false'
+      if (values.run_sonarqube_scan === false) params.RUN_SONARQUBE_SCAN = 'false'
+      if (values.enable_codeql_scan === 'true' || values.enable_codeql_scan === 'false') {
+        params.ENABLE_CODEQL_SCAN = values.enable_codeql_scan
+      }
+    }
+    return extra ? { ...params, ...extra } : params
+  }
+
   const triggerMutation = useMutation({
-    mutationFn: (values: TriggerFormValues) => {
-      const params = pairsToRecord(values.params)
-      // 分支/Tag 下拉选择后自动以 TAG 参数传给 Jenkins，无需手动添加参数
-      if (values.branch_tag) params.TAG = values.branch_tag
+    mutationFn: (payload: { values: TriggerFormValues; supersedePostScan?: boolean }) => {
+      const params = buildTriggerParams(
+        payload.values,
+        payload.supersedePostScan ? { SUPERSEDE_POST_SCAN: 'true' } : undefined,
+      )
       return triggerPipelineBuild(pipeline!.id, params)
     },
     onSuccess: async (run) => {
@@ -358,7 +384,19 @@ export default function PipelinePanel({
       setHighlightRunId(run.id)
       window.setTimeout(() => setHighlightRunId(null), 30000)
     },
-    onError: async (error) => {
+    onError: async (error, variables) => {
+      const postScanConflict = extractPostScanConflict(error)
+      if (postScanConflict && !variables.supersedePostScan) {
+        Modal.confirm({
+          title: '上一轮发布正在执行投产后安全扫描',
+          content:
+            '上一轮发布的容器部署已全部成功完成，当前仅剩后台旁路安全/质量扫描在运行。是否立即终止上一轮后置扫描并启动本次新构建？',
+          okText: '终止后置扫描并立即构建',
+          cancelText: '等待扫描结束',
+          onOk: () => triggerMutation.mutate({ values: variables.values, supersedePostScan: true }),
+        })
+        return
+      }
       // 触发失败：展示简短原因，并凭 run_id 直接打开对应失败记录
       const failure = extractTriggerFailure(error)
       if (failure) {
@@ -414,8 +452,22 @@ export default function PipelinePanel({
   }
 
   const openTrigger = (parameters: Record<string, string> = {}) => {
-    const { TAG: tag, ...params } = parameters
-    triggerForm.setFieldsValue({ params: recordToPairs(params), branch_tag: tag })
+    const {
+      TAG: tag,
+      SKIP_SECURITY_SCAN: skipSec,
+      RUN_COMPONENT_SCAN: runComp,
+      ENABLE_CODEQL_SCAN: enableCql,
+      RUN_SONARQUBE_SCAN: runSonar,
+      ...params
+    } = parameters
+    triggerForm.setFieldsValue({
+      params: recordToPairs(params),
+      branch_tag: tag,
+      skip_security_scan: skipSec === 'true',
+      run_component_scan: runComp !== 'false',
+      enable_codeql_scan: enableCql === 'true' || enableCql === 'false' ? enableCql : 'auto',
+      run_sonarqube_scan: runSonar !== 'false',
+    })
     setTriggerOpen(true)
   }
 
@@ -508,8 +560,19 @@ export default function PipelinePanel({
     {
       title: '状态',
       dataIndex: 'status',
-      width: 92,
-      render: (s: PipelineRunStatus) => <StatusTag status={s} text={BUILD_STATUS_TEXT[s]} />,
+      width: 126,
+      render: (s: PipelineRunStatus, record) => (
+        <Space size={4} wrap>
+          <StatusTag status={s} text={BUILD_STATUS_TEXT[s]} />
+          {record.has_warning && (
+            <Tooltip title={`包含 ${record.warning_count ?? 1} 个安全/代码质量告警节点（未阻断发布）`}>
+              <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                告警{record.warning_count && record.warning_count > 1 ? ` ×${record.warning_count}` : ''}
+              </Tag>
+            </Tooltip>
+          )}
+        </Space>
+      ),
     },
     {
       title: '耗时',
@@ -759,12 +822,13 @@ export default function PipelinePanel({
         open={triggerOpen}
         form={triggerForm}
         pipeline={pipeline}
+        dagNodes={dagNodesQuery.data}
         gitRefs={gitRefsQuery.data}
         gitRefsFetching={gitRefsQuery.isFetching}
         gitRefsError={gitRefsQuery.error}
         submitting={triggerMutation.isPending}
         onCancel={() => setTriggerOpen(false)}
-        onSubmit={(values) => triggerMutation.mutate(values)}
+        onSubmit={(values) => triggerMutation.mutate({ values })}
       />
 
       {logsRun && (

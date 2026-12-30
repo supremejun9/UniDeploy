@@ -40,6 +40,13 @@ func (m *failPersistStore) SaveNodeOutputs(ctx context.Context, id uuid.UUID, ou
 	return m.memStore.SaveNodeOutputs(ctx, id, outputs, lease)
 }
 
+func (m *failPersistStore) SkipNodePassThrough(ctx context.Context, id uuid.UUID, reason string, finishedAt time.Time, lease RunLease) error {
+	if m.failTerminal {
+		return errors.New("db jitter")
+	}
+	return m.memStore.SkipNodePassThrough(ctx, id, reason, finishedAt, lease)
+}
+
 // withStore 用指定 RunStore 重建引擎（执行器接线与 newFixture 一致）
 func withStore(f *fixture, store RunStore, execByNode map[string]func(ctx context.Context, tc *TaskContext) error) {
 	f.engine = NewEngine(store, f.sink, LeaseConfig{})

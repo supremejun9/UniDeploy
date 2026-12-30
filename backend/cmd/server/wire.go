@@ -340,6 +340,8 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	pipelineSvc.RegisterProvider(nativeProvider)
 
 	storeClient := initWorkspaceStore(cfg)
+	reportStore := initSecurityReportStore(cfg)
+	pipelineSvc.SetReportStore(reportStore)
 
 	deployHostRepo := repository.NewDeployHostRepository(db)
 	envSvc.SetDeployHosts(deployHostRepo)
@@ -374,11 +376,36 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 		}, nil
 	})
 	dagEngine.RegisterExecutor(sshDeployExec)
-	dagEngine.RegisterExecutor(executors.NewGitCloneExecutor(nativeClusterResolver, pipelineRepo, nativeProvider, storeClient))
+	gitCloneExec := executors.NewGitCloneExecutor(nativeClusterResolver, pipelineRepo, nativeProvider, storeClient)
+	gitCloneExec.SetApplications(appRepo)
+	dagEngine.RegisterExecutor(gitCloneExec)
 	if storeClient.Enabled() {
 		dagEngine.SetWorkspaceReleaser(workspaceReleaser{store: storeClient})
 		retentionSvc.SetWorkspaceStore(storeClient)
 	}
+
+	secExecDeps := executors.SecurityExecutorDeps{
+		Resolver:       nativeClusterResolver,
+		Runs:           pipelineRepo,
+		Apps:           appRepo,
+		BuildCreds:     buildCredentialRepo,
+		Provider:       nativeProvider,
+		Settings:       settingSvc,
+		WorkspaceStore: storeClient,
+		ReportStore:    reportStore,
+	}
+	initialMaxCodeQL := 2
+	if secSaved, serr := settingSvc.LoadSecurityScannersSettings(context.Background()); serr == nil && secSaved != nil && secSaved.CodeQL.MaxConcurrentJobs > 0 {
+		initialMaxCodeQL = secSaved.CodeQL.MaxConcurrentJobs
+	}
+	codeqlLimiter := executors.NewCodeQLConcurrencyLimiter(initialMaxCodeQL)
+	settingSvc.SetSecurityScannersApply(func(ss model.SecurityScannersSettings) {
+		codeqlLimiter.UpdateMax(ss.CodeQL.MaxConcurrentJobs)
+	})
+	dagEngine.RegisterExecutor(executors.NewJavaCompileExecutor(secExecDeps))
+	dagEngine.RegisterExecutor(executors.NewMurphySecExecutor(secExecDeps))
+	dagEngine.RegisterExecutor(executors.NewCodeQLExecutor(secExecDeps, codeqlLimiter))
+	dagEngine.RegisterExecutor(executors.NewSonarQubeExecutor(secExecDeps))
 
 	pipelineApprovalRepo := repository.NewPipelineApprovalRepository(db)
 	pipelineApprovalRepo.SetEventSink(eventRepo)
@@ -686,6 +713,30 @@ func initWorkspaceStore(cfg *config.Config) *storage.Client {
 		}
 	}
 	return storeClient
+}
+
+func initSecurityReportStore(cfg *config.Config) *storage.Client {
+	reportStore, err := storage.New(storage.Config{
+		Endpoint:        cfg.S3.Endpoint,
+		PresignEndpoint: cfg.S3.PresignEndpoint,
+		AccessKey:       cfg.S3.AccessKey,
+		SecretKey:       cfg.S3.SecretKey,
+		Bucket:          cfg.S3.BucketArtifacts,
+		Secure:          cfg.S3.Secure,
+		Region:          cfg.S3.Region,
+		BucketLookup:    cfg.S3.BucketLookup,
+		SkipMakeBucket:  cfg.S3.SkipMakeBucket,
+	})
+	if err != nil {
+		logger.L.Warn("安全报告持久化对象存储初始化失败，CodeQL SARIF 归档不可用", zap.Error(err))
+		return &storage.Client{}
+	}
+	if reportStore.Enabled() {
+		if err := reportStore.EnsureBucket(context.Background()); err != nil {
+			logger.L.Warn("安全报告制品桶不可用（SARIF 报告归档将失败）", zap.String("bucket", reportStore.Bucket()), zap.Error(err))
+		}
+	}
+	return reportStore
 }
 
 func bootstrapRuntimeSettingsAndSeeds(rootCtx context.Context, cfg *config.Config, db *gorm.DB, authSvc *service.AuthService, settingSvc *service.SettingService) {

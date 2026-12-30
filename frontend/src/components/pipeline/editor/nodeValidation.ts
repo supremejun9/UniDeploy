@@ -35,6 +35,9 @@ const FIELD_LABELS: Record<string, string> = {
   source: '源码来源',
   context_dir: '构建上下文目录',
   script: '脚本',
+  policy: '阻断策略',
+  threads: 'CodeQL 线程数',
+  ram_mb: 'CodeQL 内存上限',
 }
 
 const labelOf = (field: string): string => FIELD_LABELS[field] ?? field
@@ -226,6 +229,30 @@ export function nodeConfigErrors(
       const connErrors = sshFieldErrors(config)
       for (const [field, message] of Object.entries(connErrors)) push(out, field, message)
       sshTargetIssues(config, out)
+      break
+    }
+    case 'java_compile':
+    case 'murphysec_scan':
+    case 'sonarqube_scan': {
+      const policy = trimmed(config, 'policy')
+      if (policy && policy !== 'advisory' && policy !== 'enforcing') {
+        push(out, 'policy', '阻断策略仅支持 advisory（旁路告警）或 enforcing（严格阻断）')
+      }
+      break
+    }
+    case 'codeql_scan': {
+      const policy = trimmed(config, 'policy')
+      if (policy && policy !== 'advisory' && policy !== 'enforcing') {
+        push(out, 'policy', '阻断策略仅支持 advisory（旁路告警）或 enforcing（严格阻断）')
+      }
+      const threads = trimmed(config, 'threads')
+      if (threads && (!/^\d+$/.test(threads) || Number(threads) < 1 || Number(threads) > 16)) {
+        push(out, 'threads', 'CodeQL 线程数须在 1 ~ 16 之间')
+      }
+      const ram = trimmed(config, 'ram_mb')
+      if (ram && (!/^\d+$/.test(ram) || Number(ram) < 2048 || Number(ram) > 32768)) {
+        push(out, 'ram_mb', 'CodeQL 内存上限须在 2048 ~ 32768 MB 之间')
+      }
       break
     }
   }

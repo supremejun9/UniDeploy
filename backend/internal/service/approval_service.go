@@ -162,7 +162,6 @@ func (s *ApprovalService) Approve(ctx context.Context, deploymentID string, user
 	// 单级路径 / 链收尾：部署已进入 approved，异步执行实际部署（不绑定 HTTP ctx：
 	// 客户端断开/刷新不中断部署）；链模式中间步骤（推进 / all 记录一票）不触发执行
 	if record.Status == model.DeploymentStatusApproved {
-		record.Status = model.DeploymentStatusApproved
 		// 异步执行部署（ArgoCD 调用 + 轮询）：审批请求立即返回 approved 记录，
 		// 执行失败时 ExecuteApprovedDeployment 内部会将记录置为 failed 并通知；
 		// 部署终态通知由终态收敛路径（publishTerminalEvent）负责。

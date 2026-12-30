@@ -3,6 +3,7 @@ import {
   CheckCircleFilled,
   ClockCircleOutlined,
   CloseCircleFilled,
+  ExclamationCircleFilled,
   FileTextOutlined,
   LoadingOutlined,
   MinusCircleOutlined,
@@ -64,16 +65,35 @@ function LiveDuration({ node }: { node: PipelineRunNodeView }) {
 function deriveColStatus(nodes: PipelineRunNodeView[]): PipelineNodeRunStatus {
   if (nodes.some((n) => n.status === 'failed')) return 'failed'
   if (nodes.some((n) => n.status === 'running')) return 'running'
+  if (nodes.some((n) => n.status === 'warning') && nodes.every((n) => n.status === 'success' || n.status === 'warning' || n.status === 'skipped')) {
+    return 'warning'
+  }
   if (nodes.length > 0 && nodes.every((n) => n.status === 'success')) return 'success'
   if (nodes.some((n) => n.status === 'aborted')) return 'aborted'
   if (nodes.length > 0 && nodes.every((n) => n.status === 'skipped')) return 'skipped'
   return 'pending'
 }
 
-/** 提取卡片中部一行摘要：优先展示真实运行产出（Commit/镜像/审批人/部署ID），回退到节点配置摘要 */
+/** 提取卡片中部一行摘要：优先展示真实运行产出（Commit/镜像/扫描结果/审批人/部署ID），回退到节点配置摘要 */
 function runCardSummary(node: PipelineRunNodeView): string {
   const outputs = node.outputs ?? {}
+  if (node.status === 'skipped' && typeof outputs.__skip_reason === 'string' && outputs.__skip_reason) {
+    return outputs.__skip_reason
+  }
   if (typeof outputs.IMAGE_REF === 'string' && outputs.IMAGE_REF) return outputs.IMAGE_REF
+  if (typeof outputs.CODEQL_ISSUE_COUNT === 'string' && outputs.CODEQL_ISSUE_COUNT !== '') {
+    const cnt = Number(outputs.CODEQL_ISSUE_COUNT)
+    return cnt > 0 ? `检出 ${cnt} 项安全风险 · SARIF 已归档` : 'CodeQL 0 漏洞 · SARIF 已归档'
+  }
+  if (typeof outputs.SONAR_QUALITY_GATE === 'string' && outputs.SONAR_QUALITY_GATE) {
+    return `质量门禁: ${outputs.SONAR_QUALITY_GATE}`
+  }
+  if (typeof outputs.MURPHYSEC_STATUS === 'string' && outputs.MURPHYSEC_STATUS) {
+    return outputs.MURPHYSEC_STATUS === 'ok' ? '依赖组件扫描通过' : `组件扫描: ${outputs.MURPHYSEC_STATUS}`
+  }
+  if (typeof outputs.COMPILED_WORKSPACE_REF === 'string' && outputs.COMPILED_WORKSPACE_REF) {
+    return outputs.CODEQL_ENABLED === 'true' ? '编译完成 · CodeQL 已采集' : 'Maven 编译完成'
+  }
   if (typeof outputs.GIT_COMMIT === 'string' && outputs.GIT_COMMIT) {
     const ref = typeof node.config_snapshot?.git_ref === 'string' && node.config_snapshot.git_ref
       ? `${node.config_snapshot.git_ref} · `
@@ -100,6 +120,7 @@ function runCardSummary(node: PipelineRunNodeView): string {
 
 function StatusCornerIcon({ status }: { status: PipelineNodeRunStatus }) {
   if (status === 'success') return <CheckCircleFilled aria-hidden="true" />
+  if (status === 'warning') return <ExclamationCircleFilled aria-hidden="true" />
   if (status === 'failed') return <CloseCircleFilled aria-hidden="true" />
   if (status === 'running') return <LoadingOutlined spin aria-hidden="true" />
   if (status === 'skipped' || status === 'aborted') return <MinusCircleOutlined aria-hidden="true" />

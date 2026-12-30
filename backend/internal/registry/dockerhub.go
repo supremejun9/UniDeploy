@@ -245,7 +245,12 @@ func (c *DockerHubClient) ListTags(ctx context.Context, repo string, limit int) 
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[i], _ = c.fetchTagDetail(ctx, escapedRepo, name, token)
+			detail, ok := c.fetchTagDetail(ctx, escapedRepo, name, token)
+			if !ok {
+				results[i] = TagInfo{Tag: name}
+				return
+			}
+			results[i] = detail
 		})
 	}
 	wg.Wait()

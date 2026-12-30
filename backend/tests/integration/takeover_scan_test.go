@@ -36,8 +36,13 @@ func TestTakeoverScan(t *testing.T) {
 	)
 	fx.argo.AddApp("argo-managed-app")
 
-	t.Run("developer 可扫描（environments:view）", func(t *testing.T) {
-		requireEnvelope(t, doRequest(t, fx.server, http.MethodGet, "/api/v1/takeover/scan?env_id="+fx.envID, developerTok, nil), http.StatusOK, 0)
+	t.Run("全局接管工作台拒绝普通 developer，仅允许 ops/admin/environments:manage", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, fx.server, http.MethodGet, "/api/v1/takeover/scan?env_id="+fx.envID, developerTok, nil), http.StatusForbidden, 40301)
+		opsTok, err := testJWT.Generate("00000000-0000-0000-0000-00000000a003", "ops-user", "ops", 0)
+		if err != nil {
+			t.Fatalf("生成 ops Token 失败: %v", err)
+		}
+		requireEnvelope(t, doRequest(t, fx.server, http.MethodGet, "/api/v1/takeover/scan?env_id="+fx.envID, opsTok, nil), http.StatusOK, 0)
 	})
 
 	t.Run("扫描结果与纳管标记", func(t *testing.T) {

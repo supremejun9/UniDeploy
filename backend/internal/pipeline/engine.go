@@ -42,6 +42,51 @@ var (
 	ErrInvalidNode = errors.New("pipeline node invalid")
 )
 
+// AdvisoryWarningError 旁路安全告警非阻断错误（对齐原 Jenkins catchError(stageResult: 'UNSTABLE')）：
+// 执行器返回该错误时，引擎将节点终态置为 NodeStatusWarning，保留全部 outputs 并正常调度下游节点，
+// 不触发全图 fail-fast，同时在 pipeline_runs 聚合标记 has_warning=true / warning_count。
+type AdvisoryWarningError struct {
+	Summary string
+	Cause   error
+}
+
+func (e *AdvisoryWarningError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Cause != nil && e.Summary != "" {
+		return e.Summary + ": " + e.Cause.Error()
+	}
+	if e.Summary != "" {
+		return e.Summary
+	}
+	if e.Cause != nil {
+		return e.Cause.Error()
+	}
+	return "节点执行完成但存在安全/质量告警"
+}
+
+func (e *AdvisoryWarningError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
+
+// NewAdvisoryWarning 构造旁路告警返回错误
+func NewAdvisoryWarning(summary string, cause error) error {
+	return &AdvisoryWarningError{Summary: summary, Cause: cause}
+}
+
+// IsAdvisoryWarning 判断错误是否为旁路告警错误（注意 context.Canceled 仍由调用方优先判为 aborted）
+func IsAdvisoryWarning(err error) (*AdvisoryWarningError, bool) {
+	var target *AdvisoryWarningError
+	if errors.As(err, &target) && target != nil {
+		return target, true
+	}
+	return nil, false
+}
+
 // RunLease 租约凭据：ClaimRun 认领时取得，之后所有落库凭它 fencing——
 // 实现方 WHERE 校验 owner/generation，0 行即失租（ErrLeaseLost）
 type RunLease struct {
@@ -148,6 +193,9 @@ type RunStore interface {
 	AppendNodeLog(ctx context.Context, nodeRunID uuid.UUID, content string, lease RunLease) error
 	// SaveNodeOutputs 覆盖写节点产出（fencing）
 	SaveNodeOutputs(ctx context.Context, nodeRunID uuid.UUID, outputs model.JSONMap, lease RunLease) error
+	// SkipNodePassThrough 条件直通跳过（fencing）：pending → skipped 并原子写入跳过模式与原因，
+	// 引擎递减下游节点入度以继续执行汇合节点（如 CodeQL 未开启但下游 SonarQube 照常运行）
+	SkipNodePassThrough(ctx context.Context, nodeRunID uuid.UUID, reason string, finishedAt time.Time, lease RunLease) error
 	// FinishRun 聚合终态落 pipeline_runs（fencing；仅 active 可收敛，幂等防覆盖），
 	// 返回实际提交的终态；已持久化的取消优先于执行器的本地聚合结果。
 	FinishRun(ctx context.Context, runID uuid.UUID, status string, lease RunLease) (string, error)

@@ -159,17 +159,35 @@ func (l *redisLease) renewLoop() {
 	}
 }
 
-// renewOnce 单次续租：Redis 故障或 token 不符（锁过期被抢占）返回 false
+// renewOnce 单次续租：token 不符（n==0，锁过期被抢占）立即返回 false；
+// 瞬时 Redis 网络错误在剩余 TTL 安全窗口内快速重试最多 2 次，防单次网络抖动误杀在途 Git 提交
 func (l *redisLease) renewOnce() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	n, err := l.locker.renew.Run(ctx, l.locker.rdb, []string{l.key}, l.token,
-		l.locker.ttl.Milliseconds()).Int()
-	if err != nil {
-		logger.L.Warn("GitOps 锁续租异常", zap.String("key", l.key), zap.Error(err))
-		return false
+	retryDelay := l.locker.ttl / 10
+	if retryDelay > 150*time.Millisecond {
+		retryDelay = 150 * time.Millisecond
 	}
-	return n == 1
+	if retryDelay < 5*time.Millisecond {
+		retryDelay = 5 * time.Millisecond
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		n, err := l.locker.renew.Run(ctx, l.locker.rdb, []string{l.key}, l.token,
+			l.locker.ttl.Milliseconds()).Int()
+		cancel()
+		if err == nil {
+			return n == 1
+		}
+		logger.L.Warn("GitOps 锁续租异常",
+			zap.String("key", l.key), zap.Int("attempt", attempt+1), zap.Error(err))
+		if attempt < 2 {
+			select {
+			case <-l.stop:
+				return false
+			case <-time.After(retryDelay):
+			}
+		}
+	}
+	return false
 }
 
 // Acquire 进程内锁的永久租约（无 TTL，不存在丢失）

@@ -94,16 +94,28 @@ else
   done
 fi
 
+read_env_port() {
+  local key="$1" fallback="$2" val=""
+  val="$(grep -E "^${key}=" .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '[:space:]"'"'" || true)"
+  printf '%s' "${val:-$fallback}"
+}
+backend_port="${BACKEND_PORT:-$(read_env_port BACKEND_PORT 8080)}"
+frontend_port="${FRONTEND_PORT:-$(read_env_port FRONTEND_PORT 80)}"
+frontend_url="http://localhost"
+if [ "$frontend_port" != "80" ]; then
+  frontend_url="http://localhost:${frontend_port}"
+fi
+
 echo "正在启动本地发布平台……"
 "${compose[@]}" up -d --no-build postgres redis minio unideploy-backend unideploy-frontend
 echo "正在检查页面资源与数据库连接……"
 frontend_error=""
 for ((attempt=0; attempt<60; attempt++)); do
-  if curl --noproxy '*' -fsS --max-time 2 http://localhost:8080/readyz >/dev/null 2>&1 &&
-     frontend_error="$(bash ./check-frontend.sh 2>&1)"; then
-    echo "启动成功：http://localhost"
+  if curl --noproxy '*' -fsS --max-time 2 "http://localhost:${backend_port}/readyz" >/dev/null 2>&1 &&
+     frontend_error="$(FRONTEND_PORT="$frontend_port" bash ./check-frontend.sh "$frontend_url" 2>&1)"; then
+    echo "启动成功：${frontend_url}"
     # 避免浏览器首次修复前留下的旧 HTML 缓存，后续响应使用 no-store。
-    if [ "${UNIDEPLOY_NO_BROWSER:-0}" != 1 ]; then open "http://localhost/?startup=$(date +%s)"; fi
+    if [ "${UNIDEPLOY_NO_BROWSER:-0}" != 1 ]; then open "${frontend_url}/?startup=$(date +%s)"; fi
     exit 0
   fi
   sleep 2

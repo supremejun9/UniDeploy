@@ -301,8 +301,8 @@ func newScheduler(
 	for _, rn := range runNodes {
 		name := rn.NodeName
 		switch rn.Status {
-		case model.NodeStatusSuccess:
-			status[name] = model.NodeStatusSuccess
+		case model.NodeStatusSuccess, model.NodeStatusWarning:
+			status[name] = rn.Status
 			if len(rn.Outputs) > 0 {
 				out := model.JSONMap{}
 				for k, v := range rn.Outputs {
@@ -321,6 +321,11 @@ func newScheduler(
 			restoredAborted = true
 		case model.NodeStatusSkipped:
 			status[name] = model.NodeStatusSkipped
+			if mode, _ := rn.Outputs["__skip_mode"].(string); mode == "pass_through" {
+				for _, succ := range graph.Children[name] {
+					indegree[succ]--
+				}
+			}
 		case model.NodeStatusRunning:
 			// 重启前在跑：按执行器恢复能力分流——可恢复执行器（部署类，
 			// 外部资源不能回收重跑）携 ResumeRef 重跑复用原资源；
@@ -547,7 +552,8 @@ func (s *scheduler) shouldSkipInBuildOnly(node *model.PipelineNode) bool {
 		return false
 	}
 	switch node.NodeType {
-	case model.NodeTypeArgoCDDeploy, model.NodeTypeSSHDeploy:
+	case model.NodeTypeArgoCDDeploy, model.NodeTypeSSHDeploy,
+		model.NodeTypeMurphySecScan, model.NodeTypeCodeQLScan, model.NodeTypeSonarQubeScan:
 		return true
 	case model.NodeTypeApproval:
 		// 仅跳过构建后、部署前的审批节点；若审批之后仍有 buildkit 构建节点则保留
@@ -599,6 +605,46 @@ func (s *scheduler) executeNode(name string) {
 		return
 	}
 
+	// 条件直通跳过（pass-through skip）：在置 running 前判定（如未开启 CodeQL 或紧急跳过安全扫描），
+	// 原子置 skipped 并放行下游节点入度，使汇合节点（如 SonarQube）不被级联阻塞
+	if node != nil {
+		if condVars, varErr := s.buildVariables(node); varErr == nil {
+			if skip, reason := evaluateNodeSkipCondition(node, condVars); skip {
+				finishedAt := time.Now()
+				line := fmt.Sprintf("[%s] [条件跳过] %s", finishedAt.Format("2006-01-02 15:04:05Z07:00"), RedactLine(reason))
+				s.sink.LogAppended(ctx, s.runID, nodeRunID, line)
+				s.bufferNodeLog(nodeRunID, line)
+				s.flushNodeLog(ctx, nodeRunID)
+				if err := s.persistSkipPassThrough(ctx, nodeRunID, reason, finishedAt); err != nil {
+					if isFencedNodeWrite(err) {
+						s.cancel()
+						return
+					}
+					s.failNodeBeforeExecute(name, nodeRunID, ctx, startedAt,
+						fmt.Errorf("条件跳过节点状态落库失败: %w", err))
+					return
+				}
+				s.mu.Lock()
+				s.nodeStatus[name] = model.NodeStatusSkipped
+				s.outputs[name] = model.JSONMap{
+					"__skip_mode":   "pass_through",
+					"__skip_reason": reason,
+				}
+				for _, succ := range s.graph.Children[name] {
+					if isTerminal(s.nodeStatus[succ]) {
+						continue
+					}
+					s.indegree[succ]--
+					if s.indegree[succ] == 0 {
+						s.spawnLocked(succ)
+					}
+				}
+				s.mu.Unlock()
+				return
+			}
+		}
+	}
+
 	// 状态落库失败即拒绝执行：DB 是恢复的真相源，跟踪断裂时执行副作用节点，
 	// 重启恢复会重跑已执行节点（如重复 deploy）；恢复侧以 DB 态为准
 	if err := s.persistNodeStatus(ctx, nodeRunID, model.NodeStatusRunning, &startedAt, nil, ""); err != nil {
@@ -624,8 +670,8 @@ func (s *scheduler) executeNode(name string) {
 	status := s.resolveTerminal(execErr)
 	finishedAt := time.Now()
 	// 先存产出后落终态：产出写失败时节点落 failed（DB 可重置重跑、产出可再生成），
-	// 若顺序颠倒则 DB 已 success 而产出缺失，重试将跳过本节点、下游变量静默为空
-	if status == model.NodeStatusSuccess && len(outputs) > 0 {
+	// 若顺序颠倒则 DB 已 success/warning 而产出缺失，重试将跳过本节点、下游变量静默为空
+	if (status == model.NodeStatusSuccess || status == model.NodeStatusWarning) && len(outputs) > 0 {
 		if err := s.persistNodeOutputs(ctx, nodeRunID, outputs); err != nil {
 			if isFencedNodeWrite(err) {
 				s.cancel()
@@ -649,6 +695,10 @@ func (s *scheduler) executeNode(name string) {
 	}
 	if status == model.NodeStatusFailed && execErr != nil {
 		s.bufferNodeLog(nodeRunID, RedactLine("[失败] "+execErr.Error()))
+	} else if status == model.NodeStatusWarning && execErr != nil {
+		line := fmt.Sprintf("[%s] %s", finishedAt.Format("2006-01-02 15:04:05Z07:00"), RedactLine("[告警] "+execErr.Error()))
+		s.sink.LogAppended(ctx, s.runID, nodeRunID, line)
+		s.bufferNodeLog(nodeRunID, line)
 	}
 	s.flushNodeLog(ctx, nodeRunID)
 
@@ -656,7 +706,7 @@ func (s *scheduler) executeNode(name string) {
 	s.mu.Lock()
 	s.nodeStatus[name] = status
 	switch status {
-	case model.NodeStatusSuccess:
+	case model.NodeStatusSuccess, model.NodeStatusWarning:
 		if len(outputs) > 0 {
 			s.outputs[name] = outputs
 		}
@@ -714,6 +764,25 @@ func (s *scheduler) persistNodeOutputs(ctx context.Context, nodeRunID uuid.UUID,
 	var err error
 	for i := 0; i < nodePersistAttempts; i++ {
 		if err = s.store.SaveNodeOutputs(ctx, nodeRunID, outputs, s.lease); err == nil {
+			return nil
+		}
+		if isFencedNodeWrite(err) || i == nodePersistAttempts-1 {
+			return err
+		}
+		select {
+		case <-time.After(nodePersistRetryInterval):
+		case <-s.runCtx.Done():
+			return err
+		}
+	}
+	return err
+}
+
+// persistSkipPassThrough 带重试落库条件直通跳过状态
+func (s *scheduler) persistSkipPassThrough(ctx context.Context, nodeRunID uuid.UUID, reason string, finishedAt time.Time) error {
+	var err error
+	for i := 0; i < nodePersistAttempts; i++ {
+		if err = s.store.SkipNodePassThrough(ctx, nodeRunID, reason, finishedAt, s.lease); err == nil {
 			return nil
 		}
 		if isFencedNodeWrite(err) || i == nodePersistAttempts-1 {
@@ -793,7 +862,13 @@ func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID, e
 		WriteLog:      s.writeLogFunc(nodeRunID),
 		SetExternalRef: func(ref string) {
 			externalRef = ref
-			_ = s.store.UpdateNodeStatus(context.WithoutCancel(s.runCtx), nodeRunID, model.NodeStatusRunning, nil, nil, ref, s.lease)
+			if err := s.persistNodeStatus(context.WithoutCancel(s.runCtx), nodeRunID, model.NodeStatusRunning, nil, nil, ref); err != nil && !isFencedNodeWrite(err) {
+				logger.L.Warn("节点外部资源引用落库失败，异常重启时将由 K8s TTL 兜底回收",
+					zap.String("run_id", s.runID.String()),
+					zap.String("node_run_id", nodeRunID.String()),
+					zap.String("external_ref", ref),
+					zap.Error(err))
+			}
 		},
 		ReportOutput: func(key, value string) { outputs[key] = value },
 	}
@@ -817,6 +892,10 @@ func (s *scheduler) buildVariables(node *model.PipelineNode) (map[string]string,
 	s.mu.Lock()
 	for _, dep := range ancestors {
 		for k, v := range s.outputs[dep] {
+			// 引擎内部元数据键（如 __skip_mode / __skip_reason）仅用于运行检查器与重启重放，不注入下游 ${VAR}，避免多路跳过前驱同名键冲突
+			if strings.HasPrefix(k, "__") {
+				continue
+			}
 			val := fmt.Sprintf("%v", v)
 			if prev, ok := producer[k]; ok {
 				if vars[k] != val {
@@ -932,6 +1011,9 @@ func (s *scheduler) resolveTerminal(execErr error) string {
 	if errors.Is(execErr, context.Canceled) || s.runCtx.Err() != nil {
 		return model.NodeStatusAborted
 	}
+	if _, ok := IsAdvisoryWarning(execErr); ok {
+		return model.NodeStatusWarning
+	}
 	return model.NodeStatusFailed
 }
 
@@ -955,7 +1037,7 @@ func (s *scheduler) collectSkippableLocked(from string) []string {
 
 func isTerminal(status string) bool {
 	switch status {
-	case model.NodeStatusSuccess, model.NodeStatusFailed, model.NodeStatusAborted, model.NodeStatusSkipped:
+	case model.NodeStatusSuccess, model.NodeStatusWarning, model.NodeStatusFailed, model.NodeStatusAborted, model.NodeStatusSkipped:
 		return true
 	}
 	return false

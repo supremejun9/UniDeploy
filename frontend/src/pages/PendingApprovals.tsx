@@ -90,13 +90,18 @@ export default function PendingApprovalsPage() {
   }, [data, pipelineQuery.data, tab])
 
   // 记忆最近一次 pending 总数，切到「已通过 / 已拒绝」时标签角标不消失，且不额外发重复轮询
+  const deployTotal = data?.total ?? (data?.items?.length ?? 0)
+  const pipelineTotal = pipelineQuery.data?.total ?? (pipelineQuery.data?.items?.length ?? 0)
+  const totalCombined = deployTotal + pipelineTotal
+  const isTruncated = (data?.total ?? 0) > 50 || (pipelineQuery.data?.total ?? 0) > 50
+
   const rememberedPendingRef = useRef<number | null>(null)
   useEffect(() => {
     if (tab === 'pending' && (data !== undefined || pipelineQuery.data !== undefined)) {
-      rememberedPendingRef.current = items.length
+      rememberedPendingRef.current = totalCombined
     }
-  }, [tab, data, pipelineQuery.data, items.length])
-  const pendingCountBadge = tab === 'pending' ? items.length : rememberedPendingRef.current
+  }, [tab, data, pipelineQuery.data, totalCombined])
+  const pendingCountBadge = tab === 'pending' ? totalCombined : rememberedPendingRef.current
 
   const envOptions = useMemo(() => {
     const map = new Map<string, string>()
@@ -191,11 +196,15 @@ export default function PendingApprovalsPage() {
     }).length
   }, [items, tab, expiresAtByDeploymentId])
 
-  const deployCount = items.filter((e) => e.kind === 'deployment').length
-  const pipelineCount = items.length - deployCount
+  const deployCount = deployTotal
+  const pipelineCount = pipelineTotal
 
   const subtitle = useMemo(() => {
-    if (tab !== 'pending') return `${items.length} 条${TAB_LABEL[tab]}的审批记录`
+    if (tab !== 'pending') {
+      return isTruncated
+        ? `共 ${totalCombined} 条${TAB_LABEL[tab]}记录（当前展示最近 ${items.length} 条）`
+        : `${totalCombined} 条${TAB_LABEL[tab]}的审批记录`
+    }
     if (items.length === 0) return '统一处理部署发布审批与 DAG 流水线人工审批，批准后自动继续执行'
     const first = items[0]
     const firstExpiresAt =
@@ -204,9 +213,9 @@ export default function PendingApprovalsPage() {
         : expiresAtByDeploymentId.get(first.record.id)
     const exp = expiryRemaining(firstExpiresAt)
     return exp
-      ? `${items.length} 条待处理 · 最早一条${exp.text}`
-      : `${items.length} 条待处理 · 最早提交于 ${dayjs(first.createdAt).format('MM-DD HH:mm')}`
-  }, [items, tab, expiresAtByDeploymentId])
+      ? `${totalCombined} 条待处理 · 最早一条${exp.text}`
+      : `${totalCombined} 条待处理 · 最早提交于 ${dayjs(first.createdAt).format('MM-DD HH:mm')}`
+  }, [items, tab, expiresAtByDeploymentId, totalCombined, isTruncated])
 
   const resetFilters = () => {
     setKeyword('')
@@ -233,7 +242,7 @@ export default function PendingApprovalsPage() {
       <div className="ud-statline" style={{ marginBottom: 14 }}>
         <div className="ud-statline-cell">
           <span className="ud-statline-label">{TAB_LABEL[tab]}总数</span>
-          <span className="ud-statline-val">{items.length}</span>
+          <span className="ud-statline-val">{totalCombined}</span>
         </div>
         <div className="ud-statline-cell">
           <span className="ud-statline-label">部署 / 流水线</span>

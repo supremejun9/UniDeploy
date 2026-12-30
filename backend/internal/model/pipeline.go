@@ -44,19 +44,34 @@ func IsValidPipelineProvider(p string) bool {
 
 // DAG 节点类型（pipeline_nodes.node_type），与 pipeline/executors 的执行器注册一致
 const (
-	NodeTypeShell        = "shell"         // 通用脚本节点（单容器 K8s Job，主容器 main）
-	NodeTypeBuildKit     = "buildkit"      // 镜像构建节点（复用 native 构建链路，git-clone → buildkit 两容器）
-	NodeTypeArgoCDDeploy = "argocd_deploy" // 部署节点（走部署记录链路，无 K8s Job 日志流）
-	NodeTypeSSHDeploy    = "ssh_deploy"    // SSH 部署节点（K8s Job 内 ssh 客户端连目标机 docker 部署）
-	NodeTypeGitClone     = "git_clone"     // 源码克隆节点（clone 后打包经对象存储中转给下游构建）
-	NodeTypeNotify       = "notify"        // 消息通知节点（进程内 Webhook POST，无 K8s Job）
-	NodeTypeApproval     = "approval"      // 人工审批节点（阻塞轮询审批单，支持重启重放）
+	NodeTypeShell         = "shell"          // 通用脚本节点（单容器 K8s Job，主容器 main）
+	NodeTypeBuildKit      = "buildkit"       // 镜像构建节点（复用 native 构建链路，git-clone → buildkit 两容器）
+	NodeTypeArgoCDDeploy  = "argocd_deploy"  // 部署节点（走部署记录链路，无 K8s Job 日志流）
+	NodeTypeSSHDeploy     = "ssh_deploy"     // SSH 部署节点（K8s Job 内 ssh 客户端连目标机 docker 部署）
+	NodeTypeGitClone      = "git_clone"      // 源码克隆节点（clone 后打包经对象存储中转给下游构建）
+	NodeTypeNotify        = "notify"         // 消息通知节点（进程内 Webhook POST，无 K8s Job）
+	NodeTypeApproval      = "approval"       // 人工审批节点（阻塞轮询审批单，支持重启重放）
+	NodeTypeJavaCompile   = "java_compile"   // Java 源码编译与可选 CodeQL 数据库无侵入采集节点
+	NodeTypeMurphySecScan = "murphysec_scan" // 墨菲安全开源组件 SCA 依赖漏洞扫描节点
+	NodeTypeCodeQLScan    = "codeql_scan"    // CodeQL 深度代码安全扫描与 MonkeyCode AI 审计任务节点
+	NodeTypeSonarQubeScan = "sonarqube_scan" // SonarQube 代码质量与技术债分析节点
 )
 
 // IsValidNodeType 校验节点类型合法性（编排保存时的白名单）
 func IsValidNodeType(t string) bool {
 	switch t {
-	case NodeTypeShell, NodeTypeBuildKit, NodeTypeArgoCDDeploy, NodeTypeSSHDeploy, NodeTypeGitClone, NodeTypeNotify, NodeTypeApproval:
+	case NodeTypeShell, NodeTypeBuildKit, NodeTypeArgoCDDeploy, NodeTypeSSHDeploy,
+		NodeTypeGitClone, NodeTypeNotify, NodeTypeApproval,
+		NodeTypeJavaCompile, NodeTypeMurphySecScan, NodeTypeCodeQLScan, NodeTypeSonarQubeScan:
+		return true
+	}
+	return false
+}
+
+// IsSecurityScanNodeType 判断是否为安全与代码质量扫描节点（支持条件直通跳过与投产后异步抢占）
+func IsSecurityScanNodeType(t string) bool {
+	switch t {
+	case NodeTypeMurphySecScan, NodeTypeCodeQLScan, NodeTypeSonarQubeScan:
 		return true
 	}
 	return false
@@ -67,6 +82,7 @@ const (
 	NodeStatusPending = "pending"
 	NodeStatusRunning = "running"
 	NodeStatusSuccess = "success"
+	NodeStatusWarning = "warning" // 旁路告警终态（对齐 Jenkins UNSTABLE：保留产出并放行下游，不触发 fail-fast）
 	NodeStatusFailed  = "failed"
 	NodeStatusSkipped = "skipped"
 	NodeStatusAborted = "aborted"
@@ -497,6 +513,9 @@ type PipelineRun struct {
 	// CancelRequested 跨副本取消请求：落库后由 owner 副本心跳观察收敛 aborted，
 	// 消费（FinishRun 落终态）时清回 false
 	CancelRequested bool `gorm:"column:cancel_requested;not null;default:false" json:"-"`
+	// HasWarning / WarningCount DAG 运行是否存在 warning（UNSTABLE 旁路安全告警）终态节点及其计数（migrations/0090）
+	HasWarning   bool `gorm:"column:has_warning;not null;default:false" json:"has_warning"`
+	WarningCount int  `gorm:"column:warning_count;not null;default:0" json:"warning_count"`
 	// 构建创建时间：构建列表按时间倒序，索引对齐 migrations/0019
 	CreatedAt time.Time `gorm:"index:idx_pipeline_runs_created_at,sort:desc" json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

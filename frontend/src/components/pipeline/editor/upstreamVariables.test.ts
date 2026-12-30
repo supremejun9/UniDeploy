@@ -27,6 +27,8 @@ describe('collectUpstreamVariables 上游可达变量收集', () => {
     expect(buildVars.filter((v) => v.group === 'upstream').map((v) => v.key)).toEqual([
       'GIT_COMMIT',
       'WORKSPACE_REF',
+      'GIT_REPO_URL',
+      'APP_NAME',
     ])
     expect(buildVars.map((v) => v.key)).not.toContain('DEPLOYMENT_ID')
     expect(buildVars.map((v) => v.key)).toContain('APP')
@@ -41,12 +43,40 @@ describe('collectUpstreamVariables 上游可达变量收集', () => {
       'IMAGE_DIGEST',
       'GIT_COMMIT',
       'WORKSPACE_REF',
+      'GIT_REPO_URL',
+      'APP_NAME',
     ])
   })
 
-  it('无上游的起始节点只返回触发参数与全局内置变量', () => {
+  it('无上游的起始节点只返回触发参数与全局内置变量（含安全扫描动态开关）', () => {
     const vars = collectUpstreamVariables('clone-1', [node('clone-1', 'git_clone')], [])
     expect(vars.filter((v) => v.group === 'upstream')).toEqual([])
-    expect(vars.map((v) => v.key)).toEqual(['APP', 'TAG', 'GIT_REF'])
+    expect(vars.map((v) => v.key)).toEqual([
+      'APP',
+      'TAG',
+      'GIT_REF',
+      'ENABLE_CODEQL_SCAN',
+      'SKIP_SECURITY_SCAN',
+    ])
+  })
+
+  it('DevSecOps 链路节点产出变量可被下游汇聚节点收集', () => {
+    const nodes: StagedNode[] = [
+      node('clone-1', 'git_clone'),
+      node('javac-1', 'java_compile'),
+      node('codeql-1', 'codeql_scan'),
+      node('sonar-1', 'sonarqube_scan'),
+    ]
+    const edges = [
+      { source: 'clone-1', target: 'javac-1' },
+      { source: 'javac-1', target: 'codeql-1' },
+      { source: 'codeql-1', target: 'sonar-1' },
+    ]
+    const sonarVars = collectUpstreamVariables('sonar-1', nodes, edges)
+      .filter((v) => v.group === 'upstream')
+      .map((v) => v.key)
+    expect(sonarVars).toContain('COMPILED_WORKSPACE_REF')
+    expect(sonarVars).toContain('CODEQL_DB_REF')
+    expect(sonarVars).toContain('SARIF_ARTIFACT_KEY')
   })
 })

@@ -23,32 +23,22 @@ var nodeNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 var allNodeTypes = []string{
 	model.NodeTypeShell,
 	model.NodeTypeGitClone,
+	model.NodeTypeJavaCompile,
 	model.NodeTypeBuildKit,
+	model.NodeTypeMurphySecScan,
+	model.NodeTypeCodeQLScan,
+	model.NodeTypeSonarQubeScan,
 	model.NodeTypeArgoCDDeploy,
 	model.NodeTypeSSHDeploy,
 	model.NodeTypeNotify,
 	model.NodeTypeApproval,
 }
 
-// sensitiveNodeConfigKeys 敏感配置键集合（ssh_deploy 凭证字段与 notify webhook_url，
-// webhook URL 的 query 含 access_token/key 等凭据）：
-// 读路径统一替换为 sensitiveMask，写路径命中掩码值时回退库中原值，
-// 保证执行器（executors/ssh_deploy.go 读 config）拿到的永远是真实值
-var sensitiveNodeConfigKeys = map[string]struct{}{
-	"password":    {},
-	"private_key": {},
-	"webhook_url": {},
-}
-
 // sensitiveMask 敏感值掩码：编辑器回显用；保存时该值视为"未修改"回退原值
 const sensitiveMask = "******"
 
 func isSensitiveNodeConfigKey(key string) bool {
-	if _, hit := sensitiveNodeConfigKeys[key]; hit {
-		return true
-	}
-	lower := strings.ToLower(key)
-	return strings.HasSuffix(lower, "_webhook_url") || lower == "webhook_url"
+	return model.IsSensitivePipelineConfigKey(key)
 }
 
 // maskSensitiveConfig 就地打码 config 中的敏感键：值非空字符串时替换为掩码。
@@ -90,11 +80,15 @@ var varRefPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // 变量静态校验的"上游可达产出"合法集合来源。
 // shell/notify/ssh_deploy 无固定产出（shell 脚本产出不可静态推导）
 var nodeDeclaredOutputs = map[string][]string{
-	model.NodeTypeGitClone:     {"WORKSPACE_REF", "GIT_COMMIT", "GIT_REF"},
-	model.NodeTypeBuildKit:     {"IMAGE_REF"},
-	model.NodeTypeArgoCDDeploy: {"DEPLOYMENT_ID"},
-	model.NodeTypeSSHDeploy:    {"DEPLOY_STATUS", "DEPLOY_IMAGE", "DEPLOY_HOSTS", "DEPLOY_MODE"},
-	model.NodeTypeApproval:     {"APPROVED_BY", "APPROVAL_COMMENT"},
+	model.NodeTypeGitClone:      {"WORKSPACE_REF", "GIT_COMMIT", "GIT_REF", "GIT_REPO_URL", "APP_NAME"},
+	model.NodeTypeJavaCompile:   {"COMPILED_WORKSPACE_REF", "CODEQL_DB_REF", "JAR_PATH", "CODEQL_ENABLED"},
+	model.NodeTypeBuildKit:      {"IMAGE_REF"},
+	model.NodeTypeMurphySecScan: {"MURPHYSEC_STATUS", "MURPHYSEC_REPORT_URL"},
+	model.NodeTypeCodeQLScan:    {"SARIF_ARTIFACT_KEY", "CODEQL_ISSUE_COUNT", "MONKEYCODE_TASK_ID", "MONKEYCODE_REPORT_URL", "BYTECODE_REF", "ISSUE_SUMMARY_JSON"},
+	model.NodeTypeSonarQubeScan: {"SONAR_PROJECT_KEY", "SONAR_DASHBOARD_URL", "SONAR_QUALITY_GATE"},
+	model.NodeTypeArgoCDDeploy:  {"DEPLOYMENT_ID"},
+	model.NodeTypeSSHDeploy:     {"DEPLOY_STATUS", "DEPLOY_IMAGE", "DEPLOY_HOSTS", "DEPLOY_MODE"},
+	model.NodeTypeApproval:      {"APPROVED_BY", "APPROVAL_COMMENT"},
 }
 
 // collectConfigVarRefs 扫描 config 顶层字符串值中的 ${VAR} 引用名集合
@@ -140,6 +134,9 @@ func collectVarWarnings(defs []*model.PipelineNode, globalVars model.JSONMap) []
 	}
 	legal := map[string]struct{}{}
 	for _, key := range BranchParamKeys {
+		legal[key] = struct{}{}
+	}
+	for _, key := range pipeline.AllSecurityParamKeys {
 		legal[key] = struct{}{}
 	}
 	for key := range globalVars {

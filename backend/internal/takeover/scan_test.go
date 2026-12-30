@@ -159,8 +159,8 @@ func TestScanAlreadyManagedByArgoCD(t *testing.T) {
 		newDeployment("api", "ns", "repo/api:1", nil),
 	)
 	argo := fakeArgoApps{names: map[string]struct{}{
-		"web":     struct{}{},
-		"api-dev": struct{}{}, // 平台命名规则 <name>-<envName>
+		"web":     {},
+		"api-dev": {}, // 平台命名规则 <name>-<envName>
 	}}
 	result, err := scanWithArgs(lister, argo)
 	if err != nil {

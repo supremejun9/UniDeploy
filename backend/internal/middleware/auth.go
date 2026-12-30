@@ -42,6 +42,34 @@ type CurrentUser struct {
 	Role     string
 	// Roles 全部有效角色（多角色分配并集；空时按 Role 回退，兼容单测直接构造）
 	Roles []string
+	// IsSystem 标记平台后台自动调度/对账触发的系统执行主体（如组合发版单波次自动推进），
+	// 避免伪造人工 RoleAdmin 污染审计身份
+	IsSystem bool
+}
+
+// NewSystemActor 构造显式后台系统执行主体（保留触发来源说明，不伪造人工 admin 角色）
+func NewSystemActor(component, onBehalfOf string) CurrentUser {
+	name := strings.TrimSpace(component)
+	if name == "" {
+		name = "system"
+	}
+	if behalf := strings.TrimSpace(onBehalfOf); behalf != "" && behalf != name {
+		name = name + "(" + behalf + ")"
+	}
+	return CurrentUser{
+		Username: name,
+		IsSystem: true,
+	}
+}
+
+// IsSystemActor 是否为平台后台内部系统主体
+func (u CurrentUser) IsSystemActor() bool {
+	return u.IsSystem
+}
+
+// IsOpsOrAdmin 是否具备运维或管理员有效角色
+func (u CurrentUser) IsOpsOrAdmin() bool {
+	return u.IsAdmin() || u.HasRole(model.RoleOps)
 }
 
 // HasRole 有效角色并集判定：主角色或任一有效角色命中即 true

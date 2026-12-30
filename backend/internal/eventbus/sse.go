@@ -133,15 +133,28 @@ func (h *SSEHub) onEventLocal(evt Event) {
 	}
 }
 
+// isPlatformGlobalSSETopic 无 application_id 时允许广播给已登录非管理员用户的平台级公共事件白名单（fail-closed）
+func isPlatformGlobalSSETopic(topic string) bool {
+	switch {
+	case strings.HasPrefix(topic, "environment."),
+		strings.HasPrefix(topic, "settings."),
+		strings.HasPrefix(topic, "system."),
+		strings.HasPrefix(topic, "release_train."):
+		return true
+	default:
+		return false
+	}
+}
+
 // visible 应用可见性判定：快照为 nil（admin）全量放行；
-// payload.application_id 缺失的事件视为平台级，放行（前端自行降级处理）
+// 非 admin 连接采取 fail-closed：缺失 application_id 时仅放行显式声明的平台级白名单事件
 func (c *sseConn) visible(evt Event) bool {
 	if c.apps == nil {
 		return true
 	}
 	appID, _ := evt.Payload["application_id"].(string)
 	if appID == "" {
-		return true
+		return isPlatformGlobalSSETopic(evt.Topic)
 	}
 	_, ok := c.apps[appID]
 	return ok

@@ -60,11 +60,14 @@ type PullSecretEnvPusher func(ctx context.Context, app *model.Application, env *
 // ExpiringCredentialItem 即将到期或已过期的凭证/证书条目。
 type ExpiringCredentialItem struct {
 	Category      string    `json:"category"` // registry_credential | gitlab_repo | build_credential | environment_kubeconfig
+	Kind          string    `json:"kind,omitempty"`
 	ID            string    `json:"id"`
 	Name          string    `json:"name"`
 	SubType       string    `json:"sub_type,omitempty"`
+	Type          string    `json:"type,omitempty"`
 	ExpiresAt     time.Time `json:"expires_at"`
 	DaysRemaining int       `json:"days_remaining"`
+	DaysLeft      int       `json:"days_left"`
 	Expired       bool      `json:"expired"`
 }
 
@@ -460,11 +463,14 @@ func (s *SettingService) ListExpiringCredentials(ctx context.Context, days int) 
 		}
 		items = append(items, ExpiringCredentialItem{
 			Category:      category,
+			Kind:          category,
 			ID:            id,
 			Name:          name,
 			SubType:       subType,
+			Type:          subType,
 			ExpiresAt:     *expiresAt,
 			DaysRemaining: daysLeft,
+			DaysLeft:      daysLeft,
 			Expired:       expired,
 		})
 	}

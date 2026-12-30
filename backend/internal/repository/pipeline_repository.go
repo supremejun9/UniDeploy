@@ -22,6 +22,8 @@ type PipelineRunListFilter struct {
 	ApplicationIDs []string
 	Status         string
 	CreatedAfter   *time.Time // 仅返回此时间之后创建的构建（仪表盘跳转/时间筛选）
+	CreatedBefore  *time.Time // 仅返回此时间之前创建的构建
+	Search         string     // 跨页关键字检索（应用名、触发人、运行 ID、分支/Tag 参数）
 	// EnvironmentID 环境过滤：经 DAG 部署节点（argocd_deploy）关联的部署记录推导
 	// run 的目标环境；仅构建不部署的 run（Jenkins/native、无部署节点的 DAG）不归属
 	// 任何环境，加此过滤时不返回
@@ -264,6 +266,21 @@ func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunLis
 	}
 	if filter.CreatedAfter != nil {
 		query = query.Where("created_at >= ?", *filter.CreatedAfter)
+	}
+	if filter.CreatedBefore != nil {
+		query = query.Where("created_at <= ?", *filter.CreatedBefore)
+	}
+	if kw := strings.TrimSpace(filter.Search); kw != "" {
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(kw)
+		pat := "%" + escaped + "%"
+		appMatchSub := r.db.Unscoped().Model(&model.Pipeline{}).
+			Select("pipelines.id").
+			Joins("JOIN applications ON applications.id = pipelines.application_id").
+			Where("applications.name ILIKE ? ESCAPE '\\'", pat)
+		query = query.Where(
+			`(application_name ILIKE ? ESCAPE '\' OR triggered_by ILIKE ? ESCAPE '\' OR id::text ILIKE ? ESCAPE '\' OR CAST(jenkins_build_id AS TEXT) ILIKE ? ESCAPE '\' OR COALESCE(parameters->>'TAG', '') ILIKE ? ESCAPE '\' OR COALESCE(parameters->>'GIT_REF', '') ILIKE ? ESCAPE '\' OR COALESCE(parameters->>'BRANCH', '') ILIKE ? ESCAPE '\' OR pipeline_id IN (?))`,
+			pat, pat, pat, pat, pat, pat, pat, appMatchSub,
+		)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {

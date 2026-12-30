@@ -38,6 +38,8 @@ type SettingService struct {
 	// platformApply 平台运行参数保存后的热更新回调（main 装配，可选）：
 	// 把生效值推送到各消费服务（并发信号量/审批窗口/构建超时/清理阈值）
 	platformApply func(model.PlatformSettings)
+	// securityScannersApply 全局安全扫描配置保存后的热更新回调（如动态调整 CodeQL 最大并发信号量）
+	securityScannersApply func(model.SecurityScannersSettings)
 }
 
 func NewSettingService(settings *repository.SystemSettingRepository, notifier *notification.DynamicNotifier, jenkinsClient *jenkins.Client) *SettingService {

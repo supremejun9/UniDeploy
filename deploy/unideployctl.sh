@@ -224,6 +224,7 @@ load_config() {
   PG_SSLMODE="$(yaml_get postgres.sslmode "require")"
   PG_SSLROOTCERT="$(yaml_get postgres.sslrootcert "")"
   PG_ALLOW_INSECURE="$(bool_str "$(yaml_get postgres.allow_insecure_ssl false)")"
+  PG_BACKUP_INTERVAL="$(yaml_get postgres.backup_interval_seconds "86400")"
 
   REDIS_EXTERNAL="$(bool_str "$(yaml_get redis.external false)")"
   REDIS_ADDR="$(yaml_get redis.addr "redis:6379")"
@@ -448,7 +449,7 @@ ensure_compose_data_dirs() {
     chown -R 999:999 "${DATA_DIR}/backups" 2>/dev/null || true
     chmod 0775 "${DATA_DIR}/artifacts" "${DATA_DIR}/backups" 2>/dev/null || true
   else
-    chmod 0777 "${DATA_DIR}/artifacts" "${DATA_DIR}/backups" 2>/dev/null || true
+    chmod 0750 "${DATA_DIR}/artifacts" "${DATA_DIR}/backups" 2>/dev/null || true
   fi
 }
 
@@ -653,6 +654,7 @@ DB_NAME=${PG_DB}
 DB_SSLMODE=${EFF_DB_SSLMODE}
 DB_SSLROOT_CERT=${PG_SSLROOTCERT}
 DB_ALLOW_INSECURE_SSL=${PG_ALLOW_INSECURE}
+BACKUP_INTERVAL_SECONDS=${PG_BACKUP_INTERVAL}
 
 REDIS_ADDR=${EFF_REDIS_ADDR}
 REDIS_USERNAME=${REDIS_USERNAME}
@@ -1635,7 +1637,7 @@ cmd_offline_bundle() {
     "${BACKEND_IMAGE}:${IMAGE_TAG}"
     "${FRONTEND_IMAGE}:${IMAGE_TAG}"
     "${BUILDKIT_IMAGE}"
-    "moby/buildkit:v0.16.0"
+    "moby/buildkit:buildx-stable-1"
     "${GIT_CLONE_IMAGE}"
     "${ALPINE_IMAGE}"
   )

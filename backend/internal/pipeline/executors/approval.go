@@ -79,7 +79,7 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 	case model.ApprovalStatusRejected:
 		return fmt.Errorf("审批被拒绝（%s）", approvalRejectSummary(approval))
 	case model.ApprovalStatusExpired:
-		return fmt.Errorf("审批超时未处理（截止 %s）", approval.ExpiresAt.Format("2006-01-02 15:04:05"))
+		return fmt.Errorf("审批超时未处理（截止 %s）", formatApprovalDeadline(approval.ExpiresAt))
 	}
 
 	tc.WriteLog("等待审批中…")
@@ -108,7 +108,7 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 			case model.ApprovalStatusRejected:
 				return fmt.Errorf("审批被拒绝（%s）", approvalRejectSummary(a))
 			case model.ApprovalStatusExpired:
-				return fmt.Errorf("审批超时未处理（截止 %s）", a.ExpiresAt.Format("2006-01-02 15:04:05"))
+				return fmt.Errorf("审批超时未处理（截止 %s）", formatApprovalDeadline(a.ExpiresAt))
 			case model.ApprovalStatusPending:
 				if !a.ExpiresAt.After(time.Now()) {
 					expired, err := e.approvals.ExpireForAttempt(ctx, a, tc.Lease)
@@ -116,7 +116,7 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 						return err
 					}
 					if expired {
-						return fmt.Errorf("审批超时未处理（截止 %s）", a.ExpiresAt.Format("2006-01-02 15:04:05"))
+						return fmt.Errorf("审批超时未处理（截止 %s）", formatApprovalDeadline(a.ExpiresAt))
 					}
 				}
 			}
@@ -138,12 +138,21 @@ func (e *ApprovalExecutor) ensureApproval(ctx context.Context, tc *pipeline.Task
 		return approval, nil
 	}
 	tc.WriteLog(fmt.Sprintf("第 %d 轮审批已开放，审批人: %s，截止: %s",
-		tc.Attempt+1, strings.Join(approvers, ", "), approval.ExpiresAt.Format("2006-01-02 15:04:05")))
+		tc.Attempt+1, strings.Join(approvers, ", "), formatApprovalDeadline(approval.ExpiresAt)))
 	e.notifyApprovers(ctx, tc, approvers, approval)
 	return approval, nil
 }
 
-// notifyApprovers 审批申请通知入队：payload 携带流水线名/运行 ID/节点名/审批人/截止时间，
+// formatApprovalDeadline 统一按东八区（Asia/Shanghai）格式化审批截止时间并附带显式时区标注，
+// 防止容器默认 UTC 导致 IM 通知群与日志出现“少 8 小时”的误判
+func formatApprovalDeadline(t time.Time) string {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		loc = time.FixedZone("UTC+8", 8*3600)
+	}
+	return t.In(loc).Format("2006-01-02 15:04:05") + " (UTC+8)"
+}
+
 // 派发端按 pipeline 主题渲染「流水线节点审批」文案。入队失败仅记节点日志，
 // 不阻断审批创建（审批单已落库，缺失通知只影响提醒时效）
 func (e *ApprovalExecutor) notifyApprovers(ctx context.Context, tc *pipeline.TaskContext, approvers []string, approval *model.PipelineApproval) {
@@ -155,7 +164,7 @@ func (e *ApprovalExecutor) notifyApprovers(ctx context.Context, tc *pipeline.Tas
 		"run_id":        tc.RunID.String(),
 		"node_name":     tc.Node.NodeName,
 		"approvers":     model.StringList(approvers),
-		"expires_at":    approval.ExpiresAt.Format("2006-01-02 15:04:05"),
+		"expires_at":    formatApprovalDeadline(approval.ExpiresAt),
 	}
 	if err := e.outbox.EnqueuePipelineApprovalRequest(ctx, tc.RunID.String(), payload); err != nil {
 		tc.WriteLog("审批申请通知入队失败（不影响审批）: " + err.Error())

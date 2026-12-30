@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,12 +19,78 @@ import (
 	"go.uber.org/zap"
 )
 
+const paramSupersedePostScan = "SUPERSEDE_POST_SCAN"
+
+func (s *PipelineService) isPreemptiblePostScanRun(ctx context.Context, active *model.PipelineRun) bool {
+	if active == nil || active.Provider != model.PipelineProviderDAG {
+		return false
+	}
+	nodes, err := s.pipelines.FindRunNodesByRun(ctx, active.ID)
+	if err != nil || len(nodes) == 0 {
+		return false
+	}
+	hasCompletedDeploy := false
+	hasActivePostScan := false
+	for _, rn := range nodes {
+		if (rn.NodeType == model.NodeTypeArgoCDDeploy || rn.NodeType == model.NodeTypeSSHDeploy) &&
+			(rn.Status == model.NodeStatusSuccess || rn.Status == model.NodeStatusWarning) {
+			hasCompletedDeploy = true
+		}
+		if rn.Status == model.NodeStatusPending || rn.Status == model.NodeStatusRunning {
+			if rn.NodeType == model.NodeTypeNotify {
+				continue
+			}
+			if !model.IsSecurityScanNodeType(rn.NodeType) {
+				return false
+			}
+			if pol, _ := rn.ConfigSnapshot["policy"].(string); strings.EqualFold(strings.TrimSpace(pol), "enforcing") {
+				return false
+			}
+			hasActivePostScan = true
+		}
+	}
+	return hasCompletedDeploy && hasActivePostScan
+}
+
 func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
+	supersedePostScan := false
+	if paramOverrides != nil && strings.EqualFold(strings.TrimSpace(paramOverrides[paramSupersedePostScan]), "true") {
+		supersedePostScan = true
+		cleaned := model.ParamMap{}
+		for k, v := range paramOverrides {
+			if k != paramSupersedePostScan {
+				cleaned[k] = v
+			}
+		}
+		paramOverrides = cleaned
+	}
 	// 构建并发互斥：按流水线维度（应用 × 环境）互斥，不同环境的独立流水线互不阻塞
 	if active, err := s.pipelines.FindLatestActiveByPipeline(ctx, pipeline.ID); err != nil && !errors.Is(err, model.ErrPipelineRunNotFound) {
 		return nil, err
 	} else if active != nil {
-		return nil, errx.Conflict("该流水线已有进行中的构建/发布（" + active.Status + "），请等待其结束后再触发")
+		if s.isPreemptiblePostScanRun(ctx, active) {
+			if !supersedePostScan {
+				return nil, errx.Conflict("上一轮发布已完成部署，正在后台执行投产后安全扫描；可等待其结束，或确认抢占终止后置扫描并立即启动新构建").WithDetail(map[string]any{
+					"can_supersede_post_scan": true,
+					"active_run_id":           active.ID,
+				})
+			}
+			_, _ = s.CancelDAGRun(ctx, active.ID)
+			deadline := time.Now().Add(4 * time.Second)
+			for time.Now().Before(deadline) {
+				stillActive, aerr := s.pipelines.FindLatestActiveByPipeline(ctx, pipeline.ID)
+				if errors.Is(aerr, model.ErrPipelineRunNotFound) || stillActive == nil {
+					active = nil
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			if active != nil {
+				return nil, errx.Conflict("正在终止上一轮投产后安全扫描，请稍候 1~2 秒重试")
+			}
+		} else {
+			return nil, errx.Conflict("该流水线已有进行中的构建/发布（" + active.Status + "），请等待其结束后再触发")
+		}
 	}
 	// DAG 编排流水线不走单构建引擎链路：落 run 后由调度引擎异步接管
 	if pipeline.Provider == model.PipelineProviderDAG {

@@ -128,8 +128,11 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
   useEffect(() => {
     if (!pod) return
     let stopped = false
+    let inFlight = false
 
     const fetchLogs = async () => {
+      if (inFlight) return
+      inFlight = true
       try {
         const [kind, rawNum] = logRange.split(':')
         const num = Number(rawNum) || 500
@@ -147,6 +150,8 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
         setLines(newLines)
       } catch (err) {
         if (!stopped) setError(extractErrorMessage(err))
+      } finally {
+        inFlight = false
       }
     }
 

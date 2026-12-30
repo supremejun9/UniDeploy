@@ -80,7 +80,7 @@ export default function BusinessSecretsPanel({
   const canEditBase = hasPerm(user, permissions, PERM.ApplicationsEdit)
   const editPerm = resolveEnvActionPermission(
     envPermissions,
-    'edit_config',
+    'edit_secrets',
     canEditBase,
     '当前账号无管理业务加密 Secret 权限（applications:edit），请联系管理员',
   )

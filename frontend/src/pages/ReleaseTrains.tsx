@@ -301,7 +301,10 @@ export default function ReleaseTrainsPage() {
 
   const syncTrainDetail = (train: ReleaseTrain) => {
     queryClient.setQueryData(queryKeys.releaseTrains.detail(train.id), train)
-    void invalidateReleaseTrains(queryClient)
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.releaseTrains.all,
+      predicate: (q) => q.queryKey[1] !== 'detail',
+    })
   }
 
   const invalidateTrainSideEffects = () => {

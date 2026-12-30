@@ -133,7 +133,13 @@ export default function DeploymentDetailPanel({ deploymentId, onClose, onRecordL
     queryKey: ['deployment-status', deploymentId],
     queryFn: () => getDeploymentStatus(deploymentId),
     enabled: !!deploymentId,
-    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
+    refetchInterval: (query) => {
+      const s = query.state.data?.record.status
+      if (!s) return 60000
+      return s === 'success' || s === 'failed' || s === 'rejected' || s === 'rollback'
+        ? false
+        : 60000
+    },
   })
 
   const confirmWriteMutation = useMutation({

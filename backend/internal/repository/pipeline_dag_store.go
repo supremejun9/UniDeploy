@@ -396,7 +396,10 @@ func (r *PipelineRepository) UpdateNodeStatus(ctx context.Context, nodeRunID uui
 	case model.NodeStatusSkipped:
 		from = []string{model.NodeStatusPending}
 	}
-	stopOnCancel := (status == model.NodeStatusRunning && startedAt != nil) || status == model.NodeStatusFailed || status == model.NodeStatusSuccess
+	stopOnCancel := (status == model.NodeStatusRunning && startedAt != nil) ||
+		status == model.NodeStatusFailed ||
+		status == model.NodeStatusSuccess ||
+		status == model.NodeStatusWarning
 	return r.fencedNodeUpdate(ctx, nodeRunID, lease, updates, from, stopOnCancel, eventStatus)
 }
 
@@ -425,6 +428,20 @@ func (r *PipelineRepository) SaveNodeOutputs(ctx context.Context, nodeRunID uuid
 		"outputs":    outputs,
 		"updated_at": time.Now(),
 	}, []string{model.NodeStatusRunning}, true, "")
+}
+
+// SkipNodePassThrough 原子将 pending 节点置为条件直通跳过（skipped）并记录跳过元数据供重启重放与前端检查器使用。
+func (r *PipelineRepository) SkipNodePassThrough(ctx context.Context, nodeRunID uuid.UUID, reason string, finishedAt time.Time, lease pipeline.RunLease) error {
+	return r.fencedNodeUpdate(ctx, nodeRunID, lease, map[string]any{
+		"status":           model.NodeStatusSkipped,
+		"finished_at":      finishedAt,
+		"duration_seconds": 0,
+		"outputs": model.JSONMap{
+			"__skip_mode":   "pass_through",
+			"__skip_reason": reason,
+		},
+		"updated_at": finishedAt,
+	}, []string{model.NodeStatusPending}, true, model.NodeStatusSkipped)
 }
 
 // FinishRun 聚合终态落 pipeline_runs（fencing：仅本租约持有者且 active 可收敛，
@@ -474,8 +491,15 @@ func (r *PipelineRepository) finishDAGRunTx(tx *gorm.DB, run *model.PipelineRun,
 	} else if run.CancelRequested {
 		status = model.PipelineRunStatusAborted
 	}
+	var warningCount int64
+	if err := tx.Model(&model.PipelineRunNode{}).
+		Where("run_id = ? AND status = ?", run.ID, model.NodeStatusWarning).
+		Count(&warningCount).Error; err != nil {
+		return "", dagDeploymentClosures{}, err
+	}
 	updates := map[string]any{
 		"status": status, "finished_at": now, "updated_at": now, "failure_detail": detail,
+		"has_warning": warningCount > 0, "warning_count": int(warningCount),
 		"duration_seconds": gorm.Expr("CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz - started_at))::int) END", now),
 		"cancel_requested": false, "lease_owner": nil, "lease_expires_at": nil,
 	}
@@ -622,6 +646,8 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 			Updates(map[string]any{
 				"status":           model.PipelineRunStatusRunning,
 				"failure_detail":   nil,
+				"has_warning":      false,
+				"warning_count":    0,
 				"cancel_requested": false,
 				"lease_owner":      nil,
 				"lease_expires_at": nil,
@@ -642,7 +668,7 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 			return err
 		}
 		if err := tx.Model(&model.PipelineRunNode{}).
-			Where("run_id = ? AND status <> ?", runID.String(), model.NodeStatusSuccess).
+			Where("run_id = ? AND status NOT IN ?", runID.String(), []string{model.NodeStatusSuccess, model.NodeStatusWarning}).
 			Updates(map[string]any{
 				"status":           model.NodeStatusPending,
 				"log_snapshot":     nil,

@@ -1,13 +1,17 @@
 import type { Edge as DagFlowEdgeShape } from './editor/types'
 import {
+  AuditOutlined,
   BellOutlined,
   BranchesOutlined,
   BugOutlined,
   CloudServerOutlined,
   CodeOutlined,
+  CoffeeOutlined,
   DeploymentUnitOutlined,
   ExperimentOutlined,
+  RadarChartOutlined,
   SafetyCertificateOutlined,
+  SecurityScanOutlined,
   ToolOutlined,
 } from '@ant-design/icons'
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeline'
@@ -50,13 +54,62 @@ export const NODE_TYPE_META: Record<PipelineNodeType, NodeTypeMeta> = {
     defaultConfig: { git_ref: '', depth: '1' },
     hint: '集群内浅克隆流水线应用仓库（仅平台接入的 GitLab），打包上传对象存储产出 WORKSPACE_REF/GIT_COMMIT 供下游节点消费',
   },
+  java_compile: {
+    type: 'java_compile',
+    label: 'Java 编译与采集',
+    icon: CoffeeOutlined,
+    color: pipelineNodeTypes.javaCompile,
+    defaultConfig: {
+      compile_cmd: 'mvn clean package -Dmaven.test.skip=true -B',
+      auto_enable_branches: 'release/*,hotfix/*,master,main',
+      collect_codeql_db: 'true',
+      policy: 'advisory',
+    },
+    hint: '在任意 JDK8/11/17/21 Maven 编译镜像中完成一次编译，按分支策略无侵入挂载采集 CodeQL 数据库，并产出 COMPILED_WORKSPACE_REF 供 BuildKit 与 SonarQube 免二次编译直接复用',
+  },
   buildkit: {
     type: 'buildkit',
     label: '镜像构建 · BuildKit',
     icon: ToolOutlined,
     color: pipelineNodeTypes.buildkit,
     defaultConfig: { source: 'upstream', image_tag: '' },
-    hint: '复用流水线 Native 构建链路（凭证取自流水线配置）；默认为「上游节点提供」，下载上游源码克隆节点产出的工作区压缩包，也可改为直接克隆流水线仓库；成功后产出镜像引用供下游部署',
+    hint: '复用流水线 Native 构建链路（凭证取自流水线配置）；默认为「上游节点提供」，优先复用 Java 编译产物工作区或源码克隆工作区，成功后产出 IMAGE_REF 供下游部署',
+  },
+  murphysec_scan: {
+    type: 'murphysec_scan',
+    label: '墨菲安全 · SCA',
+    icon: SecurityScanOutlined,
+    color: pipelineNodeTypes.murphysec,
+    defaultConfig: {
+      policy: 'advisory',
+      default_enabled: 'true',
+    },
+    hint: '扫描 Maven / Gradle / npm / pnpm / GoMod 等开源组件依赖漏洞并同步至墨菲安全平台；默认旁路告警（UNSTABLE）不阻断正常发版',
+  },
+  codeql_scan: {
+    type: 'codeql_scan',
+    label: 'CodeQL · 深度审计',
+    icon: AuditOutlined,
+    color: pipelineNodeTypes.codeql,
+    defaultConfig: {
+      policy: 'advisory',
+      auto_enable_branches: 'release/*,hotfix/*,master,main',
+      enable_monkeycode: 'true',
+    },
+    hint: '执行 CodeQL Java 安全规则数据流分析，归档标准 SARIF 2.1.0 报告供下载与 SonarQube 导入，并自动上传 OBS 创建 MonkeyCode AI 深度白盒审计任务',
+  },
+  sonarqube_scan: {
+    type: 'sonarqube_scan',
+    label: 'SonarQube · 代码质量',
+    icon: RadarChartOutlined,
+    color: pipelineNodeTypes.sonarqube,
+    defaultConfig: {
+      project_type: 'auto',
+      policy: 'advisory',
+      default_enabled: 'true',
+      wait_quality_gate: 'false',
+    },
+    hint: '按历史规范自动派生 ProjectKey 执行 Java 或前端代码质量与技术债扫描；当上游启用了 CodeQL 时自动挂载导入 SARIF 安全报告',
   },
   argocd_deploy: {
     type: 'argocd_deploy',
@@ -148,6 +201,7 @@ export const PALETTE_GROUPS: Array<{ key: string; title: string; items: PaletteI
     title: '构建与测试',
     items: [
       item({ key: 'git_clone', type: 'git_clone', label: '源码克隆', prefix: 'clone', desc: '拉取 Git 仓库源码', icon: BranchesOutlined, color: pipelineNodeTypes.gitClone, defaultConfig: { ...NODE_TYPE_META.git_clone.defaultConfig }, hint: NODE_TYPE_META.git_clone.hint }),
+      item({ key: 'java_compile', type: 'java_compile', label: 'Java 编译与采集', prefix: 'javac', desc: 'Maven 编译 + 无侵入 CodeQL 建库', icon: CoffeeOutlined, color: pipelineNodeTypes.javaCompile, defaultConfig: { ...NODE_TYPE_META.java_compile.defaultConfig }, hint: NODE_TYPE_META.java_compile.hint }),
       item({ key: 'buildkit', type: 'buildkit', label: '镜像构建 (BuildKit)', prefix: 'buildkit', desc: '多架构容器镜像编译', icon: ToolOutlined, color: pipelineNodeTypes.buildkit, defaultConfig: { ...NODE_TYPE_META.buildkit.defaultConfig }, hint: NODE_TYPE_META.buildkit.hint }),
       item({
         key: 'unit-test',
@@ -165,12 +219,21 @@ export const PALETTE_GROUPS: Array<{ key: string; title: string; items: PaletteI
         type: 'shell',
         label: '静态检查',
         prefix: 'lint',
-        desc: '运行代码质量扫描',
+        desc: '运行轻量 Lint 检查',
         icon: BugOutlined,
         color: pipelineNodeTypes.buildkit,
         defaultConfig: { image: 'golangci/golangci-lint:v2.1-alpine', script: 'golangci-lint run\n', preset: 'lint' },
         hint: '在容器内跑静态分析；可改镜像与命令适配 eslint/ruff 等任意工具链',
       }),
+    ],
+  },
+  {
+    key: 'security',
+    title: '安全与质量 (DevSecOps)',
+    items: [
+      item({ key: 'murphysec_scan', type: 'murphysec_scan', label: '墨菲安全 · SCA', prefix: 'murphysec', desc: '开源依赖组件漏洞扫描', icon: SecurityScanOutlined, color: pipelineNodeTypes.murphysec, defaultConfig: { ...NODE_TYPE_META.murphysec_scan.defaultConfig }, hint: NODE_TYPE_META.murphysec_scan.hint }),
+      item({ key: 'codeql_scan', type: 'codeql_scan', label: 'CodeQL · 深度审计', prefix: 'codeql', desc: 'SARIF 数据流分析 + MonkeyCode AI', icon: AuditOutlined, color: pipelineNodeTypes.codeql, defaultConfig: { ...NODE_TYPE_META.codeql_scan.defaultConfig }, hint: NODE_TYPE_META.codeql_scan.hint }),
+      item({ key: 'sonarqube_scan', type: 'sonarqube_scan', label: 'SonarQube · 代码质量', prefix: 'sonarqube', desc: '代码异味 / 覆盖率 / SARIF 汇聚', icon: RadarChartOutlined, color: pipelineNodeTypes.sonarqube, defaultConfig: { ...NODE_TYPE_META.sonarqube_scan.defaultConfig }, hint: NODE_TYPE_META.sonarqube_scan.hint }),
     ],
   },
   {
@@ -191,7 +254,16 @@ export const PALETTE_ITEM_MAP: Record<string, PaletteItem> = Object.fromEntries(
 /** 按后端 node_type 取基础规格（StageNode 快捷添加、复制变体节点的回退） */
 export function specOfNodeType(type: PipelineNodeType): NodeSpec {
   const meta = NODE_TYPE_META[type]
-  const prefix = type === 'argocd_deploy' ? 'deploy' : type === 'ssh_deploy' ? 'ssh' : type === 'git_clone' ? 'clone' : type
+  const prefixMap: Partial<Record<PipelineNodeType, string>> = {
+    argocd_deploy: 'deploy',
+    ssh_deploy: 'ssh',
+    git_clone: 'clone',
+    java_compile: 'javac',
+    murphysec_scan: 'murphysec',
+    codeql_scan: 'codeql',
+    sonarqube_scan: 'sonarqube',
+  }
+  const prefix = prefixMap[type] ?? type
   return { type, prefix, defaultConfig: { ...meta.defaultConfig } }
 }
 
@@ -218,6 +290,7 @@ export const NODE_STATUS_STYLE: Record<PipelineNodeRunStatus, NodeStatusVisual> 
   pending: { color: pipelineStatus.pending.color, softBg: pipelineStatus.pending.softBg, text: '等待中', dashed: false, spinning: false, breathing: true },
   running: { color: pipelineStatus.running.color, softBg: pipelineStatus.running.softBg, text: '运行中', dashed: false, spinning: true, breathing: false },
   success: { color: pipelineStatus.success.color, softBg: pipelineStatus.success.softBg, text: '成功', dashed: false, spinning: false, breathing: false },
+  warning: { color: pipelineStatus.warning.color, softBg: pipelineStatus.warning.softBg, text: '告警放行', dashed: false, spinning: false, breathing: false },
   failed: { color: pipelineStatus.failed.color, softBg: pipelineStatus.failed.softBg, text: '失败', dashed: false, spinning: false, breathing: false },
   skipped: { color: pipelineStatus.skipped.color, softBg: pipelineStatus.skipped.softBg, text: '已跳过', dashed: true, spinning: false, breathing: false },
   aborted: { color: pipelineStatus.aborted.color, softBg: pipelineStatus.aborted.softBg, text: '已中止', dashed: false, spinning: false, breathing: false },
@@ -300,6 +373,26 @@ export function nodeSummary(
     const ref = str('git_ref')
     if (!ref) return undefined
     return `ref: ${ref}`
+  }
+  if (nodeType === 'java_compile') {
+    const cmd = str('compile_cmd') || 'mvn clean package'
+    return cmd.length > 30 ? `${cmd.slice(0, 30)}…` : cmd
+  }
+  if (nodeType === 'murphysec_scan') {
+    const policy = str('policy') === 'enforcing' ? '阻断门禁' : '旁路告警'
+    const grp = str('projects_name')
+    return grp ? `${policy} · ${grp}` : `${policy} · 开源依赖扫描`
+  }
+  if (nodeType === 'codeql_scan') {
+    const policy = str('policy') === 'enforcing' ? '阻断门禁' : '旁路告警'
+    const branches = str('auto_enable_branches')
+    return branches ? `${policy} · ${branches}` : `${policy} · 按需开启`
+  }
+  if (nodeType === 'sonarqube_scan') {
+    const policy = str('policy') === 'enforcing' ? '阻断门禁' : '旁路告警'
+    const ptype = str('project_type') || 'auto'
+    const typeLabel = ptype === 'java' ? 'Java' : ptype === 'frontend' ? '前端' : '自动识别'
+    return `${policy} · ${typeLabel}`
   }
   if (nodeType === 'notify') {
     const url = str('webhook_url')

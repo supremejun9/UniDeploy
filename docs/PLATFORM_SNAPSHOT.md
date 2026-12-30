@@ -1,6 +1,6 @@
 # UniDeploy 平台全景快照
 
-> **快照版本**：v2.3（基于 UniDeploy v2.0.0 代码库状态，迁移基线 `0088`）
+> **快照版本**：v2.4（基于 UniDeploy v2.0.0 代码库状态，迁移基线 `0090`）
 > **生成方式**：从代码库反向统计（不依赖历史文档），逐项核对模块/迁移/端点/指标/CI/测试
 > **用途**：给新人和评审一个「平台现在长什么样」的准确全景；架构重构方案见 [V2_ARCHITECTURE_UPGRADE_PLAN.md](V2_ARCHITECTURE_UPGRADE_PLAN.md)，细粒度设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，逐项门槛见 [PRODUCTION_READINESS_PLAN.md](PRODUCTION_READINESS_PLAN.md)
 
@@ -10,9 +10,9 @@
 |---|---|
 | 后端内部模块（`backend/internal/`） | 34（新增 `kustomize`、`sshclient` 等） |
 | 通用库（`backend/pkg/`） | 9（crypto / database（含词法安全 SQL 切分器与迁移器）/ errx / jwtx / logger / response / rt / safego 等） |
-| SQL 迁移 | **87 个**（`0001`～`0088`，缺 `0050` 历史永久缺号，`embed.go` 内嵌，见 `backend/migrations/README.md`） |
-| handler / service / repo / model 文件 | 36 handler / 85 service / 36 repository / 36 model（不含 `*_test.go`） |
-| DAG 执行器 | 7（`shell` / `git_clone` / `buildkit` / `argocd_deploy` / `ssh_deploy` / `notify` / `approval`） |
+| SQL 迁移 | **89 个**（`0001`～`0090`，缺 `0050` 历史永久缺号，`embed.go` 内嵌，见 `backend/migrations/README.md`） |
+| handler / service / repo / model 文件 | 36 handler / 86 service / 36 repository / 36 model（不含 `*_test.go`） |
+| DAG 执行器 | 11（`shell` / `git_clone` / `java_compile` / `buildkit` / `murphysec_scan` / `codeql_scan` / `sonarqube_scan` / `argocd_deploy` / `ssh_deploy` / `notify` / `approval`） |
 | Leader 周期/长驻任务 | 16（见 §5，已移除旧毕业 `graduationReconciler`，新增 `deployment.postWatchRecover`） |
 | Prometheus 指标 | 30 个 `unideploy_*`（见 §6） |
 | 加密轮换覆盖表（`cmd/reencrypt`） | 9 张表（`environments` / `registry_credentials` / `build_credentials` / `deploy_hosts` / `gitlab_repos` / `application_secrets` / `system_settings` / `pipeline_nodes` / `pipeline_run_nodes`） |

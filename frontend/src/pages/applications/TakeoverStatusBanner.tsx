@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import { SyncOutlined } from '@ant-design/icons'
 import { Alert, Button } from 'antd'
-import { PERM, hasPerm } from '../../auth/permissions'
+import { PERM, hasPerm, isOpsOrAdminUser } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
 
@@ -27,7 +27,9 @@ export default function TakeoverStatusBanner({
     app.takeover?.status === 'registered' &&
     (!environmentId || app.takeover.environment_id === environmentId)
 
-  const canTakeover = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  const canTakeover =
+    (isOpsOrAdminUser(user) || hasPerm(user, permissions, PERM.EnvironmentsManage)) &&
+    hasPerm(user, permissions, PERM.DeploymentsCreate)
 
   if (!isTakeoverRegistered) return null
 

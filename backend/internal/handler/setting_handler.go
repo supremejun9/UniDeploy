@@ -350,3 +350,60 @@ func (h *SettingHandler) UpdatePlatformSettings(c *gin.Context) {
 	}
 	response.OK(c, saved)
 }
+
+// ---- DevSecOps 安全扫描集成全局配置 ----
+
+type TestSecurityScannerRequest struct {
+	Target   string                          `json:"target"` // murphysec | sonarqube | monkeycode | obs
+	Settings *model.SecurityScannersSettings `json:"settings,omitempty"`
+}
+
+// GetSecurityScanners GET /api/v1/settings/security-scanners
+func (h *SettingHandler) GetSecurityScanners(c *gin.Context) {
+	cfg, err := h.svc.GetSecurityScannersSettings(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, cfg)
+}
+
+// UpdateSecurityScanners PUT /api/v1/settings/security-scanners
+func (h *SettingHandler) UpdateSecurityScanners(c *gin.Context) {
+	var req model.SecurityScannersSettings
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	saved, err := h.svc.UpdateSecurityScannersSettings(c.Request.Context(), req)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, saved)
+}
+
+// TestSecurityScanner POST /api/v1/settings/security-scanners/test
+func (h *SettingHandler) TestSecurityScanner(c *gin.Context) {
+	var req TestSecurityScannerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	res, err := h.svc.TestSecurityScannerConnection(c.Request.Context(), req.Target, req.Settings)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+// GetSecurityScannersSummary GET /api/v1/settings/security-scanners-summary
+func (h *SettingHandler) GetSecurityScannersSummary(c *gin.Context) {
+	res, err := h.svc.GetSecurityScannersSummary(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}

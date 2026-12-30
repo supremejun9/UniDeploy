@@ -110,7 +110,7 @@ export const router = createBrowserRouter(
           },
           {
             path: 'takeover/tasks/:id',
-            element: <PermRoute perm={PERM.DeploymentsView} />,
+            element: <PermRoute perm={PERM.DeploymentsView} opsOrEnvManageOnly />,
             children: [{ index: true, element: <LazyPage><TakeoverTaskPage /></LazyPage> }],
           },
           {
@@ -140,7 +140,7 @@ export const router = createBrowserRouter(
           },
           {
             path: 'environments',
-            element: <PermRoute perm={PERM.EnvironmentsView} />,
+            element: <PermRoute perm={PERM.EnvironmentsView} opsOrEnvManageOnly />,
             children: [{ index: true, element: <LazyPage><EnvironmentsPage /></LazyPage> }],
           },
           {
@@ -155,7 +155,7 @@ export const router = createBrowserRouter(
           // preview/tasks 子页面由工作台跳转进入
           {
             path: 'takeover',
-            element: <PermRoute perm={PERM.DeploymentsCreate} />,
+            element: <PermRoute perm={PERM.DeploymentsCreate} opsOrEnvManageOnly />,
             children: [
               { index: true, element: <LazyPage><TakeoverPage /></LazyPage> },
               { path: 'preview', element: <LazyPage><TakeoverPreviewPage /></LazyPage> },

@@ -333,7 +333,18 @@ export type PipelineTemplateTargetEnvType = 'any' | 'host' | 'gitops'
 
 export interface PipelineTemplateNode {
   node_name: string
-  node_type: 'shell' | 'git_clone' | 'buildkit' | 'argocd_deploy' | 'ssh_deploy' | 'notify' | 'approval'
+  node_type:
+    | 'shell'
+    | 'git_clone'
+    | 'java_compile'
+    | 'buildkit'
+    | 'murphysec_scan'
+    | 'codeql_scan'
+    | 'sonarqube_scan'
+    | 'argocd_deploy'
+    | 'ssh_deploy'
+    | 'notify'
+    | 'approval'
   config: Record<string, unknown>
   depends_on: string[]
   timeout_seconds?: number | null
@@ -354,4 +365,91 @@ export interface PipelineTemplate {
   created_by?: string
   created_at: string
   updated_at: string
+}
+
+// ---- DevSecOps 全局安全扫描集成配置（系统设置 → 认证与集成 → 安全扫描集成）----
+
+export interface MurphySecScannerConfig {
+  enabled: boolean
+  server_url: string
+  api_token: string
+  token_set: boolean
+  default_projects_name: string
+  scanner_image: string
+  timeout_minutes: number
+  allow_insecure_tls: boolean
+}
+
+export interface SonarQubeScannerConfig {
+  enabled: boolean
+  server_url: string
+  token: string
+  token_set: boolean
+  scanner_image: string
+  allow_insecure_tls: boolean
+}
+
+export interface CodeQLScannerConfig {
+  enabled: boolean
+  bundle_image: string
+  analyzer_image: string
+  default_maven_image: string
+  queries_path: string
+  default_threads: number
+  default_ram_mb: number
+  max_concurrent_jobs: number
+  maven_cache_host_path?: string
+}
+
+export interface MonkeyCodeScannerConfig {
+  enabled: boolean
+  base_url: string
+  allow_insecure_tls: boolean
+  api_token: string
+  token_set: boolean
+  email?: string
+  password?: string
+  password_set?: boolean
+  git_identity_id: string
+  host_id: string
+  image_id: string
+  model_id: string
+  skill_ids: string[]
+  obs_endpoint: string
+  obs_bucket: string
+  obs_expires_seconds: number
+  obs_access_key: string
+  obs_secret_key: string
+  obs_secret_key_set: boolean
+}
+
+export interface SecurityScannersSettings {
+  murphysec: MurphySecScannerConfig
+  sonarqube: SonarQubeScannerConfig
+  codeql: CodeQLScannerConfig
+  monkeycode: MonkeyCodeScannerConfig
+}
+
+export type SecurityScannerTestTarget = 'murphysec' | 'sonarqube' | 'monkeycode' | 'obs'
+
+export interface SecurityScannerTestResult {
+  target: SecurityScannerTestTarget
+  ok: boolean
+  status_code?: number
+  message: string
+}
+
+export interface SecurityScannersSummary {
+  murphysec_enabled: boolean
+  murphysec_configured: boolean
+  murphysec_url: string
+  sonarqube_enabled: boolean
+  sonarqube_configured: boolean
+  sonarqube_url: string
+  codeql_enabled: boolean
+  default_maven_image: string
+  max_concurrent_codeql: number
+  monkeycode_enabled: boolean
+  monkeycode_configured: boolean
+  monkeycode_url: string
 }

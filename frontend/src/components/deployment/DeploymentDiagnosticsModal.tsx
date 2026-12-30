@@ -60,14 +60,14 @@ export default function DeploymentDiagnosticsModal({
     queryKey: ['deployment-resources', deploymentId],
     queryFn: () => getDeploymentResources(deploymentId),
     enabled: open,
-    refetchInterval: 60000,
+    refetchInterval: active ? 15000 : false,
   })
 
   const eventsQuery = useQuery({
     queryKey: ['deployment-events', deploymentId],
     queryFn: () => getDeploymentEvents(deploymentId),
     enabled: open,
-    refetchInterval: 60000,
+    refetchInterval: active ? 15000 : false,
   })
 
   const events: PodEvent[] = useMemo(() => {
@@ -128,7 +128,7 @@ export default function DeploymentDiagnosticsModal({
     queryKey: ['deployment-diagnosis-pod-log', deploymentId, activePod, previousLog],
     queryFn: () => getDeploymentPodLog(deploymentId, activePod!, undefined, 1000, previousLog),
     enabled: open && !!activePod,
-    refetchInterval: previousLog ? false : active ? 3000 : 60000,
+    refetchInterval: previousLog ? false : active ? 3000 : false,
   })
   const logLines = useMemo(
     () => (logQuery.data?.log ? logQuery.data.log.replace(/\n$/, '').split('\n') : []),

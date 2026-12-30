@@ -107,6 +107,7 @@ html[data-density='comfortable'] body {
 }
 
 .ud-dag-page [data-status='success'] { --ud-dag-state: var(--ud-success); }
+.ud-dag-page [data-status='warning'] { --ud-dag-state: var(--ud-warning); }
 .ud-dag-page [data-status='running'] { --ud-dag-state: var(--ud-running); }
 .ud-dag-page [data-status='failed'] { --ud-dag-state: var(--ud-error); }
 .ud-dag-page [data-status='aborted'] { --ud-dag-state: var(--ud-warning); }
@@ -2994,8 +2995,59 @@ html[data-density='comfortable'] body {
   background: var(--ud-border-strong);
 }
 .ud-run-legend i[data-status='success'] { background: var(--ud-success); }
+.ud-run-legend i[data-status='warning'] { background: var(--ud-warning); }
 .ud-run-legend i[data-status='running'] { background: var(--ud-running); }
 .ud-run-legend i[data-status='failed'] { background: var(--ud-error); }
+
+.ud-sec-report-card {
+  margin-block: 8px 10px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--ud-primary) 22%, var(--ud-border));
+  background: color-mix(in srgb, var(--ud-primary) 4%, var(--ud-glass-bg));
+  font-size: 12px;
+  display: grid;
+  gap: 7px;
+}
+.ud-sec-report-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--ud-text-primary);
+}
+.ud-sec-report-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ud-sec-report-meta {
+  color: var(--ud-text-secondary);
+  font-size: 11.5px;
+  word-break: break-all;
+}
+.ud-sec-findings-list {
+  margin: 0;
+  padding-inline-start: 16px;
+  display: grid;
+  gap: 4px;
+  color: var(--ud-text-secondary);
+}
+.ud-sec-findings-list li strong {
+  display: block;
+  color: var(--ud-text-primary);
+  font-weight: 500;
+}
+.ud-sec-findings-list li span {
+  font-size: 11px;
+  color: var(--ud-text-tertiary);
+}
+.ud-sec-report-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-block-start: 2px;
+}
 
 .ud-run-diag-card {
   padding: 8px 10px;
@@ -3200,6 +3252,8 @@ html[data-density='comfortable'] body {
 
 .ud-run-topo-conn[data-status='success'] .ud-run-topo-conn-line { background: var(--ud-success); }
 .ud-run-topo-conn[data-status='success'] .ud-run-topo-conn-arrow { border-inline-start-color: var(--ud-success); }
+.ud-run-topo-conn[data-status='warning'] .ud-run-topo-conn-line { background: var(--ud-warning); }
+.ud-run-topo-conn[data-status='warning'] .ud-run-topo-conn-arrow { border-inline-start-color: var(--ud-warning); }
 
 .ud-run-topo-conn[data-status='failed'] .ud-run-topo-conn-line {
   background: transparent;

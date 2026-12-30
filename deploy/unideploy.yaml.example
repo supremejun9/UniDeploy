@@ -93,6 +93,8 @@ postgres:
   sslmode: "require"
   sslrootcert: ""
   allow_insecure_ssl: false
+  # 内置备份周期（秒，默认 86400 = 每日一次）
+  backup_interval_seconds: 86400
 
 redis:
   # false = 自动部署内置 Redis；true = 直连外部企业 Redis

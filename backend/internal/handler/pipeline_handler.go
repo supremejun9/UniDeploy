@@ -3,7 +3,9 @@ package handler
 import (
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -375,6 +377,7 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 		PipelineID:    pipelineID,
 		Status:        c.Query("status"),
 		EnvironmentID: envIDStr,
+		Search:        strings.TrimSpace(c.Query("search")),
 		Page:          page,
 		PageSize:      pageSize,
 	}
@@ -413,6 +416,14 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 			return
 		}
 		filter.CreatedAfter = &t
+	}
+	if v := c.Query("created_before"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			response.Fail(c, errx.Validation("created_before 需为 RFC3339 格式"))
+			return
+		}
+		filter.CreatedBefore = &t
 	}
 	result, err := h.svc.ListRuns(c.Request.Context(), filter)
 	if err != nil {
@@ -749,4 +760,29 @@ func (h *PipelineHandler) GetRunNodes(c *gin.Context) {
 		return
 	}
 	response.OK(c, views)
+}
+
+// DownloadNodeSarif GET /api/v1/pipeline-run-nodes/:id/sarif
+func (h *PipelineHandler) DownloadNodeSarif(c *gin.Context) {
+	node, err := h.svc.GetRunNode(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	if !h.requirePipelineRunVisible(c, node.RunID) {
+		return
+	}
+	reader, size, filename, err := h.svc.OpenRunNodeSarif(c.Request.Context(), node.ID)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	defer reader.Close()
+	c.Header("Content-Type", "application/sarif+json; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	if size > 0 {
+		c.Header("Content-Length", strconv.FormatInt(size, 10))
+	}
+	c.Status(http.StatusOK)
+	_, _ = io.Copy(c.Writer, reader)
 }

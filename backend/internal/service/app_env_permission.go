@@ -13,15 +13,16 @@ import (
 
 // 应用×环境操作权限矩阵动作常量
 const (
-	EnvActionDeploy     = "deploy"
-	EnvActionEditConfig = "edit_config"
-	EnvActionRestart    = "restart"
-	EnvActionScale      = "scale"
-	EnvActionRollback   = "rollback"
-	EnvActionUnbind     = "unbind"
-	EnvActionDeletePod  = "delete_pod"
-	EnvActionPodLogs    = "pod_logs"
-	EnvActionPodExec    = "pod_exec"
+	EnvActionDeploy      = "deploy"
+	EnvActionEditConfig  = "edit_config"
+	EnvActionEditSecrets = "edit_secrets"
+	EnvActionRestart     = "restart"
+	EnvActionScale       = "scale"
+	EnvActionRollback    = "rollback"
+	EnvActionUnbind      = "unbind"
+	EnvActionDeletePod   = "delete_pod"
+	EnvActionPodLogs     = "pod_logs"
+	EnvActionPodExec     = "pod_exec"
 )
 
 // EnvPermissionOptions 权限判定附加开关（如管理员封网强推、晋升发布通道）
@@ -32,27 +33,29 @@ type EnvPermissionOptions struct {
 
 // AppEnvPermissionMatrix 前端 <DisabledWithReason> 消费的完整应用×环境操作权限矩阵。
 type AppEnvPermissionMatrix struct {
-	EffectiveRole    string `json:"effective_role"`
-	IsFrozen         bool   `json:"is_frozen"`
-	FreezeReason     string `json:"freeze_reason,omitempty"`
-	CanDeploy        bool   `json:"can_deploy"`
-	DeployReason     string `json:"deploy_reason,omitempty"`
-	CanEditConfig    bool   `json:"can_edit_config"`
-	EditConfigReason string `json:"edit_config_reason,omitempty"`
-	CanRestart       bool   `json:"can_restart"`
-	RestartReason    string `json:"restart_reason,omitempty"`
-	CanScale         bool   `json:"can_scale"`
-	ScaleReason      string `json:"scale_reason,omitempty"`
-	CanRollback      bool   `json:"can_rollback"`
-	RollbackReason   string `json:"rollback_reason,omitempty"`
-	CanUnbind        bool   `json:"can_unbind"`
-	UnbindReason     string `json:"unbind_reason,omitempty"`
-	CanDeletePod     bool   `json:"can_delete_pod"`
-	DeletePodReason  string `json:"delete_pod_reason,omitempty"`
-	CanPodLogs       bool   `json:"can_pod_logs"`
-	PodLogsReason    string `json:"pod_logs_reason,omitempty"`
-	CanPodExec       bool   `json:"can_pod_exec"`
-	PodExecReason    string `json:"pod_exec_reason,omitempty"`
+	EffectiveRole     string `json:"effective_role"`
+	IsFrozen          bool   `json:"is_frozen"`
+	FreezeReason      string `json:"freeze_reason,omitempty"`
+	CanDeploy         bool   `json:"can_deploy"`
+	DeployReason      string `json:"deploy_reason,omitempty"`
+	CanEditConfig     bool   `json:"can_edit_config"`
+	EditConfigReason  string `json:"edit_config_reason,omitempty"`
+	CanEditSecrets    bool   `json:"can_edit_secrets"`
+	EditSecretsReason string `json:"edit_secrets_reason,omitempty"`
+	CanRestart        bool   `json:"can_restart"`
+	RestartReason     string `json:"restart_reason,omitempty"`
+	CanScale          bool   `json:"can_scale"`
+	ScaleReason       string `json:"scale_reason,omitempty"`
+	CanRollback       bool   `json:"can_rollback"`
+	RollbackReason    string `json:"rollback_reason,omitempty"`
+	CanUnbind         bool   `json:"can_unbind"`
+	UnbindReason      string `json:"unbind_reason,omitempty"`
+	CanDeletePod      bool   `json:"can_delete_pod"`
+	DeletePodReason   string `json:"delete_pod_reason,omitempty"`
+	CanPodLogs        bool   `json:"can_pod_logs"`
+	PodLogsReason     string `json:"pod_logs_reason,omitempty"`
+	CanPodExec        bool   `json:"can_pod_exec"`
+	PodExecReason     string `json:"pod_exec_reason,omitempty"`
 }
 
 // isNilPermChecker 安全判空（规避 Go typed-nil 接口陷阱，如 (*PermissionService)(nil)）。
@@ -112,7 +115,7 @@ func CanOperateAppInEnv(
 		opt = opts[0]
 	}
 
-	isAdmin := user.IsAdmin()
+	isAdmin := user.IsAdmin() || user.IsSystemActor()
 	isOps := user.HasRole(model.RoleOps)
 
 	// 1. 应用有效成员归属（含项目组继承，admin/ops 豁免）
@@ -159,19 +162,57 @@ func CanOperateAppInEnv(
 		return false, "当前环境已开启晋升门禁，请从前置环境成功记录发起晋升", nil
 	}
 
-	// 5. 动作级细粒度门禁
+	// 5. 动作级细粒度门禁（同时校验应用成员角色与 RBAC 路由权限点，消除按钮亮但提交 403）
 	switch action {
 	case EnvActionScale:
 		if env.IsProduction {
 			return false, "生产环境禁止停机休眠", nil
 		}
+		if !isAdmin && !isOps && !isNilPermChecker(perms) && user.ID != "" {
+			okEdit, _ := hasPerm(ctx, perms, user.ID, model.PermApplicationsEdit)
+			okDeploy, _ := hasPerm(ctx, perms, user.ID, model.PermDeploymentsCreate)
+			if !okEdit || !okDeploy {
+				return false, "停机休眠/恢复需要 applications:edit 与 deployments:create 权限", nil
+			}
+		}
+	case EnvActionRestart:
+		if !isAdmin && !isOps && !isNilPermChecker(perms) && user.ID != "" {
+			okEdit, _ := hasPerm(ctx, perms, user.ID, model.PermApplicationsEdit)
+			okDeploy, _ := hasPerm(ctx, perms, user.ID, model.PermDeploymentsCreate)
+			if !okEdit || !okDeploy {
+				return false, "滚动重启需要 applications:edit 与 deployments:create 权限", nil
+			}
+		}
 	case EnvActionEditConfig:
 		if !isAdmin && !isOps && members != nil && effectiveRole != model.AppMemberRoleOwner {
 			return false, "仅应用负责人（owner）、运维或管理员可修改环境配置", nil
 		}
+		if !isAdmin && !isOps && !isNilPermChecker(perms) && user.ID != "" {
+			okEdit, _ := hasPerm(ctx, perms, user.ID, model.PermApplicationsEdit)
+			okDeploy, _ := hasPerm(ctx, perms, user.ID, model.PermDeploymentsCreate)
+			if !okEdit || !okDeploy {
+				return false, "修改环境运行配置/配置文件需要 applications:edit 与 deployments:create 权限", nil
+			}
+		}
+	case EnvActionEditSecrets:
+		if !isAdmin && !isOps && members != nil && effectiveRole != model.AppMemberRoleOwner {
+			return false, "仅应用负责人（owner）、运维或管理员可管理业务加密密钥", nil
+		}
+		if !isAdmin && !isOps && !isNilPermChecker(perms) && user.ID != "" {
+			okEdit, _ := hasPerm(ctx, perms, user.ID, model.PermApplicationsEdit)
+			if !okEdit {
+				return false, "管理业务加密密钥需要 applications:edit 权限", nil
+			}
+		}
 	case EnvActionUnbind:
 		if !isAdmin && !isOps && members != nil && effectiveRole != model.AppMemberRoleOwner {
 			return false, "仅应用负责人（owner）、运维或管理员可解绑环境", nil
+		}
+		if !isAdmin && !isOps && !isNilPermChecker(perms) && user.ID != "" {
+			okEdit, _ := hasPerm(ctx, perms, user.ID, model.PermApplicationsEdit)
+			if !okEdit {
+				return false, "解绑环境需要 applications:edit 权限", nil
+			}
 		}
 	case EnvActionDeploy:
 		if env.IsProduction && !isAdmin && !isOps {
@@ -347,6 +388,9 @@ func EvaluateAppEnvPermissions(
 		return nil, err
 	}
 	if m.CanEditConfig, m.EditConfigReason, err = CanOperateAppInEnv(ctx, members, perms, user, app, env, EnvActionEditConfig); err != nil {
+		return nil, err
+	}
+	if m.CanEditSecrets, m.EditSecretsReason, err = CanOperateAppInEnv(ctx, members, perms, user, app, env, EnvActionEditSecrets); err != nil {
 		return nil, err
 	}
 	if m.CanRestart, m.RestartReason, err = CanOperateAppInEnv(ctx, members, perms, user, app, env, EnvActionRestart); err != nil {

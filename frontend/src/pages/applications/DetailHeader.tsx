@@ -25,7 +25,7 @@ import PromotePreviewPanel from '../../components/deployment/PromotePreviewPanel
 import RollbackPreviewPanel from '../../components/deployment/RollbackPreviewPanel'
 import WorkloadChangeConfirmModal from '../../components/deployment/WorkloadChangeConfirmModal'
 import { useAuthStore } from '../../stores/authStore'
-import { hasPerm, PERM } from '../../auth/permissions'
+import { hasPerm, isOpsOrAdminUser, PERM } from '../../auth/permissions'
 import { restartApplication, scaleApplication, unbindApplicationEnvironment } from '../../api/applications'
 import { triggerCronJob } from '../../api/secrets'
 import { extractWorkloadChangeDetail, promoteDeployment, rollbackDeployment } from '../../api/deployments'
@@ -548,7 +548,9 @@ export default function DetailHeader({
         setRollbackOpen(true)
       },
     },
-    ...(isTakeoverRegistered && syncDisabled
+    ...(isTakeoverRegistered &&
+    syncDisabled &&
+    (isOpsOrAdminUser(user) || hasPerm(user, permissions, PERM.EnvironmentsManage))
       ? [
           {
             key: 'takeover-sync',

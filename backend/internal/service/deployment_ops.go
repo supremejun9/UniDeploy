@@ -230,7 +230,7 @@ func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, use
 //   - pending / running（手动中止执行中部署）：生产环境仅管理员/运维；非生产环境允许管理员/运维或部署发起人本人
 //   - approved（撤销已批准待执行的部署=否决审批）：仅管理员/运维或该部署的审批人
 func (s *DeploymentService) authorizeCancel(ctx context.Context, env *model.Environment, record *model.DeploymentRecord, user middleware.CurrentUser) error {
-	if user.HasRole(model.RoleAdmin) || user.HasRole(model.RoleOps) {
+	if user.IsSystemActor() || user.HasRole(model.RoleAdmin) || user.HasRole(model.RoleOps) {
 		return nil
 	}
 	if record.Status == model.DeploymentStatusPendingApproval {

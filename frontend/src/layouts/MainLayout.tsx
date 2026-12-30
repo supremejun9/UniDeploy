@@ -36,7 +36,7 @@ import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import type { ThemeMode } from '../stores/themeStore'
 import { PERM, hasPerm, isOpsOrAdminUser } from '../auth/permissions'
-import { logout as apiLogout } from '../api/auth'
+import { fetchProfile, logout as apiLogout } from '../api/auth'
 import { registerOnUnauthorized } from '../api/client'
 import { listDeployments } from '../api/deployments'
 import { listPipelineApprovals } from '../api/pipelines'
@@ -314,9 +314,41 @@ export default function MainLayout() {
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
+  const setAuth = useAuthStore((s) => s.setAuth)
   const logout = useAuthStore((s) => s.logout)
+  const hasSessionUser = Boolean(user?.id)
 
   useEffect(() => registerOnUnauthorized(() => queryClient.clear()), [queryClient])
+
+  // 会话期内自动同步最新角色与权限（挂载时 + 切回前台节流 60s），避免管理员收权后前端长期停留在旧权限快照
+  useEffect(() => {
+    if (!hasSessionUser) return
+    let disposed = false
+    let lastSyncAt = 0
+    const syncProfile = () => {
+      const now = Date.now()
+      if (now - lastSyncAt < 60_000) return
+      lastSyncAt = now
+      void fetchProfile()
+        .then((res) => {
+          if (!disposed && res?.user) {
+            setAuth(res.user, res.permissions ?? null)
+          }
+        })
+        .catch(() => {
+          // 401 已由 client.ts 拦截器统一登出，瞬时网络抖动静默忽略
+        })
+    }
+    syncProfile()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') syncProfile()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      disposed = true
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [hasSessionUser, setAuth])
   const themeMode = useThemeStore((s) => s.mode)
   const setThemeMode = useThemeStore((s) => s.setMode)
   const density = useThemeStore((s) => s.density)
@@ -389,12 +421,18 @@ export default function MainLayout() {
   const pendingApprovalCount = useQuery({
     queryKey: ['pending-approvals-count'],
     queryFn: async () => {
-      const [deployRes, pipelineRes] = await Promise.all([
+      const [deploySettled, pipelineSettled] = await Promise.allSettled([
         listDeployments({ status: 'pending_approval', page: 1, page_size: 1 }),
-        listPipelineApprovals({ status: 'pending', page: 1, page_size: 1 }).catch(() => ({ total: 0 })),
+        listPipelineApprovals({ status: 'pending', page: 1, page_size: 1 }),
       ])
-      return (deployRes?.total ?? 0) + (pipelineRes?.total ?? 0)
+      if (deploySettled.status === 'rejected' && pipelineSettled.status === 'rejected') {
+        throw deploySettled.reason
+      }
+      const deployTotal = deploySettled.status === 'fulfilled' ? (deploySettled.value?.total ?? 0) : 0
+      const pipelineTotal = pipelineSettled.status === 'fulfilled' ? (pipelineSettled.value?.total ?? 0) : 0
+      return deployTotal + pipelineTotal
     },
+    placeholderData: (prev) => prev,
     enabled: canApprove,
     refetchInterval: 60_000,
     refetchIntervalInBackground: false,

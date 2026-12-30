@@ -49,6 +49,7 @@ type GitCloneExecutor struct {
 	// 与下游构建节点同集群（ExternalRef 携带环境前缀，取消/日志回源一致）
 	resolver *native.Resolver
 	runs     *repository.PipelineRepository
+	apps     *repository.ApplicationRepository
 	provider *service.NativeProvider
 	store    *storage.Client
 }
@@ -58,6 +59,11 @@ var _ pipeline.TaskExecutor = (*GitCloneExecutor)(nil)
 
 func NewGitCloneExecutor(resolver *native.Resolver, runs *repository.PipelineRepository, provider *service.NativeProvider, store *storage.Client) *GitCloneExecutor {
 	return &GitCloneExecutor{resolver: resolver, runs: runs, provider: provider, store: store}
+}
+
+// SetApplications 注入应用仓储，用于输出脱敏源码仓地址 GIT_REPO_URL 与应用名 APP_NAME（以及 include_git_dir 清洗 .git/config 远程 URL）
+func (e *GitCloneExecutor) SetApplications(apps *repository.ApplicationRepository) {
+	e.apps = apps
 }
 
 func (e *GitCloneExecutor) Type() string { return "git_clone" }
@@ -80,9 +86,10 @@ func (e *GitCloneExecutor) CancelExternal(ctx context.Context, tc *pipeline.Task
 
 // cloneConfig 校验后的节点配置
 type cloneConfig struct {
-	ref        string // 空 = 仓库默认分支
-	depth      int
-	submodules bool
+	ref           string // 空 = 仓库默认分支
+	depth         int
+	submodules    bool
+	includeGitDir bool // 保留脱敏后的 .git 目录（供 SonarQube SCM blame 使用，打包前强制剥离 remote OAuth token）
 }
 
 func (e *GitCloneExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) error {
@@ -113,6 +120,13 @@ func (e *GitCloneExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 	if err != nil {
 		return err
 	}
+	var appName, cleanRepoURL string
+	if e.apps != nil && run.Pipeline.ApplicationID != "" {
+		if app, aerr := e.apps.FindByID(ctx, run.Pipeline.ApplicationID); aerr == nil && app != nil {
+			appName = strings.TrimSpace(app.Name)
+			cleanRepoURL = cleanGitRepoURL(app.GitRepo)
+		}
+	}
 
 	objectKey := pipeline.WorkspaceObjectKey(tc.RunID, tc.NodeRunID)
 	uploadURL, err := e.store.PresignPutObject(ctx, objectKey)
@@ -122,7 +136,7 @@ func (e *GitCloneExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 
 	jobName := "clone-" + native.DeriveJobName(tc.NodeRunID.String(), time.Now())
 	secretName := native.SecretName(jobName, cloneSecretSuffix)
-	secret := cloneSecretSpec(secretName, tc.Node.PipelineID, tc.RunID.String(), gitURL, uploadURL)
+	secret := cloneSecretSpec(secretName, tc.Node.PipelineID, tc.RunID.String(), gitURL, uploadURL, cleanRepoURL)
 	if err := client.CreateSecret(ctx, secret); err != nil {
 		return fmt.Errorf("创建克隆凭证 Secret 失败: %w", err)
 	}
@@ -183,6 +197,12 @@ func (e *GitCloneExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 		tc.WriteLog("未捕获 GIT_COMMIT（日志流缺失），下游节点将无法审计定版")
 	}
 	tc.ReportOutput("GIT_REF", cfg.ref)
+	if cleanRepoURL != "" {
+		tc.ReportOutput("GIT_REPO_URL", cleanRepoURL)
+	}
+	if appName != "" {
+		tc.ReportOutput("APP_NAME", appName)
+	}
 	return nil
 }
 
@@ -220,6 +240,12 @@ func parseCloneConfig(cfg model.JSONMap, vars map[string]string) (*cloneConfig, 
 	case string:
 		c.submodules = strings.EqualFold(strings.TrimSpace(v), "true")
 	}
+	switch v := cfg["include_git_dir"].(type) {
+	case bool:
+		c.includeGitDir = v
+	case string:
+		c.includeGitDir = strings.EqualFold(strings.TrimSpace(v), "true")
+	}
 	return c, nil
 }
 
@@ -241,7 +267,13 @@ func cloneScript(cfg *cloneConfig) string {
 		b.WriteString("git -C /workspace submodule update --init --recursive\n")
 	}
 	b.WriteString("echo \"GIT_COMMIT=$(git -C /workspace rev-parse HEAD)\"\n")
-	b.WriteString("tar -czf /tmp/" + workspaceObjectTarNm + " --exclude=.git -C /workspace .\n")
+	if cfg.includeGitDir {
+		b.WriteString("if [ -n \"${CLEAN_GIT_URL:-}\" ]; then git -C /workspace remote set-url origin \"$CLEAN_GIT_URL\" || true; else git -C /workspace remote remove origin || true; fi\n")
+		b.WriteString("rm -f /workspace/.git/credentials\n")
+		b.WriteString("tar -czf /tmp/" + workspaceObjectTarNm + " -C /workspace .\n")
+	} else {
+		b.WriteString("tar -czf /tmp/" + workspaceObjectTarNm + " --exclude=.git -C /workspace .\n")
+	}
 	b.WriteString("curl -fsS --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 1800" +
 		" -T /tmp/" + workspaceObjectTarNm + " \"$UPLOAD_URL\"\n")
 	return b.String()
@@ -301,17 +333,21 @@ func gitCloneJobSpec(in gitCloneJobInput) *batchv1.Job {
 
 // cloneSecretSpec 克隆凭证 Secret：含 token 的 GIT_URL + presigned 上传 URL，
 // 打 run 标签（审计/排查），短时效凭据不落平台库
-func cloneSecretSpec(name, pipelineID, runID, gitURL, uploadURL string) *corev1.Secret {
+func cloneSecretSpec(name, pipelineID, runID, gitURL, uploadURL string, cleanGitURL ...string) *corev1.Secret {
+	data := map[string][]byte{
+		"GIT_URL":    []byte(gitURL),
+		"UPLOAD_URL": []byte(uploadURL),
+	}
+	if len(cleanGitURL) > 0 && cleanGitURL[0] != "" {
+		data["CLEAN_GIT_URL"] = []byte(cleanGitURL[0])
+	}
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   name,
 			Labels: native.BuildResourceLabels(pipelineID, runID),
 		},
 		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			"GIT_URL":    []byte(gitURL),
-			"UPLOAD_URL": []byte(uploadURL),
-		},
+		Data: data,
 	}
 }
 

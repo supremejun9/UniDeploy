@@ -8,16 +8,16 @@ services:
     networks:
       default: {}
       unideploy-mgmt:
-        ipv4_address: 172.21.0.9
+        ipv4_address: ${DEV_MINIO_MGMT_IP:-172.21.0.9}
 
   unideploy-backend:
     extra_hosts:
-      - "lb.kubesphere.local:${DEV_K8S_LB_IP:-10.80.8.5}"
+      - "${DEV_K8S_APISERVER_HOST:-k8s-api.local}:${DEV_K8S_LB_IP:-127.0.0.1}"
     environment:
-      S3_PRESIGN_ENDPOINT: ${S3_PRESIGN_ENDPOINT:-http://172.21.0.9:9000}
+      S3_PRESIGN_ENDPOINT: ${S3_PRESIGN_ENDPOINT:-http://${DEV_MINIO_MGMT_IP:-172.21.0.9}:9000}
       BUILDER_KUBECONFIG: ${BUILDER_KUBECONFIG:-/kubeconfig/builder-kubeconfig.local}
       BUILDKITD_TOML: |
-        [registry."harbor.test"]
+        [registry."${DEV_INSECURE_REGISTRY:-harbor.test}"]
           http = true
     volumes:
       - ./builder-kubeconfig.local:/kubeconfig/builder-kubeconfig.local:ro
