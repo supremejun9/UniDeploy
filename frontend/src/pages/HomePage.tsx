@@ -483,7 +483,7 @@ export default function HomePage() {
           <div className="ud-hero-actions">
             <button
               type="button"
-              className="ud-btn-ink is-lg"
+              className="ud-btn-brand"
               onClick={() => navigate(user ? '/dashboard' : '/login')}
             >
               {user ? '进入控制台' : '立即登录控制台'}
@@ -1152,7 +1152,7 @@ export default function HomePage() {
           <div style={{ display: 'flex', justifyContent: 'center', gap: 12, flexWrap: 'wrap' }}>
             <button
               type="button"
-              className="ud-btn-ink is-lg"
+              className="ud-btn-brand"
               onClick={() => navigate(user ? '/dashboard' : '/login')}
             >
               {user ? '进入控制台' : '立即登录控制台'}
