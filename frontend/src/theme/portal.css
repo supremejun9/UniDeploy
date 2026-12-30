@@ -2543,7 +2543,648 @@ html[data-theme='dark'] .ud-verdict-pill.is-warn { color: #fcd34d; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ud-wb-tab-bar {
+  .ud-wb-tab-bar,
+  .ud-dv-flowline,
+  .ud-arch-beam {
     animation: none !important;
+  }
+}
+
+/* ==========================================================================
+   14. Homepage Role Switcher, Animated Arch Beam & Illustrated Docs Strip
+   ========================================================================== */
+@keyframes udBeamDash {
+  from { stroke-dashoffset: 28; }
+  to { stroke-dashoffset: 0; }
+}
+
+.ud-arch-beam {
+  stroke-dasharray: 8 20;
+  animation: udBeamDash 1.4s linear infinite;
+}
+
+.ud-role-panel {
+  margin-top: 26px;
+  border-radius: 14px;
+  border: 1px solid var(--p-border);
+  background: var(--p-bg-subtle);
+  padding: 28px;
+}
+
+.ud-role-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--p-border);
+}
+
+.ud-role-title {
+  margin: 0 0 6px;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--p-ink);
+}
+
+.ud-role-sub {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--p-ink-secondary);
+  max-width: 680px;
+}
+
+.ud-role-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 22px;
+}
+
+.ud-role-card {
+  border-radius: 11px;
+  border: 1px solid var(--p-border);
+  background: var(--p-bg-elevated);
+  padding: 18px;
+}
+
+.ud-role-idx {
+  display: inline-block;
+  font-family: var(--p-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--p-accent);
+  margin-bottom: 8px;
+}
+
+.ud-role-ctitle {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--p-ink);
+  margin-bottom: 6px;
+}
+
+.ud-role-cdesc {
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--p-ink-secondary);
+}
+
+.ud-docspot-grid {
+  margin-top: 26px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ud-docspot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 20px 22px;
+  border-radius: 12px;
+  border: 1px solid var(--p-border);
+  background: var(--p-bg-elevated);
+  text-decoration: none;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+.ud-docspot-card:hover {
+  border-color: var(--p-accent-border);
+  background: var(--p-bg-subtle);
+  transform: translateY(-1px);
+}
+
+.ud-docspot-tag {
+  align-self: flex-start;
+  font-family: var(--p-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--p-accent-soft);
+  color: var(--p-accent);
+}
+
+.ud-docspot-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--p-ink);
+}
+
+.ud-docspot-desc {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--p-ink-secondary);
+}
+
+/* ==========================================================================
+   15. Interactive Docs Visuals & Animated Diagrams (DocsVisuals.tsx)
+   ========================================================================== */
+.ud-dv-card {
+  margin: 20px 0 24px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #090c13;
+  color: #e4e4e7;
+  box-shadow: 0 14px 36px -18px rgba(0, 0, 0, 0.48);
+}
+
+.ud-dv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.ud-dv-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ud-dv-badge {
+  font-family: var(--p-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+  border: 1px solid rgba(96, 165, 250, 0.3);
+}
+
+.ud-dv-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+
+.ud-dv-play {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.ud-dv-play:hover {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.ud-dv-toggle {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ud-dv-togbtn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.ud-dv-togbtn.is-active {
+  background: rgba(59, 130, 246, 0.24);
+  color: #ffffff;
+}
+
+.ud-dv-togbtn.is-danger.is-active {
+  background: rgba(244, 63, 94, 0.28);
+  color: #fecdd3;
+}
+
+.ud-dv-stepbar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.ud-dv-stepbtn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+  color: #94a3b8;
+  padding: 7px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.ud-dv-stepbtn.is-active {
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(59, 130, 246, 0.16);
+  color: #ffffff;
+}
+
+.ud-dv-stage {
+  padding: 18px 16px 16px;
+}
+
+.ud-dv-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.ud-dv-svgnode {
+  cursor: pointer;
+}
+
+.ud-dv-flowline {
+  stroke-dasharray: 10 14;
+  animation: udBeamDash 1.6s linear infinite;
+}
+
+/* Mock UI frame inside DocsVisuals */
+.ud-dv-mockup {
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.02);
+  overflow: hidden;
+}
+
+.ud-dv-mockbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.ud-dv-mock-app {
+  font-family: var(--p-font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.ud-dv-mock-pill {
+  font-family: var(--p-font-mono);
+  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
+}
+
+.ud-dv-mock-pill.is-green {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.12);
+  color: #6ee7b7;
+}
+
+.ud-dv-mock-pill.is-amber {
+  border-style: dashed;
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fcd34d;
+}
+
+.ud-dv-mock-pill.is-pulse {
+  border-color: #60a5fa;
+  background: rgba(59, 130, 246, 0.24);
+  color: #ffffff;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.25);
+}
+
+.ud-dv-mockbody {
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ud-dv-mockrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+}
+
+.ud-dv-mockrow.is-head {
+  border: none;
+  padding: 2px 4px;
+  font-size: 11px;
+  color: #71717a;
+}
+
+.ud-dv-mockrow.is-highlight {
+  border-color: rgba(96, 165, 250, 0.45);
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.ud-dv-mockfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.24);
+  font-size: 11.5px;
+  color: #e2e8f0;
+}
+
+.ud-dv-tag {
+  font-family: var(--p-font-mono);
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #a1a1aa;
+  white-space: nowrap;
+}
+
+.ud-dv-tag.is-blue { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+.ud-dv-tag.is-green { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+.ud-dv-tag.is-red { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
+
+/* DAG & Waves Flow inside DocsVisuals */
+.ud-dv-dag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+.ud-dv-dag::-webkit-scrollbar {
+  height: 5px;
+}
+
+.ud-dv-dag::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ud-dv-dag::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+}
+
+.ud-dv-dagstack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1.1;
+  min-width: 0;
+}
+
+.ud-dv-dagnode {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: #94a3b8;
+  transition: opacity 0.2s ease, border-color 0.2s ease;
+}
+
+.ud-dv-dagnode strong {
+  font-size: 12px;
+  color: #f8fafc;
+}
+
+.ud-dv-dagnode.is-active {
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.ud-dv-dagnode.is-ok {
+  border-color: rgba(16, 185, 129, 0.38);
+}
+
+.ud-dv-dagnode.is-warn {
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.ud-dv-dagnode.is-skip {
+  opacity: 0.42;
+  border-style: dashed;
+}
+
+.ud-dv-dagtype {
+  font-family: var(--p-font-mono);
+  font-size: 10px;
+  color: #60a5fa;
+}
+
+.ud-dv-dagarrow {
+  color: #52525b;
+  font-family: var(--p-font-mono);
+  flex-shrink: 0;
+}
+
+.ud-dv-waves {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ud-dv-wcol {
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.025);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.2s ease, opacity 0.2s ease;
+}
+
+.ud-dv-wcol.is-cur {
+  border-color: rgba(96, 165, 250, 0.65);
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.ud-dv-wcol.is-done {
+  border-color: rgba(16, 185, 129, 0.42);
+}
+
+.ud-dv-wcol.is-fail {
+  border-color: rgba(244, 63, 94, 0.65);
+  background: rgba(244, 63, 94, 0.12);
+}
+
+.ud-dv-wcol.is-blocked {
+  opacity: 0.4;
+  border-style: dashed;
+}
+
+.ud-dv-whead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-family: var(--p-font-mono);
+  font-size: 10px;
+  color: #cbd5e1;
+}
+
+.ud-dv-witem {
+  font-family: var(--p-font-mono);
+  font-size: 11px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(9, 12, 19, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+}
+
+/* Dual Channel Security Diagram */
+.ud-dv-dual {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ud-dv-lane {
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.025);
+  padding: 12px 14px;
+}
+
+.ud-dv-lane.is-secure {
+  border-color: rgba(16, 185, 129, 0.38);
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.ud-dv-lanetitle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f8fafc;
+  margin-bottom: 9px;
+}
+
+.ud-dv-laneflow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: var(--p-font-mono);
+  font-size: 11.5px;
+}
+
+.ud-dv-laneflow span {
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(9, 12, 19, 0.7);
+  color: #e2e8f0;
+}
+
+.ud-dv-laneflow em {
+  font-style: normal;
+  color: #64748b;
+}
+
+.ud-dv-caption {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.ud-dv-caption-tag {
+  font-family: var(--p-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #93c5fd;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ud-dv-caption-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f8fafc;
+  margin-bottom: 3px;
+}
+
+.ud-dv-caption-desc {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #a1a1aa;
+}
+
+@media (max-width: 991.98px) {
+  .ud-role-grid {
+    grid-template-columns: 1fr;
+  }
+  .ud-docspot-grid {
+    grid-template-columns: 1fr;
+  }
+  .ud-dv-stepbar,
+  .ud-dv-waves {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767.98px) {
+  .ud-dv-stepbar,
+  .ud-dv-waves {
+    grid-template-columns: 1fr;
   }
 }

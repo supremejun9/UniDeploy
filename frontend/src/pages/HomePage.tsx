@@ -19,6 +19,7 @@ import '../theme/portal.css'
 type WorkbenchViewKey = 'wave' | 'gate' | 'takeover' | 'pods'
 type GuardrailKey = 'patch' | 'block' | 'diff'
 type ArchModeKey = 'gitops' | 'train' | 'takeover' | 'host'
+type RoleViewKey = 'dev' | 'sre' | 'admin'
 
 const WORKBENCH_ORDER: WorkbenchViewKey[] = ['wave', 'gate', 'takeover', 'pods']
 
@@ -388,6 +389,82 @@ cp deploy/unideploy.yaml.example deploy/unideploy.yaml
 
 const FINOPS_HEIGHTS = [16, 16, 16, 16, 72, 86, 94, 90, 88, 76, 16, 16]
 
+const ROLE_VIEWS: Record<
+  RoleViewKey,
+  {
+    label: string
+    headline: string
+    summary: string
+    points: { title: string; desc: string }[]
+    docLabel: string
+    docTo: string
+  }
+> = {
+  dev: {
+    label: '研发工程师',
+    headline: '专注业务代码，无需手写 Jenkinsfile 与 K8s 复杂 YAML',
+    summary: '只看自己负责的项目组与应用，按选分支、点构建、看实时日志与 Pod 排障四件套的极简闭环自助交付。',
+    points: [
+      { title: '一键代码构建并发布', desc: '自动拉取分支/Tag 并生成规范镜像版本，构建缓存命中率高达 88%。' },
+      { title: '可视化运行配置抽屉', desc: '副本数、CPU/内存配额、健康探针与环境变量表单化修改，提交前自动试渲染。' },
+      { title: '只读日志直接排障', desc: '生产环境独立放行只读 Pod 日志（含崩溃前 --previous），无需向运维反复要日志。' },
+    ],
+    docLabel: '查看研发 5 分钟上手指南',
+    docTo: '/docs/quickstart',
+  },
+  sre: {
+    label: 'SRE / 发布运维',
+    headline: '批量 0 重启纳管存量集群，用波次与观察窗守住生产稳定',
+    summary: '告别手工盯屏发版与脆弱脚本，用标准组合发版单、1-Pod 金丝雀和漂移双层回填把发布风险降到最低。',
+    points: [
+      { title: '188+ 存量负载 0 重启接管', desc: '自动剥离运行时噪声、免管 HPA 副本，任务明细页支持跨页全选批量 Sync。' },
+      { title: '先构建再按波次有序发版', desc: '构建失败直接熔断绝不进入 Wave 1，发版后自动盯防 5 分钟并支持逆序一键回滚。' },
+      { title: '紧急变更双向漂移闭环', desc: 'kubectl 救火后可一键双层回填 Git；无损退场严格执行 --cascade=false 零中断。' },
+    ],
+    docLabel: '查看存量纳管与波次发版 SOP',
+    docTo: '/docs/takeover',
+  },
+  admin: {
+    label: '平台与安全管理员',
+    headline: '把权限隔离、零读密钥与合规审计沉淀为默认开启的系统护栏',
+    summary: '从基础集群/GitLab/Harbor/LDAP 接入，到生产审批、大促封网与全站 9 张密表轮换，全部在控制面可管可控。',
+    points: [
+      { title: '零读权限 SSA 加密 Secret', desc: '业务密码 AES-256-GCM 落库直推，平台 SA 对目标集群 Secret 仅写不读，杜绝拖库。' },
+      { title: '审批 Unified Diff + 封网红线', desc: '生产配置变更批准前绝不写库；大促一键封网，突破封网需二次显式确认并记高优审计。' },
+      { title: '一键部署与 FinOps 降本', desc: '一套 unideployctl.sh 支持 Compose / HA K8s / 纯离线，非生产按 Cron 自动休眠省算力。' },
+    ],
+    docLabel: '查看安全治理与一键部署手册',
+    docTo: '/docs/config-secrets',
+  },
+}
+
+const DOC_VISUAL_HIGHLIGHTS = [
+  {
+    tag: '动态架构图',
+    title: '全链路 GitOps 光纤闭环图',
+    desc: '点选控制面、krusty 门禁、BuildKit 池与多集群运行时各层查看职责。',
+    to: '/docs/quickstart#core-model',
+  },
+  {
+    tag: '交互操作动图',
+    title: '组合发版单波次与失败熔断演练',
+    desc: '亲手触发「模拟构建失败熔断」，直观理解 Wave 1 零半发布保护机制。',
+    to: '/docs/delivery#release-train-deep-dive',
+  },
+  {
+    tag: '流程对比动图',
+    title: '存量 0 重启纳管与无损退场流',
+    desc: '一键切换查看 0 重启清洗流与 --cascade=false 安全解绑顺序。',
+    to: '/docs/takeover#takeover-guardrails',
+  },
+  {
+    tag: '安全双通道图',
+    title: 'ConfigMap vs 零读权限 Secret 隔离',
+    desc: '清晰对照 GitOps 配置流与 AES-256-GCM 零读 SSA 密钥直推通道。',
+    to: '/docs/config-secrets#configmap-vs-secret',
+  },
+] as const
+
 export default function HomePage() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -398,6 +475,7 @@ export default function HomePage() {
   const [wbHover, setWbHover] = useState(false)
   const [guardKey, setGuardKey] = useState<GuardrailKey>('patch')
   const [archMode, setArchMode] = useState<ArchModeKey>('gitops')
+  const [roleView, setRoleView] = useState<RoleViewKey>('dev')
   const [openFaq, setOpenFaq] = useState<string>(HOME_FAQ_ITEMS[0]?.key ?? '1')
   const [cliCopied, setCliCopied] = useState(false)
 
@@ -452,6 +530,7 @@ export default function HomePage() {
   const currentWb = WORKBENCH_TABS[wbView]
   const currentGuard = GUARDRAIL_CASES[guardKey]
   const currentArch = ARCH_MODES[archMode]
+  const currentRole = ROLE_VIEWS[roleView]
 
   return (
     <div className="ud-portal-root">
@@ -1058,9 +1137,75 @@ export default function HomePage() {
                   </div>
                   {idx < currentArch.nodes.length - 1 && (
                     <div className="ud-arch-arrow" aria-hidden="true">
-                      <ArrowRightOutlined />
+                      <svg width="34" height="16" viewBox="0 0 34 16" fill="none">
+                        <line x1="1" y1="8" x2="27" y2="8" stroke="currentColor" strokeOpacity="0.32" strokeWidth="1.5" />
+                        <line x1="1" y1="8" x2="27" y2="8" stroke="var(--p-accent)" strokeWidth="2" className="ud-arch-beam" />
+                        <polyline points="23,4 28,8 23,12" stroke="var(--p-accent)" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
                     </div>
                   )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* ==================== 5.5 Role-Based Value Switcher ==================== */}
+        <section className="ud-band ud-band-pad">
+          <span className="ud-crosshair is-bl" aria-hidden="true" />
+          <span className="ud-crosshair is-br" aria-hidden="true" />
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'flex-end',
+              justifyContent: 'space-between',
+              gap: 20,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <div className="ud-sec-eyebrow">BUILT FOR EVERY ROLE</div>
+              <h2 className="ud-sec-h2">研发、运维与安全管理员，各得其所</h2>
+              <p className="ud-sec-lead">
+                控制台视图与权限按角色自适应收敛——既让研发丝滑自助，又让运维与安全团队高枕无忧。
+              </p>
+            </div>
+
+            <div className="ud-seg-tabs" role="tablist" aria-label="角色视角切换">
+              {(Object.keys(ROLE_VIEWS) as RoleViewKey[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={roleView === key}
+                  className={`ud-seg-tab${roleView === key ? ' is-active' : ''}`}
+                  onClick={() => setRoleView(key)}
+                >
+                  {ROLE_VIEWS[key].label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="ud-role-panel">
+            <div className="ud-role-head">
+              <div>
+                <h3 className="ud-role-title">{currentRole.headline}</h3>
+                <p className="ud-role-sub">{currentRole.summary}</p>
+              </div>
+              <Link to={currentRole.docTo} className="ud-btn-outline" style={{ height: 38, fontSize: 13 }}>
+                {currentRole.docLabel}
+                <ArrowRightOutlined style={{ fontSize: 11 }} />
+              </Link>
+            </div>
+
+            <div className="ud-role-grid">
+              {currentRole.points.map((pt, i) => (
+                <div key={pt.title} className="ud-role-card">
+                  <span className="ud-role-idx">0{i + 1}</span>
+                  <div className="ud-role-ctitle">{pt.title}</div>
+                  <div className="ud-role-cdesc">{pt.desc}</div>
                 </div>
               ))}
             </div>
@@ -1134,6 +1279,28 @@ export default function HomePage() {
                 </div>
               )
             })}
+          </div>
+        </section>
+
+        {/* ==================== 8.5 Illustrated Docs Showcase ==================== */}
+        <section className="ud-band ud-band-pad">
+          <div className="ud-sec-eyebrow">INTERACTIVE DOCUMENTATION</div>
+          <h2 className="ud-sec-h2">边看动态图解，边按步骤落地</h2>
+          <p className="ud-sec-lead">
+            文档中心内置 7 套可交互架构图与页面操作演练动图，支持暂停定格、模拟失败熔断与 <code>⌘K</code> 全局参数直达。
+          </p>
+
+          <div className="ud-docspot-grid">
+            {DOC_VISUAL_HIGHLIGHTS.map((item) => (
+              <Link key={item.title} to={item.to} className="ud-docspot-card">
+                <span className="ud-docspot-tag">{item.tag}</span>
+                <div className="ud-docspot-title">
+                  <span>{item.title}</span>
+                  <ArrowRightOutlined style={{ fontSize: 12, color: 'var(--p-ink-muted)' }} />
+                </div>
+                <div className="ud-docspot-desc">{item.desc}</div>
+              </Link>
+            ))}
           </div>
         </section>
 

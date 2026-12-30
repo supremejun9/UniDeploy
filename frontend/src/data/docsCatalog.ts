@@ -1,3 +1,5 @@
+import type { DocVisualKey } from '../components/portal/DocsVisuals'
+
 export interface DocCodeBlock {
   title?: string
   lang: 'bash' | 'yaml' | 'json' | 'python' | 'http'
@@ -25,6 +27,7 @@ export interface DocStep {
 export interface DocSection {
   id: string
   title: string
+  visual?: DocVisualKey
   paragraphs?: string[]
   steps?: DocStep[]
   bullets?: string[]
@@ -73,6 +76,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
       {
         id: 'core-model',
         title: '1. 核心交付模型：原生 Kustomize 四层强隔离',
+        visual: 'gitops-arch',
         paragraphs: [
           'UniDeploy v2.0 彻底废除了共享公共 Helm 模板黑盒与旧版「接管→毕业」双轨状态机，统一收敛为透明、可读、可审计的原生 Kustomize GitOps 模型。',
           '每一个「应用 × 环境」绑定关系在数据库中以 application_gitops_bindings 表作为唯一事实源，在 GitLab 配置仓中严格对应独立的 envs/<env>/<app>/ 目录，所有变更在写入 GitLab 前均必须通过后端内嵌的官方 krusty 纯内存试渲染与 K8s 语义门禁。',
@@ -210,6 +214,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
       {
         id: 'multi-env-bind',
         title: '2. 接入新环境的两种模式（初始化克隆 vs 0 重启原地收编）',
+        visual: 'onboard-walkthrough',
         paragraphs: [
           '在应用详情页点击环境胶囊栏右侧的「+ 接入环境」，平台会对目标集群发起实时 Preflight 探测，智能推荐最安全的接入路径：',
         ],
@@ -306,6 +311,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
       {
         id: 'dag-engine-rules',
         title: '1. DAG 调度引擎通用规则与变量优先级',
+        visual: 'dag-pipeline-flow',
         bullets: [
           '变量插值与强校验：所有节点字符串字段统一支持 ${VAR_NAME} 插值；引用未定义变量在节点启动前立即报错并列出缺失变量名，杜绝空串带病执行。',
           '变量覆盖优先级（由低到高）：流水线全局变量（pipelines.variables） < 单次触发参数（GIT_REF / TAG / BRANCH 等） < 上游节点全部传递闭包产出（Outputs）。若两个并行上游产出同名变量且值不同，引擎显式报错拦截冲突。',
@@ -414,6 +420,23 @@ export const DOC_CHAPTERS: DocChapter[] = [
       {
         id: 'single-app-publish',
         title: '1. 单应用发版：代码构建 vs 已有镜像 + 多重前置门禁',
+        steps: [
+          {
+            title: '进入应用详情并切换目标环境',
+            detail:
+              '左侧菜单进入「应用管理」点开目标服务，在顶部环境胶囊栏点击要发布的环境（如 dev / uat / prod），核对当前镜像版本与 Pod 运行健康态。',
+          },
+          {
+            title: '点击顶部「发布」选择发布方式',
+            detail:
+              '弹窗默认停留在「从代码构建并发布」（自动拉取分支/Tag 并生成规范版本号），也可切换「已有镜像」直接选择历史构建制品或远端仓库实时 Tag。',
+          },
+          {
+            title: '实时追踪日志与 Pod 排障四件套',
+            detail:
+              '提交后可实时查看 DAG 构建日志与 ArgoCD 同步收敛进度；上线后在「概览与实例」的运行实例表格内，一键打开「日志（含崩溃前 --previous）」「Web Shell」「网络测试（curl/nc/nslookup）」或「重建 Pod」。',
+          },
+        ],
         bullets: [
           '从代码构建并发布（默认推荐）：自动拉取 Git 分支/Tag 列表并生成默认时间戳版本 Tag，一键触发当前环境的独立流水线并跳转实时日志页。',
           '选择已有镜像版本：实时聚合「平台构建制品（带 Git Commit 溯源）」与「远端镜像仓库实时 Tag（带 Digest 与推送时间）」分组下拉。',
@@ -423,6 +446,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
       {
         id: 'release-train-deep-dive',
         title: '2. 组合发版单（Release Train）：先构建再按波次发完整状态机',
+        visual: 'release-train-walkthrough',
         paragraphs: [
           '涉及上下游依赖的多服务大版本升级（例如：Wave 1 先发基础核心服务 → Wave 2 发业务聚合层 → Wave 3 发 API 网关），使用「组合发版单」可彻底消除人工盯屏串行点构建、漏发或顺序错乱风险：',
         ],
@@ -486,6 +510,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
       {
         id: 'takeover-guardrails',
         title: '1. 存量纳管核心护栏与兼容矩阵',
+        visual: 'takeover-walkthrough',
         paragraphs: [
           'UniDeploy v2.0 存量纳管直接生成标准 envs/<env>/<app>/ 原生 Kustomize 目录，接管完成即具备全量能力，无需任何二次「毕业转换」：',
         ],
@@ -577,6 +602,7 @@ argocd app delete <app>-<env> --cascade=false --yes`,
       {
         id: 'configmap-vs-secret',
         title: '1. 配置文件（ConfigMap）与加密密钥（Secret）架构对比',
+        visual: 'secret-ssa-arch',
         tables: [
           {
             title: '两类配置管理机制与安全边界对照表',
@@ -600,6 +626,23 @@ argocd app delete <app>-<env> --cascade=false --yes`,
       {
         id: 'approval-freeze-finops',
         title: '2. 生产配置审批闭环、大促封网与 FinOps 定时休眠',
+        steps: [
+          {
+            title: '在线修改运行参数 / 配置文件（触发生产 Diff 审批）',
+            detail:
+              '在应用详情点击顶部「运行配置」抽屉调整副本数、CPU/内存配额、探针或环境变量，或在「配置与密钥」在线编辑 ConfigMap / 部署清单；若目标环境已开审批，系统自动生成带 krusty 渲染态 Unified Diff 的审批单，批准前不污染 GitLab。',
+          },
+          {
+            title: '审批中心一键核对并放行',
+            detail:
+              '审批人进入左侧「审批中心」，逐行核对红绿渲染 Diff 与变更原因，点击「通过」后后端携带 base_commit_sha 乐观锁原子提交 GitLab 并触发 ArgoCD 同步。',
+          },
+          {
+            title: '环境管理开启封网或 FinOps 定时休眠',
+            detail:
+              '管理员在「环境管理」点击目标环境的「封网设置」可立即冻结常规发布；在非生产环境勾选「定时休眠/唤醒」填入 Cron（如 21:00 休眠、08:30 唤醒），也可在单应用右上角「更多 → 停机休眠」随时一键缩容至 0 并无损恢复。',
+          },
+        ],
         bullets: [
           '生产配置变更审批（Config-Change Deployment）：在开启审批的环境通过「运行配置抽屉」调副本/配额/探针/环境变量，或修改配置文件与多文件 YAML 时，系统不会提前改写 GitLab，而是生成 change_type=config/restart 的待审批单，附带 krusty 最终渲染态 Unified Diff 与 base_commit_sha 乐观锁；审批人点击通过瞬间原子写入 GitLab 并触发同步。',
           '变更封网（Environment Freeze）：在「环境管理」一键开启封网并填写原因（如「双十一核心封网」），该环境下所有常规镜像发布、配置保存与晋升立即阻断；仅平台管理员在紧急故障止血时可通过二次显式确认临时突破封网（全链路写高优审计日志）。',
@@ -635,6 +678,7 @@ argocd app delete <app>-<env> --cascade=false --yes`,
       {
         id: 'unideployctl-reference',
         title: '1. unideployctl.sh 生命周期 CLI 全命令参考',
+        visual: 'deploy-topology',
         paragraphs: [
           '所有部署配置统一收敛于 deploy/unideploy.yaml（跨升级自定义扩展变量可写入 deploy/.env.local 自动持久化保留），通过 deploy/unideployctl.sh 一套命令驱动单机 Docker Compose 与高可用 K8s 双形态：',
         ],

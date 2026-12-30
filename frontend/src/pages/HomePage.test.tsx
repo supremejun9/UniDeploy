@@ -36,7 +36,10 @@ describe('HomePage & DocsPage 旗舰官网与 Mintlify 文档中心', () => {
     await user.click(screen.getByRole('tab', { name: /阻断明文 Secret 与 503 空转/ }))
     expect(screen.getByText(/BLOCKED · 0.8ms 写入前硬拦截/)).toBeInTheDocument()
 
-    // 切换多标签 CLI 代码块至纯内网离线交付
+    // 切换角色视角与多标签 CLI 代码块至纯内网离线交付
+    await user.click(screen.getByRole('tab', { name: 'SRE / 发布运维' }))
+    expect(screen.getByText(/批量 0 重启纳管存量集群/)).toBeInTheDocument()
+
     await user.click(screen.getByRole('tab', { name: '纯内网离线交付' }))
     expect(screen.getAllByText(/offline-bundle/).length).toBeGreaterThanOrEqual(1)
   })
@@ -67,19 +70,26 @@ describe('HomePage & DocsPage 旗舰官网与 Mintlify 文档中心', () => {
     )
 
     expect(screen.getByRole('heading', { name: '快速开始、核心概念与角色分工' })).toBeInTheDocument()
+    expect(screen.getByTestId('doc-visual-gitops-arch')).toBeInTheDocument()
     expect(container.querySelectorAll('.ud-docs-table').length).toBeGreaterThan(0)
     expect(container.querySelectorAll('.ud-docs-steps').length).toBeGreaterThan(0)
     expect(container.querySelectorAll('.ud-docs-qcard').length).toBeGreaterThan(0)
 
-    // 切换至存量纳管章节
+    // 切换至发布与组合发版单章节，验证失败熔断交互动图
     const sidebar = screen.getByLabelText('文档目录')
+    await user.click(within(sidebar).getByRole('button', { name: /发版、金丝雀与发版单/ }))
+    expect(await screen.findByTestId('doc-visual-train')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '模拟构建失败熔断' }))
+    expect(screen.getByText(/熔断保护已触发/)).toBeInTheDocument()
+
+    // 切换至存量纳管章节
     await user.click(within(sidebar).getByRole('button', { name: /存量纳管/ }))
     expect(
       await screen.findByRole('heading', { name: '存量业务 0 重启批量纳管、漂移回填与无损退场手册' }),
     ).toBeInTheDocument()
 
     // 搜索参数关键词触发小节级直达并点击跳转
-    const searchInput = within(sidebar).getByPlaceholderText(/检索关键词/)
+    const searchInput = within(sidebar).getByPlaceholderText(/检索文档或参数/)
     await user.type(searchInput, 'TRUSTED_PROXIES')
     expect(within(sidebar).getByText(/命中具体小节/)).toBeInTheDocument()
 

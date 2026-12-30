@@ -6,6 +6,7 @@ import {
   SearchOutlined,
 } from '@ant-design/icons'
 import CodeBlock from '../components/portal/CodeBlock'
+import DocsVisual from '../components/portal/DocsVisuals'
 import PortalNavbar from '../components/portal/PortalNavbar'
 import { DOC_CHAPTERS, type DocChapter, type DocSection } from '../data/docsCatalog'
 import { useAuthStore } from '../stores/authStore'
@@ -250,7 +251,7 @@ export default function DocsPage() {
               ref={searchRef}
               type="text"
               className="ud-docs-searchinput"
-              placeholder="检索关键词、参数、报错码…"
+              placeholder="检索文档或参数…"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
             />
@@ -354,6 +355,8 @@ export default function DocsPage() {
                   {renderRichText(para)}
                 </p>
               ))}
+
+              {section.visual && <DocsVisual visual={section.visual} />}
 
               {section.steps && section.steps.length > 0 && (
                 <div className="ud-docs-steps">
