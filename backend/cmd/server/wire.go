@@ -240,6 +240,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, jenkinsProvider)
 	jenkinsProvider.SetBuildResolver(pipelineSvc.BackfillBuildID)
 	pipelineSvc.SetEvents(eventRepo)
+	releaseTrainSvc.SetPipelineDeps(pipelineRepo, pipelineSvc)
 	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)
 	podSvc.SetApplicationService(appSvc)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)

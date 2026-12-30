@@ -8,13 +8,18 @@ import (
 
 const (
 	ReleaseTrainStatusDraft      = "draft"
+	ReleaseTrainStatusBuilding   = "building"
 	ReleaseTrainStatusRunning    = "running"
 	ReleaseTrainStatusPaused     = "paused"
 	ReleaseTrainStatusSuccess    = "success"
 	ReleaseTrainStatusFailed     = "failed"
 	ReleaseTrainStatusRolledBack = "rolled_back"
 
+	ReleaseTrainItemSourceImage = "image"
+	ReleaseTrainItemSourceBuild = "build"
+
 	ReleaseTrainItemStatusPending    = "pending"
+	ReleaseTrainItemStatusBuilding   = "building"
 	ReleaseTrainItemStatusDeploying  = "deploying"
 	ReleaseTrainItemStatusSuccess    = "success"
 	ReleaseTrainItemStatusFailed     = "failed"
@@ -58,7 +63,12 @@ type ReleaseTrainItem struct {
 	ID                   string            `gorm:"primaryKey;type:uuid" json:"id"`
 	TrainID              string            `gorm:"column:train_id;type:uuid;not null;index:idx_release_train_items_train_id" json:"train_id"`
 	ApplicationID        string            `gorm:"column:application_id;type:uuid;not null;index:idx_release_train_items_app_id" json:"application_id"`
-	ImageTag             string            `gorm:"column:image_tag;size:255;not null" json:"image_tag"`
+	SourceType           string            `gorm:"column:source_type;size:32;not null;default:'image'" json:"source_type"`
+	GitRef               string            `gorm:"column:git_ref;size:255;not null;default:''" json:"git_ref,omitempty"`
+	ImageTag             string            `gorm:"column:image_tag;size:255;not null;default:''" json:"image_tag"`
+	BuiltImageRef        string            `gorm:"column:built_image_ref;size:500;not null;default:''" json:"built_image_ref,omitempty"`
+	PipelineID           *string           `gorm:"column:pipeline_id;type:uuid" json:"pipeline_id,omitempty"`
+	PipelineRunID        *string           `gorm:"column:pipeline_run_id;type:uuid;index:idx_release_train_items_pipeline_run_id" json:"pipeline_run_id,omitempty"`
 	WaveOrder            int               `gorm:"column:wave_order;not null;default:1" json:"wave_order"`
 	DeploymentID         *string           `gorm:"column:deployment_id;type:uuid" json:"deployment_id,omitempty"`
 	PreviousDeploymentID *string           `gorm:"column:previous_deployment_id;type:uuid" json:"previous_deployment_id,omitempty"`
@@ -68,6 +78,7 @@ type ReleaseTrainItem struct {
 	UpdatedAt            time.Time         `json:"updated_at"`
 	Application          *Application      `gorm:"foreignKey:ApplicationID" json:"application,omitempty"`
 	Deployment           *DeploymentRecord `gorm:"foreignKey:DeploymentID" json:"deployment,omitempty"`
+	PipelineRun          *PipelineRun      `gorm:"foreignKey:PipelineRunID" json:"pipeline_run,omitempty"`
 }
 
 func (ReleaseTrainItem) TableName() string { return "release_train_items" }
@@ -75,6 +86,9 @@ func (ReleaseTrainItem) TableName() string { return "release_train_items" }
 func (i *ReleaseTrainItem) BeforeCreate(tx *gorm.DB) error {
 	if i.ID == "" {
 		i.ID = NewUUID()
+	}
+	if i.SourceType == "" {
+		i.SourceType = ReleaseTrainItemSourceImage
 	}
 	if i.WaveOrder <= 0 {
 		i.WaveOrder = 1

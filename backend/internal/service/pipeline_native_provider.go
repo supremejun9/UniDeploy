@@ -516,7 +516,10 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	if tag == "" {
 		tag = "latest"
 	}
-	gitRef := strings.TrimSpace(params["TAG"])
+	gitRef := strings.TrimSpace(params["GIT_REF"])
+	if gitRef == "" {
+		gitRef = strings.TrimSpace(params["TAG"])
+	}
 	if gitRef == "" {
 		gitRef = strings.TrimSpace(params["BRANCH"])
 	}

@@ -54,6 +54,14 @@ func (r *ReleaseTrainRepository) CreateWithItems(ctx context.Context, train *mod
 
 // ListByStatus 查询指定状态的全部组合发版单（供 leader 后台对账与 auto_advance 自动推进使用）。
 func (r *ReleaseTrainRepository) ListByStatus(ctx context.Context, status string) ([]model.ReleaseTrain, error) {
+	return r.ListByStatuses(ctx, []string{status})
+}
+
+// ListByStatuses 查询多个状态的全部组合发版单（同时覆盖 building 与 running 阶段对账）。
+func (r *ReleaseTrainRepository) ListByStatuses(ctx context.Context, statuses []string) ([]model.ReleaseTrain, error) {
+	if len(statuses) == 0 {
+		return nil, nil
+	}
 	var items []model.ReleaseTrain
 	err := r.db.WithContext(ctx).
 		Preload("Environment").
@@ -62,7 +70,8 @@ func (r *ReleaseTrainRepository) ListByStatus(ctx context.Context, status string
 		}).
 		Preload("Items.Application").
 		Preload("Items.Deployment").
-		Where("status = ?", status).
+		Preload("Items.PipelineRun").
+		Where("status IN ?", statuses).
 		Order("created_at ASC").
 		Find(&items).Error
 	if err != nil {
@@ -80,6 +89,7 @@ func (r *ReleaseTrainRepository) FindByID(ctx context.Context, id string) (*mode
 		}).
 		Preload("Items.Application").
 		Preload("Items.Deployment").
+		Preload("Items.PipelineRun").
 		First(&train, "id = ?", id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
@@ -124,6 +134,7 @@ func (r *ReleaseTrainRepository) List(ctx context.Context, filter ReleaseTrainLi
 		}).
 		Preload("Items.Application").
 		Preload("Items.Deployment").
+		Preload("Items.PipelineRun").
 		Order("created_at DESC").
 		Limit(pageSize).
 		Offset((page - 1) * pageSize).
@@ -160,6 +171,10 @@ func (r *ReleaseTrainRepository) UpdateItem(ctx context.Context, item *model.Rel
 		Model(&model.ReleaseTrainItem{}).
 		Where("id = ?", item.ID).
 		Updates(map[string]any{
+			"image_tag":              item.ImageTag,
+			"built_image_ref":        item.BuiltImageRef,
+			"pipeline_id":            item.PipelineID,
+			"pipeline_run_id":        item.PipelineRunID,
 			"deployment_id":          item.DeploymentID,
 			"previous_deployment_id": item.PreviousDeploymentID,
 			"status":                 item.Status,

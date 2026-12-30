@@ -4,7 +4,7 @@
 
 ## [2.0.0] - 2026-12-29
 
-> 全栈架构重构大版本（迁移 `0080`～`0088`，全量 87 个 SQL 迁移脚本）：全面废除共享 Helm 基础模板仓与旧版“接管毕业”双 JSONB 状态机，统一收敛至**原生 Kustomize GitOps（`envs/<env>/<app>/` + `krusty` 纯内存试渲染校验）**，并交付生产配置变更审批 Diff、零读权限 SSA 加密业务 Secret、跨仓 `crane` 无特权晋升、轻量 1-Pod 金丝雀、组合发版单（Release Train）、非生产定时休眠（FinOps）及 `unideployctl.sh` 单机 Compose / K8s 双形态一键装机与全离线包体系。
+> 全栈架构重构大版本（迁移 `0080`～`0089`，全量 88 个 SQL 迁移脚本）：全面废除共享 Helm 基础模板仓与旧版“接管毕业”双 JSONB 状态机，统一收敛至**原生 Kustomize GitOps（`envs/<env>/<app>/` + `krusty` 纯内存试渲染校验）**，并交付生产配置变更审批 Diff、零读权限 SSA 加密业务 Secret、跨仓 `crane` 无特权晋升、轻量 1-Pod 金丝雀、组合发版单（Release Train，支持先构建再按波次发）、非生产定时休眠（FinOps）及 `unideployctl.sh` 单机 Compose / K8s 双形态一键装机与全离线包体系。
 
 ### 破坏性变更（升级必读）
 
@@ -29,8 +29,8 @@
   - 新增应用环境级加密业务 Secret（`application_secrets`，AES-256-GCM 落库、只写不回显、严禁入 Git），通过目标集群零读权限 Server-Side Apply（`FieldManager: unideploy-app-<appID>`, `Force: false`）安全下发，并纳入 `cmd/reencrypt` 9 表轮换清单；
   - 新增项目/业务组（`project_groups` + `project_group_members`，`ON DELETE SET NULL`）按组批量继承授权与应用列表「标准列表 / 多环境版本矩阵」双视图；
   - 环境新增 `argocd_destination_server`、`argocd_project`（默认 `default`）、生命周期排序 `sort_order`、晋升流向、变更封网（`is_frozen`）、允许发布角色门禁、上线成功自动给源码补打归档 Git Tag（`0088`）及基础设施凭证 7 天到期预警与集群 `PullSecret` 一键批量重推。
-- **高阶 CD 护栏、组合发版单（Release Train）、定时休眠（FinOps）与流水线增强**（迁移 `0080` / `0081` / `0087` / `0088`）：
-  - 支持轻量 **1-Pod 金丝雀验证**、多服务分波次 **组合发版单**（支持 `auto_advance` 波次自动推进与联动回滚）、发布失败**一句话自动根因诊断**，以及发版变绿后 **5 分钟异步稳定观察窗**（异常重启/OOM 自动投递高优 IM 卡片告警）；
+- **高阶 CD 护栏、组合发版单（Release Train）、定时休眠（FinOps）与流水线增强**（迁移 `0080` / `0081` / `0087` / `0088` / `0089`）：
+  - 支持轻量 **1-Pod 金丝雀验证**、多服务分波次 **组合发版单**（支持**「先构建再按波次发」**与「已有镜像实时下拉」混编：并行触发各服务环境流水线且自动跳过部署/审批节点，全部构建成功后自动提取产物镜像 Tag 并按 Wave 1 → 2 → … 依次部署，任一构建失败自动熔断；支持 `auto_advance` 波次自动推进与联动回滚）、发布失败**一句话自动根因诊断**，以及发版变绿后 **5 分钟异步稳定观察窗**（异常重启/OOM 自动投递高优 IM 卡片告警）；
   - 非生产环境支持一键停机休眠（`Scale to 0` 记忆 `last_nonzero_replicas`）与 Cron **定时自动休眠/唤醒**（`0088`）；
   - 流水线新增编排模板库（`0081`）、Git `tag_push` 标签过滤触发与 Monorepo `watch_paths` 变更路径过滤（`0088`）；部署主机资源池（`0080` `deploy_hosts`）支持 Host 环境运维。
 - **Pod 排障四件套与 Native BuildKit 守护池架构**（迁移 `0087`）：

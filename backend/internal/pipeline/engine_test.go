@@ -927,3 +927,72 @@ func TestEngineConcurrencyCap(t *testing.T) {
 		t.Errorf("总耗时 %v 过短，疑似未生效并发上限 %d", elapsed, maxConcurrentNodes)
 	}
 }
+
+// ---------- 组合发版单「仅构建模式」自动跳过部署/审批节点 ----------
+
+func TestEngineBuildOnlySkipsDeployAndApproval(t *testing.T) {
+	defs := []*model.PipelineNode{
+		def("clone", model.NodeTypeGitClone),
+		def("build", model.NodeTypeBuildKit, "clone"),
+		def("approve", model.NodeTypeApproval, "build"),
+		def("deploy", model.NodeTypeArgoCDDeploy, "approve"),
+		def("notify", model.NodeTypeNotify, "deploy"),
+	}
+	var deployExecuted, approvalExecuted, notifyExecuted bool
+	execByNode := map[string]func(ctx context.Context, tc *TaskContext) error{
+		"clone": func(_ context.Context, tc *TaskContext) error {
+			tc.ReportOutput("WORKSPACE_REF", "runs/test/ws.tar.gz")
+			return nil
+		},
+		"build": func(_ context.Context, tc *TaskContext) error {
+			tc.ReportOutput("IMAGE_REF", "harbor.local/uat/demo:train-20261230-abc123")
+			return nil
+		},
+		"approve": func(_ context.Context, _ *TaskContext) error {
+			approvalExecuted = true
+			return nil
+		},
+		"deploy": func(_ context.Context, _ *TaskContext) error {
+			deployExecuted = true
+			return nil
+		},
+		"notify": func(_ context.Context, _ *TaskContext) error {
+			notifyExecuted = true
+			return nil
+		},
+	}
+	f := newFixture(defs, execByNode)
+	for _, typ := range []string{
+		model.NodeTypeGitClone,
+		model.NodeTypeBuildKit,
+		model.NodeTypeApproval,
+		model.NodeTypeArgoCDDeploy,
+		model.NodeTypeNotify,
+	} {
+		f.engine.RegisterExecutor(&mockExecutor{typ: typ, tr: f.tr, run: func(ctx context.Context, tc *TaskContext) error {
+			if fn, ok := execByNode[tc.Node.NodeName]; ok {
+				return fn(ctx, tc)
+			}
+			return nil
+		}})
+	}
+	f.store.runs[f.runID].Parameters = model.ParamMap{ParamBuildOnly: "true"}
+
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusSuccess {
+		t.Fatalf("build-only run status = %q, want success", got)
+	}
+	if f.status("clone") != model.NodeStatusSuccess || f.status("build") != model.NodeStatusSuccess {
+		t.Fatalf("clone/build should succeed, got clone=%s build=%s", f.status("clone"), f.status("build"))
+	}
+	for _, name := range []string{"approve", "deploy", "notify"} {
+		if st := f.status(name); st != model.NodeStatusSkipped {
+			t.Errorf("%s status = %q, want skipped", name, st)
+		}
+	}
+	if approvalExecuted || deployExecuted || notifyExecuted {
+		t.Fatalf("skipped nodes must not execute: approval=%v deploy=%v notify=%v", approvalExecuted, deployExecuted, notifyExecuted)
+	}
+}

@@ -195,11 +195,13 @@ func parseCloneConfig(cfg model.JSONMap, vars map[string]string) (*cloneConfig, 
 		}
 		c.ref = ref
 	} else {
-		// 缺省走触发参数：TAG 优先（发版语义），回退 BRANCH——与 native 构建同规则
-		if v := vars["TAG"]; v != "" {
+		// 缺省走触发参数：GIT_REF 显式源码引用最优先，其次 TAG（发版语义），最后回退 BRANCH
+		if v := strings.TrimSpace(vars["GIT_REF"]); v != "" {
+			c.ref = v
+		} else if v := strings.TrimSpace(vars["TAG"]); v != "" {
 			c.ref = v
 		} else {
-			c.ref = vars["BRANCH"]
+			c.ref = strings.TrimSpace(vars["BRANCH"])
 		}
 		if c.ref != "" && !gitRefPattern.MatchString(c.ref) {
 			return nil, fmt.Errorf("触发参数中的 ref 非法: %s", c.ref)

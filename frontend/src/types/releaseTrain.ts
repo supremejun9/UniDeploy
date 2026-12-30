@@ -1,13 +1,17 @@
 export type ReleaseTrainStatus =
   | 'draft'
+  | 'building'
   | 'running'
   | 'paused'
   | 'success'
   | 'failed'
   | 'rolled_back'
 
+export type ReleaseTrainItemSourceType = 'image' | 'build'
+
 export type ReleaseTrainItemStatus =
   | 'pending'
+  | 'building'
   | 'deploying'
   | 'success'
   | 'failed'
@@ -18,7 +22,12 @@ export interface ReleaseTrainItem {
   id: string
   train_id: string
   application_id: string
+  source_type?: ReleaseTrainItemSourceType
+  git_ref?: string
   image_tag: string
+  built_image_ref?: string
+  pipeline_id?: string | null
+  pipeline_run_id?: string | null
   wave_order: number
   deployment_id?: string | null
   previous_deployment_id?: string | null
@@ -32,6 +41,11 @@ export interface ReleaseTrainItem {
     status: string
     image_tag: string
     error_message?: string
+  } | null
+  pipeline_run?: {
+    id: string
+    status: string
+    provider?: string
   } | null
 }
 
@@ -59,7 +73,9 @@ export interface CreateReleaseTrainPayload {
   auto_advance?: boolean
   items: Array<{
     application_id: string
-    image_tag: string
+    source_type?: ReleaseTrainItemSourceType
+    image_tag?: string
+    git_ref?: string
     wave_order: number
   }>
 }

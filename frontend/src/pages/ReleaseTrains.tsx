@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  BranchesOutlined,
+  CloudUploadOutlined,
   DeleteOutlined,
   EyeOutlined,
   FastForwardOutlined,
@@ -14,6 +16,7 @@ import {
 } from '@ant-design/icons'
 import {
   Alert,
+  AutoComplete,
   Button,
   Card,
   Drawer,
@@ -22,6 +25,7 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -31,11 +35,13 @@ import {
   Typography,
   message,
 } from 'antd'
+import type { FormInstance } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import { listApplicationOptions } from '../api/applications'
+import { listApplicationImages, listApplicationOptions } from '../api/applications'
 import { extractErrorMessage } from '../api/client'
 import { listEnvironments } from '../api/environments'
+import { getApplicationPipeline } from '../api/pipelines'
 import { invalidateReleaseTrains, queryKeys } from '../api/queryKeys'
 import {
   advanceReleaseTrain,
@@ -50,19 +56,23 @@ import {
 import { PERM, hasPerm } from '../auth/permissions'
 import DisabledWithReason from '../components/DisabledWithReason'
 import EmptyState from '../components/EmptyState'
+import GitRefSelect from '../components/pipeline/editor/GitRefSelect'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import { useAuthStore } from '../stores/authStore'
 import { fontMono } from '../theme/tokens'
+import type { ImageTagInfo } from '../types/application'
 import type {
   ReleaseTrain,
   ReleaseTrainItem,
+  ReleaseTrainItemSourceType,
   ReleaseTrainItemStatus,
   ReleaseTrainStatus,
 } from '../types/releaseTrain'
 
 const TRAIN_STATUS_META: Record<ReleaseTrainStatus, { label: string; color: string }> = {
   draft: { label: '草稿', color: 'default' },
+  building: { label: '构建中', color: 'geekblue' },
   running: { label: '发布中', color: 'processing' },
   paused: { label: '已暂停', color: 'warning' },
   success: { label: '已完成', color: 'success' },
@@ -72,6 +82,7 @@ const TRAIN_STATUS_META: Record<ReleaseTrainStatus, { label: string; color: stri
 
 const ITEM_STATUS_META: Record<ReleaseTrainItemStatus, { label: string; color: string }> = {
   pending: { label: '待发布', color: 'default' },
+  building: { label: '构建中', color: 'geekblue' },
   deploying: { label: '发布中', color: 'processing' },
   success: { label: '成功', color: 'success' },
   failed: { label: '失败', color: 'error' },
@@ -79,18 +90,137 @@ const ITEM_STATUS_META: Record<ReleaseTrainItemStatus, { label: string; color: s
   rolled_back: { label: '已回滚', color: 'magenta' },
 }
 
-const TRAIN_ITEM_GRID_COLUMNS = 'minmax(0, 1.4fr) minmax(0, 1.1fr) 96px 32px'
+const TRAIN_ITEM_GRID_COLUMNS = 'minmax(150px, 1.15fr) 144px minmax(210px, 1.45fr) 88px 32px'
+
+interface CreateTrainItemFormValue {
+  application_id?: string
+  source_type?: ReleaseTrainItemSourceType
+  image_tag?: string
+  git_ref?: string
+  wave_order: number
+}
 
 interface CreateTrainFormValues {
   name: string
   description?: string
   environment_id: string
   auto_advance?: boolean
-  items: Array<{
-    application_id?: string
-    image_tag: string
-    wave_order: number
-  }>
+  items: CreateTrainItemFormValue[]
+}
+
+function renderImageTagOption(item: ImageTagInfo) {
+  const timeStr = item.pushed_at || item.created_at
+  const formattedTime = timeStr && dayjs(timeStr).isValid() ? dayjs(timeStr).format('MM-DD HH:mm') : ''
+  return {
+    value: item.tag,
+    label: (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <Typography.Text strong style={{ fontFamily: fontMono, fontSize: 12 }}>
+          {item.tag}
+        </Typography.Text>
+        {formattedTime && (
+          <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
+            {formattedTime}
+          </Typography.Text>
+        )}
+      </div>
+    ),
+  }
+}
+
+interface TrainItemSourceCellProps {
+  form: FormInstance<CreateTrainFormValues>
+  fieldName: number
+  envId?: string
+  appId?: string
+  sourceType: ReleaseTrainItemSourceType
+}
+
+function TrainItemSourceCell({
+  form,
+  fieldName,
+  envId,
+  appId,
+  sourceType,
+}: TrainItemSourceCellProps) {
+  const imagesQuery = useQuery({
+    queryKey: ['release-train-images', appId ?? '', envId ?? ''],
+    queryFn: () => listApplicationImages(appId!, 20, envId),
+    enabled: sourceType === 'image' && !!appId && !!envId,
+    staleTime: 60 * 1000,
+    retry: false,
+  })
+
+  const pipelineQuery = useQuery({
+    queryKey: ['release-train-pipeline', appId ?? '', envId ?? ''],
+    queryFn: () => getApplicationPipeline(appId!, envId),
+    enabled: sourceType === 'build' && !!appId && !!envId,
+    staleTime: 60 * 1000,
+    retry: false,
+  })
+
+  const imageOptions = useMemo(
+    () => (imagesQuery.data ?? []).map(renderImageTagOption),
+    [imagesQuery.data],
+  )
+
+  if (sourceType === 'build') {
+    const hasAppAndEnv = !!appId && !!envId
+    const missingPipeline = hasAppAndEnv && !pipelineQuery.isLoading && (!pipelineQuery.data || pipelineQuery.isError)
+    return (
+      <div>
+        <Form.Item
+          name={[fieldName, 'git_ref']}
+          style={{ marginBottom: 0 }}
+        >
+          <GitRefSelect
+            pipelineId={pipelineQuery.data?.id}
+            placeholder="分支/Tag（留空走默认分支）"
+          />
+        </Form.Item>
+        {hasAppAndEnv && (
+          <div style={{ marginTop: 4, fontSize: 11.5, lineHeight: 1.4 }}>
+            {pipelineQuery.isLoading ? (
+              <Typography.Text type="secondary">正在校验该环境流水线…</Typography.Text>
+            ) : missingPipeline ? (
+              <Typography.Text type="danger">
+                该环境未配置流水线，无法代码构建
+              </Typography.Text>
+            ) : (
+              <Typography.Text type="secondary">
+                已关联流水线 · 构建后自动回填镜像 Tag
+              </Typography.Text>
+            )}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <Form.Item
+      name={[fieldName, 'image_tag']}
+      style={{ marginBottom: 0 }}
+      rules={[{ required: true, message: '请选择或输入镜像 Tag' }]}
+    >
+      <AutoComplete
+        style={{ width: '100%' }}
+        options={imageOptions}
+        filterOption={(input, option) =>
+          String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())
+        }
+        onSelect={(val) => {
+          form.setFieldValue(['items', fieldName, 'image_tag'], String(val))
+        }}
+        notFoundContent={imagesQuery.isFetching ? <Spin size="small" /> : null}
+      >
+        <Input
+          placeholder="选择或输入镜像 Tag，如 v2.3.0"
+          style={{ fontFamily: fontMono }}
+        />
+      </AutoComplete>
+    </Form.Item>
+  )
 }
 
 function renderTrainStatus(status: ReleaseTrainStatus) {
@@ -125,6 +255,13 @@ export default function ReleaseTrainsPage() {
   const [selectedTrainId, setSelectedTrainId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [form] = Form.useForm<CreateTrainFormValues>()
+  const watchedEnvId = Form.useWatch('environment_id', form)
+  const watchedItemsRaw = Form.useWatch('items', form)
+  const watchedItems = useMemo(() => watchedItemsRaw ?? [], [watchedItemsRaw])
+  const hasAnyBuildItemInForm = useMemo(
+    () => watchedItems.some((it) => it?.source_type === 'build'),
+    [watchedItems],
+  )
 
   const envsQuery = useQuery({
     queryKey: queryKeys.environments.active,
@@ -156,7 +293,10 @@ export default function ReleaseTrainsPage() {
     queryKey: selectedTrainId ? queryKeys.releaseTrains.detail(selectedTrainId) : ['release-train-none'],
     queryFn: () => getReleaseTrain(selectedTrainId!),
     enabled: !!selectedTrainId,
-    refetchInterval: (query) => (query.state.data?.status === 'running' ? 5000 : false),
+    refetchInterval: (query) =>
+      query.state.data?.status === 'running' || query.state.data?.status === 'building'
+        ? 5000
+        : false,
   })
 
   const syncTrainDetail = (train: ReleaseTrain) => {
@@ -172,11 +312,24 @@ export default function ReleaseTrainsPage() {
 
   const createMutation = useMutation({
     mutationFn: async (values: CreateTrainFormValues) => {
-      const items = (values.items ?? []).map((item) => ({
-        application_id: item.application_id ?? '',
-        image_tag: item.image_tag.trim(),
-        wave_order: Number(item.wave_order || 1),
-      }))
+      const items = (values.items ?? []).map((item) => {
+        const sourceType: ReleaseTrainItemSourceType = item.source_type === 'build' ? 'build' : 'image'
+        if (sourceType === 'build') {
+          return {
+            application_id: item.application_id ?? '',
+            source_type: 'build' as const,
+            git_ref: item.git_ref?.trim() || undefined,
+            image_tag: item.image_tag?.trim() || undefined,
+            wave_order: Number(item.wave_order || 1),
+          }
+        }
+        return {
+          application_id: item.application_id ?? '',
+          source_type: 'image' as const,
+          image_tag: (item.image_tag ?? '').trim(),
+          wave_order: Number(item.wave_order || 1),
+        }
+      })
       if (items.length === 0) {
         throw new Error('请至少添加一个发布服务')
       }
@@ -223,9 +376,14 @@ export default function ReleaseTrainsPage() {
   const startMutation = useMutation({
     mutationFn: (id: string) => startReleaseTrain(id),
     onSuccess: (updated) => {
-      message.success('已启动第 1 批发布')
+      message.success(
+        updated.status === 'building'
+          ? '已启动并行构建阶段，全部构建完成后将自动按波次发布'
+          : '已启动第 1 批发布',
+      )
       syncTrainDetail(updated)
       invalidateTrainSideEffects()
+      void queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
     },
     onError: (err) => message.error(extractErrorMessage(err)),
   })
@@ -266,9 +424,21 @@ export default function ReleaseTrainsPage() {
       description: '',
       environment_id: envFilter,
       auto_advance: false,
-      items: [{ application_id: undefined, image_tag: '', wave_order: 1 }],
+      items: [{ application_id: undefined, source_type: 'image', image_tag: '', git_ref: '', wave_order: 1 }],
     })
     setCreateOpen(true)
+  }
+
+  const switchAllItemSource = (target: ReleaseTrainItemSourceType) => {
+    const current = form.getFieldValue('items') as CreateTrainItemFormValue[] | undefined
+    if (!current || current.length === 0) return
+    form.setFieldValue(
+      'items',
+      current.map((item) => ({
+        ...item,
+        source_type: target,
+      })),
+    )
   }
 
   const columns: ColumnsType<ReleaseTrain> = [
@@ -326,10 +496,13 @@ export default function ReleaseTrainsPage() {
       ),
     },
     {
-      title: '当前批次',
+      title: '当前进度',
       dataIndex: 'current_wave',
       width: 110,
-      render: (wave: number) => (wave > 0 ? <Tag color="blue">第 {wave} 批</Tag> : <span>-</span>),
+      render: (wave: number, row) => {
+        if (row.status === 'building') return <Tag color="geekblue">构建阶段</Tag>
+        return wave > 0 ? <Tag color="blue">第 {wave} 批</Tag> : <span>-</span>
+      },
     },
     {
       title: '服务数',
@@ -399,11 +572,21 @@ export default function ReleaseTrainsPage() {
   const nextWave = detailTrain
     ? (waveGroups.find(([wave]) => wave > detailTrain.current_wave)?.[0] ?? null)
     : null
-  const canStart = detailTrain?.status === 'draft' && canCreate
-  const canPause = detailTrain?.status === 'running' && canCreate
+  const hasPendingBuilds = useMemo(
+    () =>
+      (detailTrain?.items ?? []).some(
+        (item) => item.source_type === 'build' && !item.built_image_ref && !item.deployment_id,
+      ),
+    [detailTrain?.items],
+  )
+  const canStart =
+    (detailTrain?.status === 'draft' || detailTrain?.status === 'paused') && canCreate
+  const canPause =
+    (detailTrain?.status === 'running' || detailTrain?.status === 'building') && canCreate
   const canAdvance =
     detailTrain &&
     (detailTrain.status === 'running' || detailTrain.status === 'paused') &&
+    detailTrain.current_wave > 0 &&
     nextWave !== null &&
     canCreate
   const canTriggerRollback =
@@ -510,7 +693,7 @@ export default function ReleaseTrainsPage() {
       <Modal
         title="新建组合发版单"
         open={createOpen}
-        width="min(720px, 94vw)"
+        width="min(840px, 95vw)"
         okText="创建发版单"
         cancelText="取消"
         confirmLoading={createMutation.isPending}
@@ -566,12 +749,49 @@ export default function ReleaseTrainsPage() {
             <Switch aria-label="波次自动推进" />
           </Form.Item>
 
-          <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
-            发版服务清单与批次顺序（Wave 1 最先发布，依次推进）
-          </Typography.Text>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
+              marginBottom: 8,
+            }}
+          >
+            <Typography.Text strong>
+              发版服务清单与批次顺序（Wave 1 最先发布，依次推进）
+            </Typography.Text>
+            <Space size={6}>
+              <Button
+                size="small"
+                icon={<BranchesOutlined />}
+                onClick={() => switchAllItemSource('build')}
+              >
+                全部先构建
+              </Button>
+              <Button
+                size="small"
+                icon={<CloudUploadOutlined />}
+                onClick={() => switchAllItemSource('image')}
+              >
+                全部已有镜像
+              </Button>
+            </Space>
+          </div>
+
+          {hasAnyBuildItemInForm && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 10 }}
+              message="先构建再按波次发布：启动后将先并行构建所有「代码构建」服务（自动跳过流水线内自动部署与审批节点），全部构建成功后自动按 Wave 1 → 2 → … 依次部署；任一构建失败即熔断，不会触发集群变更。"
+            />
+          )}
+
           <Form.List name="items">
             {(fields, { add, remove }) => (
-              <Space direction="vertical" size={8} style={{ width: '100%' }}>
+              <Space direction="vertical" size={10} style={{ width: '100%' }}>
                 <div
                   style={{
                     display: 'grid',
@@ -583,75 +803,104 @@ export default function ReleaseTrainsPage() {
                   }}
                 >
                   <span>应用</span>
-                  <span>目标镜像 Tag</span>
+                  <span>发布方式</span>
+                  <span>目标镜像 Tag / 构建分支</span>
                   <span>发布批次</span>
                   <span />
                 </div>
-                {fields.map(({ key, name, ...restField }) => (
-                  <div
-                    key={key}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: TRAIN_ITEM_GRID_COLUMNS,
-                      gap: 8,
-                      alignItems: 'start',
-                    }}
-                  >
-                    <Form.Item
-                      {...restField}
-                      name={[name, 'application_id']}
-                      style={{ marginBottom: 0 }}
-                      rules={[{ required: true, message: '请选择应用' }]}
+                {fields.map(({ key, name, ...restField }) => {
+                  const rowVal = watchedItems[name]
+                  const rowSource: ReleaseTrainItemSourceType =
+                    rowVal?.source_type === 'build' ? 'build' : 'image'
+                  return (
+                    <div
+                      key={key}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: TRAIN_ITEM_GRID_COLUMNS,
+                        gap: 8,
+                        alignItems: 'start',
+                      }}
                     >
-                      <Select
-                        showSearch
-                        aria-label="选择应用"
-                        optionFilterProp="label"
-                        placeholder="选择应用"
-                        loading={appsQuery.isLoading}
-                        options={(appsQuery.data ?? []).map((a) => ({
-                          value: a.id,
-                          label: a.name,
-                        }))}
+                      <Form.Item
+                        {...restField}
+                        name={[name, 'application_id']}
+                        style={{ marginBottom: 0 }}
+                        rules={[{ required: true, message: '请选择应用' }]}
+                      >
+                        <Select
+                          showSearch
+                          aria-label="选择应用"
+                          optionFilterProp="label"
+                          placeholder="选择应用"
+                          loading={appsQuery.isLoading}
+                          options={(appsQuery.data ?? []).map((a) => ({
+                            value: a.id,
+                            label: a.name,
+                          }))}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        {...restField}
+                        name={[name, 'source_type']}
+                        style={{ marginBottom: 0 }}
+                        initialValue="image"
+                      >
+                        <Segmented
+                          size="middle"
+                          block
+                          aria-label="发布方式"
+                          options={[
+                            { value: 'image', label: '已有镜像' },
+                            { value: 'build', label: '代码构建' },
+                          ]}
+                        />
+                      </Form.Item>
+                      <TrainItemSourceCell
+                        form={form}
+                        fieldName={name}
+                        envId={watchedEnvId}
+                        appId={rowVal?.application_id}
+                        sourceType={rowSource}
                       />
-                    </Form.Item>
-                    <Form.Item
-                      {...restField}
-                      name={[name, 'image_tag']}
-                      style={{ marginBottom: 0 }}
-                      rules={[{ required: true, message: '请输入镜像 Tag' }]}
-                    >
-                      <Input placeholder="镜像 Tag，如 v2.3.0" style={{ fontFamily: fontMono }} />
-                    </Form.Item>
-                    <Form.Item
-                      {...restField}
-                      name={[name, 'wave_order']}
-                      style={{ marginBottom: 0 }}
-                      rules={[{ required: true, message: '请填批次' }]}
-                    >
-                      <InputNumber
-                        min={1}
-                        max={20}
-                        style={{ width: '100%' }}
-                        prefix="W"
-                        aria-label="发布批次"
+                      <Form.Item
+                        {...restField}
+                        name={[name, 'wave_order']}
+                        style={{ marginBottom: 0 }}
+                        rules={[{ required: true, message: '请填批次' }]}
+                      >
+                        <InputNumber
+                          min={1}
+                          max={20}
+                          style={{ width: '100%' }}
+                          prefix="W"
+                          aria-label="发布批次"
+                        />
+                      </Form.Item>
+                      <Button
+                        type="text"
+                        danger
+                        aria-label="移除服务"
+                        icon={<MinusCircleOutlined />}
+                        disabled={fields.length <= 1}
+                        onClick={() => remove(name)}
                       />
-                    </Form.Item>
-                    <Button
-                      type="text"
-                      danger
-                      aria-label="移除服务"
-                      icon={<MinusCircleOutlined />}
-                      disabled={fields.length <= 1}
-                      onClick={() => remove(name)}
-                    />
-                  </div>
-                ))}
+                    </div>
+                  )
+                })}
                 <Button
                   type="dashed"
                   block
                   icon={<PlusOutlined />}
-                  onClick={() => add({ application_id: undefined, image_tag: '', wave_order: 1 })}
+                  onClick={() =>
+                    add({
+                      application_id: undefined,
+                      source_type: hasAnyBuildItemInForm ? 'build' : 'image',
+                      image_tag: '',
+                      git_ref: '',
+                      wave_order: 1,
+                    })
+                  }
                 >
                   添加发布服务
                 </Button>
@@ -727,17 +976,35 @@ export default function ReleaseTrainsPage() {
               <Space wrap size={8}>
                 <Typography.Text type="secondary">当前进度：</Typography.Text>
                 <Typography.Text strong>
-                  {detailTrain.current_wave > 0
-                    ? `第 ${detailTrain.current_wave} 批 / 共 ${maxWave} 批`
-                    : `未启动（共 ${maxWave} 批）`}
+                  {detailTrain.status === 'building'
+                    ? `并行构建阶段（构建全部完成后自动启动第 1 批，共 ${maxWave} 批）`
+                    : detailTrain.current_wave > 0
+                      ? `第 ${detailTrain.current_wave} 批 / 共 ${maxWave} 批`
+                      : `未启动（共 ${maxWave} 批）`}
                 </Typography.Text>
               </Space>
               <Space wrap size={8}>
                 {canStart && (
                   <Popconfirm
-                    title="确认启动第 1 批发布？"
-                    description="将为第 1 批所有服务发起部署任务。"
-                    okText="启动第 1 批"
+                    title={
+                      detailTrain.status === 'paused'
+                        ? '确认恢复当前组合发版单？'
+                        : hasPendingBuilds
+                          ? '确认启动构建并按波次发布？'
+                          : '确认启动第 1 批发布？'
+                    }
+                    description={
+                      hasPendingBuilds
+                        ? '将先并行构建所有「代码构建」服务（自动跳过流水线部署节点），全部构建成功后自动拉起第 1 批发布。'
+                        : '将为当前波次服务发起部署任务。'
+                    }
+                    okText={
+                      detailTrain.status === 'paused'
+                        ? '继续执行'
+                        : hasPendingBuilds
+                          ? '开始构建并发布'
+                          : '启动第 1 批'
+                    }
                     cancelText="取消"
                     onConfirm={() => startMutation.mutate(detailTrain.id)}
                   >
@@ -746,7 +1013,11 @@ export default function ReleaseTrainsPage() {
                       icon={<PlayCircleOutlined />}
                       loading={startMutation.isPending}
                     >
-                      启动第 1 批
+                      {detailTrain.status === 'paused'
+                        ? '继续执行'
+                        : hasPendingBuilds
+                          ? '开始构建并发布'
+                          : '启动第 1 批'}
                     </Button>
                   </Popconfirm>
                 )}
@@ -839,12 +1110,30 @@ export default function ReleaseTrainsPage() {
                         ),
                       },
                       {
-                        title: '目标镜像 Tag',
-                        dataIndex: 'image_tag',
-                        render: (tag: string) => (
-                          <Typography.Text code style={{ fontFamily: fontMono }}>
-                            {tag}
-                          </Typography.Text>
+                        title: '发布来源 / 镜像 Tag',
+                        key: 'source_and_tag',
+                        render: (_, item) => (
+                          <Space direction="vertical" size={2}>
+                            {item.source_type === 'build' ? (
+                              <Space size={4} wrap>
+                                <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+                                  代码构建
+                                </Tag>
+                                <Typography.Text type="secondary" style={{ fontSize: 12, fontFamily: fontMono }}>
+                                  {item.git_ref || '默认分支'}
+                                </Typography.Text>
+                              </Space>
+                            ) : null}
+                            {item.image_tag ? (
+                              <Typography.Text code style={{ fontFamily: fontMono }}>
+                                {item.image_tag}
+                              </Typography.Text>
+                            ) : (
+                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                构建完成后自动生成
+                              </Typography.Text>
+                            )}
+                          </Space>
                         ),
                       },
                       {
@@ -854,19 +1143,30 @@ export default function ReleaseTrainsPage() {
                         render: (status: ReleaseTrainItemStatus) => renderItemStatus(status),
                       },
                       {
-                        title: '部署记录 / 异常说明',
+                        title: '构建 / 部署记录',
                         key: 'deployment',
                         render: (_, item) => (
                           <Space direction="vertical" size={2}>
+                            {item.pipeline_run_id && (
+                              <Link
+                                to={
+                                  !item.pipeline_run?.provider || item.pipeline_run.provider === 'dag'
+                                    ? `/pipelines/dag-runs/${item.pipeline_run_id}`
+                                    : '/pipelines'
+                                }
+                              >
+                                查看构建 #{item.pipeline_run_id.slice(0, 8)}
+                              </Link>
+                            )}
                             {item.deployment_id ? (
                               <Link to={`/deployments/${item.deployment_id}`}>
                                 查看部署 #{item.deployment_id.slice(0, 8)}
                               </Link>
-                            ) : (
+                            ) : !item.pipeline_run_id ? (
                               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                                 尚未触发
                               </Typography.Text>
-                            )}
+                            ) : null}
                             {(item.error_message || item.deployment?.error_message) && (
                               <Typography.Text type="danger" style={{ fontSize: 12 }}>
                                 {item.error_message || item.deployment?.error_message}

@@ -512,6 +512,51 @@ func (s *scheduler) spawnLocked(name string) {
 	go s.executeNode(name)
 }
 
+// ParamBuildOnly 组合发版单「先构建再按波次发」模式注入的触发参数键。
+// 当值为 "true" 时，DAG 引擎跳过部署节点（argocd_deploy / ssh_deploy）及下游审批/通知节点，
+// 仅产出镜像制品（如 buildkit 的 IMAGE_REF），由组合发版单按波次统一创建部署记录。
+const ParamBuildOnly = "UNIDEPLOY_BUILD_ONLY"
+
+func (s *scheduler) isBuildOnlyMode() bool {
+	return strings.EqualFold(strings.TrimSpace(s.baseVars[ParamBuildOnly]), "true")
+}
+
+func (s *scheduler) hasDownstreamNodeType(startName, targetType string) bool {
+	if s.graph == nil {
+		return false
+	}
+	visited := make(map[string]struct{})
+	queue := append([]string(nil), s.graph.Children[startName]...)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if _, seen := visited[cur]; seen {
+			continue
+		}
+		visited[cur] = struct{}{}
+		if n, ok := s.graph.Node(cur); ok && n != nil && n.NodeType == targetType {
+			return true
+		}
+		queue = append(queue, s.graph.Children[cur]...)
+	}
+	return false
+}
+
+func (s *scheduler) shouldSkipInBuildOnly(node *model.PipelineNode) bool {
+	if !s.isBuildOnlyMode() || node == nil {
+		return false
+	}
+	switch node.NodeType {
+	case model.NodeTypeArgoCDDeploy, model.NodeTypeSSHDeploy:
+		return true
+	case model.NodeTypeApproval:
+		// 仅跳过构建后、部署前的审批节点；若审批之后仍有 buildkit 构建节点则保留
+		return !s.hasDownstreamNodeType(node.NodeName, model.NodeTypeBuildKit)
+	default:
+		return false
+	}
+}
+
 func (s *scheduler) executeNode(name string) {
 	defer s.wg.Done()
 	// 并发节流：超过 maxConcurrentNodes 的就绪节点在信号量排队
@@ -528,6 +573,29 @@ func (s *scheduler) executeNode(name string) {
 		// 也防止恢复扫描把已被 fail-fast 掐断的节点当成未执行重跑
 		now := time.Now()
 		_ = s.persistNodeStatus(ctx, nodeRunID, model.NodeStatusAborted, nil, &now, "")
+		return
+	}
+
+	if s.shouldSkipInBuildOnly(node) {
+		finishedAt := time.Now()
+		s.bufferNodeLog(nodeRunID, "[仅构建模式] 组合发版单构建阶段自动跳过部署/审批节点，构建产物将由发版单按波次统一发布")
+		s.flushNodeLog(ctx, nodeRunID)
+		if err := s.persistNodeStatus(ctx, nodeRunID, model.NodeStatusSkipped, nil, &finishedAt, ""); err != nil {
+			if isFencedNodeWrite(err) {
+				s.cancel()
+				return
+			}
+			s.failNodeBeforeExecute(name, nodeRunID, ctx, startedAt,
+				fmt.Errorf("仅构建模式跳过节点状态落库失败: %w", err))
+			return
+		}
+		s.mu.Lock()
+		s.nodeStatus[name] = model.NodeStatusSkipped
+		toSkip := s.collectSkippableLocked(name)
+		s.mu.Unlock()
+		for _, skipped := range toSkip {
+			_ = s.store.UpdateNodeStatus(ctx, s.nodeRunID[skipped], model.NodeStatusSkipped, nil, &finishedAt, "", s.lease)
+		}
 		return
 	}
 

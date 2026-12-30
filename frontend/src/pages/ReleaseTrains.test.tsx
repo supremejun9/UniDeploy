@@ -4,8 +4,9 @@ import { MemoryRouter } from 'react-router-dom'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import ReleaseTrainsPage from './ReleaseTrains'
-import { listApplicationOptions } from '../api/applications'
+import { listApplicationImages, listApplicationOptions } from '../api/applications'
 import { listEnvironments } from '../api/environments'
+import { getApplicationPipeline, listPipelineGitRefs } from '../api/pipelines'
 import {
   advanceReleaseTrain,
   createReleaseTrain,
@@ -22,6 +23,11 @@ vi.mock('../api/environments', () => ({
 }))
 vi.mock('../api/applications', () => ({
   listApplicationOptions: vi.fn(),
+  listApplicationImages: vi.fn(),
+}))
+vi.mock('../api/pipelines', () => ({
+  getApplicationPipeline: vi.fn(),
+  listPipelineGitRefs: vi.fn(),
 }))
 vi.mock('../api/releaseTrains', () => ({
   listReleaseTrains: vi.fn(),
@@ -95,6 +101,18 @@ beforeEach(() => {
     { id: 'app-1', name: 'order-core' },
     { id: 'app-2', name: 'api-gateway' },
   ])
+  vi.mocked(listApplicationImages).mockResolvedValue([
+    { tag: 'v3.0.0', source: 'registry', pushed_at: '2026-12-29T10:00:00Z' } as never,
+  ])
+  vi.mocked(getApplicationPipeline).mockResolvedValue({
+    id: 'pl-1',
+    application_id: 'app-1',
+    provider: 'dag',
+  } as never)
+  vi.mocked(listPipelineGitRefs).mockResolvedValue({
+    branches: ['main', 'release/1.0'],
+    tags: ['v1.0.0'],
+  })
   vi.mocked(listReleaseTrains).mockResolvedValue({ items: [draftTrain], total: 1 })
   vi.mocked(getReleaseTrain).mockResolvedValue(draftTrain)
 })
@@ -188,9 +206,78 @@ describe('ReleaseTrainsPage', () => {
         name: '新发版单',
         description: undefined,
         environment_id: 'env-prod',
-        items: [{ application_id: 'app-1', image_tag: 'v3.0.0', wave_order: 1 }],
+        items: [{ application_id: 'app-1', source_type: 'image', image_tag: 'v3.0.0', wave_order: 1 }],
       }),
     )
+  })
+
+  it('支持切换「代码构建」模式创建先构建再按波次发的组合发版单，并在详情展示构建阶段与构建链接', async () => {
+    const user = userEvent.setup()
+    const buildTrain: ReleaseTrain = {
+      ...draftTrain,
+      id: 'rt-build',
+      name: '先构建发版单',
+      status: 'building',
+      current_wave: 0,
+      items: [
+        {
+          ...draftTrain.items![0],
+          source_type: 'build',
+          git_ref: 'release/1.0',
+          image_tag: 'train-20261230-rtbuil',
+          pipeline_run_id: 'run-12345678-aaaa',
+          pipeline_run: { id: 'run-12345678-aaaa', status: 'running', provider: 'dag' },
+          status: 'building',
+        },
+      ],
+    }
+    vi.mocked(createReleaseTrain).mockResolvedValue(buildTrain)
+    vi.mocked(getReleaseTrain).mockResolvedValue(buildTrain)
+
+    renderPage()
+    await screen.findByText('2026-12 订单链路升级')
+
+    await user.click(screen.getByRole('button', { name: /新建组合发版单/ }))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('发版单名称'), '先构建发版单')
+    await user.click(within(dialog).getByLabelText('目标环境'))
+    await user.click(
+      await screen.findByText('prod（生产）', { selector: '.ant-select-item-option-content' }),
+    )
+    await user.click(within(dialog).getByRole('combobox', { name: '选择应用' }))
+    await user.click(
+      await screen.findByText('order-core', { selector: '.ant-select-item-option-content' }),
+    )
+
+    // 切换为代码构建模式并选择/输入分支
+    await user.click(within(dialog).getByText('代码构建'))
+    expect(await within(dialog).findByText(/先构建再按波次发布/)).toBeInTheDocument()
+    const gitRefBox = await within(dialog).findByTestId('prop-clone-ref')
+    const refInput = within(gitRefBox).getByRole('combobox')
+    await user.type(refInput, 'release/1.0')
+
+    await user.click(within(dialog).getByRole('button', { name: '创建发版单' }))
+
+    await waitFor(() =>
+      expect(createReleaseTrain).toHaveBeenCalledWith({
+        name: '先构建发版单',
+        description: undefined,
+        environment_id: 'env-prod',
+        items: [
+          {
+            application_id: 'app-1',
+            source_type: 'build',
+            git_ref: 'release/1.0',
+            image_tag: undefined,
+            wave_order: 1,
+          },
+        ],
+      }),
+    )
+
+    // 创建成功后自动打开抽屉，展示构建阶段与构建运行链接
+    expect(await screen.findByText(/并行构建阶段/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /查看构建 #run-1234/ })).toBeInTheDocument()
   })
 
   it('非连续波次（如 Wave 1 → Wave 3）推进确认提示实际下一波次号', async () => {

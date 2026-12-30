@@ -10,6 +10,7 @@ import (
 
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"gorm.io/gorm"
@@ -17,12 +18,14 @@ import (
 
 // ReleaseTrainService 多服务组合发版单服务：按 wave_order 分批编排多应用有序发布、推进与联动回滚。
 type ReleaseTrainService struct {
-	repo      *repository.ReleaseTrainRepository
-	envs      *repository.EnvironmentRepository
-	apps      *repository.ApplicationRepository
-	deploys   *repository.DeploymentRepository
-	deploySvc *DeploymentService
-	members   *ApplicationMemberService
+	repo        *repository.ReleaseTrainRepository
+	envs        *repository.EnvironmentRepository
+	apps        *repository.ApplicationRepository
+	deploys     *repository.DeploymentRepository
+	deploySvc   *DeploymentService
+	members     *ApplicationMemberService
+	pipelines   *repository.PipelineRepository
+	pipelineSvc *PipelineService
 }
 
 func NewReleaseTrainService(
@@ -44,6 +47,12 @@ func NewReleaseTrainService(
 // SetMemberService 注入应用成员归属服务（可选；未显式注入时优先复用 deploySvc.members，兜底直查 DB）。
 func (s *ReleaseTrainService) SetMemberService(members *ApplicationMemberService) {
 	s.members = members
+}
+
+// SetPipelineDeps 注入流水线仓储与服务（用于组合发版单「先构建再按波次发」模式）。
+func (s *ReleaseTrainService) SetPipelineDeps(pipelines *repository.PipelineRepository, pipelineSvc *PipelineService) {
+	s.pipelines = pipelines
+	s.pipelineSvc = pipelineSvc
 }
 
 func (s *ReleaseTrainService) db() *gorm.DB {
@@ -127,7 +136,9 @@ func trainVisibleToAllowed(train *model.ReleaseTrain, allowed map[string]struct{
 
 type CreateReleaseTrainItemInput struct {
 	ApplicationID string `json:"application_id" binding:"required"`
-	ImageTag      string `json:"image_tag" binding:"required"`
+	SourceType    string `json:"source_type"`
+	ImageTag      string `json:"image_tag"`
+	GitRef        string `json:"git_ref"`
 	WaveOrder     int    `json:"wave_order"`
 }
 
@@ -228,6 +239,7 @@ func (s *ReleaseTrainService) ListForUser(ctx context.Context, filter repository
 		}).
 		Preload("Items.Application").
 		Preload("Items.Deployment").
+		Preload("Items.PipelineRun").
 		Order("created_at DESC").
 		Limit(pageSize).
 		Offset((page - 1) * pageSize).
@@ -288,9 +300,28 @@ func (s *ReleaseTrainService) Create(ctx context.Context, in CreateReleaseTrainI
 	items := make([]model.ReleaseTrainItem, 0, len(in.Items))
 	for _, raw := range in.Items {
 		appID := strings.TrimSpace(raw.ApplicationID)
+		sourceType := strings.ToLower(strings.TrimSpace(raw.SourceType))
+		if sourceType == "" {
+			sourceType = model.ReleaseTrainItemSourceImage
+		}
+		if sourceType != model.ReleaseTrainItemSourceImage && sourceType != model.ReleaseTrainItemSourceBuild {
+			return nil, errx.Validation("发布来源仅支持 image（已有镜像）或 build（先构建再发布）")
+		}
 		imageTag := strings.TrimSpace(raw.ImageTag)
-		if appID == "" || imageTag == "" {
-			return nil, errx.Validation("每个发布项都必须指定 application_id 与 image_tag")
+		gitRef := strings.TrimSpace(raw.GitRef)
+		if appID == "" {
+			return nil, errx.Validation("每个发布项都必须指定 application_id")
+		}
+		if sourceType == model.ReleaseTrainItemSourceImage && imageTag == "" {
+			return nil, errx.Validation("已有镜像模式下，每个发布项都必须指定 image_tag")
+		}
+		if sourceType == model.ReleaseTrainItemSourceBuild {
+			if gitRef != "" && !branchNamePattern.MatchString(gitRef) {
+				return nil, errx.Validation("分支/Tag 包含非法字符（仅允许字母、数字与 . _ / -）: " + gitRef)
+			}
+			if imageTag != "" && !branchNamePattern.MatchString(imageTag) {
+				return nil, errx.Validation("构建产物镜像 Tag 包含非法字符（仅允许字母、数字与 . _ / -）: " + imageTag)
+			}
 		}
 		if _, dup := seenApps[appID]; dup {
 			return nil, errx.Validation("同一发版单不允许重复添加相同应用")
@@ -303,6 +334,8 @@ func (s *ReleaseTrainService) Create(ctx context.Context, in CreateReleaseTrainI
 		}
 		items = append(items, model.ReleaseTrainItem{
 			ApplicationID: appID,
+			SourceType:    sourceType,
+			GitRef:        gitRef,
 			ImageTag:      imageTag,
 			WaveOrder:     wave,
 			Status:        model.ReleaseTrainItemStatusPending,
@@ -313,7 +346,8 @@ func (s *ReleaseTrainService) Create(ctx context.Context, in CreateReleaseTrainI
 	if err != nil {
 		return nil, err
 	}
-	for _, appID := range appIDs {
+	for i := range items {
+		appID := items[i].ApplicationID
 		if _, ok := existingApps[appID]; !ok {
 			return nil, errx.NotFound("应用不存在: " + appID)
 		}
@@ -321,6 +355,24 @@ func (s *ReleaseTrainService) Create(ctx context.Context, in CreateReleaseTrainI
 			if _, ok := allowed[appID]; !ok {
 				return nil, errx.Forbidden("您无权将应用纳入组合发版单: " + appID)
 			}
+		}
+		if items[i].SourceType == model.ReleaseTrainItemSourceBuild {
+			if s.pipelines == nil {
+				return nil, errx.ServiceUnavailable("流水线服务未装配，暂不支持先构建再发布模式")
+			}
+			pl, perr := s.pipelines.FindByApplicationAndEnv(ctx, appID, env.ID)
+			if perr != nil {
+				if errors.Is(perr, model.ErrPipelineNotFound) {
+					appName := appID
+					if appObj, aerr := s.apps.FindByID(ctx, appID); aerr == nil && appObj != nil && appObj.Name != "" {
+						appName = appObj.Name
+					}
+					return nil, errx.Validation(fmt.Sprintf("应用 %s 在环境 %s 下尚未配置构建流水线，请先配置流水线或改用「已有镜像」模式", appName, env.Name))
+				}
+				return nil, perr
+			}
+			plID := pl.ID
+			items[i].PipelineID = &plID
 		}
 	}
 
@@ -362,6 +414,14 @@ func (s *ReleaseTrainService) GetForUser(ctx context.Context, id string, user mi
 		}
 	}
 	s.syncTrainItemStatuses(ctx, train)
+	if train.Status == model.ReleaseTrainStatusBuilding {
+		if transitioned := s.tryAdvanceBuildingTrain(ctx, train, user); transitioned {
+			if refreshed, rerr := s.repo.FindByID(ctx, id); rerr == nil && refreshed != nil {
+				s.syncTrainItemStatuses(ctx, refreshed)
+				return refreshed, nil
+			}
+		}
+	}
 	return train, nil
 }
 
@@ -380,26 +440,27 @@ func (s *ReleaseTrainService) DeleteForUser(ctx context.Context, id string, user
 	if !user.IsAdmin() && (strings.TrimSpace(user.Username) == "" || train.CreatedBy != user.Username) {
 		return errx.Forbidden("仅发版单创建人或管理员可删除该组合发版单")
 	}
-	if train.Status == model.ReleaseTrainStatusRunning {
-		return errx.Conflict("运行中的组合发版单不可删除，请等待完成或执行回滚后再删除")
+	if train.Status == model.ReleaseTrainStatusRunning || train.Status == model.ReleaseTrainStatusBuilding {
+		return errx.Conflict("构建中或运行中的组合发版单不可删除，请等待完成或执行回滚后再删除")
 	}
 	return s.repo.Delete(ctx, train.ID)
 }
 
-// Pause 暂停运行中的组合发版单（running -> paused），阻断后续批次推进（含 auto_advance）。
+// Pause 暂停构建中或运行中的组合发版单（building/running -> paused），阻断后续自动推进（含构建完成后自动拉起第 1 批与 auto_advance）。
 func (s *ReleaseTrainService) Pause(ctx context.Context, id string, user middleware.CurrentUser) (*model.ReleaseTrain, error) {
 	train, err := s.GetForUser(ctx, id, user)
 	if err != nil {
 		return nil, err
 	}
-	if train.Status != model.ReleaseTrainStatusRunning {
-		return nil, errx.Conflict("仅运行中的组合发版单可暂停（当前状态: " + train.Status + "）")
+	if train.Status != model.ReleaseTrainStatusRunning && train.Status != model.ReleaseTrainStatusBuilding {
+		return nil, errx.Conflict("仅构建中或运行中的组合发版单可暂停（当前状态: " + train.Status + "）")
 	}
+	expectedStatus := train.Status
 	now := time.Now().UTC()
 	if db := s.db(); db != nil {
 		res := db.WithContext(ctx).
 			Model(&model.ReleaseTrain{}).
-			Where("id = ? AND status = ?", train.ID, model.ReleaseTrainStatusRunning).
+			Where("id = ? AND status = ?", train.ID, expectedStatus).
 			Updates(map[string]any{
 				"status":     model.ReleaseTrainStatusPaused,
 				"updated_at": now,
@@ -432,15 +493,65 @@ func (s *ReleaseTrainService) Start(ctx context.Context, id string, user middlew
 		return nil, errx.Validation("组合发版单不包含任何发布项")
 	}
 	expectedStatus := train.Status
-	targetWave := waves[0]
-	if expectedStatus == model.ReleaseTrainStatusPaused && train.CurrentWave > 0 {
-		// 从暂停态恢复时保留既有批次进度，不得退回第 1 批次重复发布
-		targetWave = train.CurrentWave
-	}
 	now := time.Now().UTC()
 	startedAt := train.StartedAt
 	if startedAt == nil {
 		startedAt = &now
+	}
+
+	// 若包含尚未完成构建的「先构建再发布」子项，先并行进入构建阶段（building，Wave 0）；
+	// 所有构建成功产出镜像 Tag 后，由对账器/详情轮询自动切换至 running 并启动第 1 波次。
+	if trainHasPendingBuilds(train) {
+		if s.pipelines == nil || s.pipelineSvc == nil {
+			return nil, errx.ServiceUnavailable("流水线构建服务未就绪，无法启动先构建模式")
+		}
+		if db := s.db(); db != nil {
+			res := db.WithContext(ctx).
+				Model(&model.ReleaseTrain{}).
+				Where("id = ? AND status = ?", train.ID, expectedStatus).
+				Updates(map[string]any{
+					"status":       model.ReleaseTrainStatusBuilding,
+					"current_wave": 0,
+					"started_at":   startedAt,
+					"finished_at":  nil,
+					"updated_at":   now,
+				})
+			if res.Error != nil {
+				return nil, res.Error
+			}
+			if res.RowsAffected == 0 {
+				return nil, errx.Conflict("组合发版单状态已变更，请刷新后重试")
+			}
+		} else {
+			train.Status = model.ReleaseTrainStatusBuilding
+			train.CurrentWave = 0
+			train.StartedAt = startedAt
+			train.FinishedAt = nil
+			if err := s.repo.Update(ctx, train); err != nil {
+				return nil, err
+			}
+		}
+		train.Status = model.ReleaseTrainStatusBuilding
+		train.CurrentWave = 0
+		train.StartedAt = startedAt
+		train.FinishedAt = nil
+
+		if anyFailed := s.launchBuilds(ctx, train, user); anyFailed {
+			s.cancelInFlightBuilds(ctx, train)
+			fin := time.Now().UTC()
+			train.Status = model.ReleaseTrainStatusFailed
+			train.FinishedAt = &fin
+			if err := s.repo.Update(ctx, train); err != nil {
+				return nil, err
+			}
+		}
+		return s.GetForUser(ctx, train.ID, user)
+	}
+
+	targetWave := waves[0]
+	if expectedStatus == model.ReleaseTrainStatusPaused && train.CurrentWave > 0 {
+		// 从暂停态恢复时保留既有批次进度，不得退回第 1 批次重复发布
+		targetWave = train.CurrentWave
 	}
 
 	if db := s.db(); db != nil {
@@ -614,7 +725,10 @@ func (s *ReleaseTrainService) Rollback(ctx context.Context, id, reason string, u
 	var failedMsgs []string
 	for _, item := range ordered {
 		if item.DeploymentID == nil || strings.TrimSpace(*item.DeploymentID) == "" {
-			if item.Status == model.ReleaseTrainItemStatusPending {
+			if item.Status == model.ReleaseTrainItemStatusBuilding && item.PipelineRunID != nil && strings.TrimSpace(*item.PipelineRunID) != "" && s.pipelineSvc != nil {
+				_, _ = s.pipelineSvc.CancelDAGRun(ctx, strings.TrimSpace(*item.PipelineRunID))
+			}
+			if item.Status == model.ReleaseTrainItemStatusPending || item.Status == model.ReleaseTrainItemStatusBuilding {
 				item.Status = model.ReleaseTrainItemStatusSkipped
 				_ = s.repo.UpdateItem(ctx, item)
 			}
@@ -732,6 +846,13 @@ func (s *ReleaseTrainService) launchWave(ctx context.Context, train *model.Relea
 				item.PreviousDeploymentID = &prevID
 			}
 		}
+		if strings.TrimSpace(item.ImageTag) == "" {
+			item.Status = model.ReleaseTrainItemStatusFailed
+			item.ErrorMessage = "未解析到目标镜像 Tag，无法发起部署"
+			anyFailed = true
+			_ = s.repo.UpdateItem(ctx, item)
+			continue
+		}
 		rec, err := s.deploySvc.CreateDeployment(ctx, CreateDeploymentInput{
 			ApplicationID: item.ApplicationID,
 			EnvironmentID: train.EnvironmentID,
@@ -766,6 +887,14 @@ func (s *ReleaseTrainService) syncTrainItemStatusesMode(ctx context.Context, tra
 	}
 	for i := range train.Items {
 		item := &train.Items[i]
+		// 1. 先构建阶段同步：读取关联 PipelineRun 状态并在构建成功后回填镜像 Tag 与 BuiltImageRef
+		if item.SourceType == model.ReleaseTrainItemSourceBuild &&
+			item.DeploymentID == nil &&
+			item.PipelineRunID != nil && strings.TrimSpace(*item.PipelineRunID) != "" &&
+			item.Status == model.ReleaseTrainItemStatusBuilding {
+			s.syncBuildItemStatus(ctx, item, persist)
+		}
+		// 2. 部署阶段同步
 		if item.DeploymentID == nil || strings.TrimSpace(*item.DeploymentID) == "" {
 			continue
 		}
@@ -921,14 +1050,15 @@ func (s *ReleaseTrainService) cancelActiveTrainDeployment(ctx context.Context, d
 }
 
 // ReconcileRunningTrains leader 后台轻量周期对账（默认 15s）：
-//  1. 同步所有 running 组合发版单子项状态（消除仅靠 GET 触发状态更新的滞后）；
-//  2. 若当前波次任一子项变为 failed（含部署失败与审批驳回），自动将发版单切换为 paused 止损；
-//  3. 若开启 AutoAdvance 且当前波次全部子项已 success，自动推进下一波次（末波次自动标记发版单 success）。
+//  1. 同步所有 building 组合发版单的构建子项，全量构建成功后自动进入 running 并拉起 Wave 1，任一失败则熔断为 failed；
+//  2. 同步所有 running 组合发版单子项状态（消除仅靠 GET 触发状态更新的滞后）；
+//  3. 若当前波次任一子项变为 failed（含部署失败与审批驳回），自动将发版单切换为 paused 止损；
+//  4. 若开启 AutoAdvance 且当前波次全部子项已 success，自动推进下一波次（末波次自动标记发版单 success）。
 func (s *ReleaseTrainService) ReconcileRunningTrains(ctx context.Context) error {
 	if s == nil || s.repo == nil {
 		return nil
 	}
-	trains, err := s.repo.ListByStatus(ctx, model.ReleaseTrainStatusRunning)
+	trains, err := s.repo.ListByStatuses(ctx, []string{model.ReleaseTrainStatusBuilding, model.ReleaseTrainStatusRunning})
 	if err != nil || len(trains) == 0 {
 		return err
 	}
@@ -965,6 +1095,12 @@ func (s *ReleaseTrainService) ReconcileRunningTrains(ctx context.Context) error 
 	for i := range trains {
 		train := &trains[i]
 		s.syncTrainItemStatusesMode(ctx, train, true)
+
+		if train.Status == model.ReleaseTrainStatusBuilding {
+			opUser := s.resolveAutoAdvanceOperator(ctx, train.CreatedBy)
+			s.tryAdvanceBuildingTrain(ctx, train, opUser)
+			continue
+		}
 
 		currentWave := train.CurrentWave
 		if currentWave <= 0 {
@@ -1118,4 +1254,324 @@ func distinctWaves(items []model.ReleaseTrainItem) []int {
 	}
 	sort.Ints(waves)
 	return waves
+}
+
+func itemNeedsBuild(item *model.ReleaseTrainItem) bool {
+	if item == nil || item.SourceType != model.ReleaseTrainItemSourceBuild {
+		return false
+	}
+	if item.DeploymentID != nil && strings.TrimSpace(*item.DeploymentID) != "" {
+		return false
+	}
+	return strings.TrimSpace(item.BuiltImageRef) == ""
+}
+
+func trainHasPendingBuilds(train *model.ReleaseTrain) bool {
+	if train == nil {
+		return false
+	}
+	for i := range train.Items {
+		if itemNeedsBuild(&train.Items[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func defaultTrainBuildTag(trainID string, now time.Time) string {
+	short := strings.ReplaceAll(strings.TrimSpace(trainID), "-", "")
+	if len(short) > 6 {
+		short = short[:6]
+	}
+	if short == "" {
+		short = "auto"
+	}
+	return fmt.Sprintf("train-%s-%s", now.UTC().Format("20060102-1504"), short)
+}
+
+func extractTagFromImageRef(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return ""
+	}
+	if at := strings.Index(ref, "@"); at > 0 {
+		ref = ref[:at]
+	}
+	lastSlash := strings.LastIndex(ref, "/")
+	lastColon := strings.LastIndex(ref, ":")
+	if lastColon > lastSlash && lastColon+1 < len(ref) {
+		return strings.TrimSpace(ref[lastColon+1:])
+	}
+	return ""
+}
+
+func (s *ReleaseTrainService) launchBuilds(ctx context.Context, train *model.ReleaseTrain, user middleware.CurrentUser) bool {
+	anyFailed := false
+	now := time.Now().UTC()
+	for i := range train.Items {
+		item := &train.Items[i]
+		if !itemNeedsBuild(item) {
+			continue
+		}
+		// 暂停后恢复：若构建仍在运行中，直接复用现有 run，不重复触发
+		if item.Status == model.ReleaseTrainItemStatusBuilding && item.PipelineRunID != nil && strings.TrimSpace(*item.PipelineRunID) != "" {
+			continue
+		}
+		plID := ""
+		if item.PipelineID != nil {
+			plID = strings.TrimSpace(*item.PipelineID)
+		}
+		if plID == "" && s.pipelines != nil {
+			if pl, perr := s.pipelines.FindByApplicationAndEnv(ctx, item.ApplicationID, train.EnvironmentID); perr == nil && pl != nil {
+				plID = pl.ID
+				item.PipelineID = &plID
+			}
+		}
+		if plID == "" {
+			item.Status = model.ReleaseTrainItemStatusFailed
+			item.ErrorMessage = "当前环境未配置构建流水线，无法执行代码构建"
+			anyFailed = true
+			_ = s.repo.UpdateItem(ctx, item)
+			continue
+		}
+
+		desiredTag := strings.TrimSpace(item.ImageTag)
+		if desiredTag == "" {
+			desiredTag = defaultTrainBuildTag(train.ID, now)
+		}
+		params := model.ParamMap{
+			pipeline.ParamBuildOnly: "true",
+			"TAG":                   desiredTag,
+		}
+		if ref := strings.TrimSpace(item.GitRef); ref != "" {
+			params["GIT_REF"] = ref
+			params["BRANCH"] = ref
+		}
+		triggeredBy := strings.TrimSpace(user.Username)
+		if triggeredBy == "" {
+			triggeredBy = "release-train"
+		}
+
+		run, err := s.pipelineSvc.TriggerBuild(ctx, plID, params, triggeredBy)
+		if err != nil {
+			item.Status = model.ReleaseTrainItemStatusFailed
+			item.ErrorMessage = "触发构建失败: " + err.Error()
+			anyFailed = true
+		} else {
+			runID := run.ID
+			item.PipelineID = &plID
+			item.PipelineRunID = &runID
+			item.PipelineRun = run
+			item.ImageTag = desiredTag
+			item.Status = model.ReleaseTrainItemStatusBuilding
+			item.ErrorMessage = ""
+		}
+		_ = s.repo.UpdateItem(ctx, item)
+	}
+	return anyFailed
+}
+
+func (s *ReleaseTrainService) syncBuildItemStatus(ctx context.Context, item *model.ReleaseTrainItem, persist bool) {
+	if s.pipelines == nil || item == nil || item.PipelineRunID == nil {
+		return
+	}
+	runID := strings.TrimSpace(*item.PipelineRunID)
+	if runID == "" {
+		return
+	}
+	run, err := s.pipelines.FindRunByID(ctx, runID)
+	if err != nil || run == nil {
+		return
+	}
+	item.PipelineRun = run
+
+	switch run.Status {
+	case model.PipelineRunStatusSuccess:
+		imageRef, imageTag := s.resolveBuiltImageForRun(ctx, run, item.ImageTag)
+		if imageTag == "" {
+			item.Status = model.ReleaseTrainItemStatusFailed
+			item.ErrorMessage = "构建已完成，但未能提取产物镜像 Tag（请确认流水线包含 BuildKit 构建节点并产出 IMAGE_REF）"
+		} else {
+			if imageRef == "" {
+				imageRef = "built:" + imageTag
+			}
+			item.ImageTag = imageTag
+			item.BuiltImageRef = imageRef
+			item.Status = model.ReleaseTrainItemStatusPending
+			item.ErrorMessage = ""
+		}
+		if persist {
+			_ = s.repo.UpdateItem(ctx, item)
+		}
+	case model.PipelineRunStatusFailed, model.PipelineRunStatusAborted:
+		errMsg := "代码构建失败"
+		if run.Status == model.PipelineRunStatusAborted {
+			errMsg = "代码构建已中止"
+		}
+		if run.FailureDetail != nil && strings.TrimSpace(run.FailureDetail.Summary) != "" {
+			errMsg += ": " + strings.TrimSpace(run.FailureDetail.Summary)
+		}
+		item.Status = model.ReleaseTrainItemStatusFailed
+		item.ErrorMessage = errMsg
+		if persist {
+			_ = s.repo.UpdateItem(ctx, item)
+		}
+	}
+}
+
+func (s *ReleaseTrainService) resolveBuiltImageForRun(ctx context.Context, run *model.PipelineRun, fallbackTag string) (string, string) {
+	if run == nil {
+		return "", strings.TrimSpace(fallbackTag)
+	}
+	if s.pipelines != nil && run.Provider == model.PipelineProviderDAG {
+		if nodes, err := s.pipelines.FindRunNodesByRun(ctx, run.ID); err == nil {
+			// 优先取 buildkit 节点产出的 IMAGE_REF，其次取任意成功节点产出的 IMAGE_REF
+			var fallbackRef string
+			for _, n := range nodes {
+				if n.Outputs == nil {
+					continue
+				}
+				rawRef, ok := n.Outputs["IMAGE_REF"]
+				if !ok || rawRef == nil {
+					continue
+				}
+				ref := strings.TrimSpace(fmt.Sprint(rawRef))
+				if ref == "" {
+					continue
+				}
+				if n.NodeType == model.NodeTypeBuildKit {
+					if tag := extractTagFromImageRef(ref); tag != "" {
+						return ref, tag
+					}
+					fallbackRef = ref
+					break
+				}
+				if fallbackRef == "" {
+					fallbackRef = ref
+				}
+			}
+			if fallbackRef != "" {
+				tag := extractTagFromImageRef(fallbackRef)
+				if tag == "" {
+					tag = strings.TrimSpace(fallbackTag)
+				}
+				return fallbackRef, tag
+			}
+		}
+	}
+	if run.Parameters != nil {
+		if tag := strings.TrimSpace(run.Parameters["TAG"]); tag != "" {
+			return "", tag
+		}
+	}
+	return "", strings.TrimSpace(fallbackTag)
+}
+
+func (s *ReleaseTrainService) cancelInFlightBuilds(ctx context.Context, train *model.ReleaseTrain) {
+	if s.pipelineSvc == nil || train == nil {
+		return
+	}
+	for i := range train.Items {
+		it := &train.Items[i]
+		if it.Status == model.ReleaseTrainItemStatusBuilding && it.PipelineRunID != nil && strings.TrimSpace(*it.PipelineRunID) != "" {
+			_, _ = s.pipelineSvc.CancelDAGRun(ctx, strings.TrimSpace(*it.PipelineRunID))
+		}
+	}
+}
+
+// tryAdvanceBuildingTrain 在构建阶段（building）检查所有构建子项：
+//   - 若任一构建失败：CAS 将发版单熔断为 failed（波次 1 永不启动，零半发布风险）并取消其余在途构建；
+//   - 若全部构建完成（无 building 且无 failed）：CAS 切换至 running 并自动拉起第 1 波次。
+func (s *ReleaseTrainService) tryAdvanceBuildingTrain(ctx context.Context, train *model.ReleaseTrain, user middleware.CurrentUser) bool {
+	if train == nil || train.Status != model.ReleaseTrainStatusBuilding {
+		return false
+	}
+	hasBuilding := false
+	hasFailed := false
+	for i := range train.Items {
+		it := &train.Items[i]
+		if it.SourceType != model.ReleaseTrainItemSourceBuild {
+			continue
+		}
+		if it.Status == model.ReleaseTrainItemStatusFailed {
+			hasFailed = true
+		} else if it.Status == model.ReleaseTrainItemStatusBuilding || itemNeedsBuild(it) {
+			hasBuilding = true
+		}
+	}
+
+	now := time.Now().UTC()
+	if hasFailed {
+		claimed := s.casUpdateBuildingTrain(ctx, train, map[string]any{
+			"status":      model.ReleaseTrainStatusFailed,
+			"finished_at": &now,
+			"updated_at":  now,
+		}, func(t *model.ReleaseTrain) {
+			t.Status = model.ReleaseTrainStatusFailed
+			t.FinishedAt = &now
+		})
+		if claimed {
+			s.cancelInFlightBuilds(ctx, train)
+			train.Status = model.ReleaseTrainStatusFailed
+			train.FinishedAt = &now
+		}
+		return claimed
+	}
+
+	if hasBuilding {
+		return false
+	}
+
+	waves := distinctWaves(train.Items)
+	if len(waves) == 0 {
+		return false
+	}
+	firstWave := waves[0]
+	claimed := s.casUpdateBuildingTrain(ctx, train, map[string]any{
+		"status":       model.ReleaseTrainStatusRunning,
+		"current_wave": firstWave,
+		"updated_at":   now,
+	}, func(t *model.ReleaseTrain) {
+		t.Status = model.ReleaseTrainStatusRunning
+		t.CurrentWave = firstWave
+	})
+	if !claimed {
+		return false
+	}
+	train.Status = model.ReleaseTrainStatusRunning
+	train.CurrentWave = firstWave
+
+	opUser := user
+	if strings.TrimSpace(opUser.Username) == "" {
+		opUser = s.resolveAutoAdvanceOperator(ctx, train.CreatedBy)
+	}
+	if anyFailed := s.launchWave(ctx, train, firstWave, opUser); anyFailed {
+		fin := time.Now().UTC()
+		s.casUpdateRunningTrain(ctx, train, firstWave, map[string]any{
+			"status":      model.ReleaseTrainStatusFailed,
+			"finished_at": &fin,
+			"updated_at":  fin,
+		}, func(t *model.ReleaseTrain) {
+			t.Status = model.ReleaseTrainStatusFailed
+			t.FinishedAt = &fin
+		})
+	}
+	return true
+}
+
+func (s *ReleaseTrainService) casUpdateBuildingTrain(
+	ctx context.Context,
+	train *model.ReleaseTrain,
+	updates map[string]any,
+	fallbackMutate func(*model.ReleaseTrain),
+) bool {
+	if db := s.db(); db != nil {
+		res := db.WithContext(ctx).
+			Model(&model.ReleaseTrain{}).
+			Where("id = ? AND status = ?", train.ID, model.ReleaseTrainStatusBuilding).
+			Updates(updates)
+		return res.Error == nil && res.RowsAffected > 0
+	}
+	fallbackMutate(train)
+	return s.repo.Update(ctx, train) == nil
 }

@@ -223,8 +223,8 @@ type UpsertPipelineInput struct {
 // 不依赖 Jenkins 侧引用规范
 var branchNamePattern = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
-// BranchParamKeys 流水线参数中的分支名键：值一律走白名单校验（TAG 为构建 Tag 参数）
-var BranchParamKeys = []string{"BRANCH", "GIT_BRANCH", "TAG"}
+// BranchParamKeys 流水线参数中的分支名键：值一律走白名单校验（GIT_REF 为源码引用、TAG 为构建 Tag 参数）
+var BranchParamKeys = []string{"BRANCH", "GIT_BRANCH", "GIT_REF", "TAG"}
 
 // validateBranchParams 校验参数中的分支名（存在且非空时），含非法字符返回 400
 func validateBranchParams(params model.ParamMap) error {
