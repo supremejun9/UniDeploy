@@ -18,6 +18,7 @@ import type {
   EnvironmentOnboardPreflight,
   ImageTagInfo,
   ManifestSummary,
+  NetworkCompanionDiscoveryResult,
   ProbeSpec,
   ScaleApplicationPayload,
   ScaleApplicationResult,
@@ -340,6 +341,16 @@ export async function saveDeploymentConfig(
 export async function getApplicationValues(id: string, environmentId?: string): Promise<ApplicationValues> {
   const res = await apiGet<ApplicationValues>(
     `/v1/applications/${id}/template-values`,
+    { params: environmentId ? { environment_id: environmentId } : undefined },
+  )
+  return res.data
+}
+export async function discoverApplicationNetworkCompanions(
+  id: string,
+  environmentId?: string,
+): Promise<NetworkCompanionDiscoveryResult> {
+  const res = await apiGet<NetworkCompanionDiscoveryResult>(
+    `/v1/applications/${id}/template-values/discover-network`,
     { params: environmentId ? { environment_id: environmentId } : undefined },
   )
   return res.data

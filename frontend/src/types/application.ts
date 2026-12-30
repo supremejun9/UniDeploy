@@ -106,6 +106,7 @@ export interface ServicePortSummary {
   port: number
   target_port: string
   protocol: string
+  source?: 'gitops' | 'live_k8s'
 }
 
 export interface IngressHostSummary {
@@ -113,6 +114,28 @@ export interface IngressHostSummary {
   host: string
   path: string
   tls: boolean
+  source?: 'gitops' | 'live_k8s'
+}
+
+export interface NetworkCompanionCandidate {
+  kind: 'Service' | 'Ingress'
+  name: string
+  namespace: string
+  file_name: string
+  summary: string
+  yaml?: string
+  already_managed: boolean
+  is_shared?: boolean
+  shared_with?: string[]
+  conflict_reason?: string
+  importable: boolean
+}
+
+export interface NetworkCompanionDiscoveryResult {
+  environment_name: string
+  namespace: string
+  workload_name: string
+  items: NetworkCompanionCandidate[]
 }
 
 export interface ContainerSummary {

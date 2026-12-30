@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -291,6 +292,72 @@ func ingressReferencesServices(ing *networkingv1.Ingress, ns string, svcSet map[
 		}
 	}
 	return false
+}
+
+// IngressExclusiveToServices 校验 Ingress 是否独占指向当前应用的 Service 集合：
+// 若 Ingress 的 defaultBackend 或任意 rule path 引用了 svcSet 之外的其他后端 Service，
+// 判定为共享网关 Ingress（返回 exclusive=false 与关联的其他服务名），禁止被单个应用接管。
+func IngressExclusiveToServices(ing *networkingv1.Ingress, svcSet map[string]bool) (bool, []string) {
+	if ing == nil || len(svcSet) == 0 {
+		return false, nil
+	}
+	matchedOwn := false
+	otherSet := map[string]struct{}{}
+	check := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if svcSet[name] {
+			matchedOwn = true
+		} else {
+			otherSet[name] = struct{}{}
+		}
+	}
+	if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil {
+		check(ing.Spec.DefaultBackend.Service.Name)
+	}
+	for i := range ing.Spec.Rules {
+		httpRule := ing.Spec.Rules[i].HTTP
+		if httpRule == nil {
+			continue
+		}
+		for j := range httpRule.Paths {
+			if httpRule.Paths[j].Backend.Service != nil {
+				check(httpRule.Paths[j].Backend.Service.Name)
+			}
+		}
+	}
+	if len(otherSet) > 0 {
+		others := make([]string, 0, len(otherSet))
+		for name := range otherSet {
+			others = append(others, name)
+		}
+		sort.Strings(others)
+		return false, others
+	}
+	return matchedOwn, nil
+}
+
+// ExternalManagementConflict 检查现网 K8s 对象是否已被其他 ArgoCD 应用托管。
+// 命中时返回冲突说明（应拦截导入，避免双 ArgoCD 应用抢占 tracking-id 引发永久漂移或误 Prune）。
+func ExternalManagementConflict(meta metav1.ObjectMeta, expectedArgoApp string) string {
+	if len(meta.Annotations) == 0 {
+		return ""
+	}
+	trackingID := strings.TrimSpace(meta.Annotations["argocd.argoproj.io/tracking-id"])
+	if trackingID == "" {
+		return ""
+	}
+	ownerApp := trackingID
+	if idx := strings.Index(trackingID, ":"); idx > 0 {
+		ownerApp = strings.TrimSpace(trackingID[:idx])
+	}
+	expected := strings.TrimSpace(expectedArgoApp)
+	if ownerApp != "" && ownerApp != expected {
+		return fmt.Sprintf("该资源已被其他 ArgoCD 应用 %q 托管，禁止跨应用重复纳管", ownerApp)
+	}
+	return ""
 }
 
 // ListClusterWorkloadCandidates 扫描目标集群全部业务命名空间 Deployment 及伴生 HPA/Service/Ingress，

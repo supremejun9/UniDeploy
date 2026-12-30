@@ -370,6 +370,7 @@ type ServicePortSummary struct {
 	Port        int32  `json:"port"`
 	TargetPort  string `json:"target_port"`
 	Protocol    string `json:"protocol"`
+	Source      string `json:"source,omitempty"` // "gitops" | "live_k8s"
 }
 
 // IngressHostSummary 渲染后 Ingress 域名摘要。
@@ -378,6 +379,7 @@ type IngressHostSummary struct {
 	Host        string `json:"host"`
 	Path        string `json:"path"`
 	TLS         bool   `json:"tls"`
+	Source      string `json:"source,omitempty"` // "gitops" | "live_k8s"
 }
 
 // ManifestSummary 目录经 krusty 渲染后的结构化运行态摘要。

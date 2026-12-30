@@ -449,6 +449,7 @@ func SummarizeServices(services []*corev1.Service) []ServicePortSummary {
 				Port:        p.Port,
 				TargetPort:  p.TargetPort.String(),
 				Protocol:    proto,
+				Source:      "gitops",
 			})
 		}
 	}
@@ -475,6 +476,7 @@ func SummarizeIngresses(ingresses []*networkingv1.Ingress) []IngressHostSummary 
 					Host:        r.Host,
 					Path:        "/",
 					TLS:         tlsHosts[r.Host],
+					Source:      "gitops",
 				})
 				continue
 			}
@@ -484,6 +486,7 @@ func SummarizeIngresses(ingresses []*networkingv1.Ingress) []IngressHostSummary 
 					Host:        r.Host,
 					Path:        p.Path,
 					TLS:         tlsHosts[r.Host],
+					Source:      "gitops",
 				})
 			}
 		}

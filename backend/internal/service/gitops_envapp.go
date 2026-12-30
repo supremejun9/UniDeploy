@@ -21,6 +21,7 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"golang.org/x/sync/errgroup"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -640,11 +641,233 @@ func (s *ApplicationService) enrichManifestSummaryFromLiveK8s(ctx context.Contex
 		sum.PodLabels,
 	)
 	if len(sum.Services) == 0 && len(svcs) > 0 {
-		sum.Services = kustomize.SummarizeServices(svcs)
+		liveSvcs := kustomize.SummarizeServices(svcs)
+		for i := range liveSvcs {
+			liveSvcs[i].Source = "live_k8s"
+		}
+		sum.Services = liveSvcs
 	}
 	if len(sum.Ingresses) == 0 && len(ings) > 0 {
-		sum.Ingresses = kustomize.SummarizeIngresses(ings)
+		liveIngs := kustomize.SummarizeIngresses(ings)
+		for i := range liveIngs {
+			liveIngs[i].Source = "live_k8s"
+		}
+		sum.Ingresses = liveIngs
 	}
+}
+
+// NetworkCompanionCandidate 单应用「从集群补录伴生 Service/Ingress」探测候选项。
+type NetworkCompanionCandidate struct {
+	Kind           string   `json:"kind"` // "Service" | "Ingress"
+	Name           string   `json:"name"`
+	Namespace      string   `json:"namespace"`
+	FileName       string   `json:"file_name"`
+	Summary        string   `json:"summary"`
+	YAML           string   `json:"yaml,omitempty"`
+	AlreadyManaged bool     `json:"already_managed"`
+	IsShared       bool     `json:"is_shared,omitempty"`
+	SharedWith     []string `json:"shared_with,omitempty"`
+	ConflictReason string   `json:"conflict_reason,omitempty"`
+	Importable     bool     `json:"importable"`
+}
+
+// NetworkCompanionDiscoveryResult 单应用现网伴生网络资源探测结果（纯只读，落库前统一经 SaveValues 门禁与审批流）。
+type NetworkCompanionDiscoveryResult struct {
+	EnvironmentName string                      `json:"environment_name"`
+	Namespace       string                      `json:"namespace"`
+	WorkloadName    string                      `json:"workload_name"`
+	Items           []NetworkCompanionCandidate `json:"items"`
+}
+
+// DiscoverNetworkCompanions 只读探测目标集群中与当前应用工作负载匹配的 Service 与 Ingress，
+// 自动执行共享网关 Ingress 独占校验、其他 ArgoCD 应用托管冲突校验及 Finalizers/ClusterIP 清洗，
+// 返回可直接回填到部署清单编辑器的干净 YAML 候选，提交仍统一走 SaveValues（krusty + 跨 NS + 生产审批）。
+func (s *ApplicationService) DiscoverNetworkCompanions(ctx context.Context, appID, envID string) (*NetworkCompanionDiscoveryResult, error) {
+	t, err := s.resolveEnvAppTarget(ctx, appID, envID)
+	if err != nil {
+		return nil, err
+	}
+	if t.env.IsHost() {
+		return nil, errx.Validation("Docker 主机环境不支持 K8s Service/Ingress 伴生资源探测")
+	}
+	if strings.TrimSpace(t.env.K8sKubeconfig) == "" {
+		return nil, errx.Validation("目标环境未配置 K8s Kubeconfig，无法从集群探测 Service/Ingress")
+	}
+	snap, err := readEnvAppDir(ctx, t.client, t.project, t.dir, t.branch)
+	if err != nil {
+		return nil, valuesGitError(err)
+	}
+	workloadName := t.binding.EffectiveWorkloadName(t.app.Name)
+	expectedArgoApp := strings.TrimSpace(t.binding.ArgoCDApplication)
+	if expectedArgoApp == "" {
+		expectedArgoApp = ArgoCDApplicationName(t.app.Name, t.env.Name)
+	}
+
+	var podLabels map[string]string
+	managedSvcs := map[string]bool{}
+	managedIngs := map[string]bool{}
+	if rendered, rerr := kustomize.RenderInMemory(snap.files, false); rerr == nil && rendered != nil {
+		if dep := rendered.PrimaryDeployment(workloadName); dep != nil {
+			podLabels = dep.Spec.Template.Labels
+		} else if sts := rendered.PrimaryStatefulSet(workloadName); sts != nil {
+			podLabels = sts.Spec.Template.Labels
+		}
+		for _, svc := range rendered.Services {
+			if svc != nil {
+				managedSvcs[svc.Name] = true
+			}
+		}
+		for _, ing := range rendered.Ingresses {
+			if ing != nil {
+				managedIngs[ing.Name] = true
+			}
+		}
+	}
+
+	var client kubernetes.Interface
+	if s.clientsets != nil {
+		client, err = s.clientsets.Get(t.env.ID, []byte(t.env.K8sKubeconfig))
+	} else {
+		client, err = k8s.ClientsetForKubeconfig([]byte(t.env.K8sKubeconfig))
+	}
+	if err != nil {
+		return nil, errx.ServiceUnavailable("连接目标 K8s 集群失败: " + err.Error())
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	svcs, ings := k8s.DiscoverWorkloadAccessEntries(probeCtx, client, t.binding.Namespace, workloadName, podLabels)
+
+	svcSet := make(map[string]bool, len(svcs)+len(managedSvcs)+1)
+	for _, svc := range svcs {
+		if svc != nil {
+			svcSet[svc.Name] = true
+		}
+	}
+	for name := range managedSvcs {
+		svcSet[name] = true
+	}
+	if len(svcSet) == 0 && workloadName != "" {
+		svcSet[workloadName] = true
+	}
+
+	header := t.header()
+
+	items := make([]NetworkCompanionCandidate, 0, len(svcs)+len(ings))
+	for idx, svc := range svcs {
+		if svc == nil {
+			continue
+		}
+		fname := "service.yaml"
+		if len(svcs) > 1 && !(idx == 0 && svc.Name == workloadName) {
+			fname = fmt.Sprintf("service-%s.yaml", svc.Name)
+		}
+		if _, exists := snap.files[fname]; exists && !managedSvcs[svc.Name] {
+			fname = fmt.Sprintf("service-%s.yaml", svc.Name)
+		}
+		ports := make([]string, 0, len(svc.Spec.Ports))
+		for _, p := range svc.Spec.Ports {
+			ports = append(ports, fmt.Sprintf(":%d", p.Port))
+		}
+		svcType := string(svc.Spec.Type)
+		if svcType == "" {
+			svcType = "ClusterIP"
+		}
+		summary := svcType
+		if len(ports) > 0 {
+			summary += " " + strings.Join(ports, ", ")
+		}
+
+		already := managedSvcs[svc.Name]
+		conflict := k8s.ExternalManagementConflict(svc.ObjectMeta, expectedArgoApp)
+		var yamlText string
+		if !already && conflict == "" {
+			if _, cleaned, serr := kustomize.SanitizeService(svc, header); serr == nil {
+				yamlText = cleaned
+			} else {
+				conflict = "清洗 Service YAML 失败: " + serr.Error()
+			}
+		}
+		items = append(items, NetworkCompanionCandidate{
+			Kind:           "Service",
+			Name:           svc.Name,
+			Namespace:      svc.Namespace,
+			FileName:       fname,
+			Summary:        summary,
+			YAML:           yamlText,
+			AlreadyManaged: already,
+			ConflictReason: conflict,
+			Importable:     !already && conflict == "" && yamlText != "",
+		})
+	}
+
+	for idx, ing := range ings {
+		if ing == nil {
+			continue
+		}
+		fname := "ingress.yaml"
+		if len(ings) > 1 && !(idx == 0 && ing.Name == workloadName) {
+			fname = fmt.Sprintf("ingress-%s.yaml", ing.Name)
+		}
+		if _, exists := snap.files[fname]; exists && !managedIngs[ing.Name] {
+			fname = fmt.Sprintf("ingress-%s.yaml", ing.Name)
+		}
+		ingSummaries := kustomize.SummarizeIngresses([]*networkingv1.Ingress{ing})
+		hosts := make([]string, 0, len(ingSummaries))
+		for _, hs := range ingSummaries {
+			scheme := "http"
+			if hs.TLS {
+				scheme = "https"
+			}
+			p := hs.Path
+			if p == "/" {
+				p = ""
+			}
+			hosts = append(hosts, fmt.Sprintf("%s://%s%s", scheme, hs.Host, p))
+		}
+		summary := strings.Join(hosts, ", ")
+		if summary == "" {
+			summary = ing.Name
+		}
+
+		already := managedIngs[ing.Name]
+		conflict := k8s.ExternalManagementConflict(ing.ObjectMeta, expectedArgoApp)
+		isShared := false
+		var sharedWith []string
+		if exclusive, others := k8s.IngressExclusiveToServices(ing, svcSet); !exclusive && len(others) > 0 {
+			isShared = true
+			sharedWith = others
+			conflict = fmt.Sprintf("该 Ingress 为多服务共享网关（同时指向 %s），禁止被单应用纳管，避免 ArgoCD 抢占冲突或误 Prune 断流", strings.Join(others, "、"))
+		}
+		var yamlText string
+		if !already && conflict == "" {
+			if _, cleaned, serr := kustomize.SanitizeIngress(ing, header); serr == nil {
+				yamlText = cleaned
+			} else {
+				conflict = "清洗 Ingress YAML 失败: " + serr.Error()
+			}
+		}
+		items = append(items, NetworkCompanionCandidate{
+			Kind:           "Ingress",
+			Name:           ing.Name,
+			Namespace:      ing.Namespace,
+			FileName:       fname,
+			Summary:        summary,
+			YAML:           yamlText,
+			AlreadyManaged: already,
+			IsShared:       isShared,
+			SharedWith:     sharedWith,
+			ConflictReason: conflict,
+			Importable:     !already && conflict == "" && yamlText != "",
+		})
+	}
+
+	return &NetworkCompanionDiscoveryResult{
+		EnvironmentName: t.env.Name,
+		Namespace:       t.binding.Namespace,
+		WorkloadName:    workloadName,
+		Items:           items,
+	}, nil
 }
 
 // deploymentConfigFromSummary 由 krusty 渲染摘要派生结构化部署配置（副本数 + 容器成对 request/limit）。
@@ -748,11 +971,22 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	return s.submitConfigChange(ctx, t, snap, next, baseToken, model.DeploymentChangeTypeConfig, summary, operator)
 }
 
-// submitConfigChange 配置变更统一入口：krusty 门禁 → 乐观锁 → 封网拦截 →
+// submitConfigChange 配置变更统一入口：krusty 门禁 → 跨命名空间拦截 → 乐观锁 → 封网拦截 →
 // 免审批直接提交（并登记 config 记录驱动同步）/ 生产审批环境生成 pending_approval 配置变更单（批准前绝不写 GitLab）。
 func (s *ApplicationService) submitConfigChange(ctx context.Context, t *envAppTarget, snap *envAppSnapshot, next map[string]string, baseToken, changeType, summary, operator string) (*ConfigChangeResult, error) {
-	if _, err := renderGate(next); err != nil {
+	rendered, err := renderGate(next)
+	if err != nil {
 		return nil, err
+	}
+	if expectedNS := strings.TrimSpace(t.binding.Namespace); expectedNS != "" && rendered != nil {
+		for _, r := range rendered.Resources {
+			if rNS := strings.TrimSpace(r.Namespace); rNS != "" && rNS != expectedNS {
+				return nil, errx.Validation(fmt.Sprintf(
+					"资源 %s/%s 的 metadata.namespace (%s) 与当前环境绑定命名空间 (%s) 不一致，禁止跨命名空间提交",
+					r.Kind, r.Name, rNS, expectedNS,
+				))
+			}
+		}
 	}
 	if baseToken != "" && snap.token != baseToken {
 		return nil, errx.Conflict("GitOps 配置已被他人更新，请重新加载并合并修改")

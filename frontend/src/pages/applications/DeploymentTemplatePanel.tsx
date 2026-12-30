@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
 import {
+  CloudDownloadOutlined,
   EyeOutlined,
   FileTextOutlined,
   ReloadOutlined,
@@ -13,23 +14,32 @@ import {
 import {
   Alert,
   Button,
+  Checkbox,
   Collapse,
   Descriptions,
   Input,
   Modal,
   Space,
+  Spin,
   Tabs,
   Tag,
   Typography,
   Skeleton,
+  message,
 } from 'antd'
 import {
+  discoverApplicationNetworkCompanions,
   getApplicationValues,
   saveApplicationValues,
   listApplicationMembers,
 } from '../../api/applications'
 import type { ApplicationValues, ConfigChangeSaveResult } from '../../api/applications'
-import type { Application, ApplicationEnvPermissions } from '../../types/application'
+import type {
+  Application,
+  ApplicationEnvPermissions,
+  NetworkCompanionCandidate,
+  NetworkCompanionDiscoveryResult,
+} from '../../types/application'
 import type { Environment } from '../../types/environment'
 import { extractErrorMessage } from '../../api/client'
 import DiffView from '../../components/takeover/DiffView'
@@ -90,6 +100,67 @@ function lintYamlLocally(yamlText: string): string | null {
     }
   }
   return null
+}
+
+/** 向 kustomization.yaml 的 resources 列表追加新增的伴生清单文件名（保留原结构与注释） */
+function appendResourcesToKustomization(kustomizationYaml: string, newFiles: string[]): string {
+  const existing = new Set<string>()
+  const lines = kustomizationYaml.split('\n')
+  let resourcesLineIdx = -1
+  let insertIdx = -1
+  let indent = '  '
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim()
+    if (resourcesLineIdx === -1) {
+      if (/^resources\s*:\s*$/.test(trimmed)) {
+        resourcesLineIdx = i
+        insertIdx = i + 1
+      }
+      continue
+    }
+    if (trimmed === '' || trimmed.startsWith('#')) {
+      continue
+    }
+    const itemMatch = /^(\s*)-\s+(.+?)\s*$/.exec(lines[i])
+    if (itemMatch) {
+      indent = itemMatch[1] || '  '
+      existing.add(itemMatch[2].replace(/^['"]|['"]$/g, ''))
+      insertIdx = i + 1
+    } else if (/^\S/.test(lines[i])) {
+      break
+    }
+  }
+
+  const toAdd = newFiles.filter((f) => f && !existing.has(f))
+  if (toAdd.length === 0) return kustomizationYaml
+
+  if (resourcesLineIdx === -1) {
+    const prefix = kustomizationYaml.endsWith('\n') ? kustomizationYaml : `${kustomizationYaml}\n`
+    return `${prefix}resources:\n${toAdd.map((f) => `  - ${f}`).join('\n')}\n`
+  }
+
+  const nextLines = [
+    ...lines.slice(0, insertIdx),
+    ...toAdd.map((f) => `${indent}- ${f}`),
+    ...lines.slice(insertIdx),
+  ]
+  return nextLines.join('\n')
+}
+
+/** 检查 kustomization.yaml 是否移除了既有的 service*.yaml / ingress*.yaml 资源引用 */
+function detectRemovedNetworkResources(beforeKust: string, afterKust: string): string[] {
+  const extract = (text: string) => {
+    const set = new Set<string>()
+    for (const line of text.split('\n')) {
+      const m = /^\s*-\s+(['"]?)((?:service|ingress)(?:-[^\s'"]+)?\.ya?ml)\1\s*$/.exec(line)
+      if (m) set.add(m[2])
+    }
+    return set
+  }
+  const before = extract(beforeKust)
+  const after = extract(afterKust)
+  return [...before].filter((f) => !after.has(f))
 }
 
 function normalizeSnapshotFiles(snap: ApplicationValues): {
@@ -179,6 +250,11 @@ export default function DeploymentTemplatePanel({
   const [commit, setCommit] = useState('')
   const [pendingApprovalRes, setPendingApprovalRes] = useState<ConfigChangeSaveResult | null>(null)
   const [loadError, setLoadError] = useState('')
+  const [discoverOpen, setDiscoverOpen] = useState(false)
+  const [discoverLoading, setDiscoverLoading] = useState(false)
+  const [discoverError, setDiscoverError] = useState('')
+  const [discoverResult, setDiscoverResult] = useState<NetworkCompanionDiscoveryResult | null>(null)
+  const [selectedCompanions, setSelectedCompanions] = useState<string[]>([])
   const gutterRef = useRef<HTMLDivElement | null>(null)
 
   const valid = !app.takeover || app.takeover.status === 'registered'
@@ -244,6 +320,71 @@ export default function DeploymentTemplatePanel({
   }, [draftFiles, normalizedBaseline])
 
   const dirty = modifiedFileKeys.length > 0
+  const removedNetworkResources = useMemo(
+    () =>
+      detectRemovedNetworkResources(
+        normalizedBaseline?.files['kustomization.yaml'] ?? '',
+        draftFiles['kustomization.yaml'] ?? '',
+      ),
+    [normalizedBaseline?.files, draftFiles],
+  )
+
+  const openDiscoverNetworkModal = async () => {
+    setDiscoverOpen(true)
+    setDiscoverLoading(true)
+    setDiscoverError('')
+    setDiscoverResult(null)
+    setSelectedCompanions([])
+    try {
+      const res = await discoverApplicationNetworkCompanions(app.id, environmentId)
+      setDiscoverResult(res)
+      setSelectedCompanions(
+        (res.items ?? []).filter((item) => item.importable).map((item) => item.file_name),
+      )
+    } catch (err) {
+      setDiscoverError(extractErrorMessage(err))
+    } finally {
+      setDiscoverLoading(false)
+    }
+  }
+
+  const applySelectedCompanionsToDraft = () => {
+    const items = (discoverResult?.items ?? []).filter(
+      (item: NetworkCompanionCandidate) =>
+        item.importable && item.yaml && selectedCompanions.includes(item.file_name),
+    )
+    if (items.length === 0) {
+      message.warning('请至少选择 1 个可补录的伴生 Service 或 Ingress')
+      return
+    }
+    const addedNames = items.map((i) => i.file_name)
+    setDraftFiles((prev) => {
+      const next: Record<string, string> = { ...prev }
+      for (const item of items) {
+        if (item.yaml) {
+          next[item.file_name] = item.yaml
+        }
+      }
+      if (next['kustomization.yaml'] !== undefined) {
+        next['kustomization.yaml'] = appendResourcesToKustomization(
+          next['kustomization.yaml'],
+          addedNames,
+        )
+      }
+      return next
+    })
+    setEditing(true)
+    setActiveFile(addedNames[0])
+    setCommit('')
+    setPendingApprovalRes(null)
+    if (!commitMessage.trim()) {
+      setCommitMessage(`chore(${envDisplay}/${app.name}): adopt ${addedNames.join(', ')}`)
+    }
+    setDiscoverOpen(false)
+    message.success(
+      `已载入 ${items.length} 个伴生清单草稿（已同步追加至 kustomization.yaml），请核对后提交生效`,
+    )
+  }
   const envDisplay = environmentName || env?.name || 'default'
   const kustomizeDir =
     snapshot?.kustomize_path ||
@@ -753,6 +894,15 @@ export default function DeploymentTemplatePanel({
         >
           重新加载
         </Button>
+        {normalizedBaseline?.isMultiFile && env?.env_type !== 'host' && permitted && !effectiveReadOnlyReason && (
+          <Button
+            icon={<CloudDownloadOutlined />}
+            disabled={mutation.isPending}
+            onClick={() => void openDiscoverNetworkModal()}
+          >
+            从集群补录 Service / Ingress
+          </Button>
+        )}
         {isRenderedTab ? (
           <Tag color="geekblue">最终渲染预览（krusty 合并输出 · 只读）</Tag>
         ) : dirty ? (
@@ -871,6 +1021,14 @@ export default function DeploymentTemplatePanel({
             }
             description="服务端提交前将执行 krusty 纯内存 Kustomize 试渲染门禁与 base_commit_sha 乐观锁校验，语法或合并非法将被直接拦截。"
           />
+          {removedNetworkResources.length > 0 && (
+            <Alert
+              type="error"
+              showIcon
+              message={`高危 Prune 预警：本次提交移除了 ${removedNetworkResources.join('、')} 资源引用`}
+              description="若该环境已开启 ArgoCD 自动同步（prune: true），提交生效后集群中对应的 Service/Ingress 路由资源将被直接删除，可能导致业务访问中断，请务必确认！"
+            />
+          )}
           <Input
             aria-label="提交说明"
             placeholder={`update(${envDisplay}/${app.name}): update kustomize manifests`}
@@ -932,6 +1090,111 @@ export default function DeploymentTemplatePanel({
               }
             />
           ) : null}
+        </Space>
+      </Modal>
+
+      <Modal
+        title="从集群补录伴生 Service / Ingress"
+        open={discoverOpen}
+        width="min(680px, 94vw)"
+        okText="载入到编辑器草稿"
+        cancelText="取消"
+        okButtonProps={{ disabled: discoverLoading || selectedCompanions.length === 0 }}
+        onCancel={() => setDiscoverOpen(false)}
+        onOk={applySelectedCompanionsToDraft}
+        destroyOnHidden
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Alert
+            type="info"
+            showIcon
+            message="安全补录说明"
+            description="平台将自动清洗 ClusterIP、Finalizers 与旧 ArgoCD 追踪注解，拦截多服务共享网关 Ingress 与跨应用托管冲突；载入草稿后仍需您核对 Diff 并走统一的 GitOps 提交/审批流程。"
+          />
+          {discoverLoading ? (
+            <Spin style={{ display: 'block', margin: '32px auto' }} tip="正在从目标集群探测伴生 Service / Ingress…" />
+          ) : discoverError ? (
+            <Alert type="error" showIcon message={`探测失败：${discoverError}`} />
+          ) : (discoverResult?.items ?? []).length === 0 ? (
+            <Alert
+              type="warning"
+              showIcon
+              message="目标集群中未探测到与该工作负载匹配的伴生 Service 或 Ingress"
+            />
+          ) : (
+            <Space direction="vertical" style={{ width: '100%' }} size={8}>
+              {(discoverResult?.items ?? []).map((item) => {
+                const checked = selectedCompanions.includes(item.file_name)
+                return (
+                  <div
+                    key={`${item.kind}-${item.name}`}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      border: '1px solid var(--ud-border)',
+                      background: item.importable ? 'var(--ud-bg-faint)' : undefined,
+                      opacity: item.importable ? 1 : 0.78,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <Checkbox
+                        checked={checked}
+                        disabled={!item.importable}
+                        onChange={(e) => {
+                          setSelectedCompanions((prev) =>
+                            e.target.checked
+                              ? [...prev, item.file_name]
+                              : prev.filter((f) => f !== item.file_name),
+                          )
+                        }}
+                      >
+                        <Space size={6} wrap>
+                          <Tag color={item.kind === 'Ingress' ? 'purple' : 'blue'} style={{ marginInlineEnd: 0 }}>
+                            {item.kind}
+                          </Tag>
+                          <Typography.Text strong className="ud-mono">
+                            {item.name}
+                          </Typography.Text>
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            → {item.file_name}
+                          </Typography.Text>
+                        </Space>
+                      </Checkbox>
+                      {item.already_managed ? (
+                        <Tag color="success" style={{ marginInlineEnd: 0 }}>
+                          已纳入 GitOps
+                        </Tag>
+                      ) : item.is_shared ? (
+                        <Tag color="error" style={{ marginInlineEnd: 0 }}>
+                          共享网关 · 禁止导入
+                        </Tag>
+                      ) : item.conflict_reason ? (
+                        <Tag color="error" style={{ marginInlineEnd: 0 }}>
+                          托管冲突 · 禁止导入
+                        </Tag>
+                      ) : (
+                        <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                          可安全补录
+                        </Tag>
+                      )}
+                    </div>
+                    <div style={{ marginLeft: 24, marginTop: 4 }}>
+                      <Typography.Text type="secondary" className="ud-mono" style={{ fontSize: 12 }}>
+                        {item.summary}
+                      </Typography.Text>
+                      {item.conflict_reason && (
+                        <div style={{ marginTop: 4 }}>
+                          <Typography.Text type="danger" style={{ fontSize: 12 }}>
+                            {item.conflict_reason}
+                          </Typography.Text>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </Space>
+          )}
         </Space>
       </Modal>
     </Space>

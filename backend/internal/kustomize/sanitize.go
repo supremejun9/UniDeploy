@@ -43,6 +43,7 @@ func SanitizeObjectMeta(meta *metav1.ObjectMeta, header HeaderMeta) {
 	meta.SelfLink = "" //nolint:staticcheck // strip deprecated selfLink from legacy cluster objects
 	meta.ManagedFields = nil
 	meta.OwnerReferences = nil
+	meta.Finalizers = nil
 	meta.GenerateName = ""
 
 	if ns := strings.TrimSpace(header.Namespace); ns != "" {
@@ -145,6 +146,10 @@ func SanitizeService(live *corev1.Service, header HeaderMeta) (*corev1.Service, 
 		out.Spec.ClusterIP = ""
 		out.Spec.ClusterIPs = nil
 	}
+	out.Spec.IPFamilies = nil
+	out.Spec.IPFamilyPolicy = nil
+	out.Spec.InternalTrafficPolicy = nil
+	out.Spec.AllocateLoadBalancerNodePorts = nil
 	if out.Spec.Type == "" || out.Spec.Type == corev1.ServiceTypeClusterIP {
 		for i := range out.Spec.Ports {
 			out.Spec.Ports[i].NodePort = 0

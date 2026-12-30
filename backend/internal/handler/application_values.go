@@ -25,6 +25,18 @@ func (h *ApplicationHandler) GetValues(c *gin.Context) {
 	response.OK(c, v)
 }
 
+func (h *ApplicationHandler) DiscoverNetworkCompanions(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	res, err := h.svc.DiscoverNetworkCompanions(c.Request.Context(), c.Param("id"), c.Query("environment_id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
 func (h *ApplicationHandler) SaveValues(c *gin.Context) {
 	if !h.requireManageable(c, c.Param("id")) {
 		return

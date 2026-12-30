@@ -795,6 +795,23 @@ export default function DetailHeader({
                 </Tag>
               )
             })}
+            {(services.some((s) => s.source === 'live_k8s') ||
+              ingresses.some((i) => i.source === 'live_k8s')) && (
+              <Tooltip title="该访问入口来自目标 K8s 集群实时只读发现，尚未写入 GitOps 清单目录（避免影响现网流量）。如需纳入平台 GitOps 统一管理，可前往「配置与密钥 → 部署清单 (YAML)」点击「从集群补录 Service/Ingress」。">
+                <Tag
+                  style={{
+                    marginInlineEnd: 0,
+                    fontSize: 11.5,
+                    color: 'var(--ud-text-secondary)',
+                    borderStyle: 'dashed',
+                    background: 'transparent',
+                    cursor: 'help',
+                  }}
+                >
+                  集群只读发现（未入 GitOps）
+                </Tag>
+              </Tooltip>
+            )}
           </Space>
         ) : null}
       </div>

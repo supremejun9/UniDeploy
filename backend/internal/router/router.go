@@ -367,6 +367,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.PUT("/:id", perm.Require(model.PermApplicationsEdit), h.Application.Update)
 			apps.DELETE("/:id", perm.Require(model.PermApplicationsDelete), h.Application.Delete)
 			apps.GET("/:id/template-values", perm.Require(model.PermApplicationsView), h.Application.GetValues)
+			apps.GET("/:id/template-values/discover-network", perm.Require(model.PermApplicationsView), h.Application.DiscoverNetworkCompanions)
 			apps.PUT("/:id/template-values", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveValues)
 			apps.PUT("/:id/deployment-config", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveDeploymentConfig)
 			// 构建配置按环境读写（镜像仓库/Dockerfile 按 应用×环境 隔离，回退应用级初始值）
