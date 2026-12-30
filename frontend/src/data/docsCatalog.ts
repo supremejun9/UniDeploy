@@ -666,9 +666,10 @@ vim deploy/unideploy.yaml
 ./deploy/unideployctl.sh preflight
 ./deploy/unideployctl.sh install
 
-# 3. [可选] 纯离线内网环境：先在联网机构建离线包，拷入内网后一键导入安装
+# 3. [可选] 纯离线内网环境：联网机打包，拷入内网后一键导入安装
 ./deploy/unideployctl.sh offline-bundle --output /tmp/unideploy-v2-offline.tar.gz
-./deploy/unideployctl.sh offline-bundle --load /tmp/unideploy-v2-offline.tar.gz && ./deploy/unideployctl.sh install`,
+./deploy/unideployctl.sh offline-bundle --load /tmp/unideploy-v2-offline.tar.gz
+./deploy/unideployctl.sh install`,
           },
         ],
       },

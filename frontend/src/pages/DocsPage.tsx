@@ -1,24 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
-  BookOutlined,
-  CheckOutlined,
-  ClockCircleOutlined,
-  CopyOutlined,
-  FileSearchOutlined,
-  HomeOutlined,
-  RocketOutlined,
   SearchOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Empty, Input, Space, Tag, Typography, message } from 'antd'
-import type { InputRef } from 'antd'
+import CodeBlock from '../components/portal/CodeBlock'
 import PortalNavbar from '../components/portal/PortalNavbar'
-import { DOC_CHAPTERS } from '../data/docsCatalog'
-import type { DocChapter, DocSection } from '../data/docsCatalog'
+import { DOC_CHAPTERS, type DocChapter, type DocSection } from '../data/docsCatalog'
 import { useAuthStore } from '../stores/authStore'
-import { fontMono } from '../theme/tokens'
 import '../theme/portal.css'
 
 const CATEGORY_ORDER: DocChapter['category'][] = [
@@ -28,52 +18,71 @@ const CATEGORY_ORDER: DocChapter['category'][] = [
   '运维与集成',
 ]
 
-interface SectionSearchHit {
+const QUICKSTART_CARDS = [
+  {
+    slug: 'onboarding',
+    title: '应用接入与多环境隔离',
+    desc: '全新 K8s 创建、存量 0 重启原地收编、Docker 主机池与伴生 Service/Ingress 安全补录。',
+  },
+  {
+    slug: 'pipelines',
+    title: 'DAG 流水线与常驻 BuildKit',
+    desc: '7 种标准节点完整参数字典、内置上下文变量与非特权 50Gi PVC 缓存构建池。',
+  },
+  {
+    slug: 'delivery',
+    title: '组合发版单与 1-Pod 金丝雀',
+    desc: '多服务「先构建再按波次发」状态机、逆序联动回滚与上线 5 分钟稳定观察窗。',
+  },
+  {
+    slug: 'takeover',
+    title: '存量业务 0 重启批量纳管',
+    desc: 'HPA 副本自动免管、跨页全选批量同步、漂移双层回填与 --cascade=false 无损退场。',
+  },
+  {
+    slug: 'config-secrets',
+    title: '配置、加密 Secret 与封网',
+    desc: 'ConfigMap 与零读权限 SSA Secret 边界、9 张含密表主密钥轮换与 FinOps 定时休眠。',
+  },
+  {
+    slug: 'deployment',
+    title: '一键部署与离线内网装机',
+    desc: 'unideployctl.sh 全命令字典、纯离线镜像包导入与生产安全基线环境变量。',
+  },
+] as const
+
+interface SectionHit {
   chapterSlug: string
   chapterTitle: string
   sectionId: string
   sectionTitle: string
-  snippet: string
 }
 
-function collectSectionHits(query: string): SectionSearchHit[] {
+function collectSectionHits(query: string): SectionHit[] {
   const q = query.trim().toLowerCase()
   if (!q) return []
-  const hits: SectionSearchHit[] = []
-  for (const chapter of DOC_CHAPTERS) {
-    for (const sec of chapter.sections) {
-      let matchedSnippet = ''
-      if (sec.title.toLowerCase().includes(q)) {
-        matchedSnippet = sec.paragraphs?.[0] ?? sec.bullets?.[0] ?? chapter.description
-      } else {
-        const pHit = sec.paragraphs?.find((p) => p.toLowerCase().includes(q))
-        const bHit = sec.bullets?.find((b) => b.toLowerCase().includes(q))
-        const sHit = sec.steps?.find(
+  const hits: SectionHit[] = []
+  for (const ch of DOC_CHAPTERS) {
+    for (const sec of ch.sections) {
+      const matched =
+        sec.title.toLowerCase().includes(q) ||
+        sec.paragraphs?.some((p) => p.toLowerCase().includes(q)) ||
+        sec.bullets?.some((b) => b.toLowerCase().includes(q)) ||
+        sec.steps?.some(
           (st) => st.title.toLowerCase().includes(q) || st.detail.toLowerCase().includes(q),
-        )
-        const tHit = sec.tables?.find((tb) =>
-          tb.rows.some((r) => r.some((cell) => cell.toLowerCase().includes(q))),
-        )
-        const cHit = sec.codeBlocks?.find((cb) => cb.code.toLowerCase().includes(q))
-        matchedSnippet =
-          pHit ??
-          bHit ??
-          (sHit ? `${sHit.title}：${sHit.detail}` : '') ??
-          (tHit ? `参数/排查表：${tHit.title ?? sec.title}` : '')
-        if (!matchedSnippet && tHit) {
-          matchedSnippet = `匹配表格：${tHit.title ?? sec.title}`
-        }
-        if (!matchedSnippet && cHit) {
-          matchedSnippet = `匹配命令/代码：${cHit.title ?? cHit.lang}`
-        }
-      }
-      if (matchedSnippet) {
+        ) ||
+        sec.tables?.some(
+          (tb) =>
+            (tb.title ?? '').toLowerCase().includes(q) ||
+            tb.rows.some((r) => r.some((cell) => cell.toLowerCase().includes(q))),
+        ) ||
+        sec.codeBlocks?.some((cb) => cb.code.toLowerCase().includes(q))
+      if (matched) {
         hits.push({
-          chapterSlug: chapter.slug,
-          chapterTitle: chapter.shortTitle,
+          chapterSlug: ch.slug,
+          chapterTitle: ch.shortTitle,
           sectionId: sec.id,
           sectionTitle: sec.title,
-          snippet: matchedSnippet.slice(0, 88),
         })
       }
     }
@@ -81,15 +90,41 @@ function collectSectionHits(query: string): SectionSearchHit[] {
   return hits.slice(0, 8)
 }
 
+/** 轻量级行内技术词高亮：把常见路径、环境变量、文件名、CLI 标志渲染为内联代码胶囊 */
+const INLINE_TOKEN_RE =
+  /(`[^`]+`|envs\/<env>\/<app>\/[A-Za-z0-9_.*-]*|deploy\/[A-Za-z0-9_.-]+|cmd\/[A-Za-z0-9_.-]+|[a-z0-9_-]+\.(?:yaml|yml|sh|json|conf|xml|dump)|--[a-z0-9-]+(?:=[a-z0-9_-]+)?|\b[A-Z][A-Z0-9_]{3,}(?:=[a-z0-9]+)?\b|\bapplication_[a-z_]+\b|\bkrusty\b|\bconfigMapGenerator\b)/g
+
+function renderRichText(text: string): ReactNode[] {
+  const parts: ReactNode[] = []
+  let last = 0
+  let match: RegExpExecArray | null
+  let key = 0
+  INLINE_TOKEN_RE.lastIndex = 0
+  while ((match = INLINE_TOKEN_RE.exec(text)) !== null) {
+    if (match.index > last) {
+      parts.push(text.slice(last, match.index))
+    }
+    const raw = match[0]
+    const clean = raw.startsWith('`') && raw.endsWith('`') ? raw.slice(1, -1) : raw
+    parts.push(
+      <code key={`ic-${key++}`} className="ud-inline-code">
+        {clean}
+      </code>,
+    )
+    last = INLINE_TOKEN_RE.lastIndex
+  }
+  if (last < text.length) parts.push(text.slice(last))
+  return parts
+}
+
 export default function DocsPage() {
   const { slug } = useParams<{ slug?: string }>()
   const location = useLocation()
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
-  const searchRef = useRef<InputRef | null>(null)
+  const searchRef = useRef<HTMLInputElement | null>(null)
   const [keyword, setKeyword] = useState('')
-  const [copiedKey, setCopiedKey] = useState<string | null>(null)
-  const [activeSectionId, setActiveSectionId] = useState<string>('')
+  const [activeSectionId, setActiveSectionId] = useState('')
 
   const activeChapter = useMemo(
     () => DOC_CHAPTERS.find((c) => c.slug === slug) ?? DOC_CHAPTERS[0],
@@ -117,7 +152,6 @@ export default function DocsPage() {
     }
   }, [activeChapter.slug, activeChapter.title, activeChapter.sections, location.hash])
 
-  // 按 "/" 快捷键聚焦文档搜索框
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName
@@ -130,7 +164,6 @@ export default function DocsPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  // 滚动高亮当前阅读小节（Scroll-spy）
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(
@@ -140,7 +173,7 @@ export default function DocsPage() {
           setActiveSectionId(visible.target.id)
         }
       },
-      { rootMargin: '-96px 0px -65% 0px', threshold: 0.1 },
+      { rootMargin: '-88px 0px -65% 0px', threshold: 0.1 },
     )
     for (const sec of activeChapter.sections) {
       const el = document.getElementById(sec.id)
@@ -152,15 +185,15 @@ export default function DocsPage() {
   const filteredChapters = useMemo(() => {
     const q = keyword.trim().toLowerCase()
     if (!q) return DOC_CHAPTERS
-    return DOC_CHAPTERS.filter((chapter) => {
+    return DOC_CHAPTERS.filter((ch) => {
       if (
-        chapter.title.toLowerCase().includes(q) ||
-        chapter.description.toLowerCase().includes(q) ||
-        chapter.keywords.some((k) => k.toLowerCase().includes(q))
+        ch.title.toLowerCase().includes(q) ||
+        ch.description.toLowerCase().includes(q) ||
+        ch.keywords.some((k) => k.toLowerCase().includes(q))
       ) {
         return true
       }
-      return chapter.sections.some((sec: DocSection) => {
+      return ch.sections.some((sec: DocSection) => {
         if (sec.title.toLowerCase().includes(q)) return true
         if (sec.paragraphs?.some((p) => p.toLowerCase().includes(q))) return true
         if (sec.bullets?.some((b) => b.toLowerCase().includes(q))) return true
@@ -172,129 +205,79 @@ export default function DocsPage() {
           return true
         }
         if (
-          sec.tables?.some((tb) =>
-            tb.rows.some((row) => row.some((cell) => cell.toLowerCase().includes(q))),
+          sec.tables?.some(
+            (tb) =>
+              (tb.title ?? '').toLowerCase().includes(q) ||
+              tb.rows.some((r) => r.some((cell) => cell.toLowerCase().includes(q))),
           )
         ) {
           return true
         }
-        return Boolean(sec.codeBlocks?.some((cb) => cb.code.toLowerCase().includes(q)))
+        return sec.codeBlocks?.some((cb) => cb.code.toLowerCase().includes(q)) ?? false
       })
     })
   }, [keyword])
 
   const sectionHits = useMemo(() => collectSectionHits(keyword), [keyword])
 
-  const activeIndex = DOC_CHAPTERS.findIndex((c) => c.slug === activeChapter.slug)
-  const prevChapter = activeIndex > 0 ? DOC_CHAPTERS[activeIndex - 1] : null
+  const currentIndex = DOC_CHAPTERS.findIndex((c) => c.slug === activeChapter.slug)
+  const prevChapter = currentIndex > 0 ? DOC_CHAPTERS[currentIndex - 1] : null
   const nextChapter =
-    activeIndex >= 0 && activeIndex < DOC_CHAPTERS.length - 1
-      ? DOC_CHAPTERS[activeIndex + 1]
+    currentIndex >= 0 && currentIndex < DOC_CHAPTERS.length - 1
+      ? DOC_CHAPTERS[currentIndex + 1]
       : null
 
-  const copyCode = async (code: string, blockKey: string) => {
-    try {
-      await navigator.clipboard.writeText(code)
-      setCopiedKey(blockKey)
-      message.success('已复制到剪贴板')
-      window.setTimeout(() => {
-        setCopiedKey((cur) => (cur === blockKey ? null : cur))
-      }, 1800)
-    } catch {
-      message.info('请手动选中复制')
-    }
-  }
-
-  const jumpToHit = (hit: SectionSearchHit) => {
+  const jumpToHit = (hit: SectionHit) => {
     navigate(`/docs/${hit.chapterSlug}#${hit.sectionId}`)
-    const el = document.getElementById(hit.sectionId)
-    if (el && hit.chapterSlug === activeChapter.slug && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (hit.chapterSlug === activeChapter.slug) {
+      const el = document.getElementById(hit.sectionId)
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
     }
   }
 
   return (
     <div className="ud-portal-root">
-      <PortalNavbar />
+      <PortalNavbar showDocsSearch />
 
-      <div className="ud-docs-layout">
-        {/* 左侧章节导航与全文深度检索 */}
-        <aside className="ud-docs-sidebar" aria-label="文档目录">
-          <Input
-            ref={searchRef}
-            allowClear
-            prefix={<SearchOutlined style={{ color: 'var(--portal-text-muted)' }} />}
-            suffix={
-              !keyword ? (
-                <kbd
-                  style={{
-                    fontSize: 11,
-                    padding: '1px 6px',
-                    borderRadius: 4,
-                    border: '1px solid var(--portal-border)',
-                    color: 'var(--portal-text-muted)',
-                    fontFamily: fontMono,
-                  }}
-                >
-                  /
-                </kbd>
-              ) : null
-            }
-            placeholder="检索文档关键词、参数、报错码…"
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            style={{ marginBottom: 8 }}
-          />
+      <div className="ud-docs-shell">
+        {/* ==================== 左侧 Mintlify 目录栏 ==================== */}
+        <aside className="ud-docs-left" aria-label="文档目录">
+          <div className="ud-docs-searchbox">
+            <SearchOutlined className="ud-docs-searchicon" />
+            <input
+              ref={searchRef}
+              type="text"
+              className="ud-docs-searchinput"
+              placeholder="检索关键词、参数、报错码…"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+            {!keyword && <kbd className="ud-docs-searchkbd">/</kbd>}
+          </div>
 
-          {/* 快捷检索热词 */}
-          {!keyword && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 10 }}>
-              {['buildkit', '组合发版单', '0 重启', 'Secret', '409', 'unideployctl'].map((hot) => (
-                <Tag
-                  key={hot}
-                  style={{
-                    marginInlineEnd: 0,
-                    cursor: 'pointer',
-                    fontSize: 11.5,
-                    borderRadius: 999,
-                  }}
-                  onClick={() => setKeyword(hot)}
-                >
-                  {hot}
-                </Tag>
-              ))}
-            </div>
-          )}
-
-          {/* 小节级精准直达结果 */}
           {sectionHits.length > 0 && (
-            <div className="ud-docs-hits-box">
-              <div className="ud-docs-hits-title">
-                <FileSearchOutlined /> 命中具体小节（{sectionHits.length}）
-              </div>
+            <div className="ud-docs-hits">
+              <div className="ud-docs-hits-head">命中具体小节（{sectionHits.length}）</div>
               {sectionHits.map((hit) => (
                 <button
                   key={`${hit.chapterSlug}-${hit.sectionId}`}
                   type="button"
-                  className="ud-docs-hit-item"
+                  className="ud-docs-hit-btn"
                   onClick={() => jumpToHit(hit)}
                 >
-                  <div className="ud-docs-hit-head">
-                    <span className="ud-docs-hit-badge">{hit.chapterTitle}</span>
-                    <span className="ud-docs-hit-sec">{hit.sectionTitle}</span>
-                  </div>
-                  <div className="ud-docs-hit-snip">{hit.snippet}</div>
+                  <span className="ud-docs-hit-ch">{hit.chapterTitle}</span>
+                  <span className="ud-docs-hit-title">{hit.sectionTitle}</span>
                 </button>
               ))}
             </div>
           )}
 
           {filteredChapters.length === 0 ? (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description="未找到匹配章节或参数"
-              style={{ marginTop: 24 }}
-            />
+            <div style={{ padding: '24px 8px', fontSize: 13, color: 'var(--p-ink-muted)' }}>
+              未找到匹配章节或参数，可按 <kbd>⌘K</kbd> 尝试全局检索。
+            </div>
           ) : (
             CATEGORY_ORDER.map((category) => {
               const list = filteredChapters.filter((c) => c.category === category)
@@ -302,296 +285,240 @@ export default function DocsPage() {
               return (
                 <div key={category}>
                   <div className="ud-docs-cat">{category}</div>
-                  {list.map((chapter) => {
-                    const isActive = chapter.slug === activeChapter.slug
-                    return (
-                      <button
-                        key={chapter.slug}
-                        type="button"
-                        className={`ud-docs-nav-item${isActive ? ' is-active' : ''}`}
-                        onClick={() => navigate(`/docs/${chapter.slug}`)}
-                      >
-                        <span>{chapter.shortTitle}</span>
-                        <span style={{ fontSize: 11, opacity: 0.7 }}>{chapter.readingMinutes}m</span>
-                      </button>
-                    )
-                  })}
+                  <div className="ud-docs-navlist">
+                    {list.map((ch) => {
+                      const active = ch.slug === activeChapter.slug
+                      return (
+                        <button
+                          key={ch.slug}
+                          type="button"
+                          className={`ud-docs-navbtn${active ? ' is-active' : ''}`}
+                          onClick={() => navigate(`/docs/${ch.slug}`)}
+                        >
+                          <span>{ch.shortTitle}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
               )
             })
           )}
-
-          <div
-            style={{
-              marginTop: 20,
-              padding: 12,
-              borderRadius: 10,
-              border: '1px solid var(--portal-border)',
-              background: 'var(--portal-surface)',
-              fontSize: 12.5,
-            }}
-          >
-            <Typography.Text strong style={{ display: 'block', marginBottom: 4 }}>
-              浏览可视化架构与沙盘演练
-            </Typography.Text>
-            <Link to="/home" style={{ color: 'var(--portal-accent)', fontWeight: 500 }}>
-              <HomeOutlined style={{ marginRight: 5 }} />
-              返回官方产品主页
-            </Link>
-          </div>
         </aside>
 
-        {/* 中间正文内容区 */}
-        <main className="ud-docs-article">
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: 8,
-              marginBottom: 10,
-            }}
-          >
-            <Space size={8} wrap>
-              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                <BookOutlined style={{ marginRight: 4 }} />
-                {activeChapter.category}
-              </Tag>
-              <Tag style={{ marginInlineEnd: 0 }}>
-                <ClockCircleOutlined style={{ marginRight: 4 }} />
-                预计阅读 {activeChapter.readingMinutes} 分钟
-              </Tag>
-              <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
-                共 {activeChapter.sections.length} 小节
-              </Tag>
-            </Space>
-            <Typography.Text type="secondary" style={{ fontSize: 12, fontFamily: fontMono }}>
-              更新于 {activeChapter.updatedAt}
-            </Typography.Text>
+        {/* ==================== 中间编辑级阅读区 ==================== */}
+        <main className="ud-docs-main">
+          <div className="ud-docs-crumb">
+            <span>文档中心</span>
+            <span>/</span>
+            <span className="ud-docs-crumb-cat">{activeChapter.category}</span>
           </div>
 
-          <Typography.Title level={2} style={{ marginTop: 4, marginBottom: 10 }}>
-            {activeChapter.title}
-          </Typography.Title>
-          <Typography.Paragraph
-            style={{
-              fontSize: 15,
-              lineHeight: 1.75,
-              color: 'var(--portal-text-secondary)',
-              paddingBottom: 18,
-              borderBottom: '1px solid var(--portal-border)',
-            }}
-          >
-            {activeChapter.description}
-          </Typography.Paragraph>
+          <h1 className="ud-docs-h1">{activeChapter.title}</h1>
+          <p className="ud-docs-lead">{renderRichText(activeChapter.description)}</p>
 
-          <Space direction="vertical" size={34} style={{ width: '100%', marginTop: 20 }}>
-            {activeChapter.sections.map((section) => (
-              <section key={section.id} id={section.id} style={{ scrollMarginTop: 88 }}>
-                <Typography.Title level={4} style={{ marginTop: 0, marginBottom: 12 }}>
-                  {section.title}
-                </Typography.Title>
+          <div className="ud-docs-meta">
+            <span>阅读约 {activeChapter.readingMinutes} 分钟</span>
+            <span>·</span>
+            <span>更新于 {activeChapter.updatedAt}</span>
+            <span>·</span>
+            <span>共 {activeChapter.sections.length} 个小节</span>
+          </div>
 
-                {section.paragraphs?.map((para, idx) => (
-                  <Typography.Paragraph
-                    key={idx}
-                    style={{
-                      fontSize: 14,
-                      lineHeight: 1.82,
-                      color: 'var(--portal-text-secondary)',
-                    }}
-                  >
-                    {para}
-                  </Typography.Paragraph>
-                ))}
-
-                {/* 步骤化 SOP 时间轴 */}
-                {section.steps && section.steps.length > 0 && (
-                  <div className="ud-docs-steps">
-                    {section.steps.map((st, idx) => (
-                      <div key={idx} className="ud-docs-step-row">
-                        <div className="ud-docs-step-num" style={{ fontFamily: fontMono }}>
-                          {String(idx + 1).padStart(2, '0')}
-                        </div>
-                        <div className="ud-docs-step-body">
-                          <div className="ud-docs-step-title">{st.title}</div>
-                          <div className="ud-docs-step-detail">{st.detail}</div>
-                          {st.code && (
-                            <pre className="ud-docs-inline-pre" style={{ fontFamily: fontMono }}>
-                              {st.code}
-                            </pre>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+          {/* 首页快速开始提供 Mintlify 风格双列主题导览卡片 */}
+          {activeChapter.slug === 'quickstart' && (
+            <div className="ud-docs-cardgrid" aria-label="文档快速导览">
+              {QUICKSTART_CARDS.map((card) => (
+                <button
+                  key={card.slug}
+                  type="button"
+                  className="ud-docs-qcard"
+                  onClick={() => navigate(`/docs/${card.slug}`)}
+                >
+                  <div className="ud-docs-qcard-title">
+                    <span>{card.title}</span>
+                    <ArrowRightOutlined style={{ fontSize: 12, color: 'var(--p-ink-muted)' }} />
                   </div>
-                )}
+                  <div className="ud-docs-qcard-desc">{card.desc}</div>
+                </button>
+              ))}
+            </div>
+          )}
 
-                {section.bullets && section.bullets.length > 0 && (
-                  <ul
-                    style={{
-                      margin: '10px 0 14px',
-                      paddingLeft: 20,
-                      color: 'var(--portal-text-secondary)',
-                      fontSize: 14,
-                      lineHeight: 1.86,
-                    }}
-                  >
-                    {section.bullets.map((item, idx) => (
-                      <li key={idx} style={{ marginBottom: 6 }}>
-                        {item}
+          {activeChapter.sections.map((section) => (
+            <section key={section.id} id={section.id} className="ud-docs-section">
+              <h2 className="ud-docs-h2">{section.title}</h2>
+
+              {section.paragraphs?.map((para, idx) => (
+                <p key={idx} className="ud-docs-p">
+                  {renderRichText(para)}
+                </p>
+              ))}
+
+              {section.steps && section.steps.length > 0 && (
+                <div className="ud-docs-steps">
+                  {section.steps.map((st, idx) => (
+                    <div key={idx} className="ud-docs-step">
+                      <span className="ud-docs-step-dot">{idx + 1}</span>
+                      <div className="ud-docs-step-title">{st.title}</div>
+                      <div className="ud-docs-step-desc">{renderRichText(st.detail)}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {section.bullets && section.bullets.length > 0 && (
+                <ul className="ud-docs-ul">
+                  {section.bullets.map((bullet, idx) => {
+                    const splitIdx = bullet.indexOf('：')
+                    const hasLead = splitIdx > 0 && splitIdx <= 28
+                    return (
+                      <li key={idx}>
+                        {hasLead ? (
+                          <>
+                            <strong style={{ color: 'var(--p-ink)', fontWeight: 600 }}>
+                              {bullet.slice(0, splitIdx + 1)}
+                            </strong>
+                            {renderRichText(bullet.slice(splitIdx + 1))}
+                          </>
+                        ) : (
+                          renderRichText(bullet)
+                        )}
                       </li>
-                    ))}
-                  </ul>
-                )}
+                    )
+                  })}
+                </ul>
+              )}
 
-                {/* 结构化参数表 / 排障速查表 */}
-                {section.tables?.map((tbl, tIdx) => (
-                  <div key={tIdx} className="ud-docs-table-wrap">
-                    {tbl.title && <div className="ud-docs-table-caption">{tbl.title}</div>}
-                    <div className="ud-docs-table-scroll">
-                      <table className="ud-docs-table">
-                        <thead>
-                          <tr>
-                            {tbl.headers.map((h, hIdx) => (
-                              <th key={hIdx}>{h}</th>
+              {section.tables?.map((tbl, tIdx) => (
+                <div key={tIdx} className="ud-docs-tablewrap">
+                  {tbl.title && <div className="ud-docs-tablecap">{tbl.title}</div>}
+                  <div className="ud-docs-tablescroll">
+                    <table className="ud-docs-table">
+                      <thead>
+                        <tr>
+                          {tbl.headers.map((h) => (
+                            <th key={h}>{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {tbl.rows.map((row, rIdx) => (
+                          <tr key={rIdx}>
+                            {row.map((cell, cIdx) => (
+                              <td key={cIdx}>{cIdx === 0 ? cell : renderRichText(cell)}</td>
                             ))}
                           </tr>
-                        </thead>
-                        <tbody>
-                          {tbl.rows.map((row, rIdx) => (
-                            <tr key={rIdx}>
-                              {row.map((cell, cIdx) => (
-                                <td
-                                  key={cIdx}
-                                  style={cIdx === 0 ? { fontFamily: fontMono, fontWeight: 600 } : undefined}
-                                >
-                                  {cell}
-                                </td>
-                              ))}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
-                ))}
+                </div>
+              ))}
 
-                {section.codeBlocks?.map((cb, idx) => {
-                  const blockKey = `${section.id}-code-${idx}`
-                  const isCopied = copiedKey === blockKey
-                  return (
-                    <div key={idx} className="ud-docs-code-box">
-                      <div className="ud-docs-code-head">
-                        <Space size={8}>
-                          <span className="ud-docs-lang-pill" style={{ fontFamily: fontMono }}>
-                            {cb.lang.toUpperCase()}
-                          </span>
-                          <span style={{ fontFamily: fontMono }}>{cb.title || ''}</span>
-                        </Space>
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={isCopied ? <CheckOutlined /> : <CopyOutlined />}
-                          style={{ color: isCopied ? '#34d399' : '#94a3b8' }}
-                          onClick={() => void copyCode(cb.code, blockKey)}
-                        >
-                          {isCopied ? '已复制' : '复制'}
-                        </Button>
-                      </div>
-                      <pre className="ud-docs-code-pre" style={{ fontFamily: fontMono }}>
-                        {cb.code}
-                      </pre>
-                    </div>
-                  )
-                })}
+              {section.callout && (
+                <div className={`ud-callout is-${section.callout.tone}`}>
+                  <div className="ud-callout-title">{section.callout.title}</div>
+                  <div className="ud-callout-body">{renderRichText(section.callout.body)}</div>
+                </div>
+              )}
 
-                {section.callout && (
-                  <Alert
-                    type={section.callout.tone}
-                    showIcon
-                    style={{ marginTop: 14 }}
-                    message={section.callout.title}
-                    description={section.callout.body}
-                  />
-                )}
+              {section.codeBlocks && section.codeBlocks.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14, margin: '18px 0' }}>
+                  {section.codeBlocks.map((block, bIdx) => (
+                    <CodeBlock
+                      key={bIdx}
+                      lang={block.lang}
+                      title={block.title}
+                      code={block.code}
+                      showLineNumbers={block.code.split('\n').length >= 4}
+                    />
+                  ))}
+                </div>
+              )}
 
-                {section.action && (
-                  <div style={{ marginTop: 16 }}>
-                    <Button
-                      type="primary"
-                      ghost
-                      size="small"
-                      icon={<RocketOutlined />}
-                      onClick={() => navigate(user ? section.action!.to : '/login')}
-                    >
-                      {user ? section.action.label : `登录后${section.action.label}`}
-                    </Button>
-                  </div>
-                )}
-              </section>
-            ))}
-          </Space>
+              {section.action && (
+                <button
+                  type="button"
+                  className="ud-docs-actionlink"
+                  onClick={() => navigate(user ? section.action!.to : '/login')}
+                >
+                  <span>{user ? section.action.label : `登录后${section.action.label}`}</span>
+                  <ArrowRightOutlined style={{ fontSize: 11 }} />
+                </button>
+              )}
+            </section>
+          ))}
 
-          {/* 上一篇 / 下一篇 */}
-          <div
-            style={{
-              marginTop: 40,
-              paddingTop: 22,
-              borderTop: '1px solid var(--portal-border)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-              flexWrap: 'wrap',
-            }}
-          >
+          {/* 底部上下章导览卡 */}
+          <nav className="ud-docs-pager" aria-label="章节翻页">
             {prevChapter ? (
-              <Button
-                icon={<ArrowLeftOutlined />}
+              <button
+                type="button"
+                className="ud-docs-pager-card"
                 onClick={() => navigate(`/docs/${prevChapter.slug}`)}
               >
-                上一篇：{prevChapter.shortTitle}
-              </Button>
+                <div className="ud-docs-pager-dir">
+                  <ArrowLeftOutlined style={{ marginRight: 5 }} />
+                  上一章
+                </div>
+                <div className="ud-docs-pager-name">{prevChapter.shortTitle}</div>
+              </button>
             ) : (
-              <span />
+              <div />
             )}
-            {nextChapter && (
-              <Button
-                type="primary"
-                ghost
+
+            {nextChapter ? (
+              <button
+                type="button"
+                className="ud-docs-pager-card is-next"
                 onClick={() => navigate(`/docs/${nextChapter.slug}`)}
               >
-                下一篇：{nextChapter.shortTitle}
-                <ArrowRightOutlined />
-              </Button>
+                <div className="ud-docs-pager-dir">
+                  下一章
+                  <ArrowRightOutlined style={{ marginLeft: 5 }} />
+                </div>
+                <div className="ud-docs-pager-name">{nextChapter.shortTitle}</div>
+              </button>
+            ) : (
+              <div />
             )}
-          </div>
+          </nav>
         </main>
 
-        {/* 右侧本页目录（带当前阅读高亮） */}
-        <aside className="ud-docs-toc" aria-label="本页目录">
-          <div
-            style={{
-              fontSize: 12,
-              fontWeight: 700,
-              color: 'var(--portal-text)',
-              marginBottom: 10,
-            }}
-          >
-            本页目录
+        {/* ==================== 右侧在本页目录（Scroll-spy） ==================== */}
+        <aside className="ud-docs-right" aria-label="本页目录">
+          <div className="ud-toc-head">在本页</div>
+          <div className="ud-toc-rail">
+            {activeChapter.sections.map((sec) => {
+              const active = activeSectionId === sec.id
+              return (
+                <a
+                  key={sec.id}
+                  href={`#${sec.id}`}
+                  className={`ud-toc-link${active ? ' is-active' : ''}`}
+                  onClick={(e) => {
+                    e.preventDefault()
+                    setActiveSectionId(sec.id)
+                    const el = document.getElementById(sec.id)
+                    if (el && typeof el.scrollIntoView === 'function') {
+                      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }
+                  }}
+                >
+                  {sec.title}
+                </a>
+              )
+            })}
           </div>
-          {activeChapter.sections.map((sec) => (
-            <a
-              key={sec.id}
-              href={`#${sec.id}`}
-              className={`ud-docs-toc-link${activeSectionId === sec.id ? ' is-active' : ''}`}
-              onClick={() => setActiveSectionId(sec.id)}
-            >
-              {sec.title}
-            </a>
-          ))}
+
+          <div className="ud-toc-box">
+            <Link to="/home">返回官方产品主页 →</Link>
+            <Link to="/docs/troubleshooting">线上故障急救字典 →</Link>
+            <Link to={user ? '/dashboard' : '/login'}>
+              {user ? '进入控制台工作台 →' : '登录控制台 →'}
+            </Link>
+          </div>
         </aside>
       </div>
     </div>
