@@ -4,6 +4,7 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   AppstoreOutlined,
   AuditOutlined,
+  BookOutlined,
   CloudServerOutlined,
   CompressOutlined,
   DashboardOutlined,
@@ -11,6 +12,7 @@ import {
   DesktopOutlined,
   ExpandOutlined,
   HistoryOutlined,
+  HomeOutlined,
   ImportOutlined,
   KeyOutlined,
   LogoutOutlined,
@@ -726,6 +728,24 @@ export default function MainLayout() {
               <span className="ud-conn-label">{sseMeta.label}</span>
             </span>
             <span className="ud-header-divider" aria-hidden="true" />
+            <Button
+              type="text"
+              data-testid="header-home-link"
+              aria-label="产品主页"
+              title="打开 UniDeploy 产品主页"
+              icon={<HomeOutlined />}
+              onClick={() => navigate('/home')}
+              style={{ color: 'var(--ud-text-tertiary)' }}
+            />
+            <Button
+              type="text"
+              data-testid="header-docs-link"
+              aria-label="使用文档"
+              title="打开 UniDeploy 使用文档"
+              icon={<BookOutlined />}
+              onClick={() => navigate('/docs')}
+              style={{ color: 'var(--ud-text-tertiary)' }}
+            />
             <Button
               type="text"
               data-testid="density-toggle"

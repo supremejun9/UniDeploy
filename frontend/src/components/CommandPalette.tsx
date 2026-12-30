@@ -7,6 +7,7 @@ import {
   AppstoreOutlined,
   AuditOutlined,
   BlockOutlined,
+  BookOutlined,
   BranchesOutlined,
   CaretRightOutlined,
   CloudOutlined,
@@ -16,6 +17,7 @@ import {
   EnvironmentOutlined,
   FileZipOutlined,
   HistoryOutlined,
+  HomeOutlined,
   ImportOutlined,
   KeyOutlined,
   NotificationOutlined,
@@ -48,6 +50,8 @@ interface CommandItem {
 }
 
 const PAGE_ITEMS: CommandItem[] = [
+  { key: 'nav-home', group: '页面', icon: <HomeOutlined />, label: '产品主页（官网）', path: '/home' },
+  { key: 'nav-docs', group: '页面', icon: <BookOutlined />, label: '使用文档中心', path: '/docs' },
   { key: 'nav-dashboard', group: '页面', icon: <DashboardOutlined />, label: '仪表盘', path: '/dashboard', permAny: [PERM.DeploymentsView] },
   { key: 'nav-apps', group: '页面', icon: <AppstoreOutlined />, label: '应用管理', path: '/applications', permAny: [PERM.ApplicationsView] },
   { key: 'nav-deploy', group: '页面', icon: <RocketOutlined />, label: '部署控制台', path: '/deployments', permAny: [PERM.DeploymentsView], opsOrEnvManageOnly: true },

@@ -2,7 +2,9 @@ import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from 
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
+  BookOutlined,
   CheckOutlined,
+  HomeOutlined,
   LockOutlined,
   MoonOutlined,
   SafetyCertificateOutlined,
@@ -446,7 +448,38 @@ export default function LoginPage() {
       {/* 右侧表单区（46%）：对称底栏收口 + 右下分段式浅/暗主题切换器 */}
       <div className="login-panel">
         <div className="login-panel-ambient" aria-hidden="true" />
-        <div className="login-panel-top-spacer" aria-hidden="true" />
+        <div
+          className="login-panel-top-spacer"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            gap: 6,
+            width: '100%',
+            padding: '16px 24px 0',
+          }}
+        >
+          <Button
+            type="text"
+            size="small"
+            data-testid="login-home-link"
+            icon={<HomeOutlined />}
+            onClick={() => navigate('/home')}
+            style={{ color: 'var(--ud-text-secondary)', fontSize: 12.5 }}
+          >
+            产品主页
+          </Button>
+          <Button
+            type="text"
+            size="small"
+            data-testid="login-docs-link"
+            icon={<BookOutlined />}
+            onClick={() => navigate('/docs')}
+            style={{ color: 'var(--ud-text-secondary)', fontSize: 12.5 }}
+          >
+            使用文档
+          </Button>
+        </div>
 
         <div className="login-form-col login-stagger-2">
           <div className="login-form-head">

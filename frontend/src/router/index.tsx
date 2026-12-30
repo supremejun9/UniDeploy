@@ -30,6 +30,8 @@ const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'))
 const PipelineDagEditorPage = lazy(() => import('../pages/PipelineDagEditorPage'))
 const PipelineDagRunPage = lazy(() => import('../pages/PipelineDagRunPage'))
 const ReleaseTrainsPage = lazy(() => import('../pages/ReleaseTrains'))
+const HomePage = lazy(() => import('../pages/HomePage'))
+const DocsPage = lazy(() => import('../pages/DocsPage'))
 
 // eslint-disable-next-line react-refresh/only-export-components -- 保留在受保护路由内，只替换旧入口的历史项。
 function LegacyRecordsRedirect({ tab }: { tab: RecordsTab }) {
@@ -45,6 +47,9 @@ function LegacyRecordsRedirect({ tab }: { tab: RecordsTab }) {
 
 export const router = createBrowserRouter(
   [
+    { path: '/home', element: <LazyPage><HomePage /></LazyPage> },
+    { path: '/docs', element: <LazyPage><DocsPage /></LazyPage> },
+    { path: '/docs/:slug', element: <LazyPage><DocsPage /></LazyPage> },
     { path: '/login', element: <LoginPage /> },
     { path: '/oauth2/callback', element: <OAuthCallbackPage /> },
   {
