@@ -1,26 +1,100 @@
 /* ============================================================================
- * UniDeploy Official Portal & Interactive Docs Stylesheet (/home & /docs)
- * 延续登录页深海极光与陶瓷毛玻璃基因，完整支持浅色 / 暗色主题无缝切换
+ * UniDeploy Flagship Portal & Interactive Docs Stylesheet (/home & /docs)
+ * 极光流光动效 + 3D 视差演练舱 + 鼠标跟随聚光灯 Bento + 结构化文档排版
  * ============================================================================ */
 
+@keyframes udAuroraDrift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(28px, -18px, 0) scale(1.08);
+  }
+}
+
+@keyframes udHorizonSweep {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(220%);
+    opacity: 0;
+  }
+}
+
+@keyframes udPulseDot {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.65);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(56, 189, 248, 0);
+  }
+}
+
+@keyframes udStageProgress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes udMarqueeScroll {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes udFiberFlow {
+  from {
+    stroke-dashoffset: 36;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes udFloatBadge {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
 .ud-portal-root {
-  --portal-bg: #f6f8fc;
-  --portal-surface: rgba(255, 255, 255, 0.84);
+  --portal-bg: #f5f8ff;
+  --portal-surface: rgba(255, 255, 255, 0.88);
   --portal-surface-strong: #ffffff;
   --portal-border: rgba(15, 23, 42, 0.08);
-  --portal-border-strong: rgba(37, 99, 235, 0.24);
-  --portal-text: #0f172a;
+  --portal-border-strong: rgba(37, 99, 235, 0.3);
+  --portal-text: #0b1324;
   --portal-text-secondary: #475569;
   --portal-text-muted: #64748b;
   --portal-accent: #2563eb;
   --portal-accent-cyan: #0891b2;
-  --portal-accent-violet: #7c3aed;
-  --portal-code-bg: #0b1120;
-  --portal-code-border: rgba(148, 163, 184, 0.16);
-  --portal-hero-bg: radial-gradient(1200px 640px at 14% -8%, rgba(37, 99, 235, 0.22), transparent 62%),
-    radial-gradient(960px 580px at 86% 6%, rgba(6, 182, 212, 0.18), transparent 60%),
-    radial-gradient(760px 520px at 56% 100%, rgba(124, 58, 237, 0.16), transparent 64%),
-    linear-gradient(160deg, #060b18 0%, #0b152c 52%, #0a1020 100%);
+  --portal-accent-emerald: #059669;
+  --portal-code-bg: #080e1c;
+  --portal-code-border: rgba(148, 163, 184, 0.18);
+  --portal-hero-bg: radial-gradient(1200px 640px at 12% -10%, rgba(37, 99, 235, 0.28), transparent 62%),
+    radial-gradient(960px 580px at 88% 4%, rgba(6, 182, 212, 0.22), transparent 60%),
+    radial-gradient(820px 520px at 52% 105%, rgba(16, 185, 129, 0.15), transparent 64%),
+    linear-gradient(160deg, #040814 0%, #091328 50%, #060d1d 100%);
 
   min-height: 100vh;
   background: var(--portal-bg);
@@ -29,17 +103,17 @@
 }
 
 [data-theme='dark'] .ud-portal-root {
-  --portal-bg: #070c18;
-  --portal-surface: rgba(15, 23, 42, 0.72);
-  --portal-surface-strong: #0f172a;
+  --portal-bg: #050914;
+  --portal-surface: rgba(13, 21, 38, 0.78);
+  --portal-surface-strong: #0b1324;
   --portal-border: rgba(148, 163, 184, 0.14);
-  --portal-border-strong: rgba(96, 165, 250, 0.34);
+  --portal-border-strong: rgba(56, 189, 248, 0.38);
   --portal-text: #f1f5f9;
   --portal-text-secondary: #cbd5e1;
   --portal-text-muted: #94a3b8;
   --portal-accent: #60a5fa;
   --portal-accent-cyan: #22d3ee;
-  --portal-accent-violet: #a78bfa;
+  --portal-accent-emerald: #34d399;
 }
 
 /* ---------- Sticky Glass Navbar ---------- */
@@ -47,25 +121,25 @@
   position: sticky;
   top: 0;
   z-index: 60;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  background: rgba(246, 248, 252, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  background: rgba(245, 248, 255, 0.8);
   border-bottom: 1px solid var(--portal-border);
   transition: background 0.2s ease, border-color 0.2s ease;
 }
 
 [data-theme='dark'] .ud-portal-nav {
-  background: rgba(7, 12, 24, 0.78);
+  background: rgba(5, 9, 20, 0.82);
 }
 
 .ud-portal-nav.is-hero-overlay {
-  background: rgba(6, 11, 24, 0.72);
+  background: rgba(4, 8, 20, 0.76);
   border-bottom-color: rgba(148, 163, 184, 0.14);
   color: #f8fafc;
 }
 
 .ud-portal-nav-inner {
-  max-width: 1280px;
+  max-width: 1300px;
   margin: 0 auto;
   height: 64px;
   padding: 0 24px;
@@ -92,36 +166,36 @@
   align-items: center;
   justify-content: center;
   background: linear-gradient(135deg, #2563eb 0%, #06b6d4 100%);
-  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  box-shadow: 0 6px 20px rgba(37, 99, 235, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.35);
   color: #ffffff;
 }
 
 .ud-portal-brand-name {
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 16.5px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
 }
 
 .ud-portal-version-pill {
   font-size: 11px;
-  font-weight: 600;
-  padding: 2px 7px;
+  font-weight: 700;
+  padding: 2px 8px;
   border-radius: 999px;
   background: rgba(37, 99, 235, 0.14);
   color: var(--portal-accent);
-  border: 1px solid rgba(37, 99, 235, 0.24);
+  border: 1px solid rgba(37, 99, 235, 0.26);
 }
 
 .ud-portal-nav.is-hero-overlay .ud-portal-version-pill {
   background: rgba(56, 189, 248, 0.16);
   color: #7dd3fc;
-  border-color: rgba(56, 189, 248, 0.32);
+  border-color: rgba(56, 189, 248, 0.34);
 }
 
 .ud-portal-links {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
 .ud-portal-link {
@@ -160,24 +234,61 @@
   flex-shrink: 0;
 }
 
-/* ---------- Hero Section (Deep-sea Aurora Flagship) ---------- */
+/* ---------- Kinetic Deep-Space Hero ---------- */
 .ud-hero {
   position: relative;
   background: var(--portal-hero-bg);
   color: #f8fafc;
-  padding: 64px 24px 78px;
+  padding: 68px 24px 84px;
   overflow: hidden;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.ud-hero-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(72px);
+  pointer-events: none;
+  animation: udAuroraDrift 14s ease-in-out infinite;
+}
+
+.ud-hero-orb.is-blue {
+  width: 460px;
+  height: 460px;
+  top: -120px;
+  left: -80px;
+  background: rgba(37, 99, 235, 0.28);
+}
+
+.ud-hero-orb.is-cyan {
+  width: 420px;
+  height: 420px;
+  bottom: -140px;
+  right: 6%;
+  background: rgba(6, 182, 212, 0.22);
+  animation-delay: -7s;
 }
 
 .ud-hero-grid-bg {
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(rgba(148, 163, 184, 0.07) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(148, 163, 184, 0.07) 1px, transparent 1px);
-  background-size: 44px 44px;
-  mask-image: radial-gradient(ellipse 85% 75% at 50% 35%, #000 40%, transparent 100%);
+    radial-gradient(rgba(148, 163, 184, 0.18) 1px, transparent 1px),
+    linear-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+  background-size: 24px 24px, 48px 48px, 48px 48px;
+  mask-image: radial-gradient(ellipse 88% 78% at 50% 38%, #000 35%, transparent 100%);
+  pointer-events: none;
+}
+
+.ud-hero-laser {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #38bdf8, #34d399, transparent);
+  animation: udHorizonSweep 7s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   pointer-events: none;
 }
 
@@ -185,8 +296,8 @@
   position: absolute;
   inset: 0;
   background: radial-gradient(
-    520px circle at var(--hx, 65%) var(--hy, 35%),
-    rgba(56, 189, 248, 0.13),
+    580px circle at var(--hx, 65%) var(--hy, 38%),
+    rgba(56, 189, 248, 0.15),
     transparent 65%
   );
   pointer-events: none;
@@ -195,47 +306,48 @@
 .ud-hero-inner {
   position: relative;
   z-index: 1;
-  max-width: 1280px;
+  max-width: 1300px;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
-  gap: 44px;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+  gap: 48px;
   align-items: center;
 }
 
 .ud-hero-badge {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 12px;
+  gap: 9px;
+  padding: 6px 14px;
   border-radius: 999px;
   font-size: 12.5px;
-  font-weight: 500;
-  color: #bae6fd;
-  background: rgba(14, 165, 233, 0.12);
-  border: 1px solid rgba(56, 189, 248, 0.28);
-  margin-bottom: 20px;
+  font-weight: 600;
+  color: #e0f2fe;
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.22), rgba(6, 182, 212, 0.16));
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  margin-bottom: 22px;
+  box-shadow: 0 4px 20px rgba(14, 165, 233, 0.18);
 }
 
 .ud-hero-badge-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: #38bdf8;
-  box-shadow: 0 0 10px #38bdf8;
+  background: #34d399;
+  animation: udPulseDot 2.4s infinite;
 }
 
 .ud-hero-title {
   margin: 0 0 18px;
-  font-size: clamp(32px, 4.2vw, 52px);
-  line-height: 1.14;
-  font-weight: 800;
-  letter-spacing: -0.03em;
+  font-size: clamp(34px, 4.3vw, 54px);
+  line-height: 1.12;
+  font-weight: 850;
+  letter-spacing: -0.032em;
   color: #ffffff;
 }
 
 .ud-hero-title-gradient {
-  background: linear-gradient(100deg, #60a5fa 0%, #38bdf8 46%, #c084fc 100%);
+  background: linear-gradient(98deg, #60a5fa 0%, #38bdf8 46%, #34d399 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -244,9 +356,9 @@
 .ud-hero-subtitle {
   margin: 0 0 28px;
   font-size: 15.5px;
-  line-height: 1.75;
-  color: rgba(226, 232, 240, 0.84);
-  max-width: 560px;
+  line-height: 1.78;
+  color: rgba(226, 232, 240, 0.86);
+  max-width: 570px;
 }
 
 .ud-hero-cta {
@@ -257,63 +369,103 @@
 }
 
 .ud-hero-cta-primary {
-  height: 44px;
-  padding: 0 22px;
-  font-size: 14.5px;
-  font-weight: 600;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #2563eb 0%, #0284c7 100%) !important;
+  height: 46px !important;
+  padding: 0 24px !important;
+  font-size: 15px !important;
+  font-weight: 600 !important;
+  border-radius: 11px !important;
+  background: linear-gradient(135deg, #2563eb 0%, #0891b2 100%) !important;
   border: none !important;
-  box-shadow: 0 10px 28px rgba(37, 99, 235, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  box-shadow: 0 12px 30px rgba(37, 99, 235, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.3) !important;
 }
 
 .ud-hero-cta-secondary {
-  height: 44px;
-  padding: 0 20px;
-  font-size: 14.5px;
-  font-weight: 500;
-  border-radius: 10px;
+  height: 46px !important;
+  padding: 0 20px !important;
+  font-size: 14.5px !important;
+  font-weight: 500 !important;
+  border-radius: 11px !important;
   color: #e2e8f0 !important;
-  background: rgba(255, 255, 255, 0.08) !important;
+  background: rgba(255, 255, 255, 0.07) !important;
   border: 1px solid rgba(255, 255, 255, 0.18) !important;
 }
 
 .ud-hero-cta-secondary:hover {
-  background: rgba(255, 255, 255, 0.15) !important;
+  background: rgba(255, 255, 255, 0.14) !important;
+  border-color: rgba(56, 189, 248, 0.5) !important;
   color: #ffffff !important;
 }
 
 .ud-hero-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 12px;
   padding-top: 22px;
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.ud-hero-metric-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.48);
+  border: 1px solid rgba(148, 163, 184, 0.14);
 }
 
 .ud-hero-metric-val {
-  font-size: 20px;
-  font-weight: 700;
+  font-size: 19px;
+  font-weight: 800;
   color: #ffffff;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
 }
 
 .ud-hero-metric-label {
-  font-size: 12px;
-  color: rgba(148, 163, 184, 0.92);
+  font-size: 11.5px;
+  color: rgba(148, 163, 184, 0.95);
   margin-top: 2px;
 }
 
-/* ---------- Interactive Delivery Sandbox Card in Hero ---------- */
+/* ---------- 3D Perspective Delivery Control Room ---------- */
+.ud-sandbox-stage-wrap {
+  perspective: 1200px;
+  position: relative;
+}
+
+.ud-sandbox-float-pill {
+  position: absolute;
+  top: -14px;
+  right: 18px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #6ee7b7;
+  background: rgba(6, 78, 59, 0.85);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  box-shadow: 0 10px 24px rgba(2, 6, 23, 0.5);
+  backdrop-filter: blur(8px);
+  animation: udFloatBadge 4.5s ease-in-out infinite;
+}
+
 .ud-sandbox-card {
   position: relative;
-  border-radius: 18px;
-  background: linear-gradient(160deg, rgba(15, 23, 42, 0.88) 0%, rgba(12, 19, 36, 0.94) 100%);
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  box-shadow: 0 28px 64px rgba(2, 6, 23, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  border-radius: 20px;
+  background: linear-gradient(160deg, rgba(13, 22, 42, 0.92) 0%, rgba(8, 14, 28, 0.96) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  box-shadow:
+    0 32px 72px rgba(2, 6, 23, 0.72),
+    0 0 0 1px rgba(255, 255, 255, 0.05) inset;
   overflow: hidden;
-  backdrop-filter: blur(18px);
+  transform: rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transition: transform 0.18s ease-out, border-color 0.25s ease;
+}
+
+.ud-sandbox-card:hover {
+  border-color: rgba(56, 189, 248, 0.52);
 }
 
 .ud-sandbox-header {
@@ -323,7 +475,7 @@
   gap: 10px;
   padding: 12px 16px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-  background: rgba(2, 6, 23, 0.45);
+  background: rgba(2, 6, 23, 0.55);
 }
 
 .ud-sandbox-dots {
@@ -337,36 +489,62 @@
   border-radius: 50%;
 }
 
-.ud-sandbox-tabs {
+/* Visual Pipeline Node Chain inside Sandbox */
+.ud-sandbox-chain {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-  padding: 12px 14px 8px;
+  gap: 8px;
+  padding: 12px 16px 6px;
 }
 
-.ud-sandbox-tab {
+.ud-chain-node {
+  position: relative;
   border: 1px solid rgba(148, 163, 184, 0.16);
-  background: rgba(15, 23, 42, 0.55);
-  color: rgba(203, 213, 225, 0.82);
-  border-radius: 10px;
-  padding: 8px 6px;
+  background: rgba(15, 23, 42, 0.6);
+  color: rgba(203, 213, 225, 0.85);
+  border-radius: 11px;
+  padding: 9px 8px 11px;
   cursor: pointer;
-  text-align: center;
-  font-size: 12px;
-  font-weight: 500;
+  text-align: left;
+  overflow: hidden;
   transition: all 0.18s ease;
 }
 
-.ud-sandbox-tab:hover {
-  border-color: rgba(56, 189, 248, 0.45);
+.ud-chain-node:hover {
+  border-color: rgba(56, 189, 248, 0.5);
   color: #ffffff;
 }
 
-.ud-sandbox-tab.is-active {
-  background: linear-gradient(135deg, rgba(37, 99, 235, 0.34), rgba(6, 182, 212, 0.24));
-  border-color: rgba(56, 189, 248, 0.65);
+.ud-chain-node.is-active {
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.34), rgba(6, 182, 212, 0.22));
+  border-color: rgba(56, 189, 248, 0.75);
   color: #ffffff;
-  box-shadow: 0 4px 16px rgba(37, 99, 235, 0.24);
+  box-shadow: 0 6px 20px rgba(37, 99, 235, 0.28);
+}
+
+.ud-chain-step-num {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #38bdf8;
+  display: block;
+}
+
+.ud-chain-step-label {
+  font-size: 12px;
+  font-weight: 600;
+  display: block;
+  margin-top: 2px;
+}
+
+.ud-chain-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 2.5px;
+  background: linear-gradient(90deg, #38bdf8, #34d399);
+  transform-origin: left center;
+  animation: udStageProgress 4.8s linear forwards;
 }
 
 .ud-sandbox-body {
@@ -377,32 +555,73 @@
   margin: 10px 0 0;
   padding: 14px;
   border-radius: 12px;
-  background: rgba(2, 6, 23, 0.72);
-  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(2, 6, 23, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.16);
   font-size: 12px;
-  line-height: 1.65;
+  line-height: 1.66;
   color: #e2e8f0;
   overflow-x: auto;
   white-space: pre;
 }
 
+/* ---------- Infinite Ecosystem Marquee Ribbon ---------- */
+.ud-marquee-bar {
+  background: var(--portal-surface-strong);
+  border-bottom: 1px solid var(--portal-border);
+  padding: 14px 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.ud-marquee-track {
+  display: flex;
+  width: max-content;
+  gap: 18px;
+  animation: udMarqueeScroll 36s linear infinite;
+}
+
+.ud-marquee-bar:hover .ud-marquee-track {
+  animation-play-state: paused;
+}
+
+.ud-marquee-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--portal-text-secondary);
+  background: var(--portal-bg);
+  border: 1px solid var(--portal-border);
+  white-space: nowrap;
+}
+
+.ud-marquee-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--portal-accent-cyan);
+}
+
 /* ---------- Portal Sections ---------- */
 .ud-portal-section {
-  max-width: 1280px;
+  max-width: 1300px;
   margin: 0 auto;
   padding: 68px 24px;
 }
 
 .ud-portal-section-head {
-  max-width: 700px;
+  max-width: 720px;
   margin-bottom: 36px;
 }
 
 .ud-portal-eyebrow {
   display: inline-block;
   font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-weight: 800;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--portal-accent);
   margin-bottom: 8px;
@@ -410,20 +629,20 @@
 
 .ud-portal-h2 {
   margin: 0 0 10px;
-  font-size: clamp(24px, 2.8vw, 34px);
-  font-weight: 800;
-  letter-spacing: -0.025em;
+  font-size: clamp(25px, 2.8vw, 36px);
+  font-weight: 850;
+  letter-spacing: -0.026em;
   color: var(--portal-text);
 }
 
 .ud-portal-desc {
   margin: 0;
   font-size: 15px;
-  line-height: 1.7;
+  line-height: 1.72;
   color: var(--portal-text-secondary);
 }
 
-/* ---------- Bento Feature Cards ---------- */
+/* ---------- Mouse-Tracking Spotlight Bento Grid ---------- */
 .ud-bento-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -432,25 +651,56 @@
 
 .ud-bento-card {
   position: relative;
-  border-radius: 16px;
+  border-radius: 18px;
   padding: 24px;
   background: var(--portal-surface);
   border: 1px solid var(--portal-border);
-  backdrop-filter: blur(10px);
-  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  backdrop-filter: blur(12px);
+  transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow: hidden;
+}
+
+.ud-bento-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    360px circle at var(--bx, -200px) var(--by, -200px),
+    rgba(37, 99, 235, 0.12),
+    transparent 65%
+  );
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+[data-theme='dark'] .ud-bento-card::before {
+  background: radial-gradient(
+    380px circle at var(--bx, -200px) var(--by, -200px),
+    rgba(56, 189, 248, 0.16),
+    transparent 65%
+  );
+}
+
+.ud-bento-card:hover::before {
+  opacity: 1;
 }
 
 .ud-bento-card:hover {
   transform: translateY(-3px);
   border-color: var(--portal-border-strong);
-  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 20px 44px rgba(15, 23, 42, 0.08);
 }
 
 [data-theme='dark'] .ud-bento-card:hover {
-  box-shadow: 0 18px 40px rgba(2, 6, 23, 0.52);
+  box-shadow: 0 20px 44px rgba(2, 6, 23, 0.56);
+}
+
+.ud-bento-card.is-wide {
+  grid-column: span 2;
 }
 
 .ud-bento-icon {
@@ -465,22 +715,94 @@
 
 .ud-bento-title {
   margin: 0;
-  font-size: 16.5px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 750;
   color: var(--portal-text);
 }
 
 .ud-bento-text {
   margin: 0;
   font-size: 13.5px;
-  line-height: 1.68;
+  line-height: 1.7;
   color: var(--portal-text-secondary);
 }
 
-/* ---------- Architecture Showcase ---------- */
+/* Mini Visual Wave Track inside Wide Bento Card */
+.ud-mini-waves {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 6px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--portal-code-bg);
+  color: #e2e8f0;
+  border: 1px solid var(--portal-code-border);
+}
+
+.ud-mini-wave-step {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 11.5px;
+}
+
+.ud-mini-wave-step.is-highlight {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(6, 78, 59, 0.35);
+}
+
+/* ---------- Interactive krusty Guardrail Lab ---------- */
+.ud-lab-panel {
+  border-radius: 20px;
+  padding: 26px;
+  background: var(--portal-surface-strong);
+  border: 1px solid var(--portal-border);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.05);
+}
+
+.ud-lab-split {
+  margin-top: 18px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.ud-lab-pane {
+  border-radius: 14px;
+  background: var(--portal-code-bg);
+  border: 1px solid var(--portal-code-border);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ud-lab-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+  font-size: 12px;
+  color: #cbd5e1;
+  background: rgba(2, 6, 23, 0.5);
+}
+
+.ud-lab-pre {
+  margin: 0;
+  padding: 14px 16px;
+  font-size: 12.5px;
+  line-height: 1.68;
+  color: #e2e8f0;
+  overflow-x: auto;
+  flex: 1;
+}
+
+/* ---------- Architecture Showcase with Animated Fiber Pulses ---------- */
 .ud-arch-panel {
-  border-radius: 18px;
-  padding: 24px;
+  border-radius: 20px;
+  padding: 26px;
   background: var(--portal-surface-strong);
   border: 1px solid var(--portal-border);
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.05);
@@ -488,14 +810,43 @@
 
 .ud-arch-svg-wrap {
   margin-top: 18px;
-  border-radius: 14px;
-  padding: 18px;
-  background: linear-gradient(160deg, #070d1d 0%, #0d172e 100%);
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 16px;
+  padding: 20px;
+  background: radial-gradient(600px 260px at 38% 50%, rgba(37, 99, 235, 0.16), transparent 70%),
+    linear-gradient(160deg, #050a17 0%, #0b152b 100%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
   overflow-x: auto;
 }
 
-/* ---------- Role Cards & CLI Section ---------- */
+.ud-fiber-pulse {
+  stroke-dasharray: 8 10;
+  animation: udFiberFlow 1.4s linear infinite;
+}
+
+/* ---------- Before vs After Comparison Matrix ---------- */
+.ud-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.ud-compare-col {
+  border-radius: 18px;
+  padding: 24px;
+  border: 1px solid var(--portal-border);
+  background: var(--portal-surface);
+}
+
+.ud-compare-col.is-modern {
+  border-color: var(--portal-border-strong);
+  background: linear-gradient(
+    160deg,
+    rgba(37, 99, 235, 0.06) 0%,
+    rgba(6, 182, 212, 0.05) 100%
+  );
+}
+
+/* ---------- Role Cards, CLI & Closing CTA Banner ---------- */
 .ud-role-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -520,13 +871,29 @@
   color: #e2e8f0;
 }
 
-/* ---------- Docs Portal Layout (/docs) ---------- */
+.ud-closing-cta {
+  position: relative;
+  border-radius: 22px;
+  padding: 44px 36px;
+  background: var(--portal-hero-bg);
+  color: #ffffff;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 24px;
+  box-shadow: 0 24px 56px rgba(2, 6, 23, 0.28);
+}
+
+/* ---------- Docs Portal Layout & Rich Elements (/docs) ---------- */
 .ud-docs-layout {
-  max-width: 1360px;
+  max-width: 1380px;
   margin: 0 auto;
   padding: 28px 24px 72px;
   display: grid;
-  grid-template-columns: 268px minmax(0, 1fr) 216px;
+  grid-template-columns: 280px minmax(0, 1fr) 224px;
   gap: 32px;
   align-items: start;
 }
@@ -537,6 +904,72 @@
   max-height: calc(100vh - 104px);
   overflow-y: auto;
   padding-right: 6px;
+}
+
+.ud-docs-hits-box {
+  margin: 6px 0 12px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--portal-surface-strong);
+  border: 1px solid var(--portal-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ud-docs-hits-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--portal-accent);
+  padding: 2px 4px;
+}
+
+.ud-docs-hit-item {
+  border: none;
+  background: var(--portal-bg);
+  border-radius: 8px;
+  padding: 7px 9px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.ud-docs-hit-item:hover {
+  background: rgba(37, 99, 235, 0.1);
+}
+
+.ud-docs-hit-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.ud-docs-hit-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(37, 99, 235, 0.14);
+  color: var(--portal-accent);
+  white-space: nowrap;
+}
+
+.ud-docs-hit-sec {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--portal-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ud-docs-hit-snip {
+  font-size: 11.5px;
+  color: var(--portal-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ud-docs-cat {
@@ -581,7 +1014,114 @@
   background: var(--portal-surface-strong);
   border: 1px solid var(--portal-border);
   border-radius: 16px;
-  padding: 32px 36px;
+  padding: 34px 38px;
+}
+
+.ud-docs-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 14px 0 16px;
+}
+
+.ud-docs-step-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--portal-border);
+  background: var(--portal-bg);
+}
+
+.ud-docs-step-num {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #ffffff;
+  background: linear-gradient(135deg, #2563eb, #0891b2);
+}
+
+.ud-docs-step-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.ud-docs-step-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--portal-text);
+  margin-bottom: 4px;
+}
+
+.ud-docs-step-detail {
+  font-size: 13.5px;
+  line-height: 1.72;
+  color: var(--portal-text-secondary);
+}
+
+.ud-docs-inline-pre {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--portal-code-bg);
+  color: #e2e8f0;
+  font-size: 12px;
+  overflow-x: auto;
+}
+
+.ud-docs-table-wrap {
+  margin: 16px 0;
+  border: 1px solid var(--portal-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.ud-docs-table-caption {
+  padding: 9px 14px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--portal-text);
+  background: var(--portal-bg);
+  border-bottom: 1px solid var(--portal-border);
+}
+
+.ud-docs-table-scroll {
+  overflow-x: auto;
+}
+
+.ud-docs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.ud-docs-table th {
+  text-align: left;
+  padding: 10px 14px;
+  font-weight: 700;
+  color: var(--portal-text);
+  background: rgba(37, 99, 235, 0.04);
+  border-bottom: 1px solid var(--portal-border);
+  white-space: nowrap;
+}
+
+.ud-docs-table td {
+  padding: 10px 14px;
+  color: var(--portal-text-secondary);
+  border-bottom: 1px solid var(--portal-border);
+  vertical-align: top;
+}
+
+.ud-docs-table tbody tr:last-child td {
+  border-bottom: none;
 }
 
 .ud-docs-toc {
@@ -593,15 +1133,20 @@
 
 .ud-docs-toc-link {
   display: block;
-  padding: 5px 0;
+  padding: 5px 0 5px 8px;
+  margin-left: -9px;
+  border-left: 2px solid transparent;
   font-size: 12.5px;
   color: var(--portal-text-muted);
   text-decoration: none;
-  transition: color 0.15s ease;
+  transition: color 0.15s ease, border-color 0.15s ease;
 }
 
-.ud-docs-toc-link:hover {
+.ud-docs-toc-link:hover,
+.ud-docs-toc-link.is-active {
   color: var(--portal-accent);
+  border-left-color: var(--portal-accent);
+  font-weight: 600;
 }
 
 .ud-docs-code-box {
@@ -622,6 +1167,15 @@
   color: #94a3b8;
 }
 
+.ud-docs-lang-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
 .ud-docs-code-pre {
   margin: 0;
   padding: 14px 16px;
@@ -639,7 +1193,7 @@
 }
 
 .ud-portal-footer-inner {
-  max-width: 1280px;
+  max-width: 1300px;
   margin: 0 auto;
   display: flex;
   align-items: center;
@@ -649,7 +1203,7 @@
 }
 
 /* ---------- Responsive ---------- */
-@media (max-width: 1080px) {
+@media (max-width: 1199.98px) {
   .ud-hero-inner {
     grid-template-columns: 1fr;
   }
@@ -657,27 +1211,36 @@
   .ud-role-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .ud-bento-card.is-wide {
+    grid-column: span 2;
+  }
   .ud-docs-layout {
-    grid-template-columns: 230px minmax(0, 1fr);
+    grid-template-columns: 240px minmax(0, 1fr);
   }
   .ud-docs-toc {
     display: none;
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 767.98px) {
   .ud-portal-links {
     display: none;
   }
   .ud-hero {
     padding: 40px 16px 52px;
   }
-  .ud-hero-metrics {
+  .ud-hero-metrics,
+  .ud-mini-waves {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .ud-bento-grid,
-  .ud-role-grid {
+  .ud-role-grid,
+  .ud-lab-split,
+  .ud-compare-grid {
     grid-template-columns: 1fr;
+  }
+  .ud-bento-card.is-wide {
+    grid-column: span 1;
   }
   .ud-docs-layout {
     grid-template-columns: 1fr;
@@ -693,10 +1256,18 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ud-bento-card {
-    transition: none;
+  .ud-hero-orb,
+  .ud-hero-laser,
+  .ud-hero-badge-dot,
+  .ud-sandbox-float-pill,
+  .ud-chain-progress,
+  .ud-marquee-track,
+  .ud-fiber-pulse {
+    animation: none !important;
   }
-  .ud-bento-card:hover {
-    transform: none;
+  .ud-bento-card,
+  .ud-sandbox-card {
+    transition: none !important;
+    transform: none !important;
   }
 }

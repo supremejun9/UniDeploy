@@ -67,6 +67,13 @@ export default function PortalNavbar({ heroOverlay = false }: PortalNavbarProps)
           <button
             type="button"
             className="ud-portal-link"
+            onClick={() => scrollToSection('guardrail-lab')}
+          >
+            门禁实验室
+          </button>
+          <button
+            type="button"
+            className="ud-portal-link"
             onClick={() => scrollToSection('architecture')}
           >
             架构全景
