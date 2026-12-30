@@ -1316,29 +1316,29 @@
   display: none;
 }
 
-/* 居中主视觉区 */
+/* 居中主视觉区：收紧至 480px，放大四周暗夜呼吸留白 */
 .login-brand-body {
   margin: auto;
   display: flex;
   flex-direction: column;
-  gap: 26px;
+  gap: 22px;
   width: 100%;
-  max-width: 576px;
-  padding: 20px 0;
+  max-width: 480px;
+  padding: 16px 0;
 }
 
 .login-hero {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .login-brand .login-brand-title.ant-typography {
   margin: 0;
-  font-size: clamp(32px, 2.6vw, 40px);
+  font-size: clamp(28px, 2.25vw, 34px);
   font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.024em;
+  line-height: 1.22;
+  letter-spacing: -0.022em;
   color: #ffffff;
 }
 
@@ -1358,10 +1358,10 @@
 
 .login-brand .login-hero-desc.ant-typography.ant-typography-secondary {
   display: block;
-  max-width: 520px;
-  font-size: 14px;
-  line-height: 1.68;
-  color: rgba(203, 213, 225, 0.84) !important;
+  max-width: 460px;
+  font-size: 13px;
+  line-height: 1.66;
+  color: rgba(203, 213, 225, 0.82) !important;
 }
 
 /* ==================== 一体化规整 DAG 拓扑视窗 ==================== */
@@ -1426,7 +1426,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 11px 18px;
+  padding: 8px 14px;
   background: rgba(30, 41, 59, 0.36);
   border-bottom: 1px solid rgba(71, 85, 105, 0.45);
 }
@@ -1434,9 +1434,9 @@
 .login-window-title {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   font-family: var(--ud-font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: #f1f5f9;
 }
@@ -1450,18 +1450,18 @@
 .login-step-rail {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   padding: 2px;
-  border-radius: 8px;
+  border-radius: 7px;
   background: rgba(2, 6, 23, 0.55);
   border: 1px solid rgba(51, 65, 85, 0.65);
   font-family: var(--ud-font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
 }
 
 .login-step-pill {
-  padding: 2px 8px;
-  border-radius: 6px;
+  padding: 1.5px 6.5px;
+  border-radius: 5px;
   border: 1px solid transparent;
   color: #64748b;
   white-space: nowrap;
@@ -1489,17 +1489,17 @@
 .login-step-pill.is-s3 { animation: ud-step-3 9.6s ease-in-out infinite; }
 .login-step-pill.is-s4 { animation: ud-step-4 9.6s ease-in-out infinite; }
 
-/* DAG 画布：530 × 248 等比百分比严格锁定，任何屏幕宽度下连线与端口 0 误差 */
+/* DAG 画布：446 × 188 紧凑精密比例，任何屏幕宽度下连线与端口 0 误差 */
 .login-dag-viewport {
-  padding: 18px 22px 16px;
+  padding: 13px 16px 12px;
   background: rgba(8, 13, 26, 0.52);
 }
 
 .login-dag-stage {
   position: relative;
   width: 100%;
-  max-width: 530px;
-  aspect-ratio: 530 / 248;
+  max-width: 446px;
+  aspect-ratio: 446 / 188;
   margin: 0 auto;
 }
 
@@ -1602,19 +1602,19 @@
 .login-socket.is-sky { stroke: #38bdf8; }
 
 .login-return-caption {
-  fill: rgba(110, 231, 183, 0.8);
+  fill: rgba(110, 231, 183, 0.78);
   font-family: var(--ud-font-mono);
-  font-size: 10.5px;
+  font-size: 9.8px;
 }
 
-/* 精工阳极玻璃节点卡 */
+/* 精工阳极玻璃节点卡（紧凑高密度） */
 .login-dag-node {
   position: absolute;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 11px;
-  border-radius: 12px;
+  gap: 8px;
+  padding: 0 9px;
+  border-radius: 10px;
   cursor: default;
   background: linear-gradient(180deg, rgba(30, 41, 59, 0.82) 0%, rgba(15, 23, 42, 0.92) 100%);
   box-shadow:
@@ -1627,50 +1627,50 @@
   transform: translateY(-2px);
 }
 
-/* 百分比坐标严格对齐 530 × 248 画布 */
+/* 百分比坐标严格对齐 446 × 188 画布 */
 .login-dag-node.is-n1 {
   left: 0%;
-  top: calc(48 / 248 * 100%);
-  width: calc(146 / 530 * 100%);
-  height: calc(60 / 248 * 100%);
+  top: calc(36 / 188 * 100%);
+  width: calc(124 / 446 * 100%);
+  height: calc(46 / 188 * 100%);
   border: 1px solid rgba(96, 165, 250, 0.26);
   animation: ud-node-1 9.6s ease-in-out infinite;
 }
 
 .login-dag-node.is-n2 {
-  left: calc(184 / 530 * 100%);
-  top: calc(48 / 248 * 100%);
-  width: calc(146 / 530 * 100%);
-  height: calc(60 / 248 * 100%);
+  left: calc(154 / 446 * 100%);
+  top: calc(36 / 188 * 100%);
+  width: calc(126 / 446 * 100%);
+  height: calc(46 / 188 * 100%);
   border: 1px solid rgba(251, 191, 36, 0.24);
   animation: ud-node-2 9.6s ease-in-out infinite;
 }
 
 .login-dag-node.is-n3-k8s {
-  left: calc(368 / 530 * 100%);
-  top: calc(8 / 248 * 100%);
-  width: calc(146 / 530 * 100%);
-  height: calc(58 / 248 * 100%);
+  left: calc(310 / 446 * 100%);
+  top: calc(6 / 188 * 100%);
+  width: calc(124 / 446 * 100%);
+  height: calc(44 / 188 * 100%);
   border: 1px solid rgba(52, 211, 153, 0.34);
   animation: ud-node-3 9.6s ease-in-out infinite;
 }
 
 .login-dag-node.is-n3-host {
-  left: calc(368 / 530 * 100%);
-  top: calc(90 / 248 * 100%);
-  width: calc(146 / 530 * 100%);
-  height: calc(58 / 248 * 100%);
+  left: calc(310 / 446 * 100%);
+  top: calc(68 / 188 * 100%);
+  width: calc(124 / 446 * 100%);
+  height: calc(44 / 188 * 100%);
   border: 1px solid rgba(56, 189, 248, 0.26);
   animation: ud-node-3-sky 9.6s ease-in-out infinite;
 }
 
-/* 节点 04：收拢在卡片内部右下网格（翡翠绿渐变，无外挂凸出、无霓虹紫） */
+/* 节点 04：收拢在卡片内部右下网格（翡翠绿渐变，文案完整不截断） */
 .login-dag-node.is-n4-drift {
-  left: calc(222 / 530 * 100%);
-  top: calc(178 / 248 * 100%);
-  width: calc(292 / 530 * 100%);
-  height: calc(60 / 248 * 100%);
-  padding: 0 13px;
+  left: calc(186 / 446 * 100%);
+  top: calc(136 / 188 * 100%);
+  width: calc(248 / 446 * 100%);
+  height: calc(46 / 188 * 100%);
+  padding: 0 10px;
   background: linear-gradient(100deg, rgba(30, 41, 59, 0.92) 0%, rgba(6, 78, 59, 0.42) 100%);
   border: 1px solid rgba(52, 211, 153, 0.38);
   animation: ud-node-4 9.6s ease-in-out infinite;
@@ -1721,9 +1721,9 @@
 }
 
 .login-node-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1754,7 +1754,7 @@
 .login-node-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1.5px;
   min-width: 0;
 }
 
@@ -1763,7 +1763,7 @@
 }
 
 .login-node-copy strong {
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 600;
   line-height: 1.2;
   color: #f8fafc;
@@ -1771,7 +1771,7 @@
 }
 
 .login-node-copy small {
-  font-size: 10.5px;
+  font-size: 10px;
   line-height: 1.2;
   color: #94a3b8;
   white-space: nowrap;
@@ -1784,10 +1784,10 @@
 }
 
 .login-drift-tag {
-  padding: 2px 8px;
-  border-radius: 6px;
+  padding: 1.5px 6.5px;
+  border-radius: 5px;
   font-family: var(--ud-font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 500;
   color: #6ee7b7;
   background: rgba(16, 185, 129, 0.16);
@@ -1798,21 +1798,21 @@
 
 /* 视窗底栏：左侧能力标签 + 右侧悬停动态说明 */
 .login-window-foot {
-  padding: 10px 18px;
+  padding: 8px 14px;
   background: rgba(2, 6, 23, 0.58);
   border-top: 1px solid rgba(51, 65, 85, 0.5);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .login-foot-metrics {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-family: var(--ud-font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   color: rgba(203, 213, 225, 0.85);
   flex-shrink: 0;
 }

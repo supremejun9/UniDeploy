@@ -235,86 +235,86 @@ export default function LoginPage() {
                 <div className="login-dag-viewport">
                   <div className="login-dag-stage">
                     <svg
-                      viewBox="0 0 530 248"
+                      viewBox="0 0 446 188"
                       className="login-dag-svg"
                       role="img"
                       aria-label="交付闭环拓扑：构建归档、变更门禁、K8s 与主机编排、漂移自动收敛回填"
                     >
                       {/* 1. 静态暗底光纤轨道 */}
-                      <path d="M 146 78 L 184 78" className="login-fiber-base" />
-                      <path d="M 330 78 C 349 78, 349 37, 368 37" className="login-fiber-base" />
-                      <path d="M 330 78 C 349 78, 349 119, 368 119" className="login-fiber-base" />
+                      <path d="M 124 59 L 154 59" className="login-fiber-base" />
+                      <path d="M 280 59 C 295 59, 295 28, 310 28" className="login-fiber-base" />
+                      <path d="M 280 59 C 295 59, 295 90, 310 90" className="login-fiber-base" />
                       <path
-                        d="M 514 37 Q 525 37 525 50 L 525 196 Q 525 208 514 208"
+                        d="M 434 28 Q 443 28 443 38 L 443 149 Q 443 159 434 159"
                         className="login-fiber-base is-bus"
                       />
                       <path
-                        d="M 514 119 Q 525 119 525 132 L 525 196 Q 525 208 514 208"
+                        d="M 434 90 Q 443 90 443 100 L 443 149 Q 443 159 434 159"
                         className="login-fiber-base is-bus"
                       />
                       <path
-                        d="M 222 208 L 91 208 Q 73 208 73 190 L 73 108"
+                        d="M 186 159 L 76 159 Q 62 159 62 145 L 62 82"
                         className="login-fiber-return-base"
                       />
 
-                      {/* 2. 四拍动态单彗星流光脉冲（无高饱和紫色，统一冷蓝 → 翡翠绿闭环） */}
+                      {/* 2. 四拍动态单彗星流光脉冲（冷蓝 → 翡翠绿闭环） */}
                       <path
-                        d="M 146 78 L 184 78"
+                        d="M 124 59 L 154 59"
                         pathLength={100}
                         className="login-fiber-comet is-c1"
                       />
                       <path
-                        d="M 330 78 C 349 78, 349 37, 368 37"
+                        d="M 280 59 C 295 59, 295 28, 310 28"
                         pathLength={100}
                         className="login-fiber-comet is-c2-k8s"
                       />
                       <path
-                        d="M 330 78 C 349 78, 349 119, 368 119"
+                        d="M 280 59 C 295 59, 295 90, 310 90"
                         pathLength={100}
                         className="login-fiber-comet is-c2-host"
                       />
                       <path
-                        d="M 514 37 Q 525 37 525 50 L 525 196 Q 525 208 514 208"
+                        d="M 434 28 Q 443 28 443 38 L 443 149 Q 443 159 434 159"
                         pathLength={100}
                         className="login-fiber-comet is-c3"
                       />
                       <path
-                        d="M 514 119 Q 525 119 525 132 L 525 196 Q 525 208 514 208"
+                        d="M 434 90 Q 443 90 443 100 L 443 149 Q 443 159 434 159"
                         pathLength={100}
                         className="login-fiber-comet is-c3"
                       />
                       <path
-                        d="M 222 208 L 91 208 Q 73 208 73 190 L 73 108"
+                        d="M 186 159 L 76 159 Q 62 159 62 145 L 62 82"
                         pathLength={100}
                         className="login-fiber-comet is-c4"
                       />
 
                       {/* 3. 精工双环光纤端口（Socket Ports） */}
-                      <circle cx="146" cy="78" r="3.8" className="login-socket is-blue" />
-                      <circle cx="146" cy="78" r="1.5" fill="#60a5fa" />
-                      <circle cx="73" cy="108" r="3.8" className="login-socket is-emerald" />
-                      <circle cx="73" cy="108" r="1.5" fill="#34d399" />
+                      <circle cx="124" cy="59" r="3.3" className="login-socket is-blue" />
+                      <circle cx="124" cy="59" r="1.3" fill="#60a5fa" />
+                      <circle cx="62" cy="82" r="3.3" className="login-socket is-emerald" />
+                      <circle cx="62" cy="82" r="1.3" fill="#34d399" />
 
-                      <circle cx="184" cy="78" r="3.8" className="login-socket is-amber" />
-                      <circle cx="184" cy="78" r="1.5" fill="#fbbf24" />
-                      <circle cx="330" cy="78" r="3.8" className="login-socket is-amber" />
-                      <circle cx="330" cy="78" r="1.5" fill="#fbbf24" />
+                      <circle cx="154" cy="59" r="3.3" className="login-socket is-amber" />
+                      <circle cx="154" cy="59" r="1.3" fill="#fbbf24" />
+                      <circle cx="280" cy="59" r="3.3" className="login-socket is-amber" />
+                      <circle cx="280" cy="59" r="1.3" fill="#fbbf24" />
 
-                      <circle cx="368" cy="37" r="3.8" className="login-socket is-emerald" />
-                      <circle cx="368" cy="37" r="1.5" fill="#34d399" />
-                      <circle cx="514" cy="37" r="3.4" className="login-socket is-emerald" />
+                      <circle cx="310" cy="28" r="3.3" className="login-socket is-emerald" />
+                      <circle cx="310" cy="28" r="1.3" fill="#34d399" />
+                      <circle cx="434" cy="28" r="3" className="login-socket is-emerald" />
 
-                      <circle cx="368" cy="119" r="3.8" className="login-socket is-sky" />
-                      <circle cx="368" cy="119" r="1.5" fill="#38bdf8" />
-                      <circle cx="514" cy="119" r="3.4" className="login-socket is-sky" />
+                      <circle cx="310" cy="90" r="3.3" className="login-socket is-sky" />
+                      <circle cx="310" cy="90" r="1.3" fill="#38bdf8" />
+                      <circle cx="434" cy="90" r="3" className="login-socket is-sky" />
 
-                      <circle cx="514" cy="208" r="3.8" className="login-socket is-emerald" />
-                      <circle cx="514" cy="208" r="1.5" fill="#34d399" />
-                      <circle cx="222" cy="208" r="3.8" className="login-socket is-emerald" />
-                      <circle cx="222" cy="208" r="1.5" fill="#34d399" />
+                      <circle cx="434" cy="159" r="3.3" className="login-socket is-emerald" />
+                      <circle cx="434" cy="159" r="1.3" fill="#34d399" />
+                      <circle cx="186" cy="159" r="3.3" className="login-socket is-emerald" />
+                      <circle cx="186" cy="159" r="1.3" fill="#34d399" />
 
-                      <text x="86" y="196" className="login-return-caption">
-                        ↺ GitOps 声明式回填闭环
+                      <text x="72" y="149" className="login-return-caption">
+                        ↺ GitOps 回填闭环
                       </text>
                     </svg>
 
@@ -324,7 +324,7 @@ export default function LoginPage() {
                       onMouseEnter={() => setStageHint(STAGE_HINTS.build)}
                     >
                       <div className="login-node-icon is-blue" aria-hidden="true">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                           <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
                           <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
                           <line x1="12" y1="22.08" x2="12" y2="12" />
@@ -342,7 +342,7 @@ export default function LoginPage() {
                       onMouseEnter={() => setStageHint(STAGE_HINTS.gate)}
                     >
                       <div className="login-node-icon is-amber" aria-hidden="true">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
                           <path d="m9 12 2 2 4-4" />
                         </svg>
@@ -359,7 +359,7 @@ export default function LoginPage() {
                       onMouseEnter={() => setStageHint(STAGE_HINTS.k8s)}
                     >
                       <div className="login-node-icon is-emerald" aria-hidden="true">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                           <circle cx="12" cy="12" r="3" />
                           <path d="M12 3v6" />
                           <path d="M12 15v6" />
@@ -379,7 +379,7 @@ export default function LoginPage() {
                       onMouseEnter={() => setStageHint(STAGE_HINTS.host)}
                     >
                       <div className="login-node-icon is-sky" aria-hidden="true">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                           <rect x="2" y="3" width="20" height="7" rx="2" />
                           <rect x="2" y="14" width="20" height="7" rx="2" />
                           <circle cx="6" cy="6.5" r="1" />
@@ -398,7 +398,7 @@ export default function LoginPage() {
                       onMouseEnter={() => setStageHint(STAGE_HINTS.drift)}
                     >
                       <div className="login-node-icon is-emerald" aria-hidden="true">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                           <path d="M17 2l4 4-4 4" />
                           <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
                           <path d="M7 22l-4-4 4-4" />
@@ -407,7 +407,7 @@ export default function LoginPage() {
                       </div>
                       <div className="login-node-copy is-flex-1">
                         <strong>漂移自动收敛</strong>
-                        <small>集群状态与声明清单双向回填</small>
+                        <small>实态巡检与声明清单回填</small>
                       </div>
                       <span className="login-drift-tag">Live → Git</span>
                     </div>
