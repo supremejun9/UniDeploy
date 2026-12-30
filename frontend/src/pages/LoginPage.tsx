@@ -24,6 +24,16 @@ const RELAY_STEPS = [
   { key: 's4', label: '04 回填', cls: 'is-s4' },
 ] as const
 
+const DEFAULT_STAGE_HINT = '悬停节点查看交付链路职责'
+
+const STAGE_HINTS = {
+  build: 'BuildKit 容器镜像隔离构建与可追溯制品版本归档',
+  gate: '生产环境多级人工审批、SLA 策略准入与发布窗口管控',
+  k8s: 'ArgoCD 声明式多集群应用同步与工作负载健康收敛',
+  host: '主机集群批次滚动发布、脚本编排与服务探活校验',
+  drift: '实时比对集群实态与 Git 清单差异，双向回填收敛漂移',
+} as const
+
 // 展示版本号：构建时可用 VITE_APP_VERSION 覆盖，默认跟随发布版本
 const APP_VERSION = import.meta.env.VITE_APP_VERSION ?? 'v2.6.0'
 
@@ -48,6 +58,7 @@ export default function LoginPage() {
   const [phase, setPhase] = useState<LoginPhase>('idle')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [remember, setRemember] = useState(() => !!localStorage.getItem(REMEMBER_KEY))
+  const [stageHint, setStageHint] = useState<string>(DEFAULT_STAGE_HINT)
   const redirectTimerRef = useRef<number | null>(null)
   const brandRef = useRef<HTMLDivElement | null>(null)
 
@@ -65,19 +76,15 @@ export default function LoginPage() {
     const ny = (y / rect.height - 0.5) * 2
     el.style.setProperty('--mx', `${x.toFixed(1)}px`)
     el.style.setProperty('--my', `${y.toFixed(1)}px`)
-    el.style.setProperty('--px-back', `${(-nx * 3.5).toFixed(1)}px`)
-    el.style.setProperty('--py-back', `${(-ny * 3.5).toFixed(1)}px`)
-    el.style.setProperty('--px-front', `${(nx * 8.5).toFixed(1)}px`)
-    el.style.setProperty('--py-front', `${(ny * 8.5).toFixed(1)}px`)
+    el.style.setProperty('--px-card', `${(-nx * 3).toFixed(1)}px`)
+    el.style.setProperty('--py-card', `${(-ny * 3).toFixed(1)}px`)
   }
 
   const handleBrandMouseLeave = () => {
     const el = brandRef.current
     if (!el) return
-    el.style.setProperty('--px-back', '0px')
-    el.style.setProperty('--py-back', '0px')
-    el.style.setProperty('--px-front', '0px')
-    el.style.setProperty('--py-front', '0px')
+    el.style.setProperty('--px-card', '0px')
+    el.style.setProperty('--py-card', '0px')
   }
 
   useEffect(() => {
@@ -187,10 +194,13 @@ export default function LoginPage() {
             </Typography.Text>
           </div>
 
-          {/* 双平面 3D 视差舞台：后景 1px 流光边 DAG 拓扑主窗 + 右下前景悬浮漂移自动收敛卡 */}
+          {/* 一体化规整 DAG 闭环拓扑卡（冷石板蓝 + 翡翠绿克制配色，0 误差锁死光纤端口 + 悬停链路职责交互） */}
           <div className="login-showcase-stage login-stagger-3">
-            <div className="login-parallax-back login-border-beam">
-              <div className="login-dag-window">
+            <div className="login-parallax-card login-border-beam">
+              <div
+                className="login-dag-window"
+                onMouseLeave={() => setStageHint(DEFAULT_STAGE_HINT)}
+              >
                 <div className="login-window-bar">
                   <div className="login-window-title">
                     <svg
@@ -223,82 +233,96 @@ export default function LoginPage() {
                 <div className="login-dag-viewport">
                   <div className="login-dag-stage">
                     <svg
-                      viewBox="0 0 510 204"
+                      viewBox="0 0 530 248"
                       className="login-dag-svg"
                       role="img"
                       aria-label="交付闭环拓扑：构建归档、变更门禁、K8s 与主机编排、漂移自动收敛回填"
                     >
                       {/* 1. 静态暗底光纤轨道 */}
-                      <path d="M 142 82 L 176 82" className="login-fiber-base" />
-                      <path d="M 316 82 C 334 82, 334 39, 352 39" className="login-fiber-base" />
-                      <path d="M 316 82 C 334 82, 334 125, 352 125" className="login-fiber-base" />
-                      <path d="M 492 39 Q 503 39 503 52 L 503 204" className="login-fiber-base is-bus" />
-                      <path d="M 492 125 Q 503 125 503 138 L 503 204" className="login-fiber-base is-bus" />
+                      <path d="M 146 78 L 184 78" className="login-fiber-base" />
+                      <path d="M 330 78 C 349 78, 349 37, 368 37" className="login-fiber-base" />
+                      <path d="M 330 78 C 349 78, 349 119, 368 119" className="login-fiber-base" />
                       <path
-                        d="M 252 186 L 87 186 Q 71 186 71 170 L 71 114"
+                        d="M 514 37 Q 525 37 525 50 L 525 196 Q 525 208 514 208"
+                        className="login-fiber-base is-bus"
+                      />
+                      <path
+                        d="M 514 119 Q 525 119 525 132 L 525 196 Q 525 208 514 208"
+                        className="login-fiber-base is-bus"
+                      />
+                      <path
+                        d="M 222 208 L 91 208 Q 73 208 73 190 L 73 108"
                         className="login-fiber-return-base"
                       />
 
-                      {/* 2. 四拍动态单彗星流光脉冲 */}
+                      {/* 2. 四拍动态单彗星流光脉冲（无高饱和紫色，统一冷蓝 → 翡翠绿闭环） */}
                       <path
-                        d="M 142 82 L 176 82"
+                        d="M 146 78 L 184 78"
                         pathLength={100}
                         className="login-fiber-comet is-c1"
                       />
                       <path
-                        d="M 316 82 C 334 82, 334 39, 352 39"
+                        d="M 330 78 C 349 78, 349 37, 368 37"
                         pathLength={100}
                         className="login-fiber-comet is-c2-k8s"
                       />
                       <path
-                        d="M 316 82 C 334 82, 334 125, 352 125"
+                        d="M 330 78 C 349 78, 349 119, 368 119"
                         pathLength={100}
                         className="login-fiber-comet is-c2-host"
                       />
                       <path
-                        d="M 492 39 Q 503 39 503 52 L 503 204"
+                        d="M 514 37 Q 525 37 525 50 L 525 196 Q 525 208 514 208"
                         pathLength={100}
                         className="login-fiber-comet is-c3"
                       />
                       <path
-                        d="M 492 125 Q 503 125 503 138 L 503 204"
+                        d="M 514 119 Q 525 119 525 132 L 525 196 Q 525 208 514 208"
                         pathLength={100}
                         className="login-fiber-comet is-c3"
                       />
                       <path
-                        d="M 252 186 L 87 186 Q 71 186 71 170 L 71 114"
+                        d="M 222 208 L 91 208 Q 73 208 73 190 L 73 108"
                         pathLength={100}
                         className="login-fiber-comet is-c4"
                       />
 
                       {/* 3. 精工双环光纤端口（Socket Ports） */}
-                      <circle cx="142" cy="82" r="4" className="login-socket is-blue" />
-                      <circle cx="142" cy="82" r="1.6" fill="#60a5fa" />
-                      <circle cx="71" cy="112" r="4" className="login-socket is-violet" />
-                      <circle cx="71" cy="112" r="1.6" fill="#c084fc" />
+                      <circle cx="146" cy="78" r="3.8" className="login-socket is-blue" />
+                      <circle cx="146" cy="78" r="1.5" fill="#60a5fa" />
+                      <circle cx="73" cy="108" r="3.8" className="login-socket is-emerald" />
+                      <circle cx="73" cy="108" r="1.5" fill="#34d399" />
 
-                      <circle cx="176" cy="82" r="4" className="login-socket is-amber" />
-                      <circle cx="176" cy="82" r="1.6" fill="#fbbf24" />
-                      <circle cx="316" cy="82" r="4" className="login-socket is-amber" />
-                      <circle cx="316" cy="82" r="1.6" fill="#fbbf24" />
+                      <circle cx="184" cy="78" r="3.8" className="login-socket is-amber" />
+                      <circle cx="184" cy="78" r="1.5" fill="#fbbf24" />
+                      <circle cx="330" cy="78" r="3.8" className="login-socket is-amber" />
+                      <circle cx="330" cy="78" r="1.5" fill="#fbbf24" />
 
-                      <circle cx="352" cy="39" r="4" className="login-socket is-emerald" />
-                      <circle cx="352" cy="39" r="1.6" fill="#34d399" />
-                      <circle cx="492" cy="39" r="3.5" className="login-socket is-violet" />
+                      <circle cx="368" cy="37" r="3.8" className="login-socket is-emerald" />
+                      <circle cx="368" cy="37" r="1.5" fill="#34d399" />
+                      <circle cx="514" cy="37" r="3.4" className="login-socket is-emerald" />
 
-                      <circle cx="352" cy="125" r="4" className="login-socket is-sky" />
-                      <circle cx="352" cy="125" r="1.6" fill="#38bdf8" />
-                      <circle cx="492" cy="125" r="3.5" className="login-socket is-violet" />
+                      <circle cx="368" cy="119" r="3.8" className="login-socket is-sky" />
+                      <circle cx="368" cy="119" r="1.5" fill="#38bdf8" />
+                      <circle cx="514" cy="119" r="3.4" className="login-socket is-sky" />
 
-                      <text x="114" y="178" className="login-return-caption">
+                      <circle cx="514" cy="208" r="3.8" className="login-socket is-emerald" />
+                      <circle cx="514" cy="208" r="1.5" fill="#34d399" />
+                      <circle cx="222" cy="208" r="3.8" className="login-socket is-emerald" />
+                      <circle cx="222" cy="208" r="1.5" fill="#34d399" />
+
+                      <text x="86" y="196" className="login-return-caption">
                         ↺ GitOps 声明式回填闭环
                       </text>
                     </svg>
 
                     {/* 节点 01：构建归档 */}
-                    <div className="login-dag-node is-n1">
+                    <div
+                      className="login-dag-node is-n1"
+                      onMouseEnter={() => setStageHint(STAGE_HINTS.build)}
+                    >
                       <div className="login-node-icon is-blue" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                           <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
                           <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
                           <line x1="12" y1="22.08" x2="12" y2="12" />
@@ -311,23 +335,29 @@ export default function LoginPage() {
                     </div>
 
                     {/* 节点 02：变更门禁 */}
-                    <div className="login-dag-node is-n2">
+                    <div
+                      className="login-dag-node is-n2"
+                      onMouseEnter={() => setStageHint(STAGE_HINTS.gate)}
+                    >
                       <div className="login-node-icon is-amber" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
                           <path d="m9 12 2 2 4-4" />
                         </svg>
                       </div>
                       <div className="login-node-copy">
                         <strong>变更门禁</strong>
-                        <small>SLA 审批把关</small>
+                        <small>SLA 审批策略</small>
                       </div>
                     </div>
 
                     {/* 节点 03A：K8s 编排 */}
-                    <div className="login-dag-node is-n3-k8s">
+                    <div
+                      className="login-dag-node is-n3-k8s"
+                      onMouseEnter={() => setStageHint(STAGE_HINTS.k8s)}
+                    >
                       <div className="login-node-icon is-emerald" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                           <circle cx="12" cy="12" r="3" />
                           <path d="M12 3v6" />
                           <path d="M12 15v6" />
@@ -342,9 +372,12 @@ export default function LoginPage() {
                     </div>
 
                     {/* 节点 03B：主机同步 */}
-                    <div className="login-dag-node is-n3-host">
+                    <div
+                      className="login-dag-node is-n3-host"
+                      onMouseEnter={() => setStageHint(STAGE_HINTS.host)}
+                    >
                       <div className="login-node-icon is-sky" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                           <rect x="2" y="3" width="20" height="7" rx="2" />
                           <rect x="2" y="14" width="20" height="7" rx="2" />
                           <circle cx="6" cy="6.5" r="1" />
@@ -356,10 +389,30 @@ export default function LoginPage() {
                         <small>批次滚动编排</small>
                       </div>
                     </div>
+
+                    {/* 节点 04：收拢在卡片右下网格内的翡翠绿漂移自动收敛节点 */}
+                    <div
+                      className="login-dag-node is-n4-drift"
+                      onMouseEnter={() => setStageHint(STAGE_HINTS.drift)}
+                    >
+                      <div className="login-node-icon is-emerald" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M17 2l4 4-4 4" />
+                          <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+                          <path d="M7 22l-4-4 4-4" />
+                          <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+                        </svg>
+                      </div>
+                      <div className="login-node-copy is-flex-1">
+                        <strong>漂移自动收敛</strong>
+                        <small>集群状态与声明清单双向回填</small>
+                      </div>
+                      <span className="login-drift-tag">Live → Git</span>
+                    </div>
                   </div>
                 </div>
 
-                {/* 主窗底栏：左置半宽能力区，右侧留给前景悬浮卡专属泊位，零文字遮挡 */}
+                {/* 底栏：左侧能力锚点 + 右侧悬停动态职责说明 */}
                 <div className="login-window-foot">
                   <div className="login-foot-metrics">
                     <span className="login-foot-metric">
@@ -374,27 +427,7 @@ export default function LoginPage() {
                       DORA 效能度量
                     </span>
                   </div>
-                </div>
-              </div>
-            </div>
-
-            {/* 前景平面：04 漂移自动收敛悬浮毛玻璃卡（反向更大视差形成真实双层 3D 景深） */}
-            <div className="login-parallax-front login-stagger-4">
-              <div className="login-drift-toast">
-                <div className="login-node-icon is-violet is-lg" aria-hidden="true">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M3 12a9 9 0 0 1 15-6.7L21 8" />
-                    <path d="M21 3v5h-5" />
-                    <path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
-                    <path d="M3 21v-5h5" />
-                  </svg>
-                </div>
-                <div className="login-drift-copy">
-                  <div className="login-drift-head">
-                    <strong>漂移自动收敛</strong>
-                    <span className="login-drift-tag">Live → Git</span>
-                  </div>
-                  <small>集群实态巡检与声明清单双向回填</small>
+                  <span className="login-foot-hint">{stageHint}</span>
                 </div>
               </div>
             </div>
@@ -406,27 +439,14 @@ export default function LoginPage() {
             <SafetyCertificateOutlined />
             <span>HttpOnly 会话保护 · RBAC 细粒度鉴权</span>
           </div>
-          <span className="login-version">{APP_VERSION}</span>
+          <span className="login-version-badge">{APP_VERSION}</span>
         </div>
       </div>
 
-      {/* 右侧表单区：跟随浅/暗主题，加入微弱天光晕染与精工细节呼应 */}
+      {/* 右侧表单区（46%）：对称底栏收口 + 右下分段式浅/暗主题切换器 */}
       <div className="login-panel">
         <div className="login-panel-ambient" aria-hidden="true" />
-
-        <div className="login-theme-bar">
-          <Button
-            type="text"
-            size="small"
-            data-testid="login-theme-toggle"
-            aria-label={isDark ? '切换为浅色主题' : '切换为暗色主题'}
-            icon={isDark ? <SunOutlined /> : <MoonOutlined />}
-            onClick={() => setThemeMode(isDark ? 'light' : 'dark')}
-            className="login-theme-btn"
-          >
-            {isDark ? '浅色模式' : '暗色模式'}
-          </Button>
-        </div>
+        <div className="login-panel-top-spacer" aria-hidden="true" />
 
         <div className="login-form-col login-stagger-2">
           <div className="login-form-head">
@@ -492,7 +512,7 @@ export default function LoginPage() {
                 <Checkbox checked={remember} onChange={(e) => setRemember(e.target.checked)}>
                   <span style={{ fontSize: 12.5 }}>记住账号</span>
                 </Checkbox>
-                <span className="login-session-hint">仅记住本机用户名</span>
+                <span className="login-session-hint">仅填充本机用户名，不保存凭据</span>
               </div>
             </Form.Item>
             <Form.Item style={{ marginBottom: 12 }}>
@@ -534,7 +554,7 @@ export default function LoginPage() {
 
           {publicConfig?.oauth2_enabled && (
             <>
-              <Divider plain style={{ margin: '14px 0' }}>
+              <Divider plain style={{ margin: '16px 0 14px' }}>
                 <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary)' }}>或使用企业身份认证</span>
               </Divider>
               <Button block href={oauth2LoginURL} className="login-sso-btn">
@@ -542,13 +562,36 @@ export default function LoginPage() {
               </Button>
             </>
           )}
-
-          <div className="login-copyright">
-            <span className="login-copyright-line" aria-hidden="true" />
-            <span>UniDeploy Cloud Native Delivery Platform</span>
-            <span className="login-copyright-line" aria-hidden="true" />
-          </div>
         </div>
+
+        <footer className="login-panel-footer">
+          <span className="login-platform-name">UniDeploy Cloud Native Delivery Platform</span>
+
+          <div className="login-theme-segmented" role="group" aria-label="主题模式切换">
+            <button
+              type="button"
+              data-testid={isDark ? 'login-theme-toggle' : undefined}
+              aria-pressed={!isDark}
+              aria-label="切换为浅色主题"
+              onClick={() => setThemeMode('light')}
+              className={`login-theme-seg-btn ${!isDark ? 'is-active' : ''}`}
+            >
+              <SunOutlined />
+              <span>浅色</span>
+            </button>
+            <button
+              type="button"
+              data-testid={!isDark ? 'login-theme-toggle' : undefined}
+              aria-pressed={isDark}
+              aria-label="切换为暗色主题"
+              onClick={() => setThemeMode('dark')}
+              className={`login-theme-seg-btn ${isDark ? 'is-active' : ''}`}
+            >
+              <MoonOutlined />
+              <span>暗色</span>
+            </button>
+          </div>
+        </footer>
       </div>
     </div>
   )

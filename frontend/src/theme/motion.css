@@ -1116,7 +1116,7 @@
   color: var(--ud-text-secondary);
 }
 
-/* ---- 登录页（方案 B Pro）：左深海极光双层 3D 视差 DAG 交付闭环画布 + 右质感对齐表单 ---- */
+/* ---- 登录页（融合精修版）：54:46 黄金分栏 · 冷石板蓝+翡翠绿闭环 DAG · 对称底栏分段式主题切换 ---- */
 .login-root {
   display: flex;
   min-height: 100vh;
@@ -1126,50 +1126,50 @@
 }
 
 .login-brand {
-  flex: 0 0 50%;
-  max-width: 50%;
+  flex: 0 0 54%;
+  max-width: 54%;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 42px 52px;
+  padding: 40px 54px;
   position: relative;
   z-index: 1;
   overflow: hidden;
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
-  background: linear-gradient(180deg, #030816 0%, #091122 54%, #0e172a 100%);
+  border-right: 1px solid rgba(148, 163, 184, 0.14);
+  background: linear-gradient(148deg, #0b1324 0%, #101c33 52%, #0c1425 100%);
 }
 
-/* 双极光错相缓慢呼吸视差层 */
+/* 双极光错相缓慢呼吸层（克制冷蓝 + 翡翠绿，零霓虹紫） */
 .login-aurora-tl,
 .login-aurora-br {
   position: absolute;
   border-radius: 50%;
   pointer-events: none;
   z-index: 0;
-  filter: blur(36px);
+  filter: blur(44px);
 }
 
 .login-aurora-tl {
   top: -112px;
   left: -96px;
-  width: 520px;
-  height: 480px;
-  background: radial-gradient(circle, rgba(37, 99, 235, 0.34) 0%, rgba(37, 99, 235, 0) 70%);
-  animation: ud-aurora-tl 14s ease-in-out infinite;
+  width: 480px;
+  height: 440px;
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.24) 0%, rgba(37, 99, 235, 0) 70%);
+  animation: ud-aurora-tl 15s ease-in-out infinite;
 }
 
 .login-aurora-br {
-  bottom: -128px;
+  bottom: -120px;
   right: -80px;
-  width: 500px;
-  height: 440px;
+  width: 460px;
+  height: 420px;
   background: radial-gradient(
     circle,
-    rgba(16, 185, 129, 0.19) 0%,
-    rgba(14, 165, 233, 0.08) 48%,
+    rgba(16, 185, 129, 0.16) 0%,
+    rgba(14, 165, 233, 0.06) 48%,
     transparent 72%
   );
-  animation: ud-aurora-br 18s ease-in-out infinite;
+  animation: ud-aurora-br 19s ease-in-out infinite;
 }
 
 @keyframes ud-aurora-tl {
@@ -1284,9 +1284,11 @@
   border-radius: 999px;
   font-family: var(--ud-font-mono);
   font-size: 11.5px;
-  color: #cbd5e1;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-weight: 500;
+  color: #6ee7b7;
+  background: rgba(15, 23, 42, 0.68);
+  border: 1px solid rgba(52, 211, 153, 0.22);
+  backdrop-filter: blur(6px);
 }
 
 .login-engine-dot {
@@ -1294,8 +1296,8 @@
   height: 6px;
   border-radius: 50%;
   background: #34d399;
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
-  animation: ud-dot-pulse 2.4s ease-in-out infinite;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.75);
+  animation: ud-dot-pulse 2.6s ease-in-out infinite;
 }
 
 @keyframes ud-dot-pulse {
@@ -1307,15 +1309,15 @@
   display: none;
 }
 
-/* 居中主视觉区：消除原版偏左空黑 */
+/* 居中主视觉区 */
 .login-brand-body {
   margin: auto;
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 26px;
   width: 100%;
-  max-width: 556px;
-  padding: 24px 0;
+  max-width: 576px;
+  padding: 20px 0;
 }
 
 .login-hero {
@@ -1326,10 +1328,10 @@
 
 .login-brand .login-brand-title.ant-typography {
   margin: 0;
-  font-size: clamp(30px, 2.5vw, 38px);
+  font-size: clamp(32px, 2.6vw, 40px);
   font-weight: 700;
-  line-height: 1.22;
-  letter-spacing: -0.022em;
+  line-height: 1.2;
+  letter-spacing: -0.024em;
   color: #ffffff;
 }
 
@@ -1339,41 +1341,30 @@
 }
 
 .login-slogan-accent {
-  background: linear-gradient(92deg, #60a5fa 0%, #38bdf8 36%, #34d399 72%, #60a5fa 100%);
+  background: linear-gradient(92deg, #7dd3fc 0%, #60a5fa 42%, #6ee7b7 82%, #7dd3fc 100%);
   background-size: 200% auto;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: ud-slogan-shimmer 9s ease-in-out infinite;
+  animation: ud-slogan-shimmer 10s ease-in-out infinite;
 }
 
 .login-brand .login-hero-desc.ant-typography.ant-typography-secondary {
   display: block;
-  max-width: 496px;
-  font-size: 13.5px;
-  line-height: 1.7;
-  color: rgba(203, 213, 225, 0.76) !important;
+  max-width: 520px;
+  font-size: 14px;
+  line-height: 1.68;
+  color: rgba(203, 213, 225, 0.84) !important;
 }
 
-/* ==================== 双平面 3D 视差 DAG 拓扑主舞台 ==================== */
+/* ==================== 一体化规整 DAG 拓扑视窗 ==================== */
 .login-showcase-stage {
   position: relative;
-  padding-bottom: 16px;
 }
 
-.login-parallax-back {
-  transform: translate3d(var(--px-back, 0px), var(--py-back, 0px), 0);
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
-}
-
-.login-parallax-front {
-  position: absolute;
-  right: -10px;
-  bottom: -6px;
-  z-index: 20;
-  transform: translate3d(var(--px-front, 0px), var(--py-front, 0px), 0);
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+.login-parallax-card {
+  transform: translate3d(var(--px-card, 0px), var(--py-card, 0px), 0);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
 
@@ -1388,9 +1379,9 @@
   padding: 1px;
   border-radius: 18px;
   overflow: hidden;
-  background: rgba(148, 163, 184, 0.17);
+  background: rgba(148, 163, 184, 0.2);
   box-shadow:
-    0 28px 60px -14px rgba(2, 6, 23, 0.72),
+    0 24px 52px -14px rgba(2, 6, 23, 0.65),
     0 0 1px rgba(255, 255, 255, 0.12);
 }
 
@@ -1405,12 +1396,12 @@
   background: conic-gradient(
     from 0deg,
     transparent 0deg,
-    transparent 285deg,
-    rgba(96, 165, 250, 0.6) 326deg,
-    rgba(52, 211, 153, 0.9) 348deg,
+    transparent 292deg,
+    rgba(96, 165, 250, 0.5) 330deg,
+    rgba(52, 211, 153, 0.82) 350deg,
     transparent 360deg
   );
-  animation: ud-spin-beam 10s linear infinite;
+  animation: ud-spin-beam 11s linear infinite;
 }
 
 .login-dag-window {
@@ -1418,8 +1409,8 @@
   z-index: 1;
   border-radius: 17px;
   overflow: hidden;
-  background: linear-gradient(180deg, rgba(13, 21, 39, 0.95) 0%, rgba(7, 12, 24, 0.97) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.92) 0%, rgba(10, 17, 32, 0.96) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
   backdrop-filter: blur(16px);
 }
 
@@ -1428,9 +1419,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 16px;
-  background: rgba(15, 23, 42, 0.55);
-  border-bottom: 1px solid rgba(51, 65, 85, 0.6);
+  padding: 11px 18px;
+  background: rgba(30, 41, 59, 0.36);
+  border-bottom: 1px solid rgba(71, 85, 105, 0.45);
 }
 
 .login-window-title {
@@ -1440,29 +1431,29 @@
   font-family: var(--ud-font-mono);
   font-size: 12px;
   font-weight: 600;
-  color: #e2e8f0;
+  color: #f1f5f9;
 }
 
 .login-window-title svg {
-  color: #60a5fa;
+  color: #38bdf8;
   flex-shrink: 0;
 }
 
-/* 顶栏四阶段实时节拍轨 */
+/* 顶栏四阶段实时节拍轨（04 回填统一为翡翠绿） */
 .login-step-rail {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   padding: 2px;
   border-radius: 8px;
-  background: rgba(2, 6, 23, 0.7);
-  border: 1px solid rgba(30, 41, 59, 0.9);
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(51, 65, 85, 0.65);
   font-family: var(--ud-font-mono);
   font-size: 10.5px;
 }
 
 .login-step-pill {
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 6px;
   border: 1px solid transparent;
   color: #64748b;
@@ -1470,20 +1461,20 @@
 }
 
 @keyframes ud-step-1 {
-  0%, 22%, 97%, 100% { color: #ffffff; border-color: rgba(96, 165, 250, 0.6); background: rgba(37, 99, 235, 0.32); }
+  0%, 22%, 97%, 100% { color: #e0f2fe; border-color: rgba(96, 165, 250, 0.5); background: rgba(37, 99, 235, 0.28); }
   26%, 94% { color: #64748b; border-color: transparent; background: transparent; }
 }
 @keyframes ud-step-2 {
   0%, 23%, 49%, 100% { color: #64748b; border-color: transparent; background: transparent; }
-  26%, 46% { color: #fde68a; border-color: rgba(251, 191, 36, 0.45); background: rgba(245, 158, 11, 0.2); }
+  26%, 46% { color: #fef3c7; border-color: rgba(251, 191, 36, 0.42); background: rgba(245, 158, 11, 0.18); }
 }
 @keyframes ud-step-3 {
   0%, 48%, 74%, 100% { color: #64748b; border-color: transparent; background: transparent; }
-  51%, 71% { color: #a7f3d0; border-color: rgba(52, 211, 153, 0.45); background: rgba(16, 185, 129, 0.2); }
+  51%, 71% { color: #e0f2fe; border-color: rgba(56, 189, 248, 0.45); background: rgba(14, 165, 233, 0.2); }
 }
 @keyframes ud-step-4 {
   0%, 72%, 98%, 100% { color: #64748b; border-color: transparent; background: transparent; }
-  75%, 95% { color: #ddd6fe; border-color: rgba(167, 139, 250, 0.5); background: rgba(139, 92, 246, 0.24); }
+  75%, 95% { color: #d1fae5; border-color: rgba(52, 211, 153, 0.48); background: rgba(16, 185, 129, 0.22); }
 }
 
 .login-step-pill.is-s1 { animation: ud-step-1 9.6s ease-in-out infinite; }
@@ -1491,17 +1482,17 @@
 .login-step-pill.is-s3 { animation: ud-step-3 9.6s ease-in-out infinite; }
 .login-step-pill.is-s4 { animation: ud-step-4 9.6s ease-in-out infinite; }
 
-/* DAG 画布：等比百分比锁定，任何分辨率下端口与卡片边框 0 偏移 */
+/* DAG 画布：530 × 248 等比百分比严格锁定，任何屏幕宽度下连线与端口 0 误差 */
 .login-dag-viewport {
-  padding: 18px 22px 10px;
-  background: rgba(6, 11, 23, 0.65);
+  padding: 18px 22px 16px;
+  background: rgba(8, 13, 26, 0.52);
 }
 
 .login-dag-stage {
   position: relative;
   width: 100%;
-  max-width: 510px;
-  aspect-ratio: 510 / 204;
+  max-width: 530px;
+  aspect-ratio: 530 / 248;
   margin: 0 auto;
 }
 
@@ -1516,24 +1507,24 @@
 }
 
 .login-fiber-base {
-  stroke: rgba(148, 163, 184, 0.22);
-  stroke-width: 1.6;
+  stroke: rgba(148, 163, 184, 0.24);
+  stroke-width: 1.5;
   fill: none;
 }
 
 .login-fiber-base.is-bus {
   stroke: rgba(148, 163, 184, 0.2);
-  stroke-width: 1.5;
+  stroke-width: 1.4;
 }
 
 .login-fiber-return-base {
-  stroke: rgba(139, 92, 246, 0.26);
-  stroke-width: 1.5;
-  stroke-dasharray: 3 4;
+  stroke: rgba(52, 211, 153, 0.28);
+  stroke-width: 1.45;
+  stroke-dasharray: 4 4;
   fill: none;
 }
 
-/* 四拍单彗星光纤脉冲（9.6s 完整闭环） */
+/* 四拍单彗星光纤脉冲（9.6s 完整闭环，翡翠绿回流，零紫色） */
 @keyframes ud-comet-1 {
   0%, 14% { stroke-dashoffset: 26; opacity: 0; }
   16% { opacity: 1; }
@@ -1565,13 +1556,13 @@
 }
 .login-fiber-comet.is-c1 {
   stroke: #60a5fa;
-  stroke-width: 2.6;
+  stroke-width: 2.5;
   stroke-dasharray: 26 200;
   animation: ud-comet-1 9.6s ease-in-out infinite;
 }
 .login-fiber-comet.is-c2-k8s {
   stroke: #34d399;
-  stroke-width: 2.6;
+  stroke-width: 2.5;
   stroke-dasharray: 24 200;
   animation: ud-comet-2 9.6s ease-in-out infinite;
 }
@@ -1582,30 +1573,29 @@
   animation: ud-comet-2 9.6s ease-in-out infinite;
 }
 .login-fiber-comet.is-c3 {
-  stroke: #a78bfa;
-  stroke-width: 2.4;
+  stroke: #34d399;
+  stroke-width: 2.3;
   stroke-dasharray: 22 200;
   animation: ud-comet-3 9.6s ease-in-out infinite;
 }
 .login-fiber-comet.is-c4 {
-  stroke: #c084fc;
-  stroke-width: 2.5;
+  stroke: #2dd4bf;
+  stroke-width: 2.4;
   stroke-dasharray: 22 200;
   animation: ud-comet-4 9.6s ease-in-out infinite;
 }
 
 .login-socket {
-  fill: #0b1326;
+  fill: #0c1527;
   stroke-width: 1.5;
 }
 .login-socket.is-blue { stroke: #60a5fa; }
 .login-socket.is-amber { stroke: #fbbf24; }
 .login-socket.is-emerald { stroke: #34d399; }
 .login-socket.is-sky { stroke: #38bdf8; }
-.login-socket.is-violet { stroke: #a78bfa; }
 
 .login-return-caption {
-  fill: rgba(196, 181, 253, 0.72);
+  fill: rgba(110, 231, 183, 0.8);
   font-family: var(--ud-font-mono);
   font-size: 10.5px;
 }
@@ -1618,82 +1608,114 @@
   gap: 10px;
   padding: 0 11px;
   border-radius: 12px;
-  background: linear-gradient(180deg, rgba(22, 33, 58, 0.92) 0%, rgba(13, 20, 37, 0.96) 100%);
+  cursor: default;
+  background: linear-gradient(180deg, rgba(30, 41, 59, 0.82) 0%, rgba(15, 23, 42, 0.92) 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 10px 24px -8px rgba(2, 6, 23, 0.65);
-  transition: transform 0.22s var(--ud-easing);
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 8px 20px -6px rgba(2, 6, 23, 0.55);
+  transition: transform 0.2s var(--ud-easing), border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .login-dag-node:hover {
   transform: translateY(-2px);
 }
 
-/* 百分比坐标严格对齐 510 × 204 画布 */
+/* 百分比坐标严格对齐 530 × 248 画布 */
 .login-dag-node.is-n1 {
   left: 0%;
-  top: calc(52 / 204 * 100%);
-  width: calc(142 / 510 * 100%);
-  height: calc(60 / 204 * 100%);
-  border: 1px solid rgba(96, 165, 250, 0.25);
+  top: calc(48 / 248 * 100%);
+  width: calc(146 / 530 * 100%);
+  height: calc(60 / 248 * 100%);
+  border: 1px solid rgba(96, 165, 250, 0.26);
   animation: ud-node-1 9.6s ease-in-out infinite;
 }
 
 .login-dag-node.is-n2 {
-  left: calc(176 / 510 * 100%);
-  top: calc(52 / 204 * 100%);
-  width: calc(140 / 510 * 100%);
-  height: calc(60 / 204 * 100%);
-  border: 1px solid rgba(251, 191, 36, 0.25);
+  left: calc(184 / 530 * 100%);
+  top: calc(48 / 248 * 100%);
+  width: calc(146 / 530 * 100%);
+  height: calc(60 / 248 * 100%);
+  border: 1px solid rgba(251, 191, 36, 0.24);
   animation: ud-node-2 9.6s ease-in-out infinite;
 }
 
 .login-dag-node.is-n3-k8s {
-  left: calc(352 / 510 * 100%);
-  top: calc(10 / 204 * 100%);
-  width: calc(140 / 510 * 100%);
-  height: calc(58 / 204 * 100%);
-  border: 1px solid rgba(52, 211, 153, 0.3);
+  left: calc(368 / 530 * 100%);
+  top: calc(8 / 248 * 100%);
+  width: calc(146 / 530 * 100%);
+  height: calc(58 / 248 * 100%);
+  border: 1px solid rgba(52, 211, 153, 0.34);
   animation: ud-node-3 9.6s ease-in-out infinite;
 }
 
 .login-dag-node.is-n3-host {
-  left: calc(352 / 510 * 100%);
-  top: calc(96 / 204 * 100%);
-  width: calc(140 / 510 * 100%);
-  height: calc(58 / 204 * 100%);
-  border: 1px solid rgba(56, 189, 248, 0.25);
-  animation: ud-node-3 9.6s ease-in-out infinite;
+  left: calc(368 / 530 * 100%);
+  top: calc(90 / 248 * 100%);
+  width: calc(146 / 530 * 100%);
+  height: calc(58 / 248 * 100%);
+  border: 1px solid rgba(56, 189, 248, 0.26);
+  animation: ud-node-3-sky 9.6s ease-in-out infinite;
+}
+
+/* 节点 04：收拢在卡片内部右下网格（翡翠绿渐变，无外挂凸出、无霓虹紫） */
+.login-dag-node.is-n4-drift {
+  left: calc(222 / 530 * 100%);
+  top: calc(178 / 248 * 100%);
+  width: calc(292 / 530 * 100%);
+  height: calc(60 / 248 * 100%);
+  padding: 0 13px;
+  background: linear-gradient(100deg, rgba(30, 41, 59, 0.92) 0%, rgba(6, 78, 59, 0.42) 100%);
+  border: 1px solid rgba(52, 211, 153, 0.38);
+  animation: ud-node-4 9.6s ease-in-out infinite;
 }
 
 @keyframes ud-node-1 {
   0%, 19%, 97%, 100% {
-    border-color: rgba(96, 165, 250, 0.82);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 24px -4px rgba(59, 130, 246, 0.45);
+    border-color: rgba(96, 165, 250, 0.78);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 22px -5px rgba(59, 130, 246, 0.4);
   }
   25%, 94% {
-    border-color: rgba(96, 165, 250, 0.22);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 24px -8px rgba(2, 6, 23, 0.65);
+    border-color: rgba(96, 165, 250, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 20px -6px rgba(2, 6, 23, 0.55);
   }
 }
 @keyframes ud-node-2 {
-  0%, 23%, 49%, 100% { border-color: rgba(251, 191, 36, 0.22); }
+  0%, 23%, 49%, 100% { border-color: rgba(251, 191, 36, 0.24); }
   27%, 43% {
-    border-color: rgba(251, 191, 36, 0.82);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 24px -4px rgba(245, 158, 11, 0.4);
+    border-color: rgba(251, 191, 36, 0.76);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 22px -5px rgba(245, 158, 11, 0.35);
   }
 }
 @keyframes ud-node-3 {
-  0%, 48%, 74%, 100% { border-color: rgba(52, 211, 153, 0.24); }
+  0%, 48%, 74%, 100% { border-color: rgba(52, 211, 153, 0.3); }
   52%, 68% {
-    border-color: rgba(52, 211, 153, 0.85);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 26px -4px rgba(16, 185, 129, 0.44);
+    border-color: rgba(52, 211, 153, 0.82);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 24px -5px rgba(16, 185, 129, 0.4);
+  }
+}
+@keyframes ud-node-3-sky {
+  0%, 48%, 74%, 100% { border-color: rgba(56, 189, 248, 0.25); }
+  52%, 68% {
+    border-color: rgba(56, 189, 248, 0.78);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 22px -5px rgba(14, 165, 233, 0.36);
+  }
+}
+@keyframes ud-node-4 {
+  0%, 71%, 98%, 100% {
+    border-color: rgba(52, 211, 153, 0.36);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(2, 6, 23, 0.6);
+  }
+  76%, 92% {
+    border-color: rgba(52, 211, 153, 0.88);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      0 0 26px -4px rgba(16, 185, 129, 0.42);
   }
 }
 
 .login-node-icon {
-  width: 31px;
-  height: 31px;
+  width: 30px;
+  height: 30px;
   border-radius: 8px;
   display: inline-flex;
   align-items: center;
@@ -1701,36 +1723,25 @@
   flex-shrink: 0;
 }
 
-.login-node-icon.is-lg {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-}
-
 .login-node-icon.is-blue {
   background: rgba(59, 130, 246, 0.15);
-  border: 1px solid rgba(96, 165, 250, 0.3);
+  border: 1px solid rgba(96, 165, 250, 0.28);
   color: #93c5fd;
 }
 .login-node-icon.is-amber {
   background: rgba(245, 158, 11, 0.15);
-  border: 1px solid rgba(251, 191, 36, 0.3);
+  border: 1px solid rgba(251, 191, 36, 0.28);
   color: #fcd34d;
 }
 .login-node-icon.is-emerald {
-  background: rgba(16, 185, 129, 0.15);
-  border: 1px solid rgba(52, 211, 153, 0.3);
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.32);
   color: #6ee7b7;
 }
 .login-node-icon.is-sky {
   background: rgba(14, 165, 233, 0.15);
-  border: 1px solid rgba(56, 189, 248, 0.3);
+  border: 1px solid rgba(56, 189, 248, 0.28);
   color: #7dd3fc;
-}
-.login-node-icon.is-violet {
-  background: rgba(139, 92, 246, 0.2);
-  border: 1px solid rgba(167, 139, 250, 0.35);
-  color: #c4b5fd;
 }
 
 .login-node-copy {
@@ -1740,11 +1751,15 @@
   min-width: 0;
 }
 
+.login-node-copy.is-flex-1 {
+  flex: 1;
+}
+
 .login-node-copy strong {
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.2;
-  color: #f1f5f9;
+  color: #f8fafc;
   white-space: nowrap;
 }
 
@@ -1761,13 +1776,28 @@
   color: rgba(110, 231, 183, 0.88);
 }
 
-/* 主窗左置半宽底栏 */
+.login-drift-tag {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-family: var(--ud-font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.32);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 视窗底栏：左侧能力标签 + 右侧悬停动态说明 */
 .login-window-foot {
-  padding: 11px 20px;
-  background: rgba(2, 6, 23, 0.72);
-  border-top: 1px solid rgba(30, 41, 59, 0.85);
+  padding: 10px 18px;
+  background: rgba(2, 6, 23, 0.58);
+  border-top: 1px solid rgba(51, 65, 85, 0.5);
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .login-foot-metrics {
@@ -1775,8 +1805,9 @@
   align-items: center;
   gap: 10px;
   font-family: var(--ud-font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   color: rgba(203, 213, 225, 0.85);
+  flex-shrink: 0;
 }
 
 .login-foot-metric {
@@ -1789,7 +1820,7 @@
   display: inline-block;
   width: 6px;
   height: 6px;
-  border-radius: 2px;
+  border-radius: 50%;
 }
 
 .login-foot-metric i.is-blue { background: #60a5fa; }
@@ -1799,81 +1830,24 @@
   color: #475569;
 }
 
-/* 前景悬浮卡：04 漂移自动收敛 */
-@keyframes ud-drift-toast {
-  0%, 71%, 98%, 100% {
-    border-color: rgba(139, 92, 246, 0.34);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 24px 48px -10px rgba(2, 6, 23, 0.82);
-  }
-  76%, 92% {
-    border-color: rgba(167, 139, 250, 0.92);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.22),
-      0 28px 54px -8px rgba(2, 6, 23, 0.9),
-      0 0 30px -4px rgba(139, 92, 246, 0.48);
-  }
-}
-
-.login-drift-toast {
-  width: 278px;
-  padding: 11px 15px;
-  border-radius: 16px;
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  background: linear-gradient(145deg, rgba(22, 32, 58, 0.95) 0%, rgba(11, 17, 33, 0.98) 100%);
-  border: 1px solid rgba(139, 92, 246, 0.34);
-  backdrop-filter: blur(18px);
-  animation: ud-drift-toast 9.6s ease-in-out infinite;
-}
-
-.login-drift-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1;
-}
-
-.login-drift-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.login-drift-head strong {
-  font-size: 13px;
-  font-weight: 600;
-  color: #ffffff;
-}
-
-.login-drift-tag {
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-family: var(--ud-font-mono);
-  font-size: 10.5px;
-  color: #6ee7b7;
-  background: rgba(16, 185, 129, 0.15);
-  border: 1px solid rgba(52, 211, 153, 0.3);
-  white-space: nowrap;
-}
-
-.login-drift-copy small {
+.login-foot-hint {
   font-size: 11px;
-  color: #94a3b8;
+  color: #cbd5e1;
+  text-align: right;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
+/* 左侧底栏（与右侧底栏严格水平基线对齐） */
 .login-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-top: 15px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding-top: 16px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
 }
 
 .login-security-meta {
@@ -1881,28 +1855,37 @@
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  color: rgba(148, 163, 184, 0.85);
+  color: rgba(148, 163, 184, 0.88);
 }
 
 .login-security-meta .anticon {
-  color: #60a5fa;
+  color: #34d399;
   font-size: 14px;
 }
 
 .login-version {
   font-family: var(--ud-font-mono);
   font-size: 12px;
-  color: rgba(148, 163, 184, 0.7);
+  color: rgba(148, 163, 184, 0.75);
 }
 
-/* ==================== 右侧表单工作区：天光晕染 + 细节呼应 ==================== */
+.login-version-badge {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-family: var(--ud-font-mono);
+  font-size: 11px;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.78);
+  border: 1px solid rgba(71, 85, 105, 0.65);
+}
+
+/* ==================== 右侧表单工作区（46%）：对称底栏 + 分段式主题切换 ==================== */
 .login-panel {
   flex: 1;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 36px 56px;
+  justify-content: space-between;
+  padding: 40px 54px;
   background: var(--ud-bg-page);
   position: relative;
   overflow: hidden;
@@ -1913,46 +1896,29 @@
   position: absolute;
   top: -96px;
   right: -96px;
-  width: 480px;
-  height: 360px;
+  width: 460px;
+  height: 340px;
   border-radius: 50%;
   pointer-events: none;
   filter: blur(48px);
-  background: radial-gradient(circle, rgba(37, 99, 235, 0.07), transparent 70%);
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.06), transparent 70%);
 }
 
 :root[data-theme='dark'] .login-panel-ambient {
-  background: radial-gradient(circle, rgba(37, 99, 235, 0.14), transparent 70%);
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.13), transparent 70%);
 }
 
-.login-theme-bar {
-  position: absolute;
-  top: 24px;
-  right: 28px;
-  z-index: 2;
-}
-
-.login-theme-btn.ant-btn {
-  color: var(--ud-text-secondary);
-  font-size: 12px;
-  border-radius: 999px;
-  padding-inline: 13px;
-  height: 30px;
-  border: 1px solid var(--ud-border);
-  background: var(--ud-bg-faint);
-}
-
-.login-theme-btn.ant-btn:hover {
-  color: var(--ud-text-primary) !important;
-  border-color: var(--ud-border-strong);
-  background: var(--ud-bg-subtle) !important;
+.login-panel-top-spacer {
+  height: 32px;
+  flex-shrink: 0;
 }
 
 .login-form-col {
   position: relative;
   z-index: 2;
-  width: 388px;
+  width: 392px;
   max-width: 100%;
+  margin: auto;
 }
 
 .login-form-head {
@@ -1963,16 +1929,16 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 9px;
-  margin-bottom: 10px;
-  border-radius: 6px;
+  padding: 3px 10px;
+  margin-bottom: 12px;
+  border-radius: 999px;
   font-family: var(--ud-font-mono);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   color: var(--ud-primary-text);
   background: rgba(37, 99, 235, 0.07);
-  border: 1px solid rgba(37, 99, 235, 0.16);
+  border: 1px solid rgba(37, 99, 235, 0.18);
 }
 
 :root[data-theme='dark'] .login-console-badge {
@@ -1989,14 +1955,14 @@
 
 .login-panel .login-form-title.ant-typography {
   margin: 0 0 6px;
-  font-size: 27px;
+  font-size: 26px;
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1.25;
 }
 
 .login-form-subtitle {
-  font-size: 13px;
+  font-size: 13.5px;
 }
 
 .login-error-alert.ant-alert {
@@ -2018,7 +1984,7 @@
 }
 
 .login-session-hint {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--ud-text-tertiary);
 }
 
@@ -2076,7 +2042,7 @@
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
     0 1px 2px rgba(15, 23, 42, 0.1),
-    0 10px 22px -6px rgba(37, 99, 235, 0.44);
+    0 10px 22px -6px rgba(37, 99, 235, 0.36);
 }
 
 .login-submit-btn.ant-btn-primary:not(:disabled):not(.login-submit-success)::after {
@@ -2087,7 +2053,7 @@
   width: 65%;
   height: 100%;
   pointer-events: none;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
   transform: skewX(-20deg);
   transition: left 0.65s var(--ud-easing);
 }
@@ -2100,7 +2066,7 @@
   background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%) !important;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.3),
-    0 14px 28px -6px rgba(37, 99, 235, 0.56);
+    0 14px 28px -6px rgba(37, 99, 235, 0.48);
   transform: translateY(-1px);
 }
 
@@ -2120,20 +2086,64 @@
   transform: translateX(3px);
 }
 
-.login-copyright {
+/* 右侧对称底栏与分段式浅/暗主题切换器 */
+.login-panel-footer {
+  position: relative;
+  z-index: 2;
+  width: 100%;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
-  font-size: 12px;
-  color: var(--ud-text-tertiary);
-  margin-top: 34px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ud-border);
 }
 
-.login-copyright-line {
-  width: 28px;
-  height: 1px;
-  background: var(--ud-border);
+.login-platform-name {
+  font-size: 12px;
+  color: var(--ud-text-tertiary);
+}
+
+.login-theme-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--ud-bg-subtle);
+  border: 1px solid var(--ud-border);
+}
+
+.login-theme-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ud-text-tertiary);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.login-theme-seg-btn:hover {
+  color: var(--ud-text-primary);
+}
+
+.login-theme-seg-btn.is-active {
+  background: var(--ud-glass-bg);
+  color: var(--ud-text-primary);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='dark'] .login-theme-seg-btn.is-active {
+  background: var(--ud-surface-elevated);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 /* 登录面板文字色显式绑定主题令牌：替代 antd 默认色，避免样式注入前的黑字贴黑底，
@@ -2642,17 +2652,13 @@
    必须置于本文件登录基础样式之后：index.css 的同类媒体查询会被这里的规则覆盖。
    面板改 flex:none 按内容撑高，避免 flex:1 + 居中 + overflow:hidden 裁掉表单顶部。 */
 @media (max-width: 1200px) and (min-width: 992px) {
-  .login-brand {
+  .login-brand,
+  .login-panel {
     padding: 32px 28px;
   }
 
   .login-step-rail {
     display: none;
-  }
-
-  .login-drift-toast {
-    width: 244px;
-    padding: 9px 12px;
   }
 }
 
@@ -2674,7 +2680,8 @@
 
   .login-brand-body,
   .login-footer,
-  .login-engine-pill {
+  .login-engine-pill,
+  .login-panel-top-spacer {
     display: none;
   }
 
@@ -2683,15 +2690,14 @@
   }
 
   .login-panel {
-    flex: none;
-    padding: 36px 24px 44px;
-    justify-content: flex-start;
+    flex: 1;
+    padding: 32px 24px 28px;
+    gap: 32px;
     overflow: visible;
   }
 
-  .login-theme-bar {
-    top: 14px;
-    right: 20px;
+  .login-form-col {
+    margin: 0 auto;
   }
 }
 
