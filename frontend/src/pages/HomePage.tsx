@@ -483,10 +483,10 @@ export default function HomePage() {
           <div className="ud-hero-actions">
             <button
               type="button"
-              className="ud-btn-brand"
-              onClick={() => navigate(user ? '/dashboard' : '/login')}
+              className="ud-btn-ink is-lg"
+              onClick={() => navigate('/docs/quickstart')}
             >
-              {user ? '进入控制台' : '立即登录控制台'}
+              5 分钟快速上手
               <ArrowRightOutlined style={{ fontSize: 12 }} />
             </button>
 
@@ -504,10 +504,6 @@ export default function HomePage() {
                 <CopyOutlined style={{ opacity: 0.7 }} />
               )}
             </button>
-
-            <Link to="/docs" className="ud-btn-outline">
-              阅读完整文档
-            </Link>
           </div>
 
           {/* Full-Width Interactive Obsidian Product Workbench */}
@@ -1152,7 +1148,7 @@ export default function HomePage() {
           <div style={{ display: 'flex', justifyContent: 'center', gap: 12, flexWrap: 'wrap' }}>
             <button
               type="button"
-              className="ud-btn-brand"
+              className="ud-btn-ink is-lg"
               onClick={() => navigate(user ? '/dashboard' : '/login')}
             >
               {user ? '进入控制台' : '立即登录控制台'}
