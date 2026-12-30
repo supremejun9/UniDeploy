@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeftOutlined,
@@ -132,21 +132,21 @@ export default function DocsPage() {
     [slug],
   )
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.title = `${activeChapter.title} · UniDeploy 文档中心`
     setActiveSectionId(activeChapter.sections[0]?.id ?? '')
     if (location.hash) {
       const targetId = location.hash.replace(/^#/, '')
       const el = document.getElementById(targetId)
       if (el && typeof el.scrollIntoView === 'function') {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        el.scrollIntoView({ behavior: 'auto', block: 'start' })
         setActiveSectionId(targetId)
         return
       }
     }
     if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
       try {
-        window.scrollTo({ top: 0, behavior: 'smooth' })
+        window.scrollTo({ top: 0, behavior: 'auto' })
       } catch {
         // jsdom fallback
       }
@@ -233,7 +233,7 @@ export default function DocsPage() {
     if (hit.chapterSlug === activeChapter.slug) {
       const el = document.getElementById(hit.sectionId)
       if (el && typeof el.scrollIntoView === 'function') {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        el.scrollIntoView({ behavior: 'auto', block: 'start' })
       }
     }
   }
@@ -505,7 +505,7 @@ export default function DocsPage() {
                     setActiveSectionId(sec.id)
                     const el = document.getElementById(sec.id)
                     if (el && typeof el.scrollIntoView === 'function') {
-                      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                      el.scrollIntoView({ behavior: 'auto', block: 'start' })
                     }
                   }}
                 >
