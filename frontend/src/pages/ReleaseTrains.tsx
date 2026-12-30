@@ -90,7 +90,7 @@ const ITEM_STATUS_META: Record<ReleaseTrainItemStatus, { label: string; color: s
   rolled_back: { label: '已回滚', color: 'magenta' },
 }
 
-const TRAIN_ITEM_GRID_COLUMNS = 'minmax(150px, 1.15fr) 144px minmax(210px, 1.45fr) 88px 32px'
+const TRAIN_ITEM_GRID_COLUMNS = 'minmax(170px, 1.2fr) 172px minmax(220px, 1.55fr) 86px 32px'
 
 interface CreateTrainItemFormValue {
   application_id?: string
@@ -693,7 +693,7 @@ export default function ReleaseTrainsPage() {
       <Modal
         title="新建组合发版单"
         open={createOpen}
-        width="min(840px, 95vw)"
+        width="min(920px, 95vw)"
         okText="创建发版单"
         cancelText="取消"
         confirmLoading={createMutation.isPending}
@@ -712,6 +712,7 @@ export default function ReleaseTrainsPage() {
             <Form.Item
               name="name"
               label="发版单名称"
+              style={{ marginBottom: 12 }}
               rules={[{ required: true, message: '请输入发版单名称' }]}
             >
               <Input placeholder="例如 2026-12 支付链路升级" />
@@ -719,6 +720,7 @@ export default function ReleaseTrainsPage() {
             <Form.Item
               name="environment_id"
               label="目标环境"
+              style={{ marginBottom: 12 }}
               rules={[{ required: true, message: '请选择目标环境' }]}
             >
               <Select
@@ -733,21 +735,41 @@ export default function ReleaseTrainsPage() {
             </Form.Item>
           </div>
           <Form.Item name="description" label="发版说明（可选）" style={{ marginBottom: 12 }}>
-            <Input.TextArea
-              rows={2}
+            <Input
               maxLength={200}
               placeholder="说明本次多服务协同发布顺序、依赖关系与回滚注意事项"
             />
           </Form.Item>
-          <Form.Item
-            name="auto_advance"
-            label="波次自动推进"
-            valuePropName="checked"
-            extra="开启后，当前波次全部服务发布成功并通过观察期后自动推进下一波次（运行中可随时一键暂停）"
-            style={{ marginBottom: 14 }}
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              padding: '10px 12px',
+              marginBottom: 14,
+              borderRadius: 8,
+              border: '1px solid var(--ud-border)',
+              background: 'var(--ud-bg-faint)',
+            }}
           >
-            <Switch aria-label="波次自动推进" />
-          </Form.Item>
+            <div style={{ minWidth: 0 }}>
+              <Typography.Text strong style={{ display: 'block', fontSize: 13 }}>
+                波次自动推进
+              </Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                开启后，当前波次全部服务发布成功并通过观察期后自动推进下一波次（运行中可随时暂停）
+              </Typography.Text>
+            </div>
+            <Form.Item
+              name="auto_advance"
+              valuePropName="checked"
+              style={{ marginBottom: 0, flexShrink: 0 }}
+            >
+              <Switch aria-label="波次自动推进" />
+            </Form.Item>
+          </div>
 
           <div
             style={{
@@ -759,9 +781,14 @@ export default function ReleaseTrainsPage() {
               marginBottom: 8,
             }}
           >
-            <Typography.Text strong>
-              发版服务清单与批次顺序（Wave 1 最先发布，依次推进）
-            </Typography.Text>
+            <Space size={8} align="center">
+              <Typography.Text strong>
+                发版服务清单与批次顺序
+              </Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                Wave 1 最先发布，依次推进 · 共 {watchedItems.length} 项
+              </Typography.Text>
+            </Space>
             <Space size={6}>
               <Button
                 size="small"
@@ -791,15 +818,24 @@ export default function ReleaseTrainsPage() {
 
           <Form.List name="items">
             {(fields, { add, remove }) => (
-              <Space direction="vertical" size={10} style={{ width: '100%' }}>
+              <div
+                style={{
+                  border: '1px solid var(--ud-border)',
+                  borderRadius: 10,
+                  overflow: 'hidden',
+                }}
+              >
                 <div
                   style={{
                     display: 'grid',
                     gridTemplateColumns: TRAIN_ITEM_GRID_COLUMNS,
-                    gap: 8,
+                    gap: 10,
                     fontSize: 12,
+                    fontWeight: 500,
                     color: 'var(--ud-text-secondary)',
-                    paddingInline: 2,
+                    padding: '8px 12px',
+                    background: 'var(--ud-bg-faint)',
+                    borderBottom: '1px solid var(--ud-border)',
                   }}
                 >
                   <span>应用</span>
@@ -808,103 +844,121 @@ export default function ReleaseTrainsPage() {
                   <span>发布批次</span>
                   <span />
                 </div>
-                {fields.map(({ key, name, ...restField }) => {
-                  const rowVal = watchedItems[name]
-                  const rowSource: ReleaseTrainItemSourceType =
-                    rowVal?.source_type === 'build' ? 'build' : 'image'
-                  return (
-                    <div
-                      key={key}
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: TRAIN_ITEM_GRID_COLUMNS,
-                        gap: 8,
-                        alignItems: 'start',
-                      }}
-                    >
-                      <Form.Item
-                        {...restField}
-                        name={[name, 'application_id']}
-                        style={{ marginBottom: 0 }}
-                        rules={[{ required: true, message: '请选择应用' }]}
-                      >
-                        <Select
-                          showSearch
-                          aria-label="选择应用"
-                          optionFilterProp="label"
-                          placeholder="选择应用"
-                          loading={appsQuery.isLoading}
-                          options={(appsQuery.data ?? []).map((a) => ({
-                            value: a.id,
-                            label: a.name,
-                          }))}
-                        />
-                      </Form.Item>
-                      <Form.Item
-                        {...restField}
-                        name={[name, 'source_type']}
-                        style={{ marginBottom: 0 }}
-                        initialValue="image"
-                      >
-                        <Segmented
-                          size="middle"
-                          block
-                          aria-label="发布方式"
-                          options={[
-                            { value: 'image', label: '已有镜像' },
-                            { value: 'build', label: '代码构建' },
-                          ]}
-                        />
-                      </Form.Item>
-                      <TrainItemSourceCell
-                        form={form}
-                        fieldName={name}
-                        envId={watchedEnvId}
-                        appId={rowVal?.application_id}
-                        sourceType={rowSource}
-                      />
-                      <Form.Item
-                        {...restField}
-                        name={[name, 'wave_order']}
-                        style={{ marginBottom: 0 }}
-                        rules={[{ required: true, message: '请填批次' }]}
-                      >
-                        <InputNumber
-                          min={1}
-                          max={20}
-                          style={{ width: '100%' }}
-                          prefix="W"
-                          aria-label="发布批次"
-                        />
-                      </Form.Item>
-                      <Button
-                        type="text"
-                        danger
-                        aria-label="移除服务"
-                        icon={<MinusCircleOutlined />}
-                        disabled={fields.length <= 1}
-                        onClick={() => remove(name)}
-                      />
-                    </div>
-                  )
-                })}
-                <Button
-                  type="dashed"
-                  block
-                  icon={<PlusOutlined />}
-                  onClick={() =>
-                    add({
-                      application_id: undefined,
-                      source_type: hasAnyBuildItemInForm ? 'build' : 'image',
-                      image_tag: '',
-                      git_ref: '',
-                      wave_order: 1,
-                    })
-                  }
+                <div
+                  style={{
+                    maxHeight: 320,
+                    overflowY: 'auto',
+                  }}
                 >
-                  添加发布服务
-                </Button>
-              </Space>
+                  {fields.map(({ key, name, ...restField }, idx) => {
+                    const rowVal = watchedItems[name]
+                    const rowSource: ReleaseTrainItemSourceType =
+                      rowVal?.source_type === 'build' ? 'build' : 'image'
+                    return (
+                      <div
+                        key={key}
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: TRAIN_ITEM_GRID_COLUMNS,
+                          gap: 10,
+                          alignItems: 'start',
+                          padding: '10px 12px',
+                          borderBottom:
+                            idx < fields.length - 1 ? '1px solid var(--ud-border)' : undefined,
+                        }}
+                      >
+                        <Form.Item
+                          {...restField}
+                          name={[name, 'application_id']}
+                          style={{ marginBottom: 0 }}
+                          rules={[{ required: true, message: '请选择应用' }]}
+                        >
+                          <Select
+                            showSearch
+                            aria-label="选择应用"
+                            optionFilterProp="label"
+                            placeholder="选择应用"
+                            loading={appsQuery.isLoading}
+                            options={(appsQuery.data ?? []).map((a) => ({
+                              value: a.id,
+                              label: a.name,
+                            }))}
+                          />
+                        </Form.Item>
+                        <Form.Item
+                          {...restField}
+                          name={[name, 'source_type']}
+                          style={{ marginBottom: 0 }}
+                          initialValue="image"
+                        >
+                          <Segmented
+                            size="middle"
+                            block
+                            aria-label="发布方式"
+                            options={[
+                              { value: 'image', label: '已有镜像' },
+                              { value: 'build', label: '代码构建' },
+                            ]}
+                          />
+                        </Form.Item>
+                        <TrainItemSourceCell
+                          form={form}
+                          fieldName={name}
+                          envId={watchedEnvId}
+                          appId={rowVal?.application_id}
+                          sourceType={rowSource}
+                        />
+                        <Form.Item
+                          {...restField}
+                          name={[name, 'wave_order']}
+                          style={{ marginBottom: 0 }}
+                          rules={[{ required: true, message: '请填批次' }]}
+                        >
+                          <InputNumber
+                            min={1}
+                            max={20}
+                            style={{ width: '100%' }}
+                            prefix="W"
+                            aria-label="发布批次"
+                          />
+                        </Form.Item>
+                        <Button
+                          type="text"
+                          danger
+                          aria-label="移除服务"
+                          icon={<MinusCircleOutlined />}
+                          disabled={fields.length <= 1}
+                          onClick={() => remove(name)}
+                        />
+                      </div>
+                    )
+                  })}
+                </div>
+                <div
+                  style={{
+                    padding: '8px 12px',
+                    borderTop: '1px solid var(--ud-border)',
+                    background: 'var(--ud-bg-faint)',
+                  }}
+                >
+                  <Button
+                    type="dashed"
+                    block
+                    icon={<PlusOutlined />}
+                    onClick={() =>
+                      add({
+                        application_id: undefined,
+                        source_type: hasAnyBuildItemInForm ? 'build' : 'image',
+                        image_tag: '',
+                        git_ref: '',
+                        wave_order: 1,
+                      })
+                    }
+                  >
+                    添加发布服务
+                  </Button>
+                </div>
+              </div>
             )}
           </Form.List>
         </Form>
