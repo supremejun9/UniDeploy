@@ -6,7 +6,6 @@ import {
   Dropdown,
   Form,
   Modal,
-  Progress,
   Select,
   Skeleton,
   Space,
@@ -86,6 +85,10 @@ type ModalTarget = { kind: 'logs' | 'shell' | 'nettest'; pod: PodSummary }
 
 // xterm 体积较大且只有打开 Shell 时才需要；按交互懒加载，避免应用详情页首屏拉取终端依赖
 const PodTerminalModal = lazy(() => import('./PodTerminalModal'))
+
+// 超过 5 个实例时启用表内纵向滚动（约展示 5.25 行露半行提示可滚），避免多副本顶走概览页下方卡片
+const SCROLLABLE_POD_THRESHOLD = 5
+const POD_TABLE_SCROLL_Y = 268
 
 // imageTag 从镜像引用提取短版本号：registry 可能带端口（host:8443/repo:tag），
 // 取最后一个 '/' 之后的最后一段 ':' 之后内容；无 tag 时原样返回
@@ -292,7 +295,7 @@ export default function PodsPanel({ applicationId, environmentId, namespace: nam
           {
             title: '实时资源水位',
             key: 'live-metrics',
-            width: 196,
+            width: 216,
             render: (_: unknown, record: PodSummary) => {
               const hasCpu = record.cpu_usage_milli != null
               const hasMem = record.memory_usage_bytes != null
@@ -316,44 +319,50 @@ export default function PodsPanel({ applicationId, environmentId, namespace: nam
               const cpuText = `${formatCpuMilli(record.cpu_usage_milli)}${cpuDenom ? ` / ${formatCpuMilli(cpuDenom)}` : ''}`
               const memText = `${formatMemoryBytes(record.memory_usage_bytes)}${memDenom ? ` / ${formatMemoryBytes(memDenom)}` : ''}`
               return (
-                <div data-testid="pod-live-metrics" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div data-testid="pod-live-metrics" className="pods-panel__metrics">
                   {hasCpu && (
-                    <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, lineHeight: '16px', fontVariantNumeric: 'tabular-nums' }}>
-                        <Typography.Text type="secondary">CPU</Typography.Text>
-                        <Typography.Text className="ud-mono" style={{ fontSize: 12 }}>
-                          {cpuText}
-                        </Typography.Text>
+                    <Tooltip
+                      title={cpuPct != null ? `CPU 使用率 ${cpuPct}%（${cpuText}）` : `CPU 用量 ${cpuText}`}
+                    >
+                      <div className="pods-panel__metric-row">
+                        <span className="pods-panel__metric-label">CPU</span>
+                        <span className="pods-panel__metric-track" aria-hidden="true">
+                          {cpuPct != null && (
+                            <span
+                              className="pods-panel__metric-fill"
+                              style={{
+                                width: `${Math.min(100, cpuPct)}%`,
+                                minWidth: (record.cpu_usage_milli ?? 0) > 0 ? 3 : 0,
+                                backgroundColor: usageStrokeColor(cpuPct),
+                              }}
+                            />
+                          )}
+                        </span>
+                        <span className="pods-panel__metric-val ud-mono">{cpuText}</span>
                       </div>
-                      {cpuPct != null && (
-                        <Progress
-                          percent={Math.min(100, cpuPct)}
-                          size="small"
-                          showInfo={false}
-                          strokeColor={usageStrokeColor(cpuPct)}
-                          style={{ marginBottom: 0, lineHeight: 1 }}
-                        />
-                      )}
-                    </div>
+                    </Tooltip>
                   )}
                   {hasMem && (
-                    <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, lineHeight: '16px', fontVariantNumeric: 'tabular-nums' }}>
-                        <Typography.Text type="secondary">内存</Typography.Text>
-                        <Typography.Text className="ud-mono" style={{ fontSize: 12 }}>
-                          {memText}
-                        </Typography.Text>
+                    <Tooltip
+                      title={memPct != null ? `内存使用率 ${memPct}%（${memText}）` : `内存用量 ${memText}`}
+                    >
+                      <div className="pods-panel__metric-row">
+                        <span className="pods-panel__metric-label">内存</span>
+                        <span className="pods-panel__metric-track" aria-hidden="true">
+                          {memPct != null && (
+                            <span
+                              className="pods-panel__metric-fill"
+                              style={{
+                                width: `${Math.min(100, memPct)}%`,
+                                minWidth: (record.memory_usage_bytes ?? 0) > 0 ? 3 : 0,
+                                backgroundColor: usageStrokeColor(memPct),
+                              }}
+                            />
+                          )}
+                        </span>
+                        <span className="pods-panel__metric-val ud-mono">{memText}</span>
                       </div>
-                      {memPct != null && (
-                        <Progress
-                          percent={Math.min(100, memPct)}
-                          size="small"
-                          showInfo={false}
-                          strokeColor={usageStrokeColor(memPct)}
-                          style={{ marginBottom: 0, lineHeight: 1 }}
-                        />
-                      )}
-                    </div>
+                    </Tooltip>
                   )}
                 </div>
               )
@@ -585,11 +594,17 @@ export default function PodsPanel({ applicationId, environmentId, namespace: nam
 
       <Table<PodSummary>
         rowKey={(record) => `${record.environment}/${record.namespace}/${record.name}`}
-        size="middle"
+        size="small"
         columns={tableColumns}
         dataSource={pods}
         loading={podsQuery.isLoading}
-        scroll={hasPods ? { x: 860 } : undefined}
+        scroll={
+          hasPods
+            ? pods.length > SCROLLABLE_POD_THRESHOLD
+              ? { x: 860, y: POD_TABLE_SCROLL_Y }
+              : { x: 860 }
+            : undefined
+        }
         pagination={{ pageSize: 20, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个 Pod` }}
         locale={{
           emptyText: (

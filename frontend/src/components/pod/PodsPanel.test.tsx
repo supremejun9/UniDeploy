@@ -271,4 +271,24 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
     const recreateItem = (await screen.findByText('重建 Pod')).closest('li')
     expect(recreateItem).toHaveClass('ant-dropdown-menu-item-disabled')
   })
+
+  it('超过 5 个 Pod 时自动启用表内纵向限高滚动，不超过时不拆表限高', async () => {
+    vi.mocked(listApplicationPods).mockResolvedValue(
+      Array.from({ length: 7 }, (_, i) => ({
+        name: `office-bpm-pod-${i + 1}`,
+        namespace: 'kr-local',
+        environment: 'zh',
+        status: 'Running',
+        node: 'node-1',
+        restarts: 0,
+        created_at: '',
+        containers: [],
+      })),
+    )
+    show('bound-env')
+    expect(await screen.findByText('office-bpm-pod-1')).toBeInTheDocument()
+    const scrollBody = document.querySelector('.ant-table-body') as HTMLElement | null
+    expect(scrollBody).not.toBeNull()
+    expect(scrollBody?.style.maxHeight).toBe('268px')
+  })
 })
