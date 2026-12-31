@@ -11,7 +11,11 @@ COPY go.mod main.go ./
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /alertgw .
 
 FROM ${ALPINE_IMAGE}
-RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 alertgw
+# Alpine apk 使用国内镜像源；海外构建可传 --build-arg APK_MIRROR=dl-cdn.alpinelinux.org
+ARG APK_MIRROR=mirrors.aliyun.com
+RUN sed -i "s/dl-cdn.alpinelinux.org/${APK_MIRROR}/g" /etc/apk/repositories \
+    && apk add --no-cache ca-certificates tzdata \
+    && adduser -D -u 10001 alertgw
 COPY --from=build /alertgw /alertgw
 USER 10001:10001
 EXPOSE 8080
