@@ -40,7 +40,7 @@
 
 | 镜像名 | 用途 | 本地 Dockerfile | 换环境封装说明 |
 | :--- | :--- | :--- | :--- |
-| `<prefix>/unideploy-scanner-murphysec:v1` | 墨菲安全开源依赖 SCA 扫描 | [scanner-murphysec.Dockerfile](../deploy/docker/scanners/scanner-murphysec.Dockerfile) | 基于官方 `ubuntu:24.04`，脚本自动从官方源下载 `murphysec`（或复用本地二进制）+ 静态编译 `ud-transfer` |
+| `<prefix>/unideploy-scanner-murphysec:v1` | 墨菲安全开源依赖 SCA 扫描 | [scanner-murphysec.Dockerfile](../deploy/docker/scanners/scanner-murphysec.Dockerfile) | 基于官方 `ubuntu:24.04`，脚本自动从官方源下载 `murphysec`（或复用本地二进制）+ 静态编译 `ud-transfer`（兼容位置/Flag 参数与 `UD_TRANSFER_TIMEOUT` 超时配置） |
 | `<prefix>/unideploy-scanner-sonar:v1` | SonarQube 代码质量与 SARIF 汇聚 | [scanner-sonar.Dockerfile](../deploy/docker/scanners/scanner-sonar.Dockerfile) | 基于官方 `eclipse-temurin:17-jre-alpine` + Node.js，脚本自动从 Maven Central 下载 SonarScanner CLI |
 | `<prefix>/unideploy-codeql-bundle:v2.25.6` | `java_compile` 无侵入 initContainer 注入包 | [codeql-bundle.Dockerfile](../deploy/docker/scanners/codeql-bundle.Dockerfile) | 基于官方 `alpine:3.20`，脚本自动从 GitHub Releases 下载官方 `codeql-bundle-linux64.tar.gz`（或复用本地 `/opt/codeql`） |
 | `<prefix>/unideploy-scanner-codeql:v1` | CodeQL 深度数据流分析 + MonkeyCode AI 上报 | [scanner-codeql.Dockerfile](../deploy/docker/scanners/scanner-codeql.Dockerfile) | 基于官方 `maven:3.9-eclipse-temurin-17`；全新环境无本地 `/opt/codeqlrules` 时自动使用 Bundle 内置 `codeql/java-queries`；无本地 MonkeyCode SDK 时仍支持纯 CodeQL SARIF 扫描与 SonarQube 导入 |

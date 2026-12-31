@@ -1,13 +1,56 @@
 # UniDeploy — 统一云原生交付平台
 
-UniDeploy 是面向 Kubernetes（原生 Kustomize GitOps / ArgoCD）与 Docker 主机的统一云原生交付平台：内置可视化 DAG 流水线、BuildKit 容器化构建（可选兼容 Jenkins）与存量集群 0 重启无损接管，开发人员通过 Web UI 即可完成「构建 → 审批 → 发布 / 跨仓晋升 / 回滚」全流程，无需手写 Kustomize 补丁或维护 ArgoCD Application YAML。平台负责凭证加密、多级权限隔离、审批流、状态观测、通知与审计，将 GitOps 与多集群复杂度留在平台侧。
+<p align="center">
+  <strong>面向 Kubernetes（原生 Kustomize GitOps / ArgoCD）与 Docker 主机的企业级自服务交付平台</strong>
+</p>
+
+<p align="center">
+  <img alt="Version" src="https://img.shields.io/badge/version-v2.0.1-2563eb?style=flat-square" />
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white" />
+  <img alt="React" src="https://img.shields.io/badge/React-18%20%2B%20TS%205-61DAFB?style=flat-square&logo=react&logoColor=black" />
+  <img alt="GitOps" src="https://img.shields.io/badge/GitOps-Native%20Kustomize%20%2B%20ArgoCD-ef7b4d?style=flat-square" />
+  <img alt="DevSecOps" src="https://img.shields.io/badge/DevSecOps-11%20DAG%20Nodes-10b981?style=flat-square" />
+</p>
+
+<p align="center">
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#核心能力">核心能力</a> ·
+  <a href="#架构总览">架构总览</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#文档索引">文档索引</a>
+</p>
+
+UniDeploy 以**原生 Kustomize 四层强隔离**替代传统共享 Helm 模板黑盒，内置 **11 大原生 DAG 流水线节点**（BuildKit 非特权构建 + 墨菲安全 SCA / CodeQL + MonkeyCode AI / SonarQube DevSecOps 闭环，完全脱离 Jenkins 运行时）、**多服务「先构建再按波次发」组合发版单**与**存量集群 0 重启无损接管**。开发人员通过 Web UI 即可完成「构建 → 安全扫描 → 审批 → 发布 / 跨仓晋升 / 回滚」全流程，无需手写 Kustomize 补丁或维护 ArgoCD Application YAML。
+
+## 界面预览
+
+> 以下均为 UniDeploy v2.0 实际运行界面截图（支持亮/暗色主题切换与内置交互式文档中心）。
+
+### 旗舰官网与实时交互工作台（`/home`）
+
+![UniDeploy 旗舰官网与交互工作台](docs/images/portal-home.png)
+
+### 核心控制台实景
+
+| 交付仪表盘、DORA 四指标与 GitOps 漂移治理 | DevSecOps DAG 运行拓扑（旁路告警直出 + SARIF 汇聚） |
+| :---: | :---: |
+| ![交付仪表盘与 DORA](docs/images/dashboard.png) | ![DevSecOps DAG 运行拓扑](docs/images/dag-run.png) |
+| **可视化 DAG 流水线编排画布（11 大原生节点）** | **组合发版单：先构建再按波次发（自动熔断 / 逆序回滚）** |
+| ![可视化 DAG 流水线编排画布](docs/images/dag-editor.png) | ![多服务波次组合发版单](docs/images/release-trains.png) |
+
+<details>
+<summary>点击展开：内置 Mintlify 风格在线文档中心（含 7 套交互式架构/演练动图与 ⌘K 检索）</summary>
+
+![内置交互式在线文档中心](docs/images/docs-center.png)
+
+</details>
 
 ## 核心能力
 
 | 能力 | 说明 |
 | --- | --- |
 | 应用部署 | 选择应用与镜像 Tag 一键部署，采用 **v2.0 原生 Kustomize GitOps 单一真相源**（目录 `envs/<env>/<app>/`，通过 `kustomization.yaml` Strategic Merge Patch 锚定目标容器镜像、配额、探针、`env` 与 `configMapGenerator` 配置文件，并强制经 `krusty` 内存试渲染校验与 `HEAD Manifest` 存在性预检）；支持轻量 1 台金丝雀、多服务组合发版单（Release Train）、失败一句话自动根因诊断与发版后 5 分钟稳定观察窗告警；支持双源镜像选择、跨仓 `crane` 同步晋升（Harbor→SWR）、双模式回滚 Diff 预览；应用详情收口为 5 大核心页签（概览与实例 Pods 置顶 / 流水线 / 发布记录 / 配置与密钥 / 应用设置），支持 Pod 实时水位、`--previous` 崩溃日志、`initContainers`、单 Pod 重建与 Web 终端 |
-| 流水线与 DevSecOps | **DAG 可视化编排（11 大原生节点）**与 BuildKit 容器化构建（完全脱离 Jenkins 运行时，可选兼容存量 Jenkins）；内置 `java_compile`、`murphysec_scan`、`codeql_scan`、`sonarqube_scan` 原生安全质量节点，支持 `warning` 旁路告警、SARIF 2.1.0 持久化归档与 MonkeyCode AI 审计联动；应用构建支持 **仓库内 Dockerfile / 平台构建模板（版本钉住）/ 平台托管自定义 Dockerfile（自动解析 ARG）** 三选一；支持**发布模板库与按环境批量受控下发**、**多环境流水线隔离**（0077）及 **Git Push / Git Tag / Monorepo 路径过滤** |
+| 流水线与 DevSecOps | **DAG 可视化编排（11 大原生节点）**与 BuildKit 容器化构建（完全脱离 Jenkins 运行时，可选兼容存量 Jenkins）；内置 `java_compile`、`murphysec_scan`、`codeql_scan`（多副本 Redis 分布式并发限流）、`sonarqube_scan`（含无 `java_compile` 时 Java 源码级降级）原生安全质量节点，支持 `warning` 旁路告警与具体原因诊断卡片、SARIF 2.1.0 持久化归档、MonkeyCode AI 审计联动，以及**触发弹窗三项扫描独立开关与单应用四维隔离记忆**；应用构建支持 **仓库内 Dockerfile / 平台构建模板（版本钉住）/ 平台托管自定义 Dockerfile（自动解析 ARG）** 三选一；支持**发布模板库与按环境批量受控下发**、**多环境流水线隔离**（0077）及 **Git Push / Git Tag / Monorepo 路径过滤** |
 | 发布记录 | 部署历史与构建记录聚合为「发布记录」页：多维筛选、分页、回滚（先落库后外调，生成 `rollback_from` 新记录），历史已删应用/流水线仍可只读回看 |
 | 多环境管理 | dev/test/staging/prod 多集群登记（kubeconfig / ArgoCD Token AES-256-GCM 加密落库），连通性测试，两段式「接入环境」预检与显式绑定，生产环境角色限制 |
 | 审批流 | **S4 统一审批中心**（部署审批与 DAG 审批节点统一接入待审批页、侧栏角标与 SSE 推送）；单级 / 多级审批链（any/all 模式）、**多角色并集匹配**、48h 超时自动过期、回滚可独立要求审批；钉钉 / 飞书 / 企业微信通知 |
@@ -152,7 +195,6 @@ UniDeploy/
 | [docs/APP_ONBOARDING.md](docs/APP_ONBOARDING.md) | 应用接入 Onboarding：接入前清单、步骤与验收 |
 | [docs/WEBHOOK_EVENTS.md](docs/WEBHOOK_EVENTS.md) | 出站 Webhook / 事件契约：topic、payload、HMAC 验签、重试语义 |
 | [docs/UPGRADE_RUNBOOK.md](docs/UPGRADE_RUNBOOK.md) | 平台自身升级 Runbook：前置检查、备份、回滚 |
-| [docs/DAG_NODE_REFERENCE.md](docs/DAG_NODE_REFERENCE.md) | DAG 节点 config 字段参考（7 种节点） |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 开发与提交规范、测试约定 |
 | [frontend/DESIGN.md](frontend/DESIGN.md) | 前端设计规范：令牌、组件、暗色、测试坑 |
 | [docs/TAKEOVER_OPERATIONS.md](docs/TAKEOVER_OPERATIONS.md) | 存量应用导入（接管）运维与端到端手动验证手册 |

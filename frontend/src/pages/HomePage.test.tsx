@@ -25,12 +25,18 @@ describe('HomePage & DocsPage 旗舰官网与 Mintlify 文档中心', () => {
     expect(screen.getByText(/让每一次云原生发布/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /控制台登录/ })).toBeInTheDocument()
 
-    // 切换实景工作台视图与暂停自动演练
+    // 切换实景工作台视图（含 DevSecOps 与存量纳管）与暂停自动演练
     const workbench = screen.getByTestId('home-delivery-sandbox')
+    await user.click(within(workbench).getByRole('tab', { name: /DevSecOps 扫描/ }))
+    expect(within(workbench).getByText(/11 节点原生 DAG 安全扫描/)).toBeInTheDocument()
     await user.click(within(workbench).getByRole('tab', { name: /存量 0 重启纳管/ }))
     expect(within(workbench).getByText(/已原地收编存量工作负载/)).toBeInTheDocument()
     await user.click(within(workbench).getByRole('button', { name: '暂停自动轮播' }))
     expect(within(workbench).getByRole('button', { name: '开启自动轮播' })).toBeInTheDocument()
+
+    // 切换架构视图至 DevSecOps 安全扫描流
+    await user.click(screen.getByRole('tab', { name: 'DevSecOps 安全扫描流' }))
+    expect(screen.getByText(/墨菲 SCA ∥ CodeQL 审计/)).toBeInTheDocument()
 
     // 切换 krusty 安全门禁实验室至拦截场景
     await user.click(screen.getByRole('tab', { name: /阻断明文 Secret 与 503 空转/ }))

@@ -484,8 +484,8 @@ spec:
     shortTitle: 'DAG 流水线与节点字典',
     description:
       '完整收录原生 DAG 引擎变量优先级、旁路告警（UNSTABLE）与条件直通跳过语义、全部 11 种节点（含 Java 编译采集、墨菲安全 SCA、CodeQL + MonkeyCode AI 审计、SonarQube）的 config 字段表，以及模板批量受控下发指南。',
-    readingMinutes: 14,
-    updatedAt: '2026-12-30',
+    readingMinutes: 15,
+    updatedAt: '2026-12-31',
     keywords: [
       'DAG',
       '流水线',
@@ -495,8 +495,14 @@ spec:
       'murphysec_scan',
       'codeql_scan',
       'sonarqube_scan',
+      'RUN_COMPONENT_SCAN',
+      'RUN_SONARQUBE_SCAN',
+      'ENABLE_CODEQL_SCAN',
+      'SKIP_SECURITY_SCAN',
       'SARIF',
       'MonkeyCode',
+      'UD_TRANSFER_TIMEOUT',
+      '单应用独立记忆',
       'git_clone',
       'shell',
       'buildkit',
@@ -517,9 +523,10 @@ spec:
         visual: 'dag-pipeline-flow',
         bullets: [
           '变量插值与强校验：所有节点字符串字段统一支持 ${VAR_NAME} 插值；引用未定义变量在节点启动前立即报错并列出缺失变量名，杜绝空串带病执行。',
-          '变量覆盖优先级（由低到高）：流水线全局变量（pipelines.variables） < 单次触发参数（GIT_REF / TAG / BRANCH / ENABLE_CODEQL_SCAN 等） < 上游节点全部传递闭包产出（Outputs）。',
-          '旁路告警终态（warning / 对齐 Jenkins UNSTABLE）：安全与代码质量节点默认采用 advisory 旁路策略，检出漏洞时节点标为琥珀色「告警放行」，完整保留 SARIF/看板产出并正常放行下游部署，不触发全图 fail-fast；亦支持切换为 enforcing 严格阻断门禁。',
-          '条件直通跳过（Pass-Through Skip）与后置扫描抢占：当某分支未命中 CodeQL 自动规则或触发时开启了 SKIP_SECURITY_SCAN=true，引擎自动直通跳过该节点并释放下游汇合节点（如 SonarQube）入度；若上一轮部署已完成仅剩后台旁路扫描在跑，新构建支持一键抢占终止后置扫描立即发版。',
+          '变量覆盖优先级（由低到高）：流水线全局变量（pipelines.variables） < 单次触发参数（GIT_REF / TAG / BRANCH / RUN_COMPONENT_SCAN / ENABLE_CODEQL_SCAN / RUN_SONARQUBE_SCAN / SKIP_SECURITY_SCAN 等） < 上游节点全部传递闭包产出（Outputs）。',
+          '旁路告警终态（warning / 对齐 Jenkins UNSTABLE）与真实原因诊断：安全与代码质量节点默认采用 advisory 旁路策略，检出漏洞或扫描器异常时标为琥珀色「告警放行」，在运行检视面板直接展示真实告警原因卡片并保留 SARIF/看板外链，不阻断下游部署与组合发版单；亦支持切换为 enforcing 严格阻断门禁。',
+          '单次触发三项精细开关 + 单应用独立记忆：在流水线「触发运行」弹窗中，支持按本次发布单独启停「墨菲安全 SCA」「CodeQL 深度审计（按分支自动 / 强制开启 / 本次跳过）」「SonarQube 代码质量」；平台按「用户 × 应用 × 环境 × 流水线」四维严格隔离记住上次选择（绝不跨应用串扰），且绝不记忆「紧急跳过扫描」，若节点策略升级为 enforcing 会对普通研发自动纠偏锁定，并提供一键「恢复默认」。',
+          '条件直通跳过（Pass-Through Skip）与后置扫描抢占：当某分支未命中 CodeQL 自动规则或单次关闭了某项扫描，引擎自动直通跳过该节点并释放下游汇合节点（如 SonarQube）入度；若上一轮部署已完成仅剩后台旁路扫描在跑，新构建支持一键抢占终止后置扫描立即发版。',
           '分布式租约与崩溃续跑：每条运行记录由单副本持有数据库租约（Lease）心跳驱动；平台滚动升级或重启后自动认领续跑，buildkit / argocd_deploy / approval 节点凭 ExternalRef 幂等复用在途任务。',
         ],
       },
@@ -570,14 +577,14 @@ spec:
               [
                 'codeql_scan',
                 'policy (advisory|enforcing), auto_enable_branches, enable_monkeycode (bool), max_allowed_issues (int), threads (2), ram_mb (4096)',
-                '默认仅在 release/*,hotfix/*,master,main 或触发弹窗手动开启时运行；受全局并发限流器保护（默认最多 2 个并发分析 Pod）',
+                '默认仅在 release/*,hotfix/*,master,main 或触发弹窗手动开启时运行；受多副本 Redis 分布式并发限流器保护（默认最多 2 个并发分析 Pod，支持单副本本地回退）',
                 '优先复用 CODEQL_DB_REF（或独立从源码建库），校验并持久化归档 SARIF 2.1.0 至制品桶（支持运行详情页一键下载），同步上传 OBS 创建 MonkeyCode AI 审计任务；产出 SARIF_ARTIFACT_KEY、CODEQL_ISSUE_COUNT、MONKEYCODE_TASK_ID、MONKEYCODE_REPORT_URL',
               ],
               [
                 'sonarqube_scan',
                 'project_type (auto|java|frontend), policy (advisory|enforcing), project_key, sources, exclusions, wait_quality_gate (bool)',
                 'project_key 留空时按历史公式 <git组:仓库名:应用名> 自动派生，无缝延续 Sonar 历史质量趋势线',
-                '自动关联 Java 编译字节码并在上游产出 SARIF_ARTIFACT_KEY 时挂载 -Dsonar.sarifReportPaths；产出 SONAR_PROJECT_KEY、SONAR_DASHBOARD_URL、SONAR_QUALITY_GATE',
+                '自动关联 Java 编译字节码（未前置 java_compile 时自动降级源码级分析避免中断），并在上游产出 SARIF_ARTIFACT_KEY 时挂载 -Dsonar.sarifReportPaths；产出 SONAR_PROJECT_KEY、SONAR_DASHBOARD_URL、SONAR_QUALITY_GATE',
               ],
             ],
           },
@@ -614,8 +621,37 @@ spec:
         ],
       },
       {
+        id: 'devsecops-topology',
+        title: '3. 存量 3 节点流水线接入安全扫描的推荐拓扑与调优',
+        paragraphs: [
+          '如果存量应用当前只有「git_clone → buildkit → argocd_deploy」3 个基础节点，建议将安全与质量扫描挂在 argocd_deploy 之后，做到「先快速完成发版、再后台并行安全扫描」，零增加发布等待耗时：',
+        ],
+        steps: [
+          {
+            title: '在 argocd_deploy 后并行拉出两个安全节点',
+            detail:
+              '同时从 argocd-deploy-1 连线至 murphysec-1（墨菲安全 SCA）与 codeql-1（CodeQL 深度审计，默认含 MonkeyCode AI + 华为云 OBS 联动，无需单独加节点），两者在独立扫描 Pod 中并行执行。',
+          },
+          {
+            title: '末端汇聚至 sonarqube-1 统一展示质量与安全报告',
+            detail:
+              '将 murphysec-1 与 codeql-1 的输出同时连向 sonarqube-1。无论 codeql-1 因分支未命中被跳过还是产出 SARIF 报告，sonarqube-1 都会自动汇聚执行；若 Java 应用暂未前置 java_compile 节点，SonarQube 会自动以空类目录降级执行源码级静态分析，不会中断。',
+          },
+          {
+            title: '（Java 高阶）前置 java_compile 实现编译产物与 CodeQL 建库双复用',
+            detail:
+              '在 git_clone 与 buildkit 之间插入 java_compile 节点，一次 Maven 编译同时产出 COMPILED_WORKSPACE_REF 与 CODEQL_DB_REF，下游 BuildKit 与 SonarQube 免二次编译，CodeQL 跳过重编译直接进入深度分析。',
+          },
+        ],
+        callout: {
+          tone: 'info',
+          title: '大仓库传输超时调优与触发开关记忆',
+          body: '大仓库/大编译包经对象存储中转时，可通过环境变量 UD_TRANSFER_TIMEOUT（默认 300s）调整扫描容器内 ud-transfer 下载/上传超时；研发在「触发运行」弹窗中对某应用关闭的扫描项仅在本应用/环境内自动记忆，绝不影响其他应用，随时可点击「恢复默认」还原。',
+        },
+      },
+      {
         id: 'template-batch-apply',
-        title: '3. 流水线模板库与按环境批量受控下发',
+        title: '4. 流水线模板库与按环境批量受控下发',
         paragraphs: [
           '当接入了几十上百个微服务后，无需逐个应用手动画流水线。管理员在「系统设置 → 流水线模板」点击任一模板右侧「更多 → 批量下发」，即可按环境完成标准化治理：',
         ],
@@ -1196,6 +1232,13 @@ export const HOME_FAQ_ITEMS: PortalFAQItem[] = [
     docSlug: 'troubleshooting',
   },
   {
+    key: 'devsecops-scan',
+    question: '开启墨菲安全 / CodeQL / SonarQube 扫描会拖慢或阻断正常发版吗？能否按应用单独开关？',
+    answer:
+      '不会拖慢或误阻断。推荐将安全扫描后置在 argocd_deploy 之后异步并行运行，且默认采用 advisory 旁路告警策略（检出风险标黄 UNSTABLE 放行并在节点详情直出具体原因）。每次触发构建都可单独切换三项扫描开关，平台按「应用 × 环境 × 流水线」独立记忆上次选择（绝不跨应用串扰），也支持一键恢复默认。',
+    docSlug: 'pipelines',
+  },
+  {
     key: 'offline-deploy',
     question: '支持纯内网无公网（Air-gapped）环境部署 UniDeploy 平台本身吗？',
     answer:
@@ -1211,6 +1254,7 @@ export const RELEASE_HIGHLIGHTS = [
     title: '原生 Kustomize GitOps 与企业级交付闭环全面落地',
     items: [
       '彻底去 Helm 化，收敛为 envs/<env>/<app>/ 四层物理隔离与内嵌 krusty 毫秒级纯内存试渲染门禁',
+      '11 节点原生 DAG 编排内置 DevSecOps 安全扫描（墨菲 SCA / CodeQL + MonkeyCode AI / SonarQube SARIF 汇聚），彻底脱离 Jenkins 并支持单应用独立记忆扫描开关',
       '组合发版单支持「先构建再按波次发」混编、构建失败零影响熔断、波次自动推进与逆序联动回滚',
       '新增零读权限 SSA 加密业务 Secret、生产配置变更审批 Diff、1-Pod 金丝雀与 5 分钟稳定观察窗',
       '新增存量跨页批量同步、伴生 Service/Ingress 共享网关防冲突补录与发布模板按环境智能批量下发',

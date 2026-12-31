@@ -5,8 +5,8 @@
 ## 通用规则（所有节点）
 
 - **变量插值**：config 字符串字段统一走 `ExpandVars`（`${NAME}`，`[A-Za-z_][A-Za-z0-9_]*`）展开；引用未定义变量**立即失败**并列出缺失名（[vars.go](../backend/internal/pipeline/executors/vars.go)）。
-- **变量优先级**（低→高，后者覆盖）：图级 `pipelines.variables` < 触发参数（`TAG`/`BRANCH`/`ENABLE_CODEQL_SCAN`/`SKIP_SECURITY_SCAN` 等）< 直接上游 `outputs`；并行上游产出同名键值不同时，下游派发前显式失败（内部 `__` 前缀元字段如 `__skip_mode` 自动排除在冲突检测外）。
-- **非阻断告警态（`warning`）与条件透传跳过**：安全扫描节点默认 `policy=advisory`，检出中高危或服务异常时标为 `warning`（对标 Jenkins `UNSTABLE`，不阻断下游发布，且 `pipeline_runs.has_warning=true` 保持 `status=success` 不误伤组合发版单）；当分支/开关未命中时，节点原子透传跳过（`SkipNodePassThrough`），**不会连坐跳过下游汇聚节点**（如 `sonarqube_scan`）。
+- **变量优先级**（低→高，后者覆盖）：图级 `pipelines.variables` < 触发参数（`TAG`/`BRANCH`/`RUN_COMPONENT_SCAN`/`ENABLE_CODEQL_SCAN`/`RUN_SONARQUBE_SCAN`/`SKIP_SECURITY_SCAN` 等）< 直接上游 `outputs`；并行上游产出同名键值不同时，下游派发前显式失败（内部 `__` 前缀元字段如 `__skip_mode`、`__skip_reason`、`__warning_reason` 自动排除在冲突检测外）。
+- **非阻断告警态（`warning`）与条件透传跳过**：安全扫描节点默认 `policy=advisory`，检出中高危或服务异常时标为 `warning`（对标 Jenkins `UNSTABLE`，不阻断下游发布，且 `pipeline_runs.has_warning=true` 保持 `status=success` 不误伤组合发版单），引擎同时持久化 `outputs.__warning_reason` 供前端运行检视面板直出真实告警原因；当分支/开关未命中时，节点原子透传跳过（`SkipNodePassThrough`），**不会连坐跳过下游汇聚节点**（如 `sonarqube_scan`）。
 - **超时**：节点 `timeout_seconds` 未配置时引擎默认 30 分钟；失败不自动重试（重试需用户触发，重试会重开审批）。
 - **恢复/重试**：重启重放沿用已建外部资源（凭 `external_ref` 幂等）；失败重试清 `external_ref` 开新轮次。
 
@@ -125,7 +125,7 @@
 |---|---|---|---|---|
 | `projects_name` | string | ❌ | 全局默认项目组 | 墨菲平台归属项目组名 |
 | `policy` | string | ❌ | `advisory` | `advisory`（旁路告警，检出高危/异常标 `warning` 不阻断发布）/ `enforcing`（阻断门禁） |
-| `default_enabled` | string | ❌ | `true` | 默认是否执行；触发参数 `SKIP_SECURITY_SCAN=true` 或 `UNIDEPLOY_BUILD_ONLY=true` 时透传跳过 |
+| `default_enabled` | string | ❌ | `true` | 默认是否执行；触发参数 `RUN_COMPONENT_SCAN=false`、`SKIP_SECURITY_SCAN=true` 或 `UNIDEPLOY_BUILD_ONLY=true` 时透传跳过（前端「触发运行」按应用独立记忆上次选择） |
 | `scanner_image` | string | ❌ | 全局设置 | 留空自动继承「系统设置 → 安全扫描集成」 |
 
 - **产出**：`MURPHYSEC_STATUS`、`MURPHYSEC_REPORT_URL`（前端节点检视面板一键跳转）。
@@ -139,7 +139,7 @@
 | `enable_monkeycode` | string | ❌ | `true` | 分析产出 SARIF 后是否自动上传华为云 OBS 并经 Bearer Token 创建 MonkeyCode AI 白盒审计任务 |
 | `queries_path` | string | ❌ | 全局设置 | CodeQL 规则集目录（如 `/opt/codeqlrules/java/ql/src/Security/` 或官方 Bundle 内置 `codeql/java-queries`） |
 
-- **并发限流与 SARIF 持久化**：受全局 `codeql.max_concurrent_jobs` 信号量限流防构建集群 OOM；生成的 SARIF 2.1.0 归档至持久化制品桶，可通过 `GET /api/v1/pipeline-run-nodes/:id/sarif` 鉴权下载。
+- **并发限流与 SARIF 持久化**：受全局 `codeql.max_concurrent_jobs` 限流保护防构建集群 OOM——配置 Redis 时自动启用**多副本 Redis 分布式并发限流器**（含 TTL 租约与异常自动释放），未配置 Redis 时无缝回退进程内信号量；生成的 SARIF 2.1.0 归档至持久化制品桶，可通过 `GET /api/v1/pipeline-run-nodes/:id/sarif` 鉴权下载。
 - **产出**：`SARIF_ARTIFACT_KEY`、`CODEQL_ISSUE_COUNT`、`MONKEYCODE_TASK_ID`、`MONKEYCODE_REPORT_URL`。
 
 ## 11. sonarqube_scan（SonarQube 代码质量与 SARIF 汇聚）
@@ -150,7 +150,8 @@
 | `project_key` | string | ❌ | 自动派生 | 留空按既有规范自动派生 SonarQube ProjectKey |
 | `policy` | string | ❌ | `advisory` | `advisory`（旁路告警）/ `enforcing`（质量门禁失败时阻断） |
 | `wait_quality_gate` | string | ❌ | `false` | 是否等待 SonarQube Quality Gate 计算结果 |
-| `default_enabled` | string | ❌ | `true` | 默认执行；受 `SKIP_SECURITY_SCAN` / `UNIDEPLOY_BUILD_ONLY` 控制 |
+| `default_enabled` | string | ❌ | `true` | 默认执行；受 `RUN_SONARQUBE_SCAN=false` / `SKIP_SECURITY_SCAN=true` / `UNIDEPLOY_BUILD_ONLY=true` 控制 |
 
-- **SARIF 自动导入**：若上游 `codeql_scan` 产出了 `SARIF_ARTIFACT_KEY`，执行器自动下载并追加 `-Dsonar.sarifReportPaths=...` 将安全漏洞汇聚至 SonarQube 同一看板；若 `codeql_scan` 被条件透传跳过，仍正常执行常规代码质量扫描。
+- **SARIF 自动导入与 Java 源码降级**：若上游 `codeql_scan` 产出了 `SARIF_ARTIFACT_KEY`，执行器自动下载并追加 `-Dsonar.sarifReportPaths=...` 将安全漏洞汇聚至 SonarQube 同一看板；若 `codeql_scan` 被条件透传跳过，仍正常执行常规代码质量扫描。对于未前置 `java_compile` 的存量 Java 流水线，若工作区内无 `target/classes`，执行器自动挂载空目录 `-Dsonar.java.binaries=/tmp/ud-empty-classes` 优雅降级为源码级静态分析，不会因缺字节码中断。
+- **对象存储中转超时**：扫描器容器内 `ud-transfer` 支持 `UD_TRANSFER_TIMEOUT` 环境变量（默认 `300s`），超大源码仓库/编译产物包可按需调大传输超时。
 - **产出**：`SONAR_PROJECT_KEY`、`SONAR_DASHBOARD_URL`、`SONAR_QUALITY_GATE`。

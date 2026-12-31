@@ -16,12 +16,12 @@ import { HOME_FAQ_ITEMS, PORTAL_APP_VERSION } from '../data/docsCatalog'
 import { useAuthStore } from '../stores/authStore'
 import '../theme/portal.css'
 
-type WorkbenchViewKey = 'wave' | 'gate' | 'takeover' | 'pods'
+type WorkbenchViewKey = 'wave' | 'gate' | 'devsecops' | 'takeover' | 'pods'
 type GuardrailKey = 'patch' | 'block' | 'diff'
-type ArchModeKey = 'gitops' | 'train' | 'takeover' | 'host'
+type ArchModeKey = 'gitops' | 'devsecops' | 'train' | 'takeover' | 'host'
 type RoleViewKey = 'dev' | 'sre' | 'admin'
 
-const WORKBENCH_ORDER: WorkbenchViewKey[] = ['wave', 'gate', 'takeover', 'pods']
+const WORKBENCH_ORDER: WorkbenchViewKey[] = ['wave', 'gate', 'devsecops', 'takeover', 'pods']
 
 const WORKBENCH_TABS: Record<
   WorkbenchViewKey,
@@ -59,8 +59,19 @@ const WORKBENCH_TABS: Record<
     footerText: '严禁顶层 images: 与 namespace:，100% 保护伴生 Sidecar 容器与多环境目录隔离',
     docLink: '/docs/quickstart',
   },
-  takeover: {
+  devsecops: {
     num: '03',
+    name: 'DevSecOps 扫描',
+    sub: 'SCA · CodeQL · Sonar',
+    url: 'console.unideploy.internal/pipelines/dag-runs/run-803a63d2',
+    title: '11 节点原生 DAG 安全扫描，彻底脱离 Jenkins 运行时',
+    desc: '墨菲安全 SCA 与 CodeQL 深度数据流审计并行执行，SARIF 2.1.0 自动归档并汇聚至 SonarQube，支持旁路告警放行与单应用独立记忆开关。',
+    chip: 'Advisory · UNSTABLE',
+    footerText: '默认旁路告警放行不阻断发版，运行详情直出具体告警原因，支持按应用独立记忆每次扫描开关',
+    docLink: '/docs/pipelines',
+  },
+  takeover: {
+    num: '04',
     name: '存量 0 重启纳管',
     sub: '188 负载原地收编',
     url: 'console.unideploy.internal/takeover/jobs/tk-9042',
@@ -71,7 +82,7 @@ const WORKBENCH_TABS: Record<
     docLink: '/docs/takeover',
   },
   pods: {
-    num: '04',
+    num: '05',
     name: '实时排障与水位',
     sub: '5 分钟稳定观察窗',
     url: 'console.unideploy.internal/apps/order-core/pods?env=prod',
@@ -217,7 +228,7 @@ const ARCH_MODES: Record<
       {
         kicker: '02 · CONTROL PLANE',
         title: 'UniDeploy 控制面',
-        items: ['DAG 编排引擎', 'krusty 内存语义门禁', 'RBAC / 审批 / 封网'],
+        items: ['11 节点 DAG 编排引擎', 'krusty 内存语义门禁', 'RBAC / 审批 / 封网'],
         variant: 'core',
       },
       {
@@ -229,6 +240,34 @@ const ARCH_MODES: Record<
         kicker: '04 · RUNTIME',
         title: 'ArgoCD 与多套 K8s',
         items: ['1-Pod 轻量金丝雀', '5 分钟稳定观察窗', '自动归档发布 Tag'],
+        variant: 'runtime',
+      },
+    ],
+  },
+  devsecops: {
+    label: 'DevSecOps 安全扫描流',
+    caption: '完全脱离 Jenkins 运行时：编译建库与发版解耦，墨菲 SCA ∥ CodeQL 深度审计并行推进，SARIF 2.1.0 自动汇聚至 SonarQube。',
+    nodes: [
+      {
+        kicker: '01 · COMPILE & DB',
+        title: '源码克隆与无侵入建库',
+        items: ['git_clone 工作区打包', 'java_compile 免二次编译', 'InitContainer 注入 CodeQL'],
+      },
+      {
+        kicker: '02 · BUILD & DEPLOY',
+        title: '快速发版不阻塞主干',
+        items: ['BuildKit 复用编译产物', 'ArgoCD 零停机先行上线', '新构建可抢占旧后置扫描'],
+      },
+      {
+        kicker: '03 · PARALLEL AUDIT',
+        title: '墨菲 SCA ∥ CodeQL 审计',
+        items: ['墨菲开源组件漏洞扫描', 'CodeQL Redis 分布式限流', 'SARIF 归档 + MonkeyCode'],
+        variant: 'core',
+      },
+      {
+        kicker: '04 · QUALITY GATE',
+        title: 'SonarQube 汇聚与治理',
+        items: ['自动挂载 SARIF 安全报告', 'advisory 告警放行 / 阻断', '单应用独立记忆扫描开关'],
         variant: 'runtime',
       },
     ],
@@ -341,6 +380,11 @@ const COMPARE_ROWS = [
     now: 'AES-256-GCM 加密落库 + 零读权限 SSA 直推，9 张含密表支持单事务主密钥轮换',
   },
   {
+    dim: '安全与质量扫描',
+    old: '依赖重型 Jenkins 节点硬编码脚本，扫描失败阻塞发版且多项目开关极易串扰',
+    now: '11 大原生 DAG 节点彻底脱离 Jenkins，墨菲 / CodeQL / Sonar 旁路告警放行且按应用独立记忆开关',
+  },
+  {
     dim: '镜像构建安全',
     old: '在生产 K8s 跑 Docker-in-Docker 特权构建 Pod，容器逃逸风险高且无共享缓存',
     now: '跨环境借用非特权常驻 buildkitd 池（50Gi PVC 缓存），生产集群 0 构建负载',
@@ -405,7 +449,7 @@ const ROLE_VIEWS: Record<
     headline: '专注业务代码，无需手写 Jenkinsfile 与 K8s 复杂 YAML',
     summary: '只看自己负责的项目组与应用，按选分支、点构建、看实时日志与 Pod 排障四件套的极简闭环自助交付。',
     points: [
-      { title: '一键代码构建并发布', desc: '自动拉取分支/Tag 并生成规范镜像版本，构建缓存命中率高达 88%。' },
+      { title: '一键代码构建与独立扫描记忆', desc: '自动拉取分支/Tag 生成规范版本，按应用独立记忆墨菲 / CodeQL / Sonar 开关，缓存命中率高达 88%。' },
       { title: '可视化运行配置抽屉', desc: '副本数、CPU/内存配额、健康探针与环境变量表单化修改，提交前自动试渲染。' },
       { title: '只读日志直接排障', desc: '生产环境独立放行只读 Pod 日志（含崩溃前 --previous），无需向运维反复要日志。' },
     ],
@@ -544,7 +588,7 @@ export default function HomePage() {
 
           <Link to="/docs/quickstart" className="ud-hero-pill">
             <span className="ud-live-dot" aria-hidden="true" />
-            <span>UniDeploy {PORTAL_APP_VERSION} · 原生 Kustomize GitOps 引擎现已就绪</span>
+            <span>UniDeploy {PORTAL_APP_VERSION} · 原生 Kustomize GitOps · DevSecOps 安全闭环</span>
             <ArrowRightOutlined style={{ fontSize: 11 }} />
           </Link>
 
@@ -556,7 +600,7 @@ export default function HomePage() {
 
           <p className="ud-hero-sub">
             面向多集群 Kubernetes 与主机集群的企业级自服务交付平台。以原生 Kustomize 替代共享模板黑盒，内置{' '}
-            <code>krusty</code> 毫秒级语义门禁、组合发版单波次编排与存量业务 0 重启纳管。
+            <code>krusty</code> 毫秒级语义门禁、11 节点原生 DAG 安全扫描（SCA / CodeQL / SonarQube）、组合发版单波次编排与存量业务 0 重启纳管。
           </p>
 
           <div className="ud-hero-actions">
@@ -761,6 +805,70 @@ export default function HomePage() {
                           <div className="ud-wb-audit-item">
                             <CheckCircleFilled style={{ color: '#10b981', marginTop: 2 }} />
                             <span>0 明文 Secret · Service Selector 精确命中</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {wbView === 'devsecops' && (
+                      <div className="ud-wave-grid">
+                        <div className="ud-wave-col">
+                          <div className="ud-wave-head">
+                            <span>01 · BUILD &amp; DEPLOY</span>
+                            <span className="ud-wave-status is-ok">3/3 ✓</span>
+                          </div>
+                          <div className="ud-wave-svc">
+                            <div className="ud-wave-svc-name">git_clone → buildkit</div>
+                            <div className="ud-wave-svc-meta">非特权构建 · 免二次编译</div>
+                          </div>
+                          <div className="ud-wave-svc">
+                            <div className="ud-wave-svc-name">argocd-deploy-1</div>
+                            <div className="ud-wave-svc-meta">office-bpm / uat · 55s 上线</div>
+                          </div>
+                        </div>
+
+                        <div className="ud-wave-col is-active">
+                          <div className="ud-wave-head">
+                            <span>02 · PARALLEL SCAN</span>
+                            <span className="ud-wave-status is-run">并行 ×2</span>
+                          </div>
+                          <div className="ud-wave-svc">
+                            <div className="ud-wave-svc-name">murphysec-1 · SCA</div>
+                            <div className="ud-wave-svc-meta">开源依赖扫描 · 短期 Secret 注入</div>
+                          </div>
+                          <div className="ud-wave-svc">
+                            <div className="ud-wave-svc-name">codeql-1 · 深度审计</div>
+                            <div className="ud-wave-svc-meta">Redis 分布式限流 · SARIF 归档</div>
+                          </div>
+                        </div>
+
+                        <div className="ud-wave-col">
+                          <div className="ud-wave-head">
+                            <span>03 · AGGREGATION</span>
+                            <span className="ud-wave-status is-ok">WARN 放行</span>
+                          </div>
+                          <div className="ud-wave-svc">
+                            <div className="ud-wave-svc-name">sonarqube-1</div>
+                            <div className="ud-wave-svc-meta">汇聚 SARIF + Java 源码降级兼容</div>
+                          </div>
+                          <div className="ud-wave-svc">
+                            <div className="ud-wave-svc-name">告警诊断直出</div>
+                            <div className="ud-wave-svc-meta">节点详情直接展示真实异常原因</div>
+                          </div>
+                        </div>
+
+                        <div className="ud-wave-col">
+                          <div className="ud-wave-head">
+                            <span>04 · PER-APP MEMORY</span>
+                            <span className="ud-wave-status is-ok">隔离记忆</span>
+                          </div>
+                          <div className="ud-wave-svc">
+                            <div className="ud-wave-svc-name">按应用独立记忆开关</div>
+                            <div className="ud-wave-svc-meta">A 应用跳过不串扰 B 应用</div>
+                          </div>
+                          <div className="ud-wave-svc">
+                            <div className="ud-wave-svc-name">策略兜底保护</div>
+                            <div className="ud-wave-svc-meta">enforcing 自动锁定 · 一键恢复默认</div>
                           </div>
                         </div>
                       </div>
@@ -1384,7 +1492,7 @@ export default function HomePage() {
 
         <div className="ud-footer-bottom">
           <span>UniDeploy Cloud-Native Delivery Platform · {PORTAL_APP_VERSION}</span>
-          <span>Native Kustomize · ArgoCD · Rootless BuildKit · Zero-Read SSA</span>
+          <span>Native Kustomize · ArgoCD · DevSecOps DAG · Rootless BuildKit · Zero-Read SSA</span>
         </div>
       </footer>
     </div>

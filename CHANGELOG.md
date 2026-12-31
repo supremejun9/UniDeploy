@@ -2,6 +2,25 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
+## [2.0.1] - 2026-12-31
+
+> DevSecOps 原生安全扫描闭环与全栈质量加固版本（迁移 `0090`，全量 89 个 SQL 迁移脚本）：在 DAG 引擎中新增 4 类原生编译与安全扫描节点（彻底脱离 Jenkins 运行时），新增 3 种 Dockerfile 构建方式与便携扫描器镜像封装体系，完成全库审计修复与旗舰官网/在线文档中心升级。
+
+### 新增
+
+- **DevSecOps 4 大原生 DAG 节点与全局安全扫描集成**（迁移 `0090`）：
+  - 新增 `java_compile`（单次编译 + InitContainer 无侵入采集 CodeQL 数据库 + `COMPILED_WORKSPACE_REF` 下游复用）、`murphysec_scan`（墨菲安全 SCA 开源依赖扫描）、`codeql_scan`（CodeQL 深度数据流分析 + SARIF 2.1.0 持久化归档鉴权下载 + 华为云 OBS / MonkeyCode AI 联动，支持多副本 Redis 分布式并发限流）与 `sonarqube_scan`（SonarQube 代码质量分析 + 自动挂载上游 SARIF + 无 `java_compile` 时 Java 源码级自动降级）；
+  - 新增旁路告警终态 `warning`（对齐 Jenkins `UNSTABLE`）与 `outputs.__warning_reason` 真实原因直出卡片，以及条件透传跳过（`SkipNodePassThrough`，不连坐跳过下游汇聚节点）与后置扫描抢占；
+  - 流水线「触发运行」弹窗支持三项扫描独立精细开关（`RUN_COMPONENT_SCAN` / `ENABLE_CODEQL_SCAN` 三态 / `RUN_SONARQUBE_SCAN`）与 **按「用户 × 应用 × 环境 × 流水线」四维独立记忆上次选择**（绝不跨应用串扰、绝不记忆紧急跳过、`enforcing` 策略自动兜底锁定、一键「恢复默认」）。
+- **Dockerfile 三种构建方式、跨环境便携扫描器封装与旗舰官网/文档中心**：
+  - 支持「仓库内文件 / 平台构建模板 / 平台托管自定义内容（自动解析 ARG）」三选一构建配置，新增 [docs/BUILD_DOCKERFILE_GUIDE.md](docs/BUILD_DOCKERFILE_GUIDE.md) 与 [docs/PORTABLE_IMAGES_AND_YAML_GUIDE.md](docs/PORTABLE_IMAGES_AND_YAML_GUIDE.md)；
+  - 4 个 DevSecOps 扫描器与 `ud-transfer` 解除内网硬编码（支持位置/Flag 双参解析与 `UD_TRANSFER_TIMEOUT` 超时配置），`build-and-push.sh` 支持联网一键自建与 `--export` 纯内网离线导出；
+  - 升级旗舰产品官网（`/home`）与内置 Mintlify 风格在线文档中心（`/docs`，含 7 套可交互架构/操作演练动图与 `⌘K` 全文搜索）。
+
+### 修复与加固
+
+- 补齐 `alertgw` 镜像 `ca-certificates` / `tzdata` / 非 root 用户与 Compose 健康检查；统一 Dashboard 日界与审批/凭证到期通知业务时区标注；补齐会话内 `fetchProfile` 权限刷新、流水线列表后端 `search` / `created_before` 过滤、`SetExternalRef` 持久化防丢、`gitops/lock` 续租抖动重试与 `external_git` 部分唯一索引防重。
+
 ## [2.0.0] - 2026-12-29
 
 > 全栈架构重构大版本（迁移 `0080`～`0089`，全量 88 个 SQL 迁移脚本）：全面废除共享 Helm 基础模板仓与旧版“接管毕业”双 JSONB 状态机，统一收敛至**原生 Kustomize GitOps（`envs/<env>/<app>/` + `krusty` 纯内存试渲染校验）**，并交付生产配置变更审批 Diff、零读权限 SSA 加密业务 Secret、跨仓 `crane` 无特权晋升、轻量 1-Pod 金丝雀、组合发版单（Release Train，支持先构建再按波次发）、非生产定时休眠（FinOps）及 `unideployctl.sh` 单机 Compose / K8s 双形态一键装机与全离线包体系。
