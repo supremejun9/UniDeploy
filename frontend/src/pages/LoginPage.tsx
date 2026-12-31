@@ -104,9 +104,9 @@ export default function LoginPage() {
     queryFn: fetchPublicConfig,
   })
 
-  // 记住的用户名回填登录框
+  // 记住的用户名回填登录框（自动剥离复制粘贴遗留的首尾空格）
   useEffect(() => {
-    const saved = localStorage.getItem(REMEMBER_KEY)
+    const saved = localStorage.getItem(REMEMBER_KEY)?.trim()
     if (saved) form.setFieldsValue({ username: saved })
   }, [form])
 
@@ -122,10 +122,14 @@ export default function LoginPage() {
 
   const onFinish = async (values: { username: string; password: string }) => {
     if (phase !== 'idle') return
+    const cleanUsername = values.username.trim()
+    if (cleanUsername !== values.username) {
+      form.setFieldsValue({ username: cleanUsername })
+    }
     setErrorMsg(null)
     setPhase('loading')
     try {
-      const result = await login(values.username, values.password)
+      const result = await login(cleanUsername, values.password)
       // 会话凭证已在响应 Set-Cookie（HttpOnly）中下发，前端只记录用户信息
       setAuth(
         {
@@ -135,7 +139,7 @@ export default function LoginPage() {
         },
         result.permissions,
       )
-      if (remember) localStorage.setItem(REMEMBER_KEY, values.username)
+      if (remember) localStorage.setItem(REMEMBER_KEY, cleanUsername)
       else localStorage.removeItem(REMEMBER_KEY)
       setPhase('success')
       // 优先取 401 拦截器保留的 redirect，其次路由 state，最后回仪表盘
@@ -520,7 +524,7 @@ export default function LoginPage() {
             <Form.Item
               name="username"
               label={<span className="login-field-label">账号</span>}
-              rules={[{ required: true, message: '请输入用户名' }]}
+              rules={[{ required: true, whitespace: true, message: '请输入用户名' }]}
             >
               <Input
                 prefix={<UserOutlined />}

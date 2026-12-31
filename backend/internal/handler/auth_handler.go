@@ -123,6 +123,11 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
 		return
 	}
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username == "" {
+		response.Fail(c, errx.Validation("请输入用户名"))
+		return
+	}
 	// 暴力破解防护：账号+IP 维度限流
 	key := service.LoginLimitKey(req.Username, c.ClientIP())
 	if allowed, remaining := h.limiter.Allowed(key); !allowed {

@@ -75,6 +75,7 @@ type LoginResult struct {
 }
 
 func (s *AuthService) Login(ctx context.Context, username, password string) (*LoginResult, error) {
+	username = strings.TrimSpace(username)
 	user, err := s.users.FindByUsername(ctx, username)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
