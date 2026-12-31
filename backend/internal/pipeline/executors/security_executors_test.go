@@ -2,6 +2,7 @@ package executors
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -111,5 +112,111 @@ func TestCodeQLConcurrencyLimiterDynamicResize(t *testing.T) {
 		rel2()
 	case <-time.After(time.Second):
 		t.Fatal("UpdateMax(2) did not wake blocked waiter")
+	}
+}
+
+func TestParseSafeSonarExtraArgsAndRender(t *testing.T) {
+	args, err := parseSafeSonarExtraArgs("-Dsonar.coverage.exclusions=**/dto/** -X -Dsonar.java.source=17")
+	if err != nil {
+		t.Fatalf("expected valid extra_args to pass, got %v", err)
+	}
+	if len(args) != 3 {
+		t.Fatalf("expected 3 args, got %v", args)
+	}
+	script := renderSonarQubeScript(sonarQubeJobInput{
+		projectKey:  "demo:app:app",
+		projectName: "app",
+		projectType: "java",
+		extraArgs:   args,
+	})
+	if !strings.Contains(script, "'-Dsonar.coverage.exclusions=**/dto/**'") || !strings.Contains(script, "'-X'") {
+		t.Fatalf("expected rendered script to include quoted extra_args, got:\n%s", script)
+	}
+
+	for _, bad := range []string{
+		"-Dsonar.a=1; id",
+		"$(whoami)",
+		"-Dsonar.token=leaked",
+		"-Dsonar.login=admin",
+		"--arbitrary-flag",
+	} {
+		if _, err := parseSafeSonarExtraArgs(bad); err == nil {
+			t.Fatalf("expected invalid extra_args %q to be rejected", bad)
+		}
+	}
+}
+
+func TestSanitizeOBSKeySegment(t *testing.T) {
+	cases := map[string]string{
+		"order-service":    "order-service",
+		"../etc/passwd":    "etc-passwd",
+		"  ":               "app",
+		"app/with spaces!": "app-with-spaces",
+		"a..b":             "a-b",
+	}
+	for in, want := range cases {
+		if got := sanitizeOBSKeySegment(in); got != want {
+			t.Errorf("sanitizeOBSKeySegment(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestUDTransferPositionalArgsAcrossSecurityExecutors(t *testing.T) {
+	scripts := map[string]string{
+		"murphysec": renderMurphySecScript(murphySecJobInput{
+			projectName:  "office-bpm",
+			projectsName: "业务系统",
+			branch:       "master",
+		}),
+		"sonarqube": renderSonarQubeScript(sonarQubeJobInput{
+			projectKey:     "office:bpm:office-bpm",
+			projectName:    "office-bpm",
+			projectType:    "java",
+			hasBytecodeURL: true,
+			hasSarifURL:    true,
+		}),
+		"codeql_prebuilt": renderCodeQLScript(codeqlJobInput{
+			usePrebuiltDB:  true,
+			hasSarifUpload: true,
+			queriesPath:    "/opt/codeqlrules/java/ql/src/Security/",
+			threads:        2,
+			ramMB:          4096,
+		}),
+		"codeql_standalone": renderCodeQLScript(codeqlJobInput{
+			usePrebuiltDB:     false,
+			hasBytecodeUpload: true,
+			hasSarifUpload:    true,
+			compileCmd:        "mvn compile",
+			queriesPath:       "/opt/codeqlrules/java/ql/src/Security/",
+			threads:           2,
+			ramMB:             4096,
+		}),
+		"java_compile_init": renderJavaCompileInitScript(true),
+		"java_compile_main": renderJavaCompileMainScript(javaCompileJobInput{
+			compileCmd:   "mvn clean package",
+			enableCodeQL: true,
+		}),
+	}
+	for name, sc := range scripts {
+		if strings.Contains(sc, "ud-transfer get --url") || strings.Contains(sc, "ud-transfer put --url") ||
+			strings.Contains(sc, " --out ") || strings.Contains(sc, " --in ") {
+			t.Fatalf("%s generated unsupported ud-transfer flags:\n%s", name, sc)
+		}
+	}
+	if !strings.Contains(scripts["murphysec"], `ud-transfer get "$WS_DOWNLOAD_URL" /tmp/ws.tar.gz`) {
+		t.Fatalf("murphysec script missing positional ud-transfer get:\n%s", scripts["murphysec"])
+	}
+	if !strings.Contains(scripts["sonarqube"], `ud-transfer get "$WS_DOWNLOAD_URL" /tmp/ws.tar.gz`) ||
+		!strings.Contains(scripts["sonarqube"], `ud-transfer get "$BYTECODE_DOWNLOAD_URL" /tmp/bc.tar.gz`) ||
+		!strings.Contains(scripts["sonarqube"], `ud-transfer get "$SARIF_DOWNLOAD_URL" /tmp/codeql.sarif`) {
+		t.Fatalf("sonarqube script missing positional ud-transfer get:\n%s", scripts["sonarqube"])
+	}
+	if !strings.Contains(scripts["codeql_standalone"], `ud-transfer put /tmp/bytecode.tar.gz "$BYTECODE_UPLOAD_URL"`) ||
+		!strings.Contains(scripts["codeql_standalone"], `ud-transfer put /tmp/codeql-result.sarif "$SARIF_UPLOAD_URL"`) {
+		t.Fatalf("codeql_standalone script missing positional ud-transfer put (<file> <url>):\n%s", scripts["codeql_standalone"])
+	}
+	if !strings.Contains(scripts["java_compile_main"], `ud-transfer put /tmp/codeql-db.tar.gz "$CODEQL_DB_UPLOAD_URL"`) ||
+		!strings.Contains(scripts["java_compile_main"], `ud-transfer put /tmp/compiled-ws.tar.gz "$COMPILED_UPLOAD_URL"`) {
+		t.Fatalf("java_compile_main script missing positional ud-transfer put (<file> <url>):\n%s", scripts["java_compile_main"])
 	}
 }

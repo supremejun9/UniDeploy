@@ -18,20 +18,17 @@ import (
 
 const clearSecretSentinel = "__CLEAR__"
 
-// SecurityScannersSummary 面向普通登录成员的脱敏扫描器启用状态摘要（用于 DAG 画布与触发构建弹窗展示，不含任何密钥）
+// SecurityScannersSummary 面向有流水线查看权限成员的脱敏扫描器启用状态摘要（不含任何密钥与内网服务地址）
 type SecurityScannersSummary struct {
 	MurphySecEnabled     bool   `json:"murphysec_enabled"`
 	MurphySecConfigured  bool   `json:"murphysec_configured"`
-	MurphySecURL         string `json:"murphysec_url"`
 	SonarQubeEnabled     bool   `json:"sonarqube_enabled"`
 	SonarQubeConfigured  bool   `json:"sonarqube_configured"`
-	SonarQubeURL         string `json:"sonarqube_url"`
 	CodeQLEnabled        bool   `json:"codeql_enabled"`
 	DefaultMavenImage    string `json:"default_maven_image"`
 	MaxConcurrentCodeQL  int    `json:"max_concurrent_codeql"`
 	MonkeyCodeEnabled    bool   `json:"monkeycode_enabled"`
 	MonkeyCodeConfigured bool   `json:"monkeycode_configured"`
-	MonkeyCodeURL        string `json:"monkeycode_url"`
 }
 
 // SecurityScannerTestResult 安全扫描器连通性探测结果
@@ -76,6 +73,9 @@ func (s *SettingService) LoadSecurityScannersSettings(ctx context.Context) (*mod
 			if cfg.MonkeyCode.Password, derr = crypto.DecryptIfEncrypted(cfg.MonkeyCode.Password); derr != nil {
 				return nil, errx.InternalDetail("解密 MonkeyCode 密码失败: ", derr)
 			}
+			if cfg.MonkeyCode.OBSAccessKey, derr = crypto.DecryptIfEncrypted(cfg.MonkeyCode.OBSAccessKey); derr != nil {
+				return nil, errx.InternalDetail("解密华为云 OBS AccessKey 失败: ", derr)
+			}
 			if cfg.MonkeyCode.OBSSecretKey, derr = crypto.DecryptIfEncrypted(cfg.MonkeyCode.OBSSecretKey); derr != nil {
 				return nil, errx.InternalDetail("解密华为云 OBS SecretKey 失败: ", derr)
 			}
@@ -86,6 +86,7 @@ func (s *SettingService) LoadSecurityScannersSettings(ctx context.Context) (*mod
 	cfg.SonarQube.TokenSet = cfg.SonarQube.Token != ""
 	cfg.MonkeyCode.TokenSet = cfg.MonkeyCode.APIToken != ""
 	cfg.MonkeyCode.PasswordSet = cfg.MonkeyCode.Password != ""
+	cfg.MonkeyCode.OBSAccessKeySet = cfg.MonkeyCode.OBSAccessKey != ""
 	cfg.MonkeyCode.OBSSecretKeySet = cfg.MonkeyCode.OBSSecretKey != ""
 	return cfg, nil
 }
@@ -98,8 +99,11 @@ func maskSecurityScannersSettings(cfg *model.SecurityScannersSettings) *model.Se
 	out.SonarQube.Token = ""
 	out.MonkeyCode.TokenSet = out.MonkeyCode.APIToken != ""
 	out.MonkeyCode.APIToken = ""
+	out.MonkeyCode.Email = ""
 	out.MonkeyCode.PasswordSet = out.MonkeyCode.Password != ""
 	out.MonkeyCode.Password = ""
+	out.MonkeyCode.OBSAccessKeySet = out.MonkeyCode.OBSAccessKey != ""
+	out.MonkeyCode.OBSAccessKey = ""
 	out.MonkeyCode.OBSSecretKeySet = out.MonkeyCode.OBSSecretKey != ""
 	out.MonkeyCode.OBSSecretKey = ""
 	return &out
@@ -121,20 +125,17 @@ func (s *SettingService) GetSecurityScannersSummary(ctx context.Context) (*Secur
 		return nil, err
 	}
 	mcAuthOK := cfg.MonkeyCode.TokenSet || (strings.TrimSpace(cfg.MonkeyCode.Email) != "" && cfg.MonkeyCode.PasswordSet)
-	mcOBSOK := strings.TrimSpace(cfg.MonkeyCode.OBSAccessKey) != "" && cfg.MonkeyCode.OBSSecretKeySet
+	mcOBSOK := cfg.MonkeyCode.OBSAccessKeySet && cfg.MonkeyCode.OBSSecretKeySet
 	return &SecurityScannersSummary{
 		MurphySecEnabled:     cfg.MurphySec.Enabled,
 		MurphySecConfigured:  strings.TrimSpace(cfg.MurphySec.ServerURL) != "" && cfg.MurphySec.TokenSet,
-		MurphySecURL:         cfg.MurphySec.ServerURL,
 		SonarQubeEnabled:     cfg.SonarQube.Enabled,
 		SonarQubeConfigured:  strings.TrimSpace(cfg.SonarQube.ServerURL) != "" && cfg.SonarQube.TokenSet,
-		SonarQubeURL:         cfg.SonarQube.ServerURL,
 		CodeQLEnabled:        cfg.CodeQL.Enabled,
 		DefaultMavenImage:    cfg.CodeQL.DefaultMavenImage,
 		MaxConcurrentCodeQL:  cfg.CodeQL.MaxConcurrentJobs,
 		MonkeyCodeEnabled:    cfg.MonkeyCode.Enabled,
 		MonkeyCodeConfigured: strings.TrimSpace(cfg.MonkeyCode.BaseURL) != "" && mcAuthOK && mcOBSOK,
-		MonkeyCodeURL:        cfg.MonkeyCode.BaseURL,
 	}, nil
 }
 
@@ -173,7 +174,7 @@ func sanitizeSecurityScannersInput(in *model.SecurityScannersSettings, existing 
 	in.MonkeyCode.ModelID = strings.TrimSpace(in.MonkeyCode.ModelID)
 	in.MonkeyCode.OBSEndpoint = strings.TrimRight(strings.TrimSpace(in.MonkeyCode.OBSEndpoint), "/")
 	in.MonkeyCode.OBSBucket = strings.TrimSpace(in.MonkeyCode.OBSBucket)
-	in.MonkeyCode.OBSAccessKey = strings.TrimSpace(in.MonkeyCode.OBSAccessKey)
+	in.MonkeyCode.OBSAccessKey = resolveSecretInput(in.MonkeyCode.OBSAccessKey, existing.MonkeyCode.OBSAccessKey)
 	in.MonkeyCode.APIToken = resolveSecretInput(in.MonkeyCode.APIToken, existing.MonkeyCode.APIToken)
 	in.MonkeyCode.Password = resolveSecretInput(in.MonkeyCode.Password, existing.MonkeyCode.Password)
 	in.MonkeyCode.OBSSecretKey = resolveSecretInput(in.MonkeyCode.OBSSecretKey, existing.MonkeyCode.OBSSecretKey)
@@ -244,6 +245,7 @@ func (s *SettingService) UpdateSecurityScannersSettings(ctx context.Context, in 
 	plainCopy.SonarQube.TokenSet = plainCopy.SonarQube.Token != ""
 	plainCopy.MonkeyCode.TokenSet = plainCopy.MonkeyCode.APIToken != ""
 	plainCopy.MonkeyCode.PasswordSet = plainCopy.MonkeyCode.Password != ""
+	plainCopy.MonkeyCode.OBSAccessKeySet = plainCopy.MonkeyCode.OBSAccessKey != ""
 	plainCopy.MonkeyCode.OBSSecretKeySet = plainCopy.MonkeyCode.OBSSecretKey != ""
 
 	toSave := in
@@ -251,6 +253,7 @@ func (s *SettingService) UpdateSecurityScannersSettings(ctx context.Context, in 
 	toSave.SonarQube.TokenSet = false
 	toSave.MonkeyCode.TokenSet = false
 	toSave.MonkeyCode.PasswordSet = false
+	toSave.MonkeyCode.OBSAccessKeySet = false
 	toSave.MonkeyCode.OBSSecretKeySet = false
 
 	if toSave.MurphySec.APIToken, err = crypto.EncryptIfPlain(toSave.MurphySec.APIToken); err != nil {
@@ -264,6 +267,9 @@ func (s *SettingService) UpdateSecurityScannersSettings(ctx context.Context, in 
 	}
 	if toSave.MonkeyCode.Password, err = crypto.EncryptIfPlain(toSave.MonkeyCode.Password); err != nil {
 		return nil, errx.InternalDetail("加密 MonkeyCode 密码失败: ", err)
+	}
+	if toSave.MonkeyCode.OBSAccessKey, err = crypto.EncryptIfPlain(toSave.MonkeyCode.OBSAccessKey); err != nil {
+		return nil, errx.InternalDetail("加密华为云 OBS AccessKey 失败: ", err)
 	}
 	if toSave.MonkeyCode.OBSSecretKey, err = crypto.EncryptIfPlain(toSave.MonkeyCode.OBSSecretKey); err != nil {
 		return nil, errx.InternalDetail("加密华为云 OBS SecretKey 失败: ", err)
@@ -326,6 +332,7 @@ func (s *SettingService) TestSecurityScannerConnection(ctx context.Context, targ
 			existingForTest.MonkeyCode.Password = ""
 		}
 		if u := strings.TrimRight(strings.TrimSpace(cfg.MonkeyCode.OBSEndpoint), "/"); u != "" && u != strings.TrimRight(strings.TrimSpace(existing.MonkeyCode.OBSEndpoint), "/") {
+			existingForTest.MonkeyCode.OBSAccessKey = ""
 			existingForTest.MonkeyCode.OBSSecretKey = ""
 		}
 		if err := sanitizeSecurityScannersInput(&cfg, &existingForTest); err != nil {

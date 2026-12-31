@@ -669,6 +669,14 @@ func (s *scheduler) executeNode(name string) {
 
 	status := s.resolveTerminal(execErr)
 	finishedAt := time.Now()
+	// 告警放行节点把脱敏后的告警详情写入内部元数据键 __warning_reason（__ 前缀自动跳过上游变量冲突检测），
+	// 供运行检查器直接展示具体告警原因而无需人工翻日志
+	if status == model.NodeStatusWarning && execErr != nil {
+		if outputs == nil {
+			outputs = model.JSONMap{}
+		}
+		outputs["__warning_reason"] = RedactLine(execErr.Error())
+	}
 	// 先存产出后落终态：产出写失败时节点落 failed（DB 可重置重跑、产出可再生成），
 	// 若顺序颠倒则 DB 已 success/warning 而产出缺失，重试将跳过本节点、下游变量静默为空
 	if (status == model.NodeStatusSuccess || status == model.NodeStatusWarning) && len(outputs) > 0 {

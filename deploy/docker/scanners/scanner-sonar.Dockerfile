@@ -10,6 +10,13 @@ RUN sed -i "s/dl-cdn.alpinelinux.org/${APK_MIRROR}/g" /etc/apk/repositories \
 COPY ud-transfer /opt/unideploy-tools/ud-transfer
 COPY sonar-scanner /opt/sonar-scanner
 RUN chmod +x /opt/unideploy-tools/ud-transfer /opt/sonar-scanner/bin/sonar-scanner \
-    && ln -sf /opt/sonar-scanner/bin/sonar-scanner /usr/local/bin/sonar-scanner
+    && chmod -R a+rX /opt/sonar-scanner /opt/unideploy-tools \
+    && ln -sf /opt/sonar-scanner/bin/sonar-scanner /usr/local/bin/sonar-scanner \
+    && addgroup -g 10001 -S scanner 2>/dev/null || true \
+    && adduser -u 10001 -S -G scanner -h /home/scanner scanner 2>/dev/null || true \
+    && mkdir -p /workspace /home/scanner/.sonar \
+    && chown -R 10001:10001 /workspace /home/scanner
 ENV SONAR_SCANNER_HOME=/opt/sonar-scanner
+ENV HOME=/home/scanner
 WORKDIR /workspace
+USER 10001:10001

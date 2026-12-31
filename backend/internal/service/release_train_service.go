@@ -13,6 +13,8 @@ import (
 	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -1334,6 +1336,26 @@ func (s *ReleaseTrainService) launchBuilds(ctx context.Context, train *model.Rel
 		}
 
 		run, err := s.pipelineSvc.TriggerBuild(ctx, plID, params, triggeredBy)
+		// 若撞上上一轮已完成部署仅剩后台旁路后置扫描的 409，组合发版单自动抢占终止后置扫描并重试一次
+		if err != nil {
+			var appErr *errx.AppError
+			if errors.As(err, &appErr) {
+				if detail, ok := appErr.Detail.(map[string]any); ok {
+					if canSupersede, _ := detail["can_supersede_post_scan"].(bool); canSupersede {
+						retryParams := model.ParamMap{"SUPERSEDE_POST_SCAN": "true"}
+						for k, v := range params {
+							retryParams[k] = v
+						}
+						logger.WithCtx(ctx).Info("组合发版单波次构建自动抢占上一轮投产后安全扫描",
+							zap.String("train", train.ID),
+							zap.String("pipeline", plID),
+							zap.String("application", item.ApplicationID),
+						)
+						run, err = s.pipelineSvc.TriggerBuild(ctx, plID, retryParams, triggeredBy)
+					}
+				}
+			}
+		}
 		if err != nil {
 			item.Status = model.ReleaseTrainItemStatusFailed
 			item.ErrorMessage = "触发构建失败: " + err.Error()

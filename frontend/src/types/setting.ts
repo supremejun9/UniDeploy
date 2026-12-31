@@ -419,6 +419,7 @@ export interface MonkeyCodeScannerConfig {
   obs_bucket: string
   obs_expires_seconds: number
   obs_access_key: string
+  obs_access_key_set?: boolean
   obs_secret_key: string
   obs_secret_key_set: boolean
 }
@@ -442,14 +443,14 @@ export interface SecurityScannerTestResult {
 export interface SecurityScannersSummary {
   murphysec_enabled: boolean
   murphysec_configured: boolean
-  murphysec_url: string
+  murphysec_url?: string
   sonarqube_enabled: boolean
   sonarqube_configured: boolean
-  sonarqube_url: string
+  sonarqube_url?: string
   codeql_enabled: boolean
   default_maven_image: string
   max_concurrent_codeql: number
   monkeycode_enabled: boolean
   monkeycode_configured: boolean
-  monkeycode_url: string
+  monkeycode_url?: string
 }

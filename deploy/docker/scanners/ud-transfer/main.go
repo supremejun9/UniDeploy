@@ -20,9 +20,40 @@ func main() {
 		os.Exit(2)
 	}
 	mode := strings.ToLower(strings.TrimSpace(os.Args[1]))
-	arg1 := os.Args[2]
-	arg2 := os.Args[3]
-	insecure := len(os.Args) > 4 && os.Args[4] == "--insecure"
+	var rawURL, filePath string
+	var positional []string
+	insecure := false
+	for i := 2; i < len(os.Args); i++ {
+		switch os.Args[i] {
+		case "--insecure":
+			insecure = true
+		case "--url":
+			if i+1 < len(os.Args) {
+				i++
+				rawURL = os.Args[i]
+			}
+		case "--out", "--in":
+			if i+1 < len(os.Args) {
+				i++
+				filePath = os.Args[i]
+			}
+		default:
+			positional = append(positional, os.Args[i])
+		}
+	}
+	var arg1, arg2 string
+	if rawURL != "" && filePath != "" {
+		if mode == "get" {
+			arg1, arg2 = rawURL, filePath
+		} else {
+			arg1, arg2 = filePath, rawURL
+		}
+	} else if len(positional) >= 2 {
+		arg1, arg2 = positional[0], positional[1]
+	} else {
+		fmt.Fprintf(os.Stderr, "用法: %s <get|put> <src> <dst> [--insecure]\n", os.Args[0])
+		os.Exit(2)
+	}
 
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	if insecure {

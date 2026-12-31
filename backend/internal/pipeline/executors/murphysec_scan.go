@@ -226,10 +226,20 @@ func (e *MurphySecExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 	tc.WriteLog(fmt.Sprintf("墨菲安全扫描 Job 已创建: %s（project=%s，group=%s，branch=%s）", jobName, projectName, projectsName, gitRef))
 
 	var (
-		urlMu       sync.Mutex
-		capturedURL string
+		urlMu        sync.Mutex
+		capturedURL  string
+		lastErrLine  string
 	)
 	onLine := func(line string) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" {
+			lower := strings.ToLower(trimmed)
+			if strings.Contains(lower, "error") || strings.Contains(lower, "fail") || strings.Contains(trimmed, "失败") || strings.Contains(trimmed, "错误") {
+				urlMu.Lock()
+				lastErrLine = trimmed
+				urlMu.Unlock()
+			}
+		}
 		for _, match := range murphyReportURLRe.FindAllString(line, -1) {
 			if strings.HasPrefix(match, serverURL) {
 				urlMu.Lock()
@@ -241,6 +251,7 @@ func (e *MurphySecExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 	watchErr := watchJobWithCapture(ctx, client, jobName, tc, "墨菲安全组件扫描", onLine)
 	urlMu.Lock()
 	reportURL := capturedURL
+	errHint := lastErrLine
 	urlMu.Unlock()
 	if reportURL == "" {
 		reportURL = serverURL
@@ -254,7 +265,11 @@ func (e *MurphySecExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 		if policy == "enforcing" {
 			return watchErr
 		}
-		return pipeline.NewAdvisoryWarning("墨菲安全开源组件扫描检出依赖风险或上报告警，请前往墨菲安全控制台核查", watchErr)
+		warnMsg := "墨菲安全开源组件扫描检出依赖风险或上报告警，请前往墨菲安全控制台核查"
+		if errHint != "" {
+			warnMsg += "；日志摘录：" + errHint
+		}
+		return pipeline.NewAdvisoryWarning(warnMsg, watchErr)
 	}
 	tc.ReportOutput("MURPHYSEC_STATUS", "ok")
 	tc.WriteLog("墨菲安全组件扫描完成，看板地址: " + reportURL)
@@ -298,9 +313,11 @@ func renderMurphySecScript(in murphySecJobInput) string {
 
 	var b strings.Builder
 	b.WriteString("set -e\n")
-	b.WriteString("/opt/unideploy-tools/ud-transfer get --url \"$WS_DOWNLOAD_URL\" --out /tmp/ws.tar.gz\n")
+	b.WriteString("echo '[MurphySec] 正在拉取源码工作区...'\n")
+	b.WriteString("/opt/unideploy-tools/ud-transfer get \"$WS_DOWNLOAD_URL\" /tmp/ws.tar.gz\n")
 	b.WriteString("mkdir -p /workspace && tar -xzf /tmp/ws.tar.gz -C /workspace && rm -f /tmp/ws.tar.gz\n")
 	b.WriteString("cd /workspace\n")
+	b.WriteString("echo '[MurphySec] 开始执行开源组件依赖扫描...'\n")
 	b.WriteString(strings.Join(args, " ") + "\n")
 	return b.String()
 }

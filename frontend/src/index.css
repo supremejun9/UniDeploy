@@ -3059,6 +3059,14 @@ html[data-density='comfortable'] body {
   line-height: 1.45;
   color: var(--ud-text-primary);
 }
+.ud-run-diag-card.is-warning {
+  border-color: color-mix(in srgb, var(--ud-warning) 35%, transparent);
+  border-inline-start-color: var(--ud-warning);
+  background: color-mix(in srgb, var(--ud-warning) 8%, var(--ud-glass-bg));
+}
+.ud-run-diag-card.is-warning .ud-run-diag-head .anticon {
+  color: var(--ud-warning);
+}
 .ud-run-diag-head {
   display: flex;
   align-items: flex-start;

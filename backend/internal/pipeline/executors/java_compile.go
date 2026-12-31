@@ -288,7 +288,7 @@ func renderJavaCompileInitScript(enableCodeQL bool) string {
 		b.WriteString("chmod +x /ud-tools/codeql/codeql\n")
 	}
 	b.WriteString("echo '[init] 正在拉取源码工作区...'\n")
-	b.WriteString("/ud-tools/ud-transfer get --url \"$WS_DOWNLOAD_URL\" --out /tmp/ws.tar.gz\n")
+	b.WriteString("/ud-tools/ud-transfer get \"$WS_DOWNLOAD_URL\" /tmp/ws.tar.gz\n")
 	b.WriteString("tar -xzf /tmp/ws.tar.gz -C /workspace\n")
 	b.WriteString("rm -f /tmp/ws.tar.gz\n")
 	return b.String()
@@ -309,7 +309,7 @@ func renderJavaCompileMainScript(in javaCompileJobInput) string {
 		b.WriteString("echo '[Java 编译] 启动 CodeQL 无侵入编译数据库采集...'\n")
 		b.WriteString("if /ud-tools/codeql/codeql database create /tmp/codeql-db --language=java --source-root=/workspace --overwrite --command=\"$COMPILE_CMD\"; then\n")
 		b.WriteString("  tar -czf /tmp/codeql-db.tar.gz -C /tmp/codeql-db .\n")
-		b.WriteString("  /ud-tools/ud-transfer put --url \"$CODEQL_DB_UPLOAD_URL\" --in /tmp/codeql-db.tar.gz\n")
+		b.WriteString("  /ud-tools/ud-transfer put /tmp/codeql-db.tar.gz \"$CODEQL_DB_UPLOAD_URL\"\n")
 		b.WriteString("  rm -rf /tmp/codeql-db /tmp/codeql-db.tar.gz\n")
 		b.WriteString("  echo 'UD_CODEQL_DB_UPLOADED=true'\n")
 		if in.policy == "enforcing" {
@@ -351,7 +351,7 @@ elif [ -n "$JAR_PATTERN_CFG" ]; then
 fi
 chmod -R u+rwX,go+rX /workspace
 tar -czf /tmp/compiled-ws.tar.gz --exclude=.git --exclude=.codeql-db --exclude=.m2 -C /workspace .
-/ud-tools/ud-transfer put --url "$COMPILED_UPLOAD_URL" --in /tmp/compiled-ws.tar.gz
+/ud-tools/ud-transfer put /tmp/compiled-ws.tar.gz "$COMPILED_UPLOAD_URL"
 rm -f /tmp/compiled-ws.tar.gz
 `)
 	return b.String()

@@ -313,8 +313,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		// ---- 流水线配置基础镜像下拉（轻量选项，登录即可读取）----
 		authed.GET("/settings/base-image-options", h.BaseImage.ListOptions)
 
-		// ---- 流水线画布与触发弹窗安全扫描摘要（轻量脱敏状态，登录即可读取）----
-		authed.GET("/settings/security-scanners-summary", h.Setting.GetSecurityScannersSummary)
+		// ---- 流水线画布与触发弹窗安全扫描摘要（轻量脱敏状态，不含内网 URL 与密钥，需 pipelines:view）----
+		authed.GET("/settings/security-scanners-summary", perm.Require(model.PermPipelinesView), h.Setting.GetSecurityScannersSummary)
 
 		// ---- 应用表单构建模板下拉（轻量选项含参数 schema，登录即可读取）----
 		if h.BuildTemplate != nil {

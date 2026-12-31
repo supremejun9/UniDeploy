@@ -7,4 +7,6 @@ RUN sed -i "s/dl-cdn.alpinelinux.org/${APK_MIRROR}/g" /etc/apk/repositories \
     && apk add --no-cache ca-certificates tar gzip
 COPY ud-transfer /opt/unideploy-tools/ud-transfer
 COPY codeql /opt/codeql
-RUN chmod +x /opt/unideploy-tools/ud-transfer /opt/codeql/codeql
+RUN chmod +x /opt/unideploy-tools/ud-transfer /opt/codeql/codeql \
+    && chmod -R a+rX /opt/unideploy-tools /opt/codeql
+USER 10001:10001

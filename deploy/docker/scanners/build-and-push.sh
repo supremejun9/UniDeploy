@@ -28,6 +28,34 @@ CODEQL_DIR="${CODEQL_DIR:-/opt/codeql}"
 CODEQL_RULES_DIR="${CODEQL_RULES_DIR:-/opt/codeqlrules}"
 MONKEYCODE_SDK_DIR="${MONKEYCODE_SDK_DIR:-/data/codeql/monkeycodescan}"
 APK_MIRROR="${APK_MIRROR:-mirrors.aliyun.com}"
+APT_MIRROR="${APT_MIRROR:-mirrors.aliyun.com}"
+REQUIRE_DOWNLOAD_SHA256="${REQUIRE_DOWNLOAD_SHA256:-false}"
+
+sha256_of_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+verify_download_sha256() {
+  local file="$1" expected="$2" label="$3"
+  local actual
+  actual="$(sha256_of_file "$file")"
+  if [ -n "$expected" ]; then
+    if [ "${actual}" != "${expected}" ]; then
+      echo "错误: ${label} SHA256 校验失败！期望=${expected} 实际=${actual}" >&2
+      exit 1
+    fi
+    echo "  -> ${label} SHA256 校验通过: ${actual}"
+  elif [ "${REQUIRE_DOWNLOAD_SHA256}" = "true" ]; then
+    echo "错误: 已开启 REQUIRE_DOWNLOAD_SHA256=true，但未提供 ${label} 的期望 SHA256（实际=${actual}）" >&2
+    exit 1
+  else
+    echo "  -> ${label} SHA256: ${actual}（可通过环境变量传入期望值强制校验）"
+  fi
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -87,9 +115,11 @@ else
   MURPHY_URL="${MURPHYSEC_DOWNLOAD_URL:-https://s.murphysec.com/release/murphysec-linux-${ARCH}}"
   echo "  -> 本地未找到 ${MURPHYSEC_BIN}，正在从官方源下载: ${MURPHY_URL}"
   curl -fsSL "${MURPHY_URL}" -o "${WORK_DIR}/murphy/murphysec"
+  verify_download_sha256 "${WORK_DIR}/murphy/murphysec" "${MURPHYSEC_SHA256:-}" "murphysec"
 fi
 chmod +x "${WORK_DIR}/murphy/murphysec"
 docker build --platform "linux/${ARCH}" \
+  --build-arg "APT_MIRROR=${APT_MIRROR}" \
   -f "${SCRIPT_DIR}/scanner-murphysec.Dockerfile" \
   -t "${IMG_MURPHY}" "${WORK_DIR}/murphy"
 
@@ -99,6 +129,11 @@ cp "${WORK_DIR}/ud-transfer" "${WORK_DIR}/sonar/ud-transfer"
 SONAR_URL="${SONAR_SCANNER_DOWNLOAD_URL:-https://repo1.maven.org/maven2/org/sonarsource/scanner/cli/sonar-scanner-cli/${SONAR_VER}/sonar-scanner-cli-${SONAR_VER}.zip}"
 echo "  -> 下载 SonarScanner CLI ${SONAR_VER}..."
 curl -fsSL "${SONAR_URL}" -o "${WORK_DIR}/sonar/scanner.zip"
+SONAR_EXPECTED_SHA="${SONAR_SCANNER_SHA256:-}"
+if [ -z "${SONAR_EXPECTED_SHA}" ] && [ -z "${SONAR_SCANNER_DOWNLOAD_URL:-}" ]; then
+  SONAR_EXPECTED_SHA="$(curl -fsSL "${SONAR_URL}.sha256" 2>/dev/null | awk '{print $1}' || true)"
+fi
+verify_download_sha256 "${WORK_DIR}/sonar/scanner.zip" "${SONAR_EXPECTED_SHA}" "sonar-scanner-cli-${SONAR_VER}.zip"
 unzip -q "${WORK_DIR}/sonar/scanner.zip" -d "${WORK_DIR}/sonar/"
 mv "${WORK_DIR}/sonar/sonar-scanner-${SONAR_VER}" "${WORK_DIR}/sonar/sonar-scanner"
 docker build --platform "linux/${ARCH}" \
@@ -122,6 +157,7 @@ else
   BUNDLE_URL="${CODEQL_BUNDLE_DOWNLOAD_URL:-https://github.com/github/codeql-action/releases/download/codeql-bundle-${CODEQL_TAG}/codeql-bundle-linux64.tar.gz}"
   echo "  -> 本地未找到 ${CODEQL_DIR}，正在从 GitHub Release 下载官方 CodeQL Bundle: ${BUNDLE_URL}"
   curl -fsSL "${BUNDLE_URL}" -o "${WORK_DIR}/codeql-bundle.tar.gz"
+  verify_download_sha256 "${WORK_DIR}/codeql-bundle.tar.gz" "${CODEQL_BUNDLE_SHA256:-}" "codeql-bundle-${CODEQL_TAG}"
   tar -xzf "${WORK_DIR}/codeql-bundle.tar.gz" -C "${WORK_DIR}/bundle"
 fi
 docker build --platform "linux/${ARCH}" \
@@ -153,6 +189,7 @@ else
   echo "monkeycode-sdk-not-bundled" > "${WORK_DIR}/codeql/monkeycodescan/README.txt"
 fi
 docker build --platform "linux/${ARCH}" \
+  --build-arg "APT_MIRROR=${APT_MIRROR}" \
   -f "${SCRIPT_DIR}/scanner-codeql.Dockerfile" \
   -t "${IMG_CODEQL}" "${WORK_DIR}/codeql"
 

@@ -98,6 +98,7 @@ export default function RunInspector({ node, stepNumber, upstream, downstream, t
   const detail = node?.status === 'failed' ? node.failure_detail : null
   const outputs = node?.outputs ?? {}
   const skipReason = typeof outputs.__skip_reason === 'string' ? outputs.__skip_reason : ''
+  const warningReason = typeof outputs.__warning_reason === 'string' ? outputs.__warning_reason : ''
   const sarifKey = typeof outputs.SARIF_ARTIFACT_KEY === 'string' ? outputs.SARIF_ARTIFACT_KEY : ''
   const sarifSummary = parseSarifSummary(outputs.ISSUE_SUMMARY_JSON)
   const codeqlIssueCount =
@@ -176,6 +177,14 @@ export default function RunInspector({ node, stepNumber, upstream, downstream, t
               {actionableSuggestion && (
                 <p className="ud-run-diag-line"><strong>建议：</strong>{actionableSuggestion}</p>
               )}
+            </div>
+          ) : node.status === 'warning' && warningReason ? (
+            <div className="ud-run-diag-card is-warning" role="status" data-testid="run-node-diagnosis">
+              <div className="ud-run-diag-head">
+                <ExclamationCircleFilled aria-hidden="true" />
+                <span>{warningReason}</span>
+              </div>
+              <p className="ud-run-diag-line">旁路策略已自动告警放行（不阻断部署），可点击下方「查看节点日志」排查完整输出。</p>
             </div>
           ) : (
             <p className="ud-dag-node-note" data-testid="run-node-diagnosis">

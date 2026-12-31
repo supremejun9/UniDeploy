@@ -82,4 +82,19 @@ func TestSanitizeSecurityScannersInputPreservesEmailAndValidatesRAM(t *testing.T
 		strings.Contains(fresh.CodeQL.DefaultMavenImage, "bitv-ex") {
 		t.Fatalf("scanner default images must not hardcode internal registry: %+v", fresh)
 	}
+
+	// maskSecurityScannersSettings 必须隐藏 obs_access_key 与 email 并设置 obs_access_key_set
+	masked := maskSecurityScannersSettings(&model.SecurityScannersSettings{
+		MonkeyCode: model.MonkeyCodeScannerConfig{
+			Email:        "secops@example.com",
+			OBSAccessKey: "AKIA-DEMO",
+			OBSSecretKey: "SK-DEMO",
+		},
+	})
+	if masked.MonkeyCode.OBSAccessKey != "" || !masked.MonkeyCode.OBSAccessKeySet {
+		t.Fatalf("expected obs_access_key to be masked with obs_access_key_set=true, got %+v", masked.MonkeyCode)
+	}
+	if masked.MonkeyCode.Email != "" {
+		t.Fatalf("expected monkeycode email not to be echoed in plaintext, got %q", masked.MonkeyCode.Email)
+	}
 }

@@ -347,7 +347,7 @@ func (e *CodeQLExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) 
 		obsEndpoint:        secCfg.MonkeyCode.OBSEndpoint,
 		obsBucket:          secCfg.MonkeyCode.OBSBucket,
 		obsExpiresSec:      secCfg.MonkeyCode.OBSExpiresSeconds,
-		obsObjectKey:       fmt.Sprintf("unideploy/%s/%s-codeql.sarif", appName, tc.RunID.String()),
+		obsObjectKey:       fmt.Sprintf("unideploy/%s/%s-codeql.sarif", sanitizeOBSKeySegment(appName), tc.RunID.String()),
 		cleanRepoURL:       cleanRepoURL,
 		gitRef:             gitRef,
 	})
@@ -492,6 +492,22 @@ func (e *CodeQLExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) 
 	return nil
 }
 
+var obsKeyUnsafeRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// sanitizeOBSKeySegment 对 OBS 对象路径中的单段名称做消毒，阻断路径穿越与非法字符。
+func sanitizeOBSKeySegment(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = obsKeyUnsafeRe.ReplaceAllString(s, "-")
+	for strings.Contains(s, "..") {
+		s = strings.ReplaceAll(s, "..", "-")
+	}
+	s = strings.Trim(s, ".-")
+	if s == "" {
+		return "app"
+	}
+	return s
+}
+
 type codeqlJobInput struct {
 	name               string
 	namespace          string
@@ -529,7 +545,7 @@ func renderCodeQLScript(in codeqlJobInput) string {
 	b.WriteString("set -e\n")
 	if in.usePrebuiltDB {
 		b.WriteString("echo '[CodeQL] 正在下载上游已采集的 CodeQL 数据库...'\n")
-		b.WriteString("/opt/unideploy-tools/ud-transfer get --url \"$CODEQL_DB_DOWNLOAD_URL\" --out /tmp/codeql-db.tar.gz\n")
+		b.WriteString("/opt/unideploy-tools/ud-transfer get \"$CODEQL_DB_DOWNLOAD_URL\" /tmp/codeql-db.tar.gz\n")
 		b.WriteString("mkdir -p /tmp/codeql-db && tar -xzf /tmp/codeql-db.tar.gz -C /tmp/codeql-db && rm -f /tmp/codeql-db.tar.gz\n")
 	} else {
 		effectiveCmd := strings.TrimSpace(in.compileCmd)
@@ -538,7 +554,7 @@ func renderCodeQLScript(in codeqlJobInput) string {
 			effectiveCmd = "mvn -s /tmp/ud-m2-settings/settings.xml " + strings.TrimPrefix(effectiveCmd, "mvn ")
 		}
 		b.WriteString("echo '[CodeQL] 正在下载源码工作区并构建 CodeQL 数据库...'\n")
-		b.WriteString("/opt/unideploy-tools/ud-transfer get --url \"$WS_DOWNLOAD_URL\" --out /tmp/ws.tar.gz\n")
+		b.WriteString("/opt/unideploy-tools/ud-transfer get \"$WS_DOWNLOAD_URL\" /tmp/ws.tar.gz\n")
 		b.WriteString("mkdir -p /workspace && tar -xzf /tmp/ws.tar.gz -C /workspace && rm -f /tmp/ws.tar.gz\n")
 		b.WriteString("cd /workspace\n")
 		b.WriteString("export LGTM_INDEX_XML_MODE=all\n")
@@ -546,7 +562,7 @@ func renderCodeQLScript(in codeqlJobInput) string {
 		if in.hasBytecodeUpload {
 			b.WriteString(`if find . -maxdepth 5 -type d -path "*/target/classes" 2>/dev/null | grep -q .; then
   find . -maxdepth 5 -type d -path "*/target/classes" | tar -czf /tmp/bytecode.tar.gz -T -
-  /opt/unideploy-tools/ud-transfer put --url "$BYTECODE_UPLOAD_URL" --in /tmp/bytecode.tar.gz
+  /opt/unideploy-tools/ud-transfer put /tmp/bytecode.tar.gz "$BYTECODE_UPLOAD_URL"
   rm -f /tmp/bytecode.tar.gz
   echo "UD_BYTECODE_UPLOADED=true"
 fi
@@ -627,7 +643,7 @@ PYEOF
 
 	// 先归档 SARIF 到平台持久化制品桶，确保即使后续 MonkeyCode 上报波动也 100% 保留可下载报告
 	if in.hasSarifUpload {
-		b.WriteString("/opt/unideploy-tools/ud-transfer put --url \"$SARIF_UPLOAD_URL\" --in /tmp/codeql-result.sarif\n")
+		b.WriteString("/opt/unideploy-tools/ud-transfer put /tmp/codeql-result.sarif \"$SARIF_UPLOAD_URL\"\n")
 		b.WriteString("echo 'UD_SARIF_UPLOADED=true'\n")
 	}
 

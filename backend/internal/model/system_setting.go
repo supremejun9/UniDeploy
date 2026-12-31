@@ -93,6 +93,7 @@ type MonkeyCodeScannerConfig struct {
 	OBSBucket         string   `json:"obs_bucket"`
 	OBSExpiresSeconds int      `json:"obs_expires_seconds"`
 	OBSAccessKey      string   `json:"obs_access_key"`
+	OBSAccessKeySet   bool     `json:"obs_access_key_set"`
 	OBSSecretKey      string   `json:"obs_secret_key"`
 	OBSSecretKeySet   bool     `json:"obs_secret_key_set"`
 }

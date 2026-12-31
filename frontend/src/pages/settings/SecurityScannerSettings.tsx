@@ -192,7 +192,7 @@ export default function SecurityScannerSettingsPage() {
       obs_endpoint: d.monkeycode.obs_endpoint,
       obs_bucket: d.monkeycode.obs_bucket,
       obs_expires_seconds: d.monkeycode.obs_expires_seconds,
-      obs_access_key: d.monkeycode.obs_access_key,
+      obs_access_key: '',
       obs_secret_key: '',
     })
   }, [configQuery.data, form])
@@ -620,7 +620,7 @@ export default function SecurityScannerSettingsPage() {
                 <Space size={8} wrap className="ud-settings-subpanel-title">
                   <CloudUploadOutlined style={{ color: '#7C3AED' }} />
                   <span>4. MonkeyCode AI 白盒审计 &amp; 华为云 OBS</span>
-                  {secretBadge(Boolean(d?.monkeycode.token_set && d?.monkeycode.obs_secret_key_set))}
+                  {secretBadge(Boolean(d?.monkeycode.token_set && d?.monkeycode.obs_access_key_set && d?.monkeycode.obs_secret_key_set))}
                 </Space>
                 <Space size={8} wrap>
                   <Button
@@ -700,8 +700,20 @@ export default function SecurityScannerSettingsPage() {
                   </Form.Item>
                 </Col>
                 <Col xs={24} md={12}>
-                  <Form.Item name="obs_access_key" label="OBS Access Key (AK)" style={{ marginBottom: 12 }}>
-                    <Input placeholder="输入华为云 OBS AK" autoComplete="off" />
+                  <Form.Item
+                    name="obs_access_key"
+                    label="OBS Access Key (AK)"
+                    tooltip={
+                      d?.monkeycode.obs_access_key_set
+                        ? '已加密保存；留空沿用原 AK，输入 __CLEAR__ 可清空'
+                        : '用于生成 SARIF 临时预签名链接供 MonkeyCode 下载'
+                    }
+                    style={{ marginBottom: 12 }}
+                  >
+                    <Input.Password
+                      placeholder={d?.monkeycode.obs_access_key_set ? '••••••••（留空沿用已保存 AK）' : '输入华为云 OBS AK'}
+                      autoComplete="new-password"
+                    />
                   </Form.Item>
                 </Col>
                 <Col xs={24} md={12}>

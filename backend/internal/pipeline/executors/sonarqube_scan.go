@@ -224,6 +224,11 @@ func (e *SonarQubeExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 		}
 	}()
 
+	extraArgs, err := parseSafeSonarExtraArgs(configStr(tc.Node.Config, "extra_args"))
+	if err != nil {
+		return err
+	}
+
 	job := buildSonarQubeJobSpec(sonarQubeJobInput{
 		name:            jobName,
 		namespace:       client.Namespace(),
@@ -237,7 +242,7 @@ func (e *SonarQubeExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 		sources:         configStr(tc.Node.Config, "sources"),
 		exclusions:      configStr(tc.Node.Config, "exclusions"),
 		jarPath:         jarPath,
-		extraArgs:       configStr(tc.Node.Config, "extra_args"),
+		extraArgs:       extraArgs,
 		waitQualityGate: waitQualityGate,
 		hasBytecodeURL:  bytecodeDownloadURL != "",
 		hasSarifURL:     sarifDownloadURL != "",
@@ -254,8 +259,18 @@ func (e *SonarQubeExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 	var (
 		qgMu        sync.Mutex
 		qualityGate string
+		lastErrLine string
 	)
 	onLine := func(line string) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" {
+			lower := strings.ToLower(trimmed)
+			if strings.Contains(lower, "error:") || strings.Contains(lower, "failed") || strings.Contains(trimmed, "失败") {
+				qgMu.Lock()
+				lastErrLine = trimmed
+				qgMu.Unlock()
+			}
+		}
 		if m := sonarQualityGateLineRe.FindStringSubmatch(line); m != nil {
 			qgMu.Lock()
 			qualityGate = m[1]
@@ -265,6 +280,7 @@ func (e *SonarQubeExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 	watchErr := watchJobWithCapture(ctx, client, jobName, tc, "SonarQube 代码质量扫描", onLine)
 	qgMu.Lock()
 	qg := qualityGate
+	errHint := lastErrLine
 	qgMu.Unlock()
 	if watchErr != nil {
 		if ctx.Err() != nil {
@@ -277,7 +293,11 @@ func (e *SonarQubeExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 		if policy == "enforcing" {
 			return watchErr
 		}
-		return pipeline.NewAdvisoryWarning("SonarQube 扫描异常或质量门禁未通过（ProjectKey="+projectKey+"），请前往 Sonar 看板核查", watchErr)
+		warnMsg := "SonarQube 扫描异常或质量门禁未通过（ProjectKey=" + projectKey + "），请前往 Sonar 看板核查"
+		if errHint != "" {
+			warnMsg += "；日志摘录：" + errHint
+		}
+		return pipeline.NewAdvisoryWarning(warnMsg, watchErr)
 	}
 	if qg == "" {
 		qg = "OK"
@@ -300,23 +320,52 @@ type sonarQubeJobInput struct {
 	sources         string
 	exclusions      string
 	jarPath         string
-	extraArgs       string
+	extraArgs       []string
 	waitQualityGate bool
 	hasBytecodeURL  bool
 	hasSarifURL     bool
 }
 
+var sonarExtraDPropRe = regexp.MustCompile(`^-D[A-Za-z0-9_.-]+=[A-Za-z0-9_./:,@*+-]*$`)
+
+// parseSafeSonarExtraArgs 校验并切分 SonarScanner 附加参数：
+// 仅允许安全白名单（-Dkey=value 与 -X/-e/--debug），杜绝参数注入与覆盖敏感鉴权项。
+func parseSafeSonarExtraArgs(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	tokens := strings.Fields(trimmed)
+	args := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if tok == "-X" || tok == "-e" || tok == "--debug" {
+			args = append(args, tok)
+			continue
+		}
+		if !sonarExtraDPropRe.MatchString(tok) {
+			return nil, fmt.Errorf("SonarQube extra_args 包含非法参数 %q（仅支持 -Dkey=value 或 -X/-e/--debug）", tok)
+		}
+		lower := strings.ToLower(tok)
+		if strings.HasPrefix(lower, "-dsonar.token=") || strings.HasPrefix(lower, "-dsonar.login=") || strings.HasPrefix(lower, "-dsonar.password=") {
+			return nil, fmt.Errorf("SonarQube extra_args 禁止覆写敏感认证参数 %q，请改用安全扫描设置或节点凭据", tok)
+		}
+		args = append(args, tok)
+	}
+	return args, nil
+}
+
 func renderSonarQubeScript(in sonarQubeJobInput) string {
 	var b strings.Builder
 	b.WriteString("set -e\n")
-	b.WriteString("/opt/unideploy-tools/ud-transfer get --url \"$WS_DOWNLOAD_URL\" --out /tmp/ws.tar.gz\n")
+	b.WriteString("echo '[SonarQube] 正在拉取源码工作区...'\n")
+	b.WriteString("/opt/unideploy-tools/ud-transfer get \"$WS_DOWNLOAD_URL\" /tmp/ws.tar.gz\n")
 	b.WriteString("mkdir -p /workspace && tar -xzf /tmp/ws.tar.gz -C /workspace && rm -f /tmp/ws.tar.gz\n")
 	if in.hasBytecodeURL {
-		b.WriteString("/opt/unideploy-tools/ud-transfer get --url \"$BYTECODE_DOWNLOAD_URL\" --out /tmp/bc.tar.gz\n")
+		b.WriteString("/opt/unideploy-tools/ud-transfer get \"$BYTECODE_DOWNLOAD_URL\" /tmp/bc.tar.gz\n")
 		b.WriteString("tar -xzf /tmp/bc.tar.gz -C /workspace && rm -f /tmp/bc.tar.gz\n")
 	}
 	if in.hasSarifURL {
-		b.WriteString("/opt/unideploy-tools/ud-transfer get --url \"$SARIF_DOWNLOAD_URL\" --out /tmp/codeql.sarif\n")
+		b.WriteString("/opt/unideploy-tools/ud-transfer get \"$SARIF_DOWNLOAD_URL\" /tmp/codeql.sarif\n")
 	}
 	b.WriteString("cd /workspace\n")
 	b.WriteString("PTYPE=" + shQuote(in.projectType) + "\n")
@@ -373,7 +422,9 @@ if [ "$PTYPE" = "java" ]; then
   if [ -n "$BIN_DIR" ]; then
     set -- "$@" "-Dsonar.java.binaries=$BIN_DIR"
   else
-    echo "[告警] 未在工作区中发现已编译的 target/classes 目录，Java 规则需要上游连接 java_compile 节点"
+    mkdir -p /tmp/ud-empty-classes
+    set -- "$@" "-Dsonar.java.binaries=/tmp/ud-empty-classes"
+    echo "[提示] 未在工作区中发现已编译的 target/classes 目录，已降级为源码级扫描（连接 java_compile 节点可解锁完整字节码规则）"
   fi
   if [ -n "$EXCLUSIONS_CFG" ]; then
     set -- "$@" "-Dsonar.exclusions=$EXCLUSIONS_CFG"
@@ -383,9 +434,15 @@ else
   EXCL_ARG="${EXCLUSIONS_CFG:-**/node_modules/**,**/dist/**,**/build/**,**/coverage/**,**/.docker-build/**,**/.scannerwork/**}"
   set -- "$@" "-Dsonar.sources=$SRC_ARG" "-Dsonar.exclusions=$EXCL_ARG"
 fi
-
-exec "$@"
 `)
+	if len(in.extraArgs) > 0 {
+		b.WriteString("set -- \"$@\"")
+		for _, arg := range in.extraArgs {
+			b.WriteString(" " + shQuote(arg))
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("exec \"$@\"\n")
 	return b.String()
 }
 
