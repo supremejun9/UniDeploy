@@ -35,8 +35,8 @@ platform:
   backend_port: 8080
   # 初始管理员账号（密码首次自动生成并保存在 deploy/.unideploy.secrets 的 INIT_ADMIN_PASSWORD）
   admin_username: "admin"
-  # 是否允许连接内网私有 IP 镜像仓库（对接企业内网自建 Harbor 时须设为 true）
-  registry_allow_private_endpoints: true
+  # 是否允许连接内网私有 IP 镜像仓库（默认 false 与 K8s base 安全基线一致；对接企业内网自建 Harbor 时须显式设为 true）
+  registry_allow_private_endpoints: false
   # 反向代理信任网段（逗号分隔 IP/CIDR，部署在 LB/Ingress 后按实际入口填写，默认空）
   trusted_proxies: ""
   # 出站内网 IM / Webhook 放行白名单（逗号分隔 IP/CIDR/主机名，默认空）

@@ -279,4 +279,47 @@ func TestUDTransferPositionalArgsAcrossSecurityExecutors(t *testing.T) {
 		!strings.Contains(scripts["java_compile_main"], `ud-transfer put /tmp/compiled-ws.tar.gz "$COMPILED_UPLOAD_URL"`) {
 		t.Fatalf("java_compile_main script missing positional ud-transfer put (<file> <url>):\n%s", scripts["java_compile_main"])
 	}
+	if !strings.Contains(scripts["codeql_prebuilt"], `EFFECTIVE_QUERIES="codeql/java-queries"`) {
+		t.Fatalf("codeql script missing builtin qlpack fallback for missing /opt/codeqlrules:\n%s", scripts["codeql_prebuilt"])
+	}
+}
+
+func TestNonRootSecurityContextAndCacheMountForScannerJobs(t *testing.T) {
+	javaJob := buildJavaCompileJobSpec(javaCompileJobInput{
+		name:         "ud-javac-test",
+		namespace:    "unideploy-builds",
+		secretName:   "sec",
+		bundleImage:  "unideploy/unideploy-codeql-bundle:v2.25.6",
+		mavenImage:   "maven:3.9-eclipse-temurin-17",
+		compileCmd:   "mvn compile",
+		enableCodeQL: true,
+	})
+	sc := javaJob.Spec.Template.Spec.SecurityContext
+	if sc == nil || sc.FSGroup == nil || *sc.FSGroup != 10001 {
+		t.Fatalf("java_compile Pod must set FSGroup=10001 so USER 10001 initContainer can write EmptyDir, got %+v", sc)
+	}
+
+	codeqlJob := buildCodeQLJobSpec(codeqlJobInput{
+		name:          "ud-codeql-test",
+		namespace:     "unideploy-builds",
+		secretName:    "sec",
+		image:         "unideploy/unideploy-scanner-codeql:v1",
+		usePrebuiltDB: false,
+		queriesPath:   "codeql/java-queries",
+		threads:       2,
+		ramMB:         4096,
+	})
+	csc := codeqlJob.Spec.Template.Spec.SecurityContext
+	if csc == nil || csc.FSGroup == nil || *csc.FSGroup != 10001 {
+		t.Fatalf("codeql_scan Pod must set FSGroup=10001 for USER 10001 container, got %+v", csc)
+	}
+	var m2MountPath string
+	for _, m := range codeqlJob.Spec.Template.Spec.Containers[0].VolumeMounts {
+		if m.Name == "m2-cache" {
+			m2MountPath = m.MountPath
+		}
+	}
+	if m2MountPath != "/home/scanner/.m2/repository" {
+		t.Fatalf("codeql_scan m2-cache mount path = %q, want /home/scanner/.m2/repository", m2MountPath)
+	}
 }

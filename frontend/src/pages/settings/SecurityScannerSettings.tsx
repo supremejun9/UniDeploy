@@ -594,7 +594,7 @@ export default function SecurityScannerSettingsPage() {
                             label="默认安全规则集目录"
                             style={{ marginBottom: 14 }}
                           >
-                            <Input placeholder="/opt/codeqlrules/java/ql/src/Security/" />
+                            <Input placeholder="codeql/java-queries" />
                           </Form.Item>
                         </Col>
                         <Col xs={24}>

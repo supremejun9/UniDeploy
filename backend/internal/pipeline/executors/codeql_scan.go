@@ -714,9 +714,20 @@ fi
 		}
 	}
 
-	b.WriteString(fmt.Sprintf("echo '[CodeQL] 开始执行规则集深度分析 (%s, threads=%d, ram=%dMB)...'\n", in.queriesPath, in.threads, in.ramMB))
-	b.WriteString(fmt.Sprintf("/opt/codeql/codeql database analyze /tmp/codeql-db %s --format=sarifv2.1.0 --sarif-add-snippets --output=/tmp/codeql-result.sarif --threads=%d --ram=%d\n",
-		shQuote(in.queriesPath), in.threads, in.ramMB))
+	b.WriteString("QUERIES_PATH=" + shQuote(in.queriesPath) + "\n")
+	b.WriteString(`EFFECTIVE_QUERIES="$QUERIES_PATH"
+case "$EFFECTIVE_QUERIES" in
+  /opt/codeqlrules|/opt/codeqlrules/*)
+    if [ ! -e "$EFFECTIVE_QUERIES" ]; then
+      echo "[CodeQL] 未检测到本地规则目录 $EFFECTIVE_QUERIES，自动回退至官方内置规则包 codeql/java-queries"
+      EFFECTIVE_QUERIES="codeql/java-queries"
+    fi
+    ;;
+esac
+`)
+	b.WriteString(fmt.Sprintf("echo \"[CodeQL] 开始执行规则集深度分析 ($EFFECTIVE_QUERIES, threads=%d, ram=%dMB)...\"\n", in.threads, in.ramMB))
+	b.WriteString(fmt.Sprintf("/opt/codeql/codeql database analyze /tmp/codeql-db \"$EFFECTIVE_QUERIES\" --format=sarifv2.1.0 --sarif-add-snippets --output=/tmp/codeql-result.sarif --threads=%d --ram=%d\n",
+		in.threads, in.ramMB))
 
 	// 严格校验 SARIF 2.1.0 结构并提取规则与严重性统计摘要
 	b.WriteString(`python3 - <<'PYEOF'
@@ -885,7 +896,7 @@ func buildCodeQLJobSpec(in codeqlJobInput) *batchv1.Job {
 		}
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      "m2-cache",
-			MountPath: "/root/.m2/repository",
+			MountPath: "/home/scanner/.m2/repository",
 		})
 		if in.hasMavenSettings {
 			volumes = append(volumes, corev1.Volume{
@@ -953,7 +964,11 @@ func buildCodeQLJobSpec(in codeqlJobInput) *batchv1.Job {
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyNever,
 					AutomountServiceAccountToken: newBoolPtr(false),
-					Volumes:                      volumes,
+					// scanner-codeql 以非 root UID/GID 10001 运行，FSGroup 确保 EmptyDir 缓存卷可写
+					SecurityContext: &corev1.PodSecurityContext{
+						FSGroup: int64Ptr(10001),
+					},
+					Volumes: volumes,
 					Containers: []corev1.Container{{
 						Name:            shellContainerName,
 						Image:           in.image,

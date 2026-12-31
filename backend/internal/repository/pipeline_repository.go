@@ -313,7 +313,7 @@ func (r *PipelineRepository) UpdateRunStatusIfActive(ctx context.Context, id str
 	if finishedAt != nil {
 		updates["finished_at"] = *finishedAt
 		updates["duration_seconds"] = gorm.Expr(
-			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - started_at))::int) ELSE NULL END",
+			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz - started_at))::int) ELSE NULL END",
 			*finishedAt,
 		)
 	}

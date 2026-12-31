@@ -7,7 +7,9 @@ ARG APT_MIRROR=mirrors.aliyun.com
 USER root
 RUN if [ -n "${APT_MIRROR}" ]; then \
       for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list.d/debian.sources; do \
-        [ -f "$f" ] && sed -i -E "s#(archive|security|ports)\.ubuntu\.com|deb\.debian\.org|security\.debian\.org#${APT_MIRROR}#g" "$f"; \
+        if [ -f "$f" ]; then \
+          sed -i -E "s#(archive|security|ports)\.ubuntu\.com|deb\.debian\.org|security\.debian\.org#${APT_MIRROR}#g" "$f"; \
+        fi; \
       done; \
     fi \
     && apt-get update && apt-get install -y --no-install-recommends \

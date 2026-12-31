@@ -82,6 +82,9 @@ func TestSanitizeSecurityScannersInputPreservesEmailAndValidatesRAM(t *testing.T
 		strings.Contains(fresh.CodeQL.DefaultMavenImage, "bitv-ex") {
 		t.Fatalf("scanner default images must not hardcode internal registry: %+v", fresh)
 	}
+	if fresh.CodeQL.QueriesPath != "codeql/java-queries" {
+		t.Fatalf("expected portable builtin CodeQL queries_path 'codeql/java-queries', got %q", fresh.CodeQL.QueriesPath)
+	}
 
 	// maskSecurityScannersSettings 必须隐藏 obs_access_key 与 email 并设置 obs_access_key_set
 	masked := maskSecurityScannersSettings(&model.SecurityScannersSettings{

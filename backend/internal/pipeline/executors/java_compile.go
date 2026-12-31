@@ -454,7 +454,11 @@ func buildJavaCompileJobSpec(in javaCompileJobInput) *batchv1.Job {
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyNever,
 					AutomountServiceAccountToken: newBoolPtr(false),
-					Volumes:                      volumes,
+					// initContainer（codeql-bundle）以非 root UID/GID 10001 运行，需设置 FSGroup 使 EmptyDir（/workspace、/ud-tools）对其可写
+					SecurityContext: &corev1.PodSecurityContext{
+						FSGroup: int64Ptr(10001),
+					},
+					Volumes: volumes,
 					InitContainers: []corev1.Container{{
 						Name:            "prepare-tools",
 						Image:           in.bundleImage,

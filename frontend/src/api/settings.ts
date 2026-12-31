@@ -106,6 +106,8 @@ export async function testLDAPConnection(): Promise<{ ok: boolean; message: stri
 export async function syncLDAPUsers(): Promise<LDAPSyncResult> {
   const res = await apiPost<LDAPSyncResult>(
     '/v1/settings/ldap/sync',
+    undefined,
+    { timeout: 120_000 },
   )
   return res.data
 }

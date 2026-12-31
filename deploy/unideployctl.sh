@@ -186,7 +186,7 @@ load_config() {
   FRONTEND_PORT="$(yaml_get platform.frontend_port "80")"
   BACKEND_PORT="$(yaml_get platform.backend_port "8080")"
   ADMIN_USERNAME="$(yaml_get platform.admin_username "admin")"
-  REGISTRY_ALLOW_PRIVATE="$(bool_str "$(yaml_get platform.registry_allow_private_endpoints true)")"
+  REGISTRY_ALLOW_PRIVATE="$(bool_str "$(yaml_get platform.registry_allow_private_endpoints false)")"
   TRUSTED_PROXIES="$(yaml_get platform.trusted_proxies "")"
   OUTBOUND_WEBHOOK_ALLOWLIST="$(yaml_get platform.outbound_webhook_allowlist "")"
   ARTIFACTS_ENABLED="$(bool_str "$(yaml_get platform.artifacts_enabled false)")"
@@ -1637,7 +1637,7 @@ cmd_offline_bundle() {
     "${BACKEND_IMAGE}:${IMAGE_TAG}"
     "${FRONTEND_IMAGE}:${IMAGE_TAG}"
     "${BUILDKIT_IMAGE}"
-    "moby/buildkit:buildx-stable-1"
+    "moby/buildkit:v0.16.0"
     "${GIT_CLONE_IMAGE}"
     "${ALPINE_IMAGE}"
   )

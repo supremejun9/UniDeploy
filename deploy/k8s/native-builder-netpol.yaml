@@ -107,3 +107,25 @@ spec:
       ports:
         - protocol: TCP
           port: 9000
+---
+# 常驻 buildkitd 守护池（可选启用）：启用默认拒绝出站边界时，同步放行同命名空间构建 Pod 访问 buildkitd TCP 1234
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-builds-egress-to-buildkitd
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/name: buildkitd
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: buildkitd
+      ports:
+        - protocol: TCP
+          port: 1234

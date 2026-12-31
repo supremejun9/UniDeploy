@@ -29,7 +29,7 @@ const (
 	DefaultCodeQLBundleImage     = "unideploy/unideploy-codeql-bundle:v2.25.6"
 	DefaultCodeQLAnalyzerImage   = "unideploy/unideploy-scanner-codeql:v1"
 	DefaultJavaMavenImage        = "maven:3.9-eclipse-temurin-17"
-	DefaultCodeQLQueriesPath     = "/opt/codeqlrules/java/ql/src/Security/"
+	DefaultCodeQLQueriesPath     = "codeql/java-queries"
 	DefaultMonkeyCodeBaseURL     = ""
 	DefaultMonkeyCodeGitIdentity = ""
 	DefaultMonkeyCodeHostID      = ""

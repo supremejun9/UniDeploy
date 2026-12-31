@@ -108,7 +108,9 @@ spec:
           requests:
             storage: 50Gi
 ---
-# 与 native-builder-netpol.yaml 配套：放行 unideploy-builds 内构建 Pod 访问 buildkitd TCP 1234
+# 仅约束 buildkitd 自身的入站：放行 unideploy-builds 内构建 Pod 访问 TCP 1234。
+# 注：出站放行策略（unideploy-builds-egress-to-buildkitd）定义在 native-builder-netpol.yaml 中，
+# 避免单独执行 install-buildkitd（未启用 default-deny 网络边界）时因 podSelector: {} 意外锁死整个构建命名空间的出站流量。
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -126,27 +128,6 @@ spec:
   ingress:
     - from:
         - podSelector: {}
-      ports:
-        - protocol: TCP
-          port: 1234
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: unideploy-builds-egress-to-buildkitd
-  namespace: unideploy-builds
-  labels:
-    app.kubernetes.io/name: buildkitd
-    app.kubernetes.io/part-of: unideploy
-spec:
-  podSelector: {}
-  policyTypes:
-    - Egress
-  egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: buildkitd
       ports:
         - protocol: TCP
           port: 1234
