@@ -10,7 +10,10 @@ import {
   Input,
   Row,
   Select,
+  Switch,
+  Tag,
   Tooltip,
+  Typography,
   message,
 } from 'antd'
 import dayjs from 'dayjs'
@@ -94,6 +97,7 @@ export default function DeploymentConsolePage() {
     if (presetImage) setImageTag(presetImage)
   }, [presetApp, presetEnv, presetImage])
   const [description, setDescription] = useState('')
+  const [canaryEnabled, setCanaryEnabled] = useState(false)
   // prod 二次确认：选择生产环境时点击部署先弹确认 Modal，确认后才真正发起
   const [confirmOpen, setConfirmOpen] = useState(false)
   // 40901 工作负载差异确认：接管应用迁移首部署需用户核对 diff 后带 force 重提交
@@ -194,6 +198,7 @@ export default function DeploymentConsolePage() {
       )
       setConfirmOpen(false)
       setWorkloadChange(null)
+      setCanaryEnabled(false)
       setDeploymentId(record.id)
       void queryClient.invalidateQueries({ queryKey: ['deployments'] })
       void queryClient.invalidateQueries({ queryKey: ['approvals'] })
@@ -218,6 +223,7 @@ export default function DeploymentConsolePage() {
       environment_id: targetEnvironmentId,
       image_tag: imageTag,
       description: description || undefined,
+      ...(canUseCanary && canaryEnabled ? { canary: true } : {}),
     }
     lastDeployPayload.current = payload
     deployMutation.mutate(payload)
@@ -255,6 +261,23 @@ export default function DeploymentConsolePage() {
     () => (environments ?? []).find((e) => e.id === targetEnvironmentId),
     [environments, targetEnvironmentId],
   )
+  const selectedWorkloadKind = useMemo(() => {
+    if (!selectedApp || !targetEnvironmentId) return undefined
+    const binding = selectedApp.gitops_bindings?.find((b) => b.environment_id === targetEnvironmentId)
+    if (binding?.workload_kind) return binding.workload_kind
+    if (selectedApp.gitops?.environment_id === targetEnvironmentId && selectedApp.gitops.workload_kind) {
+      return selectedApp.gitops.workload_kind
+    }
+    return undefined
+  }, [selectedApp, targetEnvironmentId])
+  const canUseCanary =
+    !!selectedApp &&
+    !!selectedEnv &&
+    (selectedEnv.env_type ?? 'gitops') !== 'host' &&
+    (!selectedWorkloadKind || selectedWorkloadKind === 'Deployment')
+  useEffect(() => {
+    if (!canUseCanary) setCanaryEnabled(false)
+  }, [canUseCanary])
   const isTakeoverTargetLocked =
     !!activeTakeover && !!targetEnvironmentId && activeTakeover.environment_id === targetEnvironmentId
   // 镜像 Tag 按目标环境的构建配置定位仓库（回退应用级初始值）
@@ -358,6 +381,7 @@ export default function DeploymentConsolePage() {
     setApplicationId(id)
     setImageTag(undefined)
     setEnvironmentId(undefined)
+    setCanaryEnabled(false)
     setConfirmOpen(false)
     consumePresetParams()
   }
@@ -433,6 +457,7 @@ export default function DeploymentConsolePage() {
                   // 镜像列表按目标环境的仓库读取：在已选环境间切换时清空旧 tag；
                   // 首次从构建记录带着 ?image= 预填过来选环境时，保留预填的镜像 Tag
                   if (hadEnv) setImageTag(undefined)
+                  setCanaryEnabled(false)
                   setConfirmOpen(false)
                   consumePresetParams()
                 }}
@@ -543,6 +568,38 @@ export default function DeploymentConsolePage() {
               onChange={(e) => setDescription(e.target.value)}
             />
           </Col>
+          {canUseCanary && (
+            <Col xs={24}>
+              <div
+                data-testid="console-canary-option"
+                style={{
+                  padding: '10px 14px',
+                  borderRadius: 8,
+                  border: '1px solid var(--ud-border-soft)',
+                  background: 'var(--ud-bg-faint)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <Typography.Text strong style={{ fontSize: 13 }}>
+                      先发 1 台金丝雀验证
+                    </Typography.Text>
+                    <Tag color="gold" style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}>
+                      1-Pod 金丝雀
+                    </Tag>
+                  </div>
+                  <Switch
+                    checked={canaryEnabled}
+                    onChange={setCanaryEnabled}
+                    aria-label="先发 1 台金丝雀验证"
+                  />
+                </div>
+                <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+                  先在目标命名空间拉起 1 副本临时金丝雀实例验证新镜像，确认健康后再于下方详情面板一键「全量放行」或「中止回退」。
+                </Typography.Text>
+              </div>
+            </Col>
+          )}
           <Col xs={24} style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <Tooltip
               title={
@@ -560,7 +617,7 @@ export default function DeploymentConsolePage() {
                   loading={deployMutation.isPending}
                   onClick={handleDeployClick}
                 >
-                  发起部署
+                  {canUseCanary && canaryEnabled ? '发起金丝雀验证' : '发起部署'}
                 </PrimaryButton>
               </span>
             </Tooltip>
@@ -569,6 +626,11 @@ export default function DeploymentConsolePage() {
         {canDeploy && (
           <div className="ud-deploy-diff-strip">
             <div>
+              {canUseCanary && canaryEnabled && (
+                <Tag color="gold" style={{ marginInlineEnd: 8 }}>
+                  先发 1 台金丝雀验证
+                </Tag>
+              )}
               版本变更对照：将 <b>{appName}</b> 发布到 <b>{envName}</b> ·{' '}
               {currentVersion ? (
                 <>
@@ -677,6 +739,7 @@ export default function DeploymentConsolePage() {
         imageTag={imageTag ?? ''}
         approvers={selectedEnv?.default_approvers ?? []}
         requiresApproval={!!selectedEnv?.require_approval}
+        canary={canUseCanary && canaryEnabled}
         loading={deployMutation.isPending}
         onConfirm={submitDeployment}
         onCancel={() => setConfirmOpen(false)}

@@ -579,6 +579,19 @@ export default function UnifiedPublishModal({
             >
               <Input prefix={<TagOutlined />} placeholder="如 v20261222-1200" />
             </Form.Item>
+            {env?.env_type !== 'host' && (!workloadKind || workloadKind === 'Deployment') && (
+              <div style={{ marginTop: 8, fontSize: 12, color: 'var(--ud-text-secondary)' }}>
+                如需先发 1 台金丝雀验证已有镜像？
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ padding: '0 4px', fontSize: 12, height: 'auto' }}
+                  onClick={() => setMode('image')}
+                >
+                  切换至「已有镜像」开启金丝雀 →
+                </Button>
+              </div>
+            )}
           </Form>
         )}
 

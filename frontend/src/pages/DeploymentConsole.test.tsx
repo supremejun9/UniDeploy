@@ -714,4 +714,61 @@ describe('DeploymentConsole 部署发起', () => {
     expect(alert).toHaveTextContent('该环境已冻结，当前禁止发布')
     expect(alert).toHaveTextContent('大促封网期间禁止变更')
   })
+
+  it('K8s Deployment 环境展示「先发 1 台金丝雀验证」开关并透传 canary: true', async () => {
+    const user = userEvent.setup()
+    mockedApps.mockResolvedValue([
+      {
+        id: 'app-1',
+        name: 'order-service',
+        gitops_bindings: [{ environment_id: 'env-1', workload_kind: 'Deployment' }],
+      } as never,
+    ])
+    mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false)])
+    mockedImages.mockResolvedValue([{ tag: 'v2.5.0', created_at: '2026-12-31T08:00:00Z' }] as never)
+    mockedRecent.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 5 } as never)
+    mockedCreate.mockResolvedValue(makeRecord({ id: 'd-canary', canary_enabled: true, canary_status: 'verifying' }))
+
+    renderConsole()
+    await pickSelectOption(0, 'order-service')
+    await pickSelectOption(1, 'dev')
+    await pickSelectOption(2, /v2\.5\.0/)
+
+    const canaryBox = await screen.findByTestId('console-canary-option')
+    expect(canaryBox).toHaveTextContent('先发 1 台金丝雀验证')
+
+    const canarySwitch = within(canaryBox).getByRole('switch', { name: '先发 1 台金丝雀验证' })
+    await user.click(canarySwitch)
+    expect(canarySwitch).toBeChecked()
+
+    await user.click(screen.getByRole('button', { name: /发起金丝雀验证/ }))
+    await waitFor(() => expect(mockedCreate).toHaveBeenCalledTimes(1))
+    expect(mockedCreate.mock.calls[0][0]).toEqual({
+      application_id: 'app-1',
+      environment_id: 'env-1',
+      image_tag: 'v2.5.0',
+      description: undefined,
+      canary: true,
+    })
+  })
+
+  it('StatefulSet 工作负载不展示金丝雀开关', async () => {
+    mockedApps.mockResolvedValue([
+      {
+        id: 'app-sts',
+        name: 'redis-worker',
+        gitops_bindings: [{ environment_id: 'env-1', workload_kind: 'StatefulSet' }],
+      } as never,
+    ])
+    mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false)])
+    mockedImages.mockResolvedValue([{ tag: 'v1.0.0', created_at: '2026-12-31T08:00:00Z' }] as never)
+    mockedRecent.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 5 } as never)
+
+    renderConsole()
+    await pickSelectOption(0, 'redis-worker')
+    await pickSelectOption(1, 'dev')
+    await pickSelectOption(2, /v1\.0\.0/)
+
+    expect(screen.queryByTestId('console-canary-option')).not.toBeInTheDocument()
+  })
 })
