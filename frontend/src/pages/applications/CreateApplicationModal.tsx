@@ -5,6 +5,7 @@ import { Alert, AutoComplete, Button, Checkbox, Form, Input, InputNumber, Modal,
 import { ReloadOutlined } from '@ant-design/icons'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
+import { queryKeys } from '../../api/queryKeys'
 import { listProjectGroups } from '../../api/projectGroups'
 import { toUniqueBaseImageSelectOptions } from '../../utils/baseImageOptions'
 import {
@@ -179,7 +180,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const matchedType = registryType === 'harbor' || registryType === 'huaweicloud_swr'
 
   const environmentsQuery = useQuery({
-    queryKey: ['environments', { is_active: true }],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: open,
     retry: false,

@@ -6,6 +6,7 @@ import { Alert, Button, Descriptions, Drawer, Input, Modal, Select, Skeleton, Sp
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listEnvironments } from '../../api/environments'
+import { queryKeys } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
 import RelativeTime from '../../components/ui/RelativeTime'
 import DiffView from '../../components/takeover/DiffView'
@@ -384,7 +385,7 @@ export function DriftBackfillDrawer({
   }, [preview])
 
   const { data: environments } = useQuery({
-    queryKey: ['environments'],
+    queryKey: queryKeys.environments.all,
     queryFn: () => listEnvironments(),
     enabled: open && !!preview?.environment,
     staleTime: 5 * 60_000,

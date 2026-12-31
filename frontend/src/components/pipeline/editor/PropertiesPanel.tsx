@@ -7,6 +7,7 @@ import { testNotifyWebhook } from '../../../api/pipelines'
 import { listUserOptions } from '../../../api/users'
 import { listRoles } from '../../../api/settings'
 import { listEnvironments } from '../../../api/environments'
+import { queryKeys } from '../../../api/queryKeys'
 import { extractErrorMessage } from '../../../api/client'
 import { PERM, hasPerm } from '../../../auth/permissions'
 import { useAuthStore } from '../../../stores/authStore'
@@ -116,7 +117,7 @@ export default function PropertiesPanel({
   })
 
   const deployEnvsQuery = useQuery({
-    queryKey: ['environments-active'],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: selected?.data.nodeType === 'argocd_deploy' && !fixedEnvName,
     staleTime: 60_000,

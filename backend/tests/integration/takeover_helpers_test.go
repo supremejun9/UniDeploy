@@ -967,9 +967,12 @@ func newTakeoverFixtureForServer(t *testing.T, server *gin.Engine, envName, argo
 		argo:    startFakeArgo(t, argoMode),
 	}
 
-	// 共享测试库中清除既有模板仓，保证 FindFirstByPurpose 恰好命中本 fixture 的假 GitLab
+	// 共享测试库中清除既有模板仓与同名残留环境，保证每个 fixture 独立幂等、可重复执行
 	if err := testDB.Exec("DELETE FROM gitlab_repos WHERE purpose = 'template'").Error; err != nil {
 		t.Fatalf("清理模板仓配置失败: %v", err)
+	}
+	if err := testDB.Unscoped().Where("name = ?", envName).Delete(&model.Environment{}).Error; err != nil {
+		t.Fatalf("清理同名残留环境失败: %v", err)
 	}
 
 	// 配置模板仓（purpose=template）
@@ -1010,6 +1013,7 @@ func newTakeoverFixtureForServer(t *testing.T, server *gin.Engine, envName, argo
 		_ = testDB.Unscoped().Where("task_id IN (SELECT id FROM takeover_tasks WHERE env_id = ?)", fx.envID).
 			Delete(&model.TakeoverItem{}).Error
 		_ = testDB.Unscoped().Where("env_id = ?", fx.envID).Delete(&model.TakeoverTask{}).Error
+		_ = testDB.Unscoped().Where("environment_id = ?", fx.envID).Delete(&model.DeploymentRecord{}).Error
 		_ = testDB.Unscoped().Where("environment_id = ?", fx.envID).Delete(&model.ApplicationGitOpsBinding{}).Error
 		_ = testDB.Unscoped().Where("environment_id = ?", fx.envID).Delete(&model.ApplicationBuildConfig{}).Error
 
@@ -1017,6 +1021,9 @@ func newTakeoverFixtureForServer(t *testing.T, server *gin.Engine, envName, argo
 			_ = testDB.Where("aggregate_id IN ?", appIDs).Delete(&model.PlatformEvent{}).Error
 			_ = testDB.Unscoped().Where("application_id IN ?", appIDs).Delete(&model.ApplicationMember{}).Error
 			_ = testDB.Unscoped().Where("id IN ?", appIDs).Delete(&model.Application{}).Error
+		}
+		if err := testDB.Unscoped().Where("id = ?", fx.envID).Delete(&model.Environment{}).Error; err != nil {
+			t.Errorf("清理接管测试环境失败: %v", err)
 		}
 		if err := testDB.Unscoped().Where("name = ?", envName+"-templates").Delete(&model.GitLabRepo{}).Error; err != nil {
 			t.Errorf("清理接管测试模板仓失败: %v", err)

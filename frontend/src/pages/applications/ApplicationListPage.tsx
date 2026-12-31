@@ -23,7 +23,7 @@ import {
 import { listEnvironments } from '../../api/environments'
 import { listProjectGroups } from '../../api/projectGroups'
 import { extractErrorMessage } from '../../api/client'
-import { invalidateApplications } from '../../api/queryKeys'
+import { invalidateApplications, queryKeys } from '../../api/queryKeys'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import EmptyState from '../../components/EmptyState'
@@ -297,7 +297,7 @@ export default function ApplicationListPage() {
     retry: false,
   })
   const matrixEnvsQuery = useQuery({
-    queryKey: ['environments-active'],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: viewMode === 'matrix',
     staleTime: 60_000,

@@ -33,6 +33,7 @@ import dayjs from 'dayjs'
 import { listApplicationOptions } from '../api/applications'
 import { extractErrorMessage } from '../api/client'
 import { listEnvironments } from '../api/environments'
+import { queryKeys } from '../api/queryKeys'
 import { getApplicationPipeline, listPipelineRuns } from '../api/pipelines'
 import { isSSEHealthy } from '../api/sse'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -146,7 +147,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     queryFn: listApplicationOptions,
   })
   const { data: environments } = useQuery({
-    queryKey: ['environments'],
+    queryKey: queryKeys.environments.all,
     queryFn: () => listEnvironments(),
     staleTime: 5 * 60_000,
   })

@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"github.com/unideploy/unideploy/internal/model"
 )
 
@@ -158,6 +160,64 @@ func TestSanitizeOBSKeySegment(t *testing.T) {
 		if got := sanitizeOBSKeySegment(in); got != want {
 			t.Errorf("sanitizeOBSKeySegment(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestCodeQLConcurrencyLimiterDistributedAcrossReplicas(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	replicaA := NewCodeQLConcurrencyLimiter(2)
+	replicaA.SetRedis(rdb)
+	replicaA.leaseTTL = 200 * time.Millisecond
+	replicaA.pollInterval = 20 * time.Millisecond
+
+	replicaB := NewCodeQLConcurrencyLimiter(2)
+	replicaB.SetRedis(rdb)
+	replicaB.leaseTTL = 200 * time.Millisecond
+	replicaB.pollInterval = 20 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	// 副本 A 与副本 B 各占 1 个槽位，集群已满 max=2
+	relA1, err := replicaA.Acquire(ctx, nil)
+	if err != nil {
+		t.Fatalf("replicaA first Acquire failed: %v", err)
+	}
+	defer relA1()
+
+	relB1, err := replicaB.Acquire(ctx, nil)
+	if err != nil {
+		t.Fatalf("replicaB first Acquire failed: %v", err)
+	}
+
+	// 副本 A 第 3 个请求应跨副本感知阻塞排队
+	var waited atomic.Bool
+	gotThird := make(chan func(), 1)
+	go func() {
+		rel, aerr := replicaA.Acquire(ctx, func(_, _ int) { waited.Store(true) })
+		if aerr == nil {
+			gotThird <- rel
+		}
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for !waited.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !waited.Load() {
+		t.Fatal("expected 3rd Acquire across replicas to wait when global max=2")
+	}
+
+	// 副本 B 释放槽位后，副本 A 阻塞请求应立即接管
+	relB1()
+	select {
+	case rel3 := <-gotThird:
+		rel3()
+	case <-time.After(time.Second):
+		t.Fatal("replicaB release did not unblock replicaA waiter")
 	}
 }
 

@@ -17,6 +17,7 @@ import dayjs from 'dayjs'
 import { listAllApplications } from '../api/applications'
 import { listApplicationImages } from '../api/applications'
 import { listEnvironments } from '../api/environments'
+import { queryKeys } from '../api/queryKeys'
 import { createDeployment, extractWorkloadChangeDetail, listDeployments } from '../api/deployments'
 import { extractErrorMessage } from '../api/client'
 import DeploymentDetailPanel from '../components/deployment/DeploymentDetailPanel'
@@ -179,7 +180,7 @@ export default function DeploymentConsolePage() {
     activeTakeover && !hasOtherBindings ? activeTakeover.environment_id : undefined
 
   const { data: environments } = useQuery({
-    queryKey: ['environments-active'],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
   })
 

@@ -9,6 +9,7 @@ import { extractErrorMessage } from '../api/client'
 import { listApplicationOptions } from '../api/applications'
 import { listDeployments } from '../api/deployments'
 import { listEnvironments } from '../api/environments'
+import { queryKeys } from '../api/queryKeys'
 import { isSSEHealthy } from '../api/sse'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
@@ -115,7 +116,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
     queryFn: listApplicationOptions,
   })
   const { data: environments } = useQuery({
-    queryKey: ['environments-for-history'],
+    queryKey: queryKeys.environments.forHistory,
     queryFn: () => listEnvironments(),
   })
   const appNameById = useMemo(() => new Map(apps?.map((a) => [a.id, a.name])), [apps])

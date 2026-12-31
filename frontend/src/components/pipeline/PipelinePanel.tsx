@@ -39,6 +39,7 @@ import {
 } from '../../api/pipelines'
 import { listApplicationGitRefs } from '../../api/applications'
 import { listEnvironments } from '../../api/environments'
+import { queryKeys } from '../../api/queryKeys'
 import { listBaseImageOptions, listBuildCredentialOptions } from '../../api/settings'
 import { toUniqueBaseImageSelectOptions } from '../../utils/baseImageOptions'
 import { extractErrorMessage } from '../../api/client'
@@ -261,7 +262,7 @@ export default function PipelinePanel({
 
   // 部署环境列名称映射：环境列表轻量、变化低频，长缓存
   const environmentsQuery = useQuery({
-    queryKey: ['environments'],
+    queryKey: queryKeys.environments.all,
     queryFn: () => listEnvironments(),
     enabled: showHistory && !!pipeline,
     staleTime: 5 * 60_000,

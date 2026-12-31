@@ -15,7 +15,7 @@ import {
 import { Alert, Button, Modal, Popconfirm, Segmented, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { deleteEnvironment, listEnvironments, testEnvironmentConnection } from '../api/environments'
-import { invalidateEnvironments } from '../api/queryKeys'
+import { invalidateEnvironments, queryKeys } from '../api/queryKeys'
 import { extractErrorMessage } from '../api/client'
 import { getDashboardEnvironments } from '../api/dashboard'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -96,7 +96,7 @@ export default function EnvironmentsPage() {
   }
 
   const { data, isFetching, isError, error, refetch } = useQuery({
-    queryKey: ['environments', activeFilter],
+    queryKey: [...queryKeys.environments.all, activeFilter],
     queryFn: () =>
       listEnvironments(activeFilter === undefined ? undefined : { is_active: activeFilter }),
   })
@@ -181,7 +181,7 @@ export default function EnvironmentsPage() {
         ...prev,
         [env.id]: { status: isOK ? 'ok' : 'failed', result },
       }))
-      void queryClient.invalidateQueries({ queryKey: ['environments'] })
+      void invalidateEnvironments(queryClient)
       // 失败信息（如 kubeconfig 报错）是长英文串，Tag 不换行会撑破弹窗，改块级红字
       const errMsg = (msg: string) => (
         <div

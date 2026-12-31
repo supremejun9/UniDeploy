@@ -4,6 +4,7 @@ import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button, DatePicker, Divider, Form, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tag, message } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
 import { createEnvironment, listEnvironments, updateEnvironment } from '../api/environments'
+import { queryKeys } from '../api/queryKeys'
 import {
   listCredentialOptions,
   listCredentialProjects,
@@ -326,7 +327,7 @@ function ProductionField() {
 /** 全环境通用「借用构建执行集群」选择器（K8s gitops 与 Docker host 环境均支持指定测试集群跑 BuildKit Pod） */
 function BuildClusterField({ enabled, currentEnvId }: { enabled: boolean; currentEnvId?: string }) {
   const envsQuery = useQuery({
-    queryKey: ['environments-active'],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
     enabled,
     staleTime: 60_000,
@@ -367,7 +368,7 @@ function LifecycleFields({
   currentEnvId?: string
 }) {
   const envsQuery = useQuery({
-    queryKey: ['environments-active'],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
     enabled,
     staleTime: 60_000,

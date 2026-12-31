@@ -40,6 +40,7 @@ import {
   syncTakeoverTaskItems,
 } from '../../api/takeover'
 import { listEnvironments } from '../../api/environments'
+import { queryKeys } from '../../api/queryKeys'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
 import GlassCard from '../../components/ui/GlassCard'
@@ -116,7 +117,7 @@ export default function TakeoverTaskPage() {
   })
 
   const { data: environments } = useQuery({
-    queryKey: ['environments-active'],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
   })
 

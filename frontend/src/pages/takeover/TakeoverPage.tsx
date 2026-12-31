@@ -21,6 +21,7 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { listEnvironments } from '../../api/environments'
+import { queryKeys } from '../../api/queryKeys'
 import { executeTakeover, scanTakeoverDeployments } from '../../api/takeover'
 import { extractErrorMessage } from '../../api/client'
 import { ui } from '../../theme/tokens'
@@ -149,7 +150,7 @@ function Workbench({ userID }: { userID: string }) {
   const [allowPlaintextEnv, setAllowPlaintextEnv] = useState(false)
 
   const { data: environments, isLoading: envLoading } = useQuery({
-    queryKey: ['environments-active', userID],
+    queryKey: [...queryKeys.environments.active, userID],
     queryFn: () => listEnvironments({ is_active: true }),
   })
 

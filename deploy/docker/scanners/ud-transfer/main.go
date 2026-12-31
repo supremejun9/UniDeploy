@@ -16,17 +16,31 @@ import (
 
 func main() {
 	if len(os.Args) < 4 {
-		fmt.Fprintf(os.Stderr, "用法: %s <get|put> <src> <dst> [--insecure]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "用法: %s <get|put> <src> <dst> [--insecure] [--timeout 60m]\n", os.Args[0])
 		os.Exit(2)
 	}
 	mode := strings.ToLower(strings.TrimSpace(os.Args[1]))
 	var rawURL, filePath string
 	var positional []string
 	insecure := false
+	// 默认 60m 以覆盖慢速链路下 5GiB 级别 CodeQL DB / 工作区流式传输，支持 --timeout 或 UD_TRANSFER_TIMEOUT 覆盖
+	timeout := 60 * time.Minute
+	if envTimeout := strings.TrimSpace(os.Getenv("UD_TRANSFER_TIMEOUT")); envTimeout != "" {
+		if d, err := time.ParseDuration(envTimeout); err == nil && d > 0 {
+			timeout = d
+		}
+	}
 	for i := 2; i < len(os.Args); i++ {
 		switch os.Args[i] {
 		case "--insecure":
 			insecure = true
+		case "--timeout":
+			if i+1 < len(os.Args) {
+				i++
+				if d, err := time.ParseDuration(strings.TrimSpace(os.Args[i])); err == nil && d > 0 {
+					timeout = d
+				}
+			}
 		case "--url":
 			if i+1 < len(os.Args) {
 				i++
@@ -61,7 +75,7 @@ func main() {
 	}
 	client := &http.Client{
 		Transport: tr,
-		Timeout:   30 * time.Minute,
+		Timeout:   timeout,
 	}
 
 	var lastErr error

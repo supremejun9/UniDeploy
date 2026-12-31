@@ -22,6 +22,7 @@ import { useAuthStore } from '../../../stores/authStore'
 import { PERM, hasPerm } from '../../../auth/permissions'
 import { listPipelineNodes, savePipelineNodes } from '../../../api/pipelines'
 import { listEnvironments } from '../../../api/environments'
+import { queryKeys } from '../../../api/queryKeys'
 import { usePlatformFeatures } from '../../../api/features'
 import { extractErrorMessage } from '../../../api/client'
 import { formatDuration } from '../../../utils/format'
@@ -132,7 +133,7 @@ function EditorInner({
 
   // 写死目标环境：宿主直传环境名（fixedEnvName）或给环境页签 ID 由编辑器解析，二选一
   const fixedEnvQuery = useQuery({
-    queryKey: ['environments-active'],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: !!fixedEnvId,
     staleTime: 60_000,

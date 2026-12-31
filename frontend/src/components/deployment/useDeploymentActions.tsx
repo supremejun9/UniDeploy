@@ -9,7 +9,7 @@ import {
   rollbackDeployment,
 } from '../../api/deployments'
 import { listEnvironments } from '../../api/environments'
-import { invalidateDeployments } from '../../api/queryKeys'
+import { invalidateDeployments, queryKeys } from '../../api/queryKeys'
 import { extractErrorMessage } from '../../api/client'
 import PromotePreviewPanel from './PromotePreviewPanel'
 import RollbackPreviewPanel from './RollbackPreviewPanel'
@@ -54,7 +54,7 @@ export function useDeploymentActions() {
   const promoteTargetEnvId = Form.useWatch('target_environment_id', promoteForm)
 
   const promoteEnvsQuery = useQuery({
-    queryKey: ['environments', { is_active: true }],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: !!promoteTarget,
     staleTime: 30_000,

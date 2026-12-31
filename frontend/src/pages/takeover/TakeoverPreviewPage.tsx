@@ -17,6 +17,7 @@ import {
   message,
 } from 'antd'
 import { listEnvironments } from '../../api/environments'
+import { queryKeys } from '../../api/queryKeys'
 import { executeTakeover, previewTakeover } from '../../api/takeover'
 import { extractErrorMessage } from '../../api/client'
 import YamlBlock from '../../components/takeover/YamlBlock'
@@ -57,7 +58,7 @@ export default function TakeoverPreviewPage() {
   const [targetContainers, setTargetContainers] = useState<Record<string, string>>({})
 
   const { data: environments, isLoading: envsLoading } = useQuery({
-    queryKey: ['environments-active'],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: !!envId,
   })

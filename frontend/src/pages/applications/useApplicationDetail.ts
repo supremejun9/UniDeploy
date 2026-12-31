@@ -12,6 +12,7 @@ import {
 import { getDeploymentStatus, listDeployments, syncDeployment } from '../../api/deployments'
 import { listApplicationPods } from '../../api/pods'
 import { listEnvironments } from '../../api/environments'
+import { queryKeys } from '../../api/queryKeys'
 import { usePlatformFeatures } from '../../api/features'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
@@ -70,7 +71,7 @@ export function useApplicationDetail(id?: string) {
   })
 
   const environmentsQuery = useQuery({
-    queryKey: ['environments-active'],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
     staleTime: 60_000,
   })

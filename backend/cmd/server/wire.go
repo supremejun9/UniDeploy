@@ -400,6 +400,9 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 		initialMaxCodeQL = secSaved.CodeQL.MaxConcurrentJobs
 	}
 	codeqlLimiter := executors.NewCodeQLConcurrencyLimiter(initialMaxCodeQL)
+	if redisClient != nil {
+		codeqlLimiter.SetRedis(redisClient)
+	}
 	settingSvc.SetSecurityScannersApply(func(ss model.SecurityScannersSettings) {
 		codeqlLimiter.UpdateMax(ss.CodeQL.MaxConcurrentJobs)
 	})

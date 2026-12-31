@@ -18,6 +18,7 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { listEnvironments } from '../../api/environments'
+import { queryKeys } from '../../api/queryKeys'
 import {
   batchApplyPipelineTemplate,
   getPipelineTemplateBatchTargets,
@@ -60,7 +61,7 @@ export default function BatchApplyTemplateModal({ template, onClose }: BatchAppl
   const [lastResult, setLastResult] = useState<BatchApplyPipelineTemplateResult | null>(null)
 
   const envQuery = useQuery({
-    queryKey: ['environments-active'],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: !!template,
     staleTime: 60_000,

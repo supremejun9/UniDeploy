@@ -20,6 +20,7 @@ import dayjs from 'dayjs'
 import { deleteApplicationPod, listApplicationPods } from '../../api/pods'
 import { extractErrorMessage } from '../../api/client'
 import { listEnvironments } from '../../api/environments'
+import { queryKeys } from '../../api/queryKeys'
 import { hasPerm, PERM } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import DisabledWithReason from '../DisabledWithReason'
@@ -106,7 +107,7 @@ export default function PodsPanel({ applicationId, environmentId, namespace: nam
   const [recreatingPodKey, setRecreatingPodKey] = useState<string | null>(null)
 
   const envQuery = useQuery({
-    queryKey: ['environments-active'],
+    queryKey: queryKeys.environments.active,
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: !environmentsProp,
     staleTime: 60_000,

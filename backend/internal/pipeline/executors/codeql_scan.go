@@ -15,10 +15,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/native"
 	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/storage"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
 )
 
 const (
@@ -36,14 +40,44 @@ var (
 	monkeycodeWarnLineRe = regexp.MustCompile(`^UD_MONKEYCODE_WARN=(.+)$`)
 )
 
-// CodeQLConcurrencyLimiter 进程级可动态伸缩的 CodeQL 扫描并发限流器：
-// CodeQL 单任务峰值消耗 4~6Gi 内存，限制同时在跑的 K8s 分析 Pod 数（默认 2，支持系统设置在线热更新），
-// 防止多业务线同时发版时挤压构建集群资源。
+const (
+	defaultCodeQLSlotsKey      = "unideploy:codeql:slots"
+	defaultCodeQLLeaseTTL      = 90 * time.Second
+	defaultCodeQLPollInterval  = 400 * time.Millisecond
+)
+
+var codeqlAcquireSlotScript = redis.NewScript(`
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+local cur = redis.call('ZCARD', KEYS[1])
+if cur < tonumber(ARGV[2]) then
+  redis.call('ZADD', KEYS[1], ARGV[3], ARGV[4])
+  redis.call('PEXPIRE', KEYS[1], ARGV[5])
+  return {1, cur + 1}
+end
+return {0, cur}
+`)
+
+var codeqlRenewSlotScript = redis.NewScript(`
+if redis.call('ZSCORE', KEYS[1], ARGV[1]) then
+  redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
+  redis.call('PEXPIRE', KEYS[1], ARGV[3])
+  return 1
+end
+return 0
+`)
+
+// CodeQLConcurrencyLimiter 可动态伸缩的 CodeQL 扫描并发限流器：
+// - 配置 Redis 时基于 ZSET 租约槽位实现多副本全局限流（含心跳续租与崩溃自动过期回收），防止多副本叠加放大集群峰值并发；
+// - 未配置 Redis 或 Redis 瞬时不可达时自动平滑降级为进程内互斥槽位限流。
 type CodeQLConcurrencyLimiter struct {
-	mu      sync.Mutex
-	max     int
-	running int
-	notify  chan struct{}
+	mu           sync.Mutex
+	max          int
+	running      int
+	notify       chan struct{}
+	rdb          *redis.Client
+	redisKey     string
+	leaseTTL     time.Duration
+	pollInterval time.Duration
 }
 
 func NewCodeQLConcurrencyLimiter(max int) *CodeQLConcurrencyLimiter {
@@ -51,9 +85,22 @@ func NewCodeQLConcurrencyLimiter(max int) *CodeQLConcurrencyLimiter {
 		max = 2
 	}
 	return &CodeQLConcurrencyLimiter{
-		max:    max,
-		notify: make(chan struct{}),
+		max:          max,
+		notify:       make(chan struct{}),
+		redisKey:     defaultCodeQLSlotsKey,
+		leaseTTL:     defaultCodeQLLeaseTTL,
+		pollInterval: defaultCodeQLPollInterval,
 	}
+}
+
+// SetRedis 注入 Redis 客户端启用跨副本分布式槽位限流（传 nil 保持进程内模式）
+func (l *CodeQLConcurrencyLimiter) SetRedis(rdb *redis.Client) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.rdb = rdb
+	l.mu.Unlock()
 }
 
 func (l *CodeQLConcurrencyLimiter) UpdateMax(max int) {
@@ -72,6 +119,103 @@ func (l *CodeQLConcurrencyLimiter) Acquire(ctx context.Context, onWait func(runn
 	if l == nil {
 		return func() {}, nil
 	}
+	l.mu.Lock()
+	rdb := l.rdb
+	l.mu.Unlock()
+	if rdb != nil {
+		rel, ok, err := l.acquireRedis(ctx, rdb, onWait)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return rel, nil
+		}
+	}
+	return l.acquireLocal(ctx, onWait)
+}
+
+func (l *CodeQLConcurrencyLimiter) acquireRedis(ctx context.Context, rdb *redis.Client, onWait func(running, max int)) (func(), bool, error) {
+	token := uuid.NewString()
+	logged := false
+	for {
+		l.mu.Lock()
+		curMax := l.max
+		waitCh := l.notify
+		key := l.redisKey
+		leaseTTL := l.leaseTTL
+		pollInterval := l.pollInterval
+		l.mu.Unlock()
+
+		nowMs := time.Now().UnixMilli()
+		expireMs := nowMs + leaseTTL.Milliseconds()
+		keyTTLMs := (leaseTTL * 2).Milliseconds()
+
+		res, err := codeqlAcquireSlotScript.Run(ctx, rdb, []string{key}, nowMs, curMax, expireMs, token, keyTTLMs).Int64Slice()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
+			logger.WithCtx(ctx).Warn("CodeQL 分布式并发限流器访问 Redis 失败，自动回退进程内限流", zap.Error(err))
+			return nil, false, nil
+		}
+		if len(res) >= 1 && res[0] == 1 {
+			stopRenew := make(chan struct{})
+			renewInterval := leaseTTL / 3
+			if renewInterval < 50*time.Millisecond {
+				renewInterval = 50 * time.Millisecond
+			}
+			go func() {
+				ticker := time.NewTicker(renewInterval)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-stopRenew:
+						return
+					case <-ticker.C:
+						rctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						nextExpire := time.Now().Add(leaseTTL).UnixMilli()
+						_, _ = codeqlRenewSlotScript.Run(rctx, rdb, []string{key}, token, nextExpire, (leaseTTL * 2).Milliseconds()).Result()
+						cancel()
+					}
+				}
+			}()
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					close(stopRenew)
+					rctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					_ = rdb.ZRem(rctx, key, token).Err()
+					l.mu.Lock()
+					old := l.notify
+					l.notify = make(chan struct{})
+					close(old)
+					l.mu.Unlock()
+				})
+			}, true, nil
+		}
+
+		curRunning := curMax
+		if len(res) >= 2 {
+			curRunning = int(res[1])
+		}
+		if !logged && onWait != nil {
+			logged = true
+			onWait(curRunning, curMax)
+		}
+		timer := time.NewTimer(pollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, false, ctx.Err()
+		case <-waitCh:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
+
+func (l *CodeQLConcurrencyLimiter) acquireLocal(ctx context.Context, onWait func(running, max int)) (func(), error) {
 	logged := false
 	for {
 		l.mu.Lock()

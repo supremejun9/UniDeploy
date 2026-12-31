@@ -254,6 +254,14 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	takeoverSvc.SetApplicationRepository(appRepo)
 	takeoverSvc.SetGitOpsBindingRepository(gitopsBindingRepo)
 	// 对齐 main.go 生产装配：registered 两段式删除第二段的接管资源清理
+	// 测试结束前排空后台轮询与重放 goroutine，防止前序测试残留 goroutine 干扰后续测试（如切换加密密钥或清理共享测试库）
+	t.Cleanup(func() {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		deploySvc.DrainPollers(drainCtx)
+		pipelineSvc.DrainPollers(drainCtx)
+		pipelineSvc.DrainReplays(drainCtx)
+	})
 	userHandler := handler.NewUserHandler(userSvc, roleSvc)
 	userHandler.SetPermissionService(permSvc)
 	return router.New(cfg, router.Handlers{
