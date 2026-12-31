@@ -5,12 +5,10 @@
 ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS has_warning BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS warning_count INT NOT NULL DEFAULT 0;
 
--- 2. 清理历史可能存在的外部 Git 同 commit 并发重复溯源记录，再建部分唯一索引（仅约束未软删的 external_git 非空 commit）
+-- 2. 清理历史可能存在的外部 Git 同 commit 并发重复溯源记录，再建部分唯一索引（仅约束 external_git 非空 commit）
 DELETE FROM deployment_records a
 USING deployment_records b
-WHERE a.deleted_at IS NULL
-  AND b.deleted_at IS NULL
-  AND a.trigger_source = 'external_git'
+WHERE a.trigger_source = 'external_git'
   AND b.trigger_source = 'external_git'
   AND a.git_commit_sha <> ''
   AND a.git_commit_sha = b.git_commit_sha
@@ -20,4 +18,4 @@ WHERE a.deleted_at IS NULL
 
 CREATE UNIQUE INDEX IF NOT EXISTS uk_deployment_records_external_git_commit
     ON deployment_records (application_id, environment_id, git_commit_sha)
-    WHERE deleted_at IS NULL AND trigger_source = 'external_git' AND git_commit_sha <> '';
+    WHERE trigger_source = 'external_git' AND git_commit_sha <> '';
