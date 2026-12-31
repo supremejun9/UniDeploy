@@ -4677,9 +4677,63 @@ html[data-density='comfortable'] body {
   border-color: rgba(51, 65, 85, 0.75);
 }
 
-/* 设置表单统一限宽，避免宽屏下输入框被拉得过长 */
+/* 设置表单统一限宽，避免宽屏下输入框被拉得过长；多卡片双列页可加 .ud-settings-form-wide 铺齐面板宽度 */
 .ud-settings-panel form.ant-form {
   max-inline-size: 680px;
+}
+
+.ud-settings-panel form.ant-form.ud-settings-form-wide {
+  max-inline-size: 100%;
+}
+
+.ud-scanner-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  margin-block-end: 8px;
+  border-radius: 8px;
+  background: var(--ud-bg-surface);
+  border: 1px solid var(--ud-border);
+}
+
+.ud-scanner-toggle-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ud-text-primary);
+}
+
+.ud-scanner-toggle-hint {
+  font-size: 12px;
+  color: var(--ud-text-tertiary);
+}
+
+.ud-scanner-subsection-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ud-text-secondary);
+  margin: 4px 0 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--ud-border);
+}
+
+.ud-scanner-adv-collapse {
+  margin-top: 4px;
+  border-top: 1px dashed var(--ud-border);
+}
+
+.ud-scanner-adv-collapse > .ant-collapse-item > .ant-collapse-header {
+  padding: 10px 0 4px !important;
+  color: var(--ud-text-secondary) !important;
+  font-size: 12.5px;
+}
+
+.ud-scanner-adv-collapse > .ant-collapse-item > .ant-collapse-content > .ant-collapse-content-box {
+  padding: 10px 0 0 !important;
 }
 
 /* 通知渠道：总开关条 */

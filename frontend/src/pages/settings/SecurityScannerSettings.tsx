@@ -10,12 +10,13 @@ import {
   ReloadOutlined,
   SafetyCertificateOutlined,
   SecurityScanOutlined,
+  SettingOutlined,
 } from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Card,
   Col,
+  Collapse,
   Form,
   Input,
   InputNumber,
@@ -217,11 +218,11 @@ export default function SecurityScannerSettingsPage() {
   const d = configQuery.data
   const secretBadge = (configured?: boolean) =>
     configured ? (
-      <Tag color="success" icon={<CheckCircleFilled />}>
+      <Tag color="success" icon={<CheckCircleFilled />} style={{ marginInlineEnd: 0 }}>
         密钥已配置
       </Tag>
     ) : (
-      <Tag color="warning" icon={<ExclamationCircleOutlined />}>
+      <Tag color="warning" icon={<ExclamationCircleOutlined />} style={{ marginInlineEnd: 0 }}>
         待填写密钥
       </Tag>
     )
@@ -266,25 +267,28 @@ export default function SecurityScannerSettingsPage() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="开箱即用说明：扫描器容器镜像与内网默认地址已自动预填，您只需补充各系统的 API Token 及华为云 OBS AK/SK 并点击「保存全部配置」即可在任意 DAG 流水线中使用。"
+        message="开箱即用说明：扫描器镜像、内网默认地址及 MonkeyCode 环境 ID 已自动预填并收纳于各卡片「高级配置」中；您只需补充 API Token 与华为云 OBS AK/SK 并保存即可在 DAG 流水线中使用。"
       />
 
-      <Form form={form} layout="vertical" onFinish={(vals) => saveMutation.mutate(vals)}>
+      <Form
+        form={form}
+        layout="vertical"
+        className="ud-settings-form-wide"
+        onFinish={(vals) => saveMutation.mutate(vals)}
+      >
         {configQuery.isLoading ? (
           <Skeleton active paragraph={{ rows: 10 }} title={false} />
         ) : (
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            <Card
-              size="small"
-              title={
-                <Space>
+          <>
+            {/* 1. 墨菲安全 */}
+            <div className="ud-settings-subpanel">
+              <div className="ud-settings-subpanel-head" style={{ flexWrap: 'wrap' }}>
+                <Space size={8} wrap className="ud-settings-subpanel-title">
                   <SecurityScanOutlined style={{ color: '#0284C7' }} />
-                  <span>1. 墨菲安全 (MurphySec SCA 开源组件漏洞扫描)</span>
+                  <span>1. 墨菲安全 (MurphySec SCA)</span>
                   {secretBadge(d?.murphysec.token_set)}
                 </Space>
-              }
-              extra={
-                <Space size={12}>
+                <Space size={10}>
                   <Button
                     size="small"
                     icon={<LinkOutlined />}
@@ -297,11 +301,16 @@ export default function SecurityScannerSettingsPage() {
                     <Switch checkedChildren="已启用" unCheckedChildren="停用" />
                   </Form.Item>
                 </Space>
-              }
-            >
-              <Row gutter={16}>
+              </div>
+
+              <Row gutter={[16, 0]}>
                 <Col xs={24} md={12}>
-                  <Form.Item name="murphysec_server_url" label="服务端地址 (MPS_CLI_SERVER)">
+                  <Form.Item
+                    name="murphysec_server_url"
+                    label="服务端地址"
+                    tooltip="对应原 Jenkins 环境变量 MPS_CLI_SERVER"
+                    style={{ marginBottom: 14 }}
+                  >
                     <Input placeholder="https://sca.bitv-ex.com" />
                   </Form.Item>
                 </Col>
@@ -309,7 +318,12 @@ export default function SecurityScannerSettingsPage() {
                   <Form.Item
                     name="murphysec_api_token"
                     label="API Token"
-                    extra={d?.murphysec.token_set ? '已加密保存；留空表示保持原 Token，输入 __CLEAR__ 可清空' : '在墨菲安全控制台生成访问令牌'}
+                    tooltip={
+                      d?.murphysec.token_set
+                        ? '已加密保存；留空表示保持原 Token，输入 __CLEAR__ 可清空'
+                        : '在墨菲安全控制台个人中心生成的访问令牌'
+                    }
+                    style={{ marginBottom: 14 }}
                   >
                     <Input.Password
                       placeholder={d?.murphysec.token_set ? '••••••••（留空沿用已保存 Token）' : '输入墨菲安全 API Token'}
@@ -317,40 +331,74 @@ export default function SecurityScannerSettingsPage() {
                     />
                   </Form.Item>
                 </Col>
-                <Col xs={24} md={8}>
-                  <Form.Item name="murphysec_default_projects_name" label="默认归属项目组">
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    name="murphysec_default_projects_name"
+                    label="默认归属项目组"
+                    style={{ marginBottom: 14 }}
+                  >
                     <Input placeholder="业务系统" />
                   </Form.Item>
                 </Col>
-                <Col xs={24} md={10}>
-                  <Form.Item name="murphysec_scanner_image" label="扫描器容器镜像">
-                    <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-murphysec:v1" />
-                  </Form.Item>
-                </Col>
-                <Col xs={12} md={3}>
-                  <Form.Item name="murphysec_timeout_minutes" label="超时 (分)">
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    name="murphysec_timeout_minutes"
+                    label="扫描超时（分钟）"
+                    style={{ marginBottom: 14 }}
+                  >
                     <InputNumber min={1} max={120} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
-                <Col xs={12} md={3}>
-                  <Form.Item name="murphysec_allow_insecure_tls" label="允许自签证书" valuePropName="checked">
-                    <Switch />
-                  </Form.Item>
-                </Col>
               </Row>
-            </Card>
 
-            <Card
-              size="small"
-              title={
-                <Space>
+              <div className="ud-scanner-toggle-row">
+                <div className="ud-scanner-toggle-meta">
+                  <span>允许自签 TLS 证书</span>
+                  <span className="ud-scanner-toggle-hint">内网自签 HTTPS 证书时开启</span>
+                </div>
+                <Form.Item name="murphysec_allow_insecure_tls" valuePropName="checked" noStyle>
+                  <Switch size="small" />
+                </Form.Item>
+              </div>
+
+              <Collapse
+                ghost
+                size="small"
+                className="ud-scanner-adv-collapse"
+                items={[
+                  {
+                    key: 'murphysec-adv',
+                    forceRender: true,
+                    label: (
+                      <Space size={6}>
+                        <SettingOutlined />
+                        <span>高级配置 · 扫描器容器镜像</span>
+                        <Tag style={{ marginInlineEnd: 0 }}>已预填</Tag>
+                      </Space>
+                    ),
+                    children: (
+                      <Form.Item
+                        name="murphysec_scanner_image"
+                        label="扫描器容器镜像"
+                        style={{ marginBottom: 4 }}
+                      >
+                        <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-murphysec:v1" />
+                      </Form.Item>
+                    ),
+                  },
+                ]}
+              />
+            </div>
+
+            {/* 2. SonarQube */}
+            <div className="ud-settings-subpanel">
+              <div className="ud-settings-subpanel-head" style={{ flexWrap: 'wrap' }}>
+                <Space size={8} wrap className="ud-settings-subpanel-title">
                   <RadarChartOutlined style={{ color: '#0F766E' }} />
-                  <span>2. SonarQube 代码质量与技术债平台</span>
+                  <span>2. SonarQube 代码质量平台</span>
                   {secretBadge(d?.sonarqube.token_set)}
                 </Space>
-              }
-              extra={
-                <Space size={12}>
+                <Space size={10}>
                   <Button
                     size="small"
                     icon={<LinkOutlined />}
@@ -363,11 +411,16 @@ export default function SecurityScannerSettingsPage() {
                     <Switch checkedChildren="已启用" unCheckedChildren="停用" />
                   </Form.Item>
                 </Space>
-              }
-            >
-              <Row gutter={16}>
+              </div>
+
+              <Row gutter={[16, 0]}>
                 <Col xs={24} md={12}>
-                  <Form.Item name="sonarqube_server_url" label="SonarQube 地址 (SONAR_HOST_URL)">
+                  <Form.Item
+                    name="sonarqube_server_url"
+                    label="SonarQube 地址"
+                    tooltip="对应 SONAR_HOST_URL"
+                    style={{ marginBottom: 14 }}
+                  >
                     <Input placeholder="https://zh-sonar.dev.bitv-ex.com" />
                   </Form.Item>
                 </Col>
@@ -375,7 +428,12 @@ export default function SecurityScannerSettingsPage() {
                   <Form.Item
                     name="sonarqube_token"
                     label="SonarQube Token"
-                    extra={d?.sonarqube.token_set ? '已加密保存；留空沿用已保存 Token' : '建议使用全局分析令牌 (sqa_ / squ_)'}
+                    tooltip={
+                      d?.sonarqube.token_set
+                        ? '已加密保存；留空沿用原 Token，输入 __CLEAR__ 可清空'
+                        : '建议使用全局分析令牌 (sqa_ / squ_)'
+                    }
+                    style={{ marginBottom: 14 }}
                   >
                     <Input.Password
                       placeholder={d?.sonarqube.token_set ? '••••••••（留空沿用已保存 Token）' : '输入 SonarQube Token'}
@@ -383,97 +441,172 @@ export default function SecurityScannerSettingsPage() {
                     />
                   </Form.Item>
                 </Col>
-                <Col xs={24} md={18}>
-                  <Form.Item name="sonarqube_scanner_image" label="SonarScanner 容器镜像">
-                    <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-sonar:v1" />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={6}>
-                  <Form.Item name="sonarqube_allow_insecure_tls" label="允许自签 TLS" valuePropName="checked">
-                    <Switch />
-                  </Form.Item>
-                </Col>
               </Row>
-            </Card>
 
-            <Card
-              size="small"
-              title={
-                <Space>
+              <div className="ud-scanner-toggle-row">
+                <div className="ud-scanner-toggle-meta">
+                  <span>允许自签 TLS 证书</span>
+                  <span className="ud-scanner-toggle-hint">跳过自签 HTTPS 证书校验</span>
+                </div>
+                <Form.Item name="sonarqube_allow_insecure_tls" valuePropName="checked" noStyle>
+                  <Switch size="small" />
+                </Form.Item>
+              </div>
+
+              <Collapse
+                ghost
+                size="small"
+                className="ud-scanner-adv-collapse"
+                items={[
+                  {
+                    key: 'sonar-adv',
+                    forceRender: true,
+                    label: (
+                      <Space size={6}>
+                        <SettingOutlined />
+                        <span>高级配置 · SonarScanner 镜像</span>
+                        <Tag style={{ marginInlineEnd: 0 }}>已预填</Tag>
+                      </Space>
+                    ),
+                    children: (
+                      <Form.Item
+                        name="sonarqube_scanner_image"
+                        label="SonarScanner 容器镜像"
+                        style={{ marginBottom: 4 }}
+                      >
+                        <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-sonar:v1" />
+                      </Form.Item>
+                    ),
+                  },
+                ]}
+              />
+            </div>
+
+            {/* 3. CodeQL */}
+            <div className="ud-settings-subpanel">
+              <div className="ud-settings-subpanel-head" style={{ flexWrap: 'wrap' }}>
+                <Space size={8} wrap className="ud-settings-subpanel-title">
                   <AuditOutlined style={{ color: '#4F46E5' }} />
                   <span>3. CodeQL 静态数据流安全分析引擎</span>
-                  <Tag color="processing">无侵入 initContainer 注入</Tag>
+                  <Tag color="processing" style={{ marginInlineEnd: 0 }}>
+                    无侵入 initContainer 注入
+                  </Tag>
                 </Space>
-              }
-              extra={
                 <Form.Item name="codeql_enabled" valuePropName="checked" noStyle>
                   <Switch checkedChildren="已启用" unCheckedChildren="停用" />
                 </Form.Item>
-              }
-            >
-              <Row gutter={16}>
-                <Col xs={24} md={12}>
-                  <Form.Item name="codeql_bundle_image" label="CodeQL 工具包注入镜像 (initContainer)">
-                    <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-codeql-bundle:v2.25.6" />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={12}>
-                  <Form.Item name="codeql_analyzer_image" label="CodeQL 分析与上报一体化镜像">
-                    <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-codeql:v1" />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={12}>
-                  <Form.Item name="codeql_default_maven_image" label="默认 Java Maven 编译镜像">
-                    <Input placeholder="zh-harbor.dev.bitv-ex.com/builder/ubuntu24.04/jdk17-corretto/maven:3.8.7hk-s" />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={12}>
-                  <Form.Item name="codeql_queries_path" label="默认规则集目录">
-                    <Input placeholder="/opt/codeqlrules/java/ql/src/Security/" />
-                  </Form.Item>
-                </Col>
-                <Col xs={12} md={5}>
-                  <Form.Item name="codeql_default_threads" label="分析线程数">
+              </div>
+
+              <Row gutter={[16, 0]}>
+                <Col xs={24} md={8}>
+                  <Form.Item
+                    name="codeql_default_threads"
+                    label="单任务分析线程数"
+                    style={{ marginBottom: 12 }}
+                  >
                     <InputNumber min={1} max={16} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
-                <Col xs={12} md={6}>
-                  <Form.Item name="codeql_default_ram_mb" label="单任务 RAM (MB)">
+                <Col xs={24} md={8}>
+                  <Form.Item
+                    name="codeql_default_ram_mb"
+                    label="单任务内存上限 (MB)"
+                    style={{ marginBottom: 12 }}
+                  >
                     <InputNumber min={2048} max={32768} step={512} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
-                <Col xs={12} md={5}>
+                <Col xs={24} md={8}>
                   <Form.Item
                     name="codeql_max_concurrent_jobs"
                     label="全局最大并发 Pod"
-                    extra="超限自动排队防集群 OOM"
+                    tooltip="超出上限的 CodeQL 分析自动排队，防止构建集群 OOM"
+                    style={{ marginBottom: 12 }}
                   >
                     <InputNumber min={1} max={16} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
-                <Col xs={12} md={8}>
-                  <Form.Item
-                    name="codeql_maven_cache_host_path"
-                    label="宿主机 Maven 缓存目录 (可选)"
-                    extra="留空使用 Pod EmptyDir；如 /data/unideploy-m2-cache"
-                  >
-                    <Input placeholder="留空默认 EmptyDir" />
-                  </Form.Item>
-                </Col>
               </Row>
-            </Card>
 
-            <Card
-              size="small"
-              title={
-                <Space>
+              <Collapse
+                ghost
+                size="small"
+                className="ud-scanner-adv-collapse"
+                items={[
+                  {
+                    key: 'codeql-adv',
+                    forceRender: true,
+                    label: (
+                      <Space size={6}>
+                        <SettingOutlined />
+                        <span>高级配置 · 工具链镜像、规则路径与 Maven 缓存</span>
+                        <Tag style={{ marginInlineEnd: 0 }}>已预填</Tag>
+                      </Space>
+                    ),
+                    children: (
+                      <Row gutter={[16, 0]}>
+                        <Col xs={24} md={12}>
+                          <Form.Item
+                            name="codeql_bundle_image"
+                            label="CodeQL 工具包注入镜像 (initContainer)"
+                            style={{ marginBottom: 14 }}
+                          >
+                            <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-codeql-bundle:v2.25.6" />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={12}>
+                          <Form.Item
+                            name="codeql_analyzer_image"
+                            label="CodeQL 分析与上报一体化镜像"
+                            style={{ marginBottom: 14 }}
+                          >
+                            <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-codeql:v1" />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={12}>
+                          <Form.Item
+                            name="codeql_default_maven_image"
+                            label="默认 Java Maven 编译镜像"
+                            style={{ marginBottom: 14 }}
+                          >
+                            <Input placeholder="zh-harbor.dev.bitv-ex.com/builder/ubuntu24.04/jdk17-corretto/maven:3.8.7hk-s" />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={12}>
+                          <Form.Item
+                            name="codeql_queries_path"
+                            label="默认安全规则集目录"
+                            style={{ marginBottom: 14 }}
+                          >
+                            <Input placeholder="/opt/codeqlrules/java/ql/src/Security/" />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24}>
+                          <Form.Item
+                            name="codeql_maven_cache_host_path"
+                            label="宿主机 Maven 缓存目录（可选）"
+                            tooltip="留空使用 Pod EmptyDir；多任务复用依赖可填写如 /data/unideploy-m2-cache"
+                            style={{ marginBottom: 4 }}
+                          >
+                            <Input placeholder="留空默认使用 Pod EmptyDir" />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                    ),
+                  },
+                ]}
+              />
+            </div>
+
+            {/* 4. MonkeyCode + OBS */}
+            <div className="ud-settings-subpanel" style={{ marginBlockEnd: 16 }}>
+              <div className="ud-settings-subpanel-head" style={{ flexWrap: 'wrap' }}>
+                <Space size={8} wrap className="ud-settings-subpanel-title">
                   <CloudUploadOutlined style={{ color: '#7C3AED' }} />
-                  <span>4. MonkeyCode AI 白盒代码审计与华为云 OBS 中转</span>
+                  <span>4. MonkeyCode AI 白盒审计 &amp; 华为云 OBS</span>
                   {secretBadge(Boolean(d?.monkeycode.token_set && d?.monkeycode.obs_secret_key_set))}
                 </Space>
-              }
-              extra={
-                <Space size={8}>
+                <Space size={8} wrap>
                   <Button
                     size="small"
                     icon={<LinkOutlined />}
@@ -494,19 +627,28 @@ export default function SecurityScannerSettingsPage() {
                     <Switch checkedChildren="已启用" unCheckedChildren="停用" />
                   </Form.Item>
                 </Space>
-              }
-            >
-              <Row gutter={16}>
-                <Col xs={24} md={10}>
-                  <Form.Item name="monkeycode_base_url" label="MonkeyCode 平台地址">
+              </div>
+
+              <Row gutter={[16, 0]}>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    name="monkeycode_base_url"
+                    label="MonkeyCode 平台地址"
+                    style={{ marginBottom: 14 }}
+                  >
                     <Input placeholder="https://10.80.7.10" />
                   </Form.Item>
                 </Col>
-                <Col xs={24} md={10}>
+                <Col xs={24} md={12}>
                   <Form.Item
                     name="monkeycode_api_token"
                     label="MonkeyCode API Token (Bearer)"
-                    extra={d?.monkeycode.token_set ? '已加密保存；留空沿用原 Token' : '在 MonkeyCode 个人设置生成 API Token'}
+                    tooltip={
+                      d?.monkeycode.token_set
+                        ? '已加密保存；留空沿用原 Token，输入 __CLEAR__ 可清空'
+                        : '在 MonkeyCode 个人设置生成 API Token（通过 Bearer Token 直连鉴权）'
+                    }
+                    style={{ marginBottom: 14 }}
                   >
                     <Input.Password
                       placeholder={d?.monkeycode.token_set ? '••••••••（留空沿用已保存 Token）' : '输入 MonkeyCode API Token'}
@@ -514,82 +656,127 @@ export default function SecurityScannerSettingsPage() {
                     />
                   </Form.Item>
                 </Col>
-                <Col xs={24} md={4}>
-                  <Form.Item name="monkeycode_allow_insecure_tls" label="允许自签 TLS" valuePropName="checked">
-                    <Switch />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={6}>
-                  <Form.Item name="monkeycode_git_identity_id" label="Git 身份 ID">
-                    <Input />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={6}>
-                  <Form.Item name="monkeycode_host_id" label="执行宿主机 ID">
-                    <Input />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={6}>
-                  <Form.Item name="monkeycode_image_id" label="审计环境镜像 ID">
-                    <Input />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={6}>
-                  <Form.Item name="monkeycode_model_id" label="审计大模型 ID">
-                    <Input />
-                  </Form.Item>
-                </Col>
-                <Col xs={24}>
-                  <Form.Item name="monkeycode_skill_ids" label="审计流水线 Skill ID 列表">
-                    <Select mode="tags" tokenSeparators={[',']} placeholder="输入 Skill UUID 回车添加" />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={9}>
-                  <Form.Item name="obs_endpoint" label="华为云 OBS Endpoint">
+              </Row>
+
+              <div className="ud-scanner-toggle-row">
+                <div className="ud-scanner-toggle-meta">
+                  <span>允许 MonkeyCode 自签 TLS 证书</span>
+                  <span className="ud-scanner-toggle-hint">内网 IP 方式访问 https://10.80.7.10 时建议保持开启</span>
+                </div>
+                <Form.Item name="monkeycode_allow_insecure_tls" valuePropName="checked" noStyle>
+                  <Switch size="small" />
+                </Form.Item>
+              </div>
+
+              <div className="ud-scanner-subsection-label">华为云 OBS 中转存储（上传 SARIF 供 MonkeyCode 拉取）</div>
+              <Row gutter={[16, 0]}>
+                <Col xs={24} md={12}>
+                  <Form.Item name="obs_endpoint" label="OBS Endpoint" style={{ marginBottom: 14 }}>
                     <Input placeholder="https://obs.ap-southeast-1.myhuaweicloud.com" />
                   </Form.Item>
                 </Col>
-                <Col xs={12} md={5}>
-                  <Form.Item name="obs_bucket" label="OBS Bucket">
+                <Col xs={24} md={12}>
+                  <Form.Item name="obs_bucket" label="OBS Bucket" style={{ marginBottom: 14 }}>
                     <Input placeholder="codeql-result" />
                   </Form.Item>
                 </Col>
-                <Col xs={12} md={4}>
-                  <Form.Item name="obs_expires_seconds" label="签名有效期 (秒)">
-                    <InputNumber min={300} max={86400} style={{ width: '100%' }} />
-                  </Form.Item>
-                </Col>
                 <Col xs={24} md={12}>
-                  <Form.Item name="obs_access_key" label="华为云 OBS Access Key (AK)">
-                    <Input placeholder="输入 OBS AK" autoComplete="off" />
+                  <Form.Item name="obs_access_key" label="OBS Access Key (AK)" style={{ marginBottom: 12 }}>
+                    <Input placeholder="输入华为云 OBS AK" autoComplete="off" />
                   </Form.Item>
                 </Col>
                 <Col xs={24} md={12}>
                   <Form.Item
                     name="obs_secret_key"
-                    label="华为云 OBS Secret Key (SK)"
-                    extra={d?.monkeycode.obs_secret_key_set ? '已加密保存；留空沿用原 SK' : '用于生成 SARIF 临时预签名链接供 MonkeyCode 拉取'}
+                    label="OBS Secret Key (SK)"
+                    tooltip={
+                      d?.monkeycode.obs_secret_key_set
+                        ? '已加密保存；留空沿用原 SK，输入 __CLEAR__ 可清空'
+                        : '用于生成 SARIF 临时预签名链接供 MonkeyCode 下载'
+                    }
+                    style={{ marginBottom: 12 }}
                   >
                     <Input.Password
-                      placeholder={d?.monkeycode.obs_secret_key_set ? '••••••••（留空沿用已保存 SK）' : '输入 OBS SK'}
+                      placeholder={d?.monkeycode.obs_secret_key_set ? '••••••••（留空沿用已保存 SK）' : '输入华为云 OBS SK'}
                       autoComplete="new-password"
                     />
                   </Form.Item>
                 </Col>
               </Row>
-            </Card>
 
-            <div>
+              <Collapse
+                ghost
+                size="small"
+                className="ud-scanner-adv-collapse"
+                items={[
+                  {
+                    key: 'monkeycode-adv',
+                    forceRender: true,
+                    label: (
+                      <Space size={6}>
+                        <SettingOutlined />
+                        <span>高级配置 · 审计环境 UUID、Skill 列表与预签名有效期</span>
+                        <Tag style={{ marginInlineEnd: 0 }}>已预填</Tag>
+                      </Space>
+                    ),
+                    children: (
+                      <Row gutter={[16, 0]}>
+                        <Col xs={24} md={12}>
+                          <Form.Item name="monkeycode_git_identity_id" label="Git 身份 ID" style={{ marginBottom: 14 }}>
+                            <Input />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={12}>
+                          <Form.Item name="monkeycode_host_id" label="执行宿主机 ID" style={{ marginBottom: 14 }}>
+                            <Input />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={12}>
+                          <Form.Item name="monkeycode_image_id" label="审计环境镜像 ID" style={{ marginBottom: 14 }}>
+                            <Input />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={12}>
+                          <Form.Item name="monkeycode_model_id" label="审计大模型 ID" style={{ marginBottom: 14 }}>
+                            <Input />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={16}>
+                          <Form.Item
+                            name="monkeycode_skill_ids"
+                            label="审计流水线 Skill ID 列表"
+                            style={{ marginBottom: 4 }}
+                          >
+                            <Select mode="tags" tokenSeparators={[',']} placeholder="输入 Skill UUID 回车添加" />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={8}>
+                          <Form.Item
+                            name="obs_expires_seconds"
+                            label="OBS 预签名有效期（秒）"
+                            style={{ marginBottom: 4 }}
+                          >
+                            <InputNumber min={300} max={86400} style={{ width: '100%' }} />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                    ),
+                  },
+                ]}
+              />
+            </div>
+
+            <Space wrap align="center">
               <Button type="primary" loading={saveMutation.isPending} onClick={() => form.submit()}>
                 保存全部配置
               </Button>
-            </div>
-          </Space>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                各流水线节点保持地址/凭据留空即可自动继承此处全局配置，轮换 Token 无需逐条修改应用流水线。
+              </Typography.Text>
+            </Space>
+          </>
         )}
       </Form>
-      <Typography.Paragraph type="secondary" style={{ marginTop: 12, fontSize: 12 }}>
-        提示：在各流水线编排节点中保持地址/凭据留空，即可自动继承此处全局设置，日后轮换 Token 无需逐条修改应用流水线。
-      </Typography.Paragraph>
     </SettingsSection>
   )
 }
