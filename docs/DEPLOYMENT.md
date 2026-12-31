@@ -106,6 +106,13 @@ cp deploy/unideploy.yaml.example deploy/unideploy.yaml
   ./deploy/unideployctl.sh preflight
   ./deploy/unideployctl.sh install
   ```
+- **DevSecOps 安全扫描 4 大镜像跨环境便携封装（可选）**：所有扫描器 Dockerfile 均已解除旧内网硬编码，换新环境可直接联网自建或导出离线包，详见 [PORTABLE_IMAGES_AND_YAML_GUIDE.md](PORTABLE_IMAGES_AND_YAML_GUIDE.md)：
+  ```bash
+  # 新环境联网构建并推送至新 Harbor（本地无旧机产物时自动从官方源下载 CLI/Bundle）
+  SCANNER_REGISTRY_PREFIX=harbor.new-env.local/base bash deploy/docker/scanners/build-and-push.sh
+  # 或仅本地构建并导出纯内网离线镜像归档
+  bash deploy/docker/scanners/build-and-push.sh --local-only --export ./unideploy-scanners-offline.tar.gz
+  ```
 
 ### 3. 一键安装与日常生命周期运维
 

@@ -2,7 +2,7 @@ import type { DocVisualKey } from '../components/portal/DocsVisuals'
 
 export interface DocCodeBlock {
   title?: string
-  lang: 'bash' | 'yaml' | 'json' | 'python' | 'http'
+  lang: 'bash' | 'yaml' | 'json' | 'python' | 'http' | 'dockerfile'
   code: string
 }
 
@@ -193,13 +193,32 @@ export const DOC_CHAPTERS: DocChapter[] = [
   {
     slug: 'onboarding',
     category: '入门与核心',
-    title: '应用接入、多环境扩绑与伴生路由补录',
-    shortTitle: '应用接入与多环境',
+    title: '应用接入、Dockerfile 三种构建方式与多环境扩绑',
+    shortTitle: '应用接入与构建配置',
     description:
-      '详解接入前自查清单、全新初始化、跨环境克隆、异名工作负载 0 重启原地收编，以及现网 Service / Ingress 的安全补录规范。',
-    readingMinutes: 8,
-    updatedAt: '2026-12-30',
-    keywords: ['应用接入', 'Onboarding', '环境', '异名', '收编', 'Ingress', 'Service', '补录', '克隆', 'HPA'],
+      '详解接入前自查清单、全新初始化、异名工作负载 0 重启原地收编、伴生路由补录，以及仓库 Dockerfile / 平台构建模板 / 自定义内容三种方式与可选 HPA/PDB YAML 样例。',
+    readingMinutes: 12,
+    updatedAt: '2026-12-31',
+    keywords: [
+      '应用接入',
+      'Onboarding',
+      'Dockerfile',
+      '自定义 Dockerfile',
+      'inline',
+      '构建模板',
+      'BUILD_BASE_IMAGE',
+      'RUNTIME_BASE_IMAGE',
+      '环境',
+      '异名',
+      '收编',
+      'Ingress',
+      'Service',
+      '补录',
+      '克隆',
+      'HPA',
+      'PDB',
+      'YAML',
+    ],
     sections: [
       {
         id: 'onboarding-checklist',
@@ -280,6 +299,181 @@ export const DOC_CHAPTERS: DocChapter[] = [
           body: '一旦 Service / Ingress 纳入 GitOps 且环境开启了 ArgoCD 自动同步（默认带 prune: true），日后若从 kustomization.yaml 中移除该文件引用，ArgoCD 会直接删除现网路由！平台已在提交确认框内置红色高危 Prune 预警。',
         },
         action: { label: '打开应用管理', to: '/applications' },
+      },
+      {
+        id: 'dockerfile-three-modes',
+        title: '4. 应用构建配置：Dockerfile 三种方式使用说明与生产样例',
+        paragraphs: [
+          '在「新建应用」或「应用详情 → 目标环境 → 应用设置 / 配置与密钥 → 本环境构建配置」中，UniDeploy 支持按应用及按环境独立选择 Dockerfile 三种来源：仓库内文件（repo）、平台构建模板（template）与自定义内容（inline，存平台）。三种方式共享两大保留构建参数 ARG BUILD_BASE_IMAGE（编译基础镜像）与 ARG RUNTIME_BASE_IMAGE（运行基础镜像），可在 DAG buildkit 节点下拉一键覆盖升级基线，无需改写业务 Dockerfile。',
+        ],
+        tables: [
+          {
+            title: 'Dockerfile 三选一模式对比与适用场景',
+            headers: ['方式', '存放位置与是否改代码仓', '参数与版本机制', '典型适用场景'],
+            rows: [
+              [
+                '方式一：仓库内文件（repo，默认）',
+                '业务 Git 仓库内（默认 /Dockerfile，支持填子目录如 /services/api/Dockerfile）',
+                '支持 BUILD_BASE_IMAGE / RUNTIME_BASE_IMAGE 动态注入；随 Git 分支演化',
+                '研发自主掌控构建逻辑、已有成熟 Dockerfile 或 Monorepo 多服务仓库',
+              ],
+              [
+                '方式二：平台构建模板（template）',
+                '「系统设置 → 构建模板」集中维护，业务代码仓零 Dockerfile',
+                '按模板 Schema 声明的 ARG 自动渲染参数表单；应用钉住模板版本（v1/v2），模板升级不静默波及存量应用',
+                '团队统一 Java / Node / Go 标准化镜像规范与安全合规基线',
+              ],
+              [
+                '方式三：自定义内容（inline，存平台）',
+                '直接保存在 UniDeploy 平台（按应用 × 环境独立存储），不改动业务代码仓',
+                '平台自动扫描正文中的 ARG 声明生成表单：无默认值 ARG 为必填，带默认值 ARG 留空即沿用默认值',
+                '老项目无 Dockerfile 且不便改代码仓、或 dev/uat/prod 环境构建脚本差异较大需按环境定制',
+              ],
+            ],
+          },
+        ],
+        steps: [
+          {
+            title: '方式一（仓库内文件）操作步骤',
+            detail:
+              '在代码仓库提交 Dockerfile（建议顶部声明 ARG BUILD_BASE_IMAGE / RUNTIME_BASE_IMAGE 带默认值，确保本机 docker build 亦可直接运行）→ 构建配置选「仓库内文件」并填写路径（留空默认 /Dockerfile）。',
+          },
+          {
+            title: '方式二（平台模板）操作步骤',
+            detail:
+              '管理员在「系统设置 → 构建模板」创建模板并定义参数 Schema（大写下划线如 MAIN_PKG / APP_PORT，且必须在正文声明 ARG）→ 应用构建配置选「平台模板」并填入参数；后续模板发布新版本可按需手动点击「升级到 vN」。',
+          },
+          {
+            title: '方式三（自定义内容 inline）操作步骤',
+            detail:
+              '进入应用详情 → 选中目标环境 →「编辑本环境构建配置」→ 选择「自定义内容」粘贴 Dockerfile 正文（至少包含一条 FROM）→ 平台自动解析正文中的 ARG 并展示参数输入框（跳过保留键 BUILD_BASE_IMAGE / RUNTIME_BASE_IMAGE），保存即生效。',
+          },
+        ],
+        callout: {
+          tone: 'warning',
+          title: '多阶段构建 ARG 作用域与保留键注意事项',
+          body: '① BUILD_BASE_IMAGE 与 RUNTIME_BASE_IMAGE 为平台保留键，请在 Dockerfile 中声明 ARG 接收注入，但不要在模板参数 Schema 或 inline 参数中重复配置；② 多阶段构建中，每个 FROM 后的 ARG 仅在当前阶段有效，若编译与运行两阶段都需同一参数（如 MODULE_DIR），须在两个 FROM 下各声明一次 ARG。',
+        },
+        codeBlocks: [
+          {
+            title: '方式一样例（仓库内文件 repo）：Java Spring Boot 多阶段构建（协同 java_compile 免二次编译）',
+            lang: 'dockerfile',
+            code: `# syntax=docker/dockerfile:1.7
+ARG BUILD_BASE_IMAGE=maven:3.9-eclipse-temurin-17
+ARG RUNTIME_BASE_IMAGE=eclipse-temurin:17-jre-alpine
+
+FROM \${BUILD_BASE_IMAGE} AS builder
+WORKDIR /src
+COPY . .
+# 上游若跑过 DevSecOps java_compile 节点，已产出 target/*.jar 将直接复用，跳过重复 mvn package
+RUN if ! ls target/*.jar >/dev/null 2>&1; then \\
+      mvn -B -DskipTests clean package; \\
+    fi
+
+FROM \${RUNTIME_BASE_IMAGE}
+WORKDIR /app
+ENV TZ=Asia/Shanghai JAVA_OPTS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC"
+COPY --from=builder /src/target/*.jar /app/app.jar
+EXPOSE 8080
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]`,
+          },
+          {
+            title: '方式二样例（平台模板 template）：Go 微服务标准构建模板（Schema 参数：MAIN_PKG / APP_PORT）',
+            lang: 'dockerfile',
+            code: `# syntax=docker/dockerfile:1.7
+ARG BUILD_BASE_IMAGE=golang:1.25-alpine
+ARG RUNTIME_BASE_IMAGE=alpine:3.20
+
+FROM \${BUILD_BASE_IMAGE} AS builder
+ARG MAIN_PKG=./cmd/server
+ARG GOPROXY_URL=https://goproxy.cn,direct
+ENV GOPROXY=\${GOPROXY_URL} CGO_ENABLED=0
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN go build -trimpath -ldflags="-s -w" -o /out/app "\${MAIN_PKG}"
+
+FROM \${RUNTIME_BASE_IMAGE}
+ARG APP_PORT=8080
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 app
+ENV TZ=Asia/Shanghai
+WORKDIR /app
+COPY --from=builder /out/app /app/app
+USER 10001:10001
+EXPOSE \${APP_PORT}
+ENTRYPOINT ["/app/app"]`,
+          },
+          {
+            title: '方式三样例（自定义内容 inline，存平台）：多模块 Java 项目按环境独立构建（自动解析 ARG 表单）',
+            lang: 'dockerfile',
+            code: `# syntax=docker/dockerfile:1.7
+ARG BUILD_BASE_IMAGE=maven:3.9-eclipse-temurin-17
+ARG RUNTIME_BASE_IMAGE=eclipse-temurin:17-jre-alpine
+
+FROM \${BUILD_BASE_IMAGE} AS builder
+# 无默认值 -> 平台构建配置页自动渲染为「必填」参数框
+ARG MODULE_DIR
+# 有默认值 -> 平台渲染为「可选」参数框（留空自动沿用 uat）
+ARG MAVEN_PROFILE=uat
+WORKDIR /src
+COPY . .
+RUN mvn -B -pl "\${MODULE_DIR}" -am -P "\${MAVEN_PROFILE}" -DskipTests clean package
+
+FROM \${RUNTIME_BASE_IMAGE}
+ARG MODULE_DIR
+ARG SERVER_PORT=8080
+WORKDIR /app
+ENV TZ=Asia/Shanghai
+COPY --from=builder /src/\${MODULE_DIR}/target/*.jar /app/app.jar
+EXPOSE \${SERVER_PORT}
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]`,
+          },
+        ],
+      },
+      {
+        id: 'optional-k8s-yaml-templates',
+        title: '5. 业务基础 YAML 模板说明：日常零手写 + 进阶按需扩展',
+        paragraphs: [
+          'UniDeploy v2.0 已内置原生 Kustomize 引擎：新建应用初始化环境时自动生成 deployment.yaml、service.yaml、ingress.yaml 与 kustomization.yaml；存量业务接管直接原地清洗集群现网清单落盘。因此日常无状态业务完全无需手工维护基础 K8s YAML 模板。',
+          '仅在生产关键服务需要自动水平扩缩容（HPA）、防滚动中断预算（PDB）或 Prometheus 指标采集（ServiceMonitor）时，可在应用「配置与密钥 → 部署清单 (YAML)」新增以下片段并在同目录 kustomization.yaml 的 resources 中引用：',
+        ],
+        codeBlocks: [
+          {
+            title: '可选扩展样例：hpa.yaml + pdb.yaml（新增后追加至同目录 kustomization.yaml resources）',
+            lang: 'yaml',
+            code: `# 1) hpa.yaml（平台运行配置与接管自动识别 HPA 并保护 replicas 不被覆盖）
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: my-app
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: my-app
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+---
+# 2) pdb.yaml（生产滚动更新至少保持 1 个健康实例在线）
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: my-app-pdb
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: my-app`,
+          },
+        ],
       },
     ],
   },
@@ -713,6 +907,11 @@ argocd app delete <app>-<env> --cascade=false --yes`,
       'backup',
       'restore',
       'TRUSTED_PROXIES',
+      '镜像封装',
+      '便携镜像',
+      '换环境',
+      '安全扫描镜像',
+      'prepare-images',
     ],
     sections: [
       {
@@ -751,7 +950,7 @@ vim deploy/unideploy.yaml
 ./deploy/unideployctl.sh install
 
 # 3. [可选] 纯离线内网环境：联网机打包，拷入内网后一键导入安装
-./deploy/unideployctl.sh offline-bundle --output /tmp/unideploy-v2-offline.tar.gz
+./deploy/unideployctl.sh offline-bundle /tmp/unideploy-v2-offline.tar.gz
 ./deploy/unideployctl.sh offline-bundle --load /tmp/unideploy-v2-offline.tar.gz
 ./deploy/unideployctl.sh install`,
           },
@@ -772,6 +971,62 @@ vim deploy/unideploy.yaml
               ['COOKIE_SECURE', 'HTTPS 设 true；纯 HTTP 内网设 false', '若在纯 HTTP 内网误设为 true，浏览器会丢弃会话 Cookie 导致登录后立刻闪回登录页'],
               ['POD_PROD_OPERATIONS_ENABLED', 'false（默认按单环境 allow_pod_exec 细粒度开启）', '关闭生产全局 Web Shell/网络测试，生产只读 Pod 日志（pods:logs）不受影响照常可用'],
             ],
+          },
+        ],
+      },
+      {
+        id: 'portable-images-matrix',
+        title: '3. 跨环境迁移镜像清单与本地 Dockerfile 封装核查',
+        paragraphs: [
+          'UniDeploy 不依赖任何隐藏私有仓库或历史旧机镜像：所有平台自研镜像、辅助执行器镜像与 4 个 DevSecOps 安全扫描器镜像均已在代码仓提供独立可移植 Dockerfile，换全新环境可通过联网一键制备或离线 tar.gz 归档 100% 完整复现全部功能。',
+        ],
+        tables: [
+          {
+            title: '跨环境部署全量镜像与本地封装路径核查表',
+            headers: ['镜像分类', '镜像名称（默认）', '本地 Dockerfile / 制备方式', '跨环境缺省影响与替换策略'],
+            rows: [
+              [
+                '平台控制面（必选）',
+                'unideploy/backend、unideploy/frontend、unideploy/alertgw',
+                'backend/Dockerfile、frontend/Dockerfile、deploy/docker/alertgw/Dockerfile',
+                '源码一键构建；支持 --build-arg 覆盖 GOPROXY / NPM_REGISTRY / APK_MIRROR',
+              ],
+              [
+                '内置辅助与执行器（必选）',
+                'unideploy/minio:RELEASE.2025-04-22T22-12-26Z、unideploy/git-curl:v1、unideploy/alpine-ssh:v1',
+                'deploy/docker/{minio,git-curl,alpine-ssh}.Dockerfile + deploy/prepare-images.sh',
+                'install/offline-bundle 自动制备（MinIO 上游不可用时自动源码交叉编译）；s3.external=true 时可省 MinIO',
+              ],
+              [
+                '官方锁版本组件（按需）',
+                'moby/buildkit:buildx-stable-1(-rootless)、postgres:15、redis:7-alpine、rclone/rclone:1.76.0、prometheus/alertmanager/grafana',
+                'unideployctl.sh offline-bundle 自动拉取打包，--load 自动导入 docker/nerdctl/ctr',
+                'postgres/redis/s3/monitoring 均支持 external: true 直连外部已有中间件；buildkit 镜像可在 unideploy.yaml 替换私仓地址',
+              ],
+              [
+                'DevSecOps 安全扫描（可选）',
+                'unideploy-scanner-murphysec:v1、unideploy-scanner-sonar:v1、unideploy-codeql-bundle:v2.25.6、unideploy-scanner-codeql:v1',
+                'deploy/docker/scanners/*.Dockerfile + deploy/docker/scanners/build-and-push.sh',
+                '已全部改为官方通用基础镜像（ubuntu/temurin/alpine/maven），脚本支持全新环境公网自动下载 CLI/Bundle 与 --export 离线导出；不启用安全节点不影响核心构建部署',
+              ],
+            ],
+          },
+        ],
+        codeBlocks: [
+          {
+            title: '跨全新环境封装与离线迁移 4 个 DevSecOps 安全扫描镜像',
+            lang: 'bash',
+            code: `# 1) 联网新环境：自动下载官方工具并构建推送至新环境 Harbor
+SCANNER_REGISTRY_PREFIX=harbor.new-env.local/base \\
+  bash deploy/docker/scanners/build-and-push.sh
+
+# 2) 纯内网（Air-gapped）环境：联网机本地封装并导出离线 tar.gz
+SCANNER_REGISTRY_PREFIX=harbor.airgap.local/base \\
+  bash deploy/docker/scanners/build-and-push.sh --local-only \\
+  --export ./unideploy-scanners-offline.tar.gz
+
+# 3) 拷入内网导入（或推送至内网 Harbor 后在「系统设置 → 安全扫描集成」更新镜像前缀）
+./deploy/unideployctl.sh offline-bundle --load ./unideploy-scanners-offline.tar.gz`,
           },
         ],
       },

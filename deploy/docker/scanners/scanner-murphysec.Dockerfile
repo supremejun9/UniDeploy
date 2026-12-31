@@ -1,7 +1,6 @@
 # UniDeploy MurphySec（墨菲安全）SCA 组件依赖扫描镜像
-ARG MURPHY_BASE=zh-harbor.dev.bitv-ex.com/base/murphysec:1.0
+# 跨环境便携配方：默认基于官方 ubuntu:24.04，内网环境可通过 --build-arg RUNTIME_BASE=... 覆盖
 ARG RUNTIME_BASE=ubuntu:24.04
-FROM ${MURPHY_BASE} AS murphy_src
 FROM ${RUNTIME_BASE}
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \

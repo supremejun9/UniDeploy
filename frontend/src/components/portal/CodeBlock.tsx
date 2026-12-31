@@ -2,7 +2,7 @@ import { type ReactNode, useState } from 'react'
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons'
 import { message } from 'antd'
 
-export type CodeLang = 'bash' | 'yaml' | 'json' | 'python' | 'http' | 'diff'
+export type CodeLang = 'bash' | 'yaml' | 'json' | 'python' | 'http' | 'diff' | 'dockerfile'
 
 export interface CodeTabItem {
   key: string
@@ -63,6 +63,33 @@ const PY_KEYWORDS = new Set([
 ])
 
 function highlightInlineTokens(text: string, lang: CodeLang): ReactNode[] {
+  if (lang === 'dockerfile') {
+    if (/^\s*#/.test(text)) {
+      return [
+        <span key="cm" className="ud-tok-comment">
+          {text}
+        </span>,
+      ]
+    }
+    const inst = text.match(
+      /^(\s*)(FROM|ARG|ENV|WORKDIR|COPY|ADD|RUN|EXPOSE|USER|ENTRYPOINT|CMD|LABEL|VOLUME|HEALTHCHECK|SHELL)(\s+)(.*)$/i,
+    )
+    if (inst) {
+      const [, indent, kw, sp, rest] = inst
+      return [
+        <span key="i">{indent}</span>,
+        <span key="k" className="ud-tok-kw">
+          {kw}
+        </span>,
+        <span key="s">{sp}</span>,
+        <span key="r" className="ud-tok-val">
+          {rest}
+        </span>,
+      ]
+    }
+    return [text]
+  }
+
   if (lang === 'yaml') {
     const commentIdx = text.indexOf(' #')
     const main = commentIdx >= 0 ? text.slice(0, commentIdx) : text

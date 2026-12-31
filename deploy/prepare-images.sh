@@ -101,14 +101,9 @@ if docker image inspect "unideploy/git-curl:v1" >/dev/null 2>&1; then
   echo "[ok] 已存在: unideploy/git-curl:v1"
 else
   get_image "alpine/git"
-  tmp="$(mktemp -d)"
-  cat > "$tmp/Dockerfile" <<'EOF'
-ARG BASE=alpine/git
-FROM ${BASE}
-RUN sed -i "s/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g" /etc/apk/repositories && apk add --no-cache curl
-EOF
-  docker build -t unideploy/git-curl:v1 --build-arg BASE="alpine/git" "$tmp"
-  rm -rf "$tmp"
+  docker build -t unideploy/git-curl:v1 \
+    --build-arg BASE="alpine/git" \
+    -f "${SCRIPT_DIR}/docker/git-curl.Dockerfile" "${SCRIPT_DIR}/docker"
   echo "[ok] 构建: unideploy/git-curl:v1"
 fi
 

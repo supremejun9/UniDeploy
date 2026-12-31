@@ -1,11 +1,12 @@
 # DAG 节点 config 字段参考
 
-> 面向流水线画布深度用户与后端集成。7 种节点的 `config` 字段、上游变量、产出变量与特殊语义。证据：`backend/internal/pipeline/executors/`（各执行器源码）。操作层面见 [USER_GUIDE.md](USER_GUIDE.md)「可视化流水线编排」；架构语义见 [ARCHITECTURE.md](ARCHITECTURE.md) §6。
+> 面向流水线画布深度用户与后端集成。**11 种节点**（含 4 种原生 DevSecOps 编译与安全扫描节点）的 `config` 字段、上游变量、产出变量与特殊语义。证据：`backend/internal/pipeline/executors/`（各执行器源码）。操作层面见 [USER_GUIDE.md](USER_GUIDE.md)「可视化流水线编排」；Dockerfile 三种构建方式见 [BUILD_DOCKERFILE_GUIDE.md](BUILD_DOCKERFILE_GUIDE.md)；架构语义见 [ARCHITECTURE.md](ARCHITECTURE.md) §6。
 
 ## 通用规则（所有节点）
 
 - **变量插值**：config 字符串字段统一走 `ExpandVars`（`${NAME}`，`[A-Za-z_][A-Za-z0-9_]*`）展开；引用未定义变量**立即失败**并列出缺失名（[vars.go](../backend/internal/pipeline/executors/vars.go)）。
-- **变量优先级**（低→高，后者覆盖）：图级 `pipelines.variables` < 触发参数（TAG/BRANCH 等）< 直接上游 `outputs`；并行上游产出同名键值不同时，下游派发前显式失败（[PIPELINE_DAG_DESIGN.md](PIPELINE_DAG_DESIGN.md) §8）。
+- **变量优先级**（低→高，后者覆盖）：图级 `pipelines.variables` < 触发参数（`TAG`/`BRANCH`/`ENABLE_CODEQL_SCAN`/`SKIP_SECURITY_SCAN` 等）< 直接上游 `outputs`；并行上游产出同名键值不同时，下游派发前显式失败（内部 `__` 前缀元字段如 `__skip_mode` 自动排除在冲突检测外）。
+- **非阻断告警态（`warning`）与条件透传跳过**：安全扫描节点默认 `policy=advisory`，检出中高危或服务异常时标为 `warning`（对标 Jenkins `UNSTABLE`，不阻断下游发布，且 `pipeline_runs.has_warning=true` 保持 `status=success` 不误伤组合发版单）；当分支/开关未命中时，节点原子透传跳过（`SkipNodePassThrough`），**不会连坐跳过下游汇聚节点**（如 `sonarqube_scan`）。
 - **超时**：节点 `timeout_seconds` 未配置时引擎默认 30 分钟；失败不自动重试（重试需用户触发，重试会重开审批）。
 - **恢复/重试**：重启重放沿用已建外部资源（凭 `external_ref` 幂等）；失败重试清 `external_ref` 开新轮次。
 
@@ -28,7 +29,7 @@
 | `submodules` | bool | ❌ | false | 是否拉子模块 |
 
 - 仓库地址 `GIT_URL`（含 token）由流水线 Git 配置注入 Secret，不进 config（[git_clone.go:266-276](../backend/internal/pipeline/executors/git_clone.go#L266)）。
-- **产出**：`WORKSPACE_REF`（`runs/<runID>/ws.tar.gz` 对象键，下游 buildkit `source=upstream` 消费）、`GIT_COMMIT`（日志提示）、`GIT_REF`。
+- **产出**：`WORKSPACE_REF`（`runs/<runID>/ws.tar.gz` 对象键，下游 `java_compile` / `buildkit` / 安全扫描消费）、`GIT_COMMIT`、`GIT_REF`、`GIT_REPO_URL`（脱敏仓库地址，供墨菲/MonkeyCode 关联项目）、`APP_NAME`。
 
 ## 3. buildkit
 
@@ -45,8 +46,8 @@
 
 - **构建模板版本快照（0074）**：当对应环境的构建配置选用平台构建模板时，构建按应用/环境配置钉住的「模板 ID + 版本号」读取 `build_template_versions` 历史快照，确保平台侧更新模板不会静默改变既有流水线的构建行为。
 - 镜像仓库推送凭证与代码克隆凭证（系统设置 → 构建凭证 → Git Token）由平台按应用/环境构建配置注入，不写入节点 config 明文。
-- **输入**：`upstream` 模式必须收到 `WORKSPACE_REF`，缺失/非法立即失败。
-- **产出**：`IMAGE_REF`（实际推送镜像，与 Job 同参推导）。
+- **输入**：`upstream` 模式优先消费上游 `COMPILED_WORKSPACE_REF`（如上游有 `java_compile`，免二次 Maven 编译），回退消费 `WORKSPACE_REF`，两者均缺失/非法立即失败。
+- **产出**：`IMAGE_REF`（实际推送镜像，与 Job 同参推导）、`IMAGE_DIGEST`。
 
 ## 4. argocd_deploy
 
@@ -105,3 +106,51 @@
 - **产出**：`APPROVED_BY`、`APPROVAL_COMMENT`（下游 `${VAR}` 可引用）。
 - 重启重放：按终态快返或续等，不重复建单；失败重试**清空上一轮决策**重新开放审批并重发通知（[approval.go:105-116](../backend/internal/pipeline/executors/approval.go#L105)）。
 - 终态运行上的审批单不可再批（409）；悬挂单由 leader 清理器批量过期。
+
+## 8. java_compile（Java 编译 + 无侵入 CodeQL 建库）
+
+| config 字段 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `compile_cmd` | string | ❌ | `mvn clean package -Dmaven.test.skip=true -B` | Java 编译打包命令（支持 Maven / Gradle） |
+| `maven_image` | string | ❌ | 全局默认 Maven 镜像 | 覆盖当前节点的 JDK/Maven 编译镜像（兼容 JDK8/11/17/21） |
+| `collect_codeql_db` | string | ❌ | `true` | 是否在编译时经 InitContainer 无侵入挂载 `/opt/codeql` 采集 CodeQL 编译数据库 |
+| `auto_enable_branches` | string | ❌ | `release/*,hotfix/*,master,main` | 自动开启 CodeQL 采集的分支 glob 规则；也受触发参数 `ENABLE_CODEQL_SCAN` 显式开关控制 |
+| `policy` | string | ❌ | `advisory` | `advisory`（采集失败告警放行，仍保证正常打包）/ `enforcing`（严格阻断） |
+
+- **产出**：`COMPILED_WORKSPACE_REF`（含 `target/*.jar` 的工作区压缩包，供下游 `buildkit` 与 `sonarqube_scan` 直接复用免二次编译）、`CODEQL_DB_REF`（CodeQL 数据库归档键，未采集时为空）、`JAR_PATH`。
+
+## 9. murphysec_scan（墨菲安全 SCA 开源依赖扫描）
+
+| config 字段 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `projects_name` | string | ❌ | 全局默认项目组 | 墨菲平台归属项目组名 |
+| `policy` | string | ❌ | `advisory` | `advisory`（旁路告警，检出高危/异常标 `warning` 不阻断发布）/ `enforcing`（阻断门禁） |
+| `default_enabled` | string | ❌ | `true` | 默认是否执行；触发参数 `SKIP_SECURITY_SCAN=true` 或 `UNIDEPLOY_BUILD_ONLY=true` 时透传跳过 |
+| `scanner_image` | string | ❌ | 全局设置 | 留空自动继承「系统设置 → 安全扫描集成」 |
+
+- **产出**：`MURPHYSEC_STATUS`、`MURPHYSEC_REPORT_URL`（前端节点检视面板一键跳转）。
+
+## 10. codeql_scan（CodeQL 深度数据流审计 + MonkeyCode AI 上报）
+
+| config 字段 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `policy` | string | ❌ | `advisory` | `advisory`（旁路告警）/ `enforcing`（阻断门禁） |
+| `auto_enable_branches` | string | ❌ | `release/*,hotfix/*,master,main` | 自动触发分支模式（未命中且未勾选 `ENABLE_CODEQL_SCAN=true` 时透传跳过，不阻断下游 `sonarqube_scan`） |
+| `enable_monkeycode` | string | ❌ | `true` | 分析产出 SARIF 后是否自动上传华为云 OBS 并经 Bearer Token 创建 MonkeyCode AI 白盒审计任务 |
+| `queries_path` | string | ❌ | 全局设置 | CodeQL 规则集目录（如 `/opt/codeqlrules/java/ql/src/Security/` 或官方 Bundle 内置 `codeql/java-queries`） |
+
+- **并发限流与 SARIF 持久化**：受全局 `codeql.max_concurrent_jobs` 信号量限流防构建集群 OOM；生成的 SARIF 2.1.0 归档至持久化制品桶，可通过 `GET /api/v1/pipeline-run-nodes/:id/sarif` 鉴权下载。
+- **产出**：`SARIF_ARTIFACT_KEY`、`CODEQL_ISSUE_COUNT`、`MONKEYCODE_TASK_ID`、`MONKEYCODE_REPORT_URL`。
+
+## 11. sonarqube_scan（SonarQube 代码质量与 SARIF 汇聚）
+
+| config 字段 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `project_type` | string | ❌ | `auto` | `auto`（自动识别 Java/前端）/ `java` / `frontend` |
+| `project_key` | string | ❌ | 自动派生 | 留空按既有规范自动派生 SonarQube ProjectKey |
+| `policy` | string | ❌ | `advisory` | `advisory`（旁路告警）/ `enforcing`（质量门禁失败时阻断） |
+| `wait_quality_gate` | string | ❌ | `false` | 是否等待 SonarQube Quality Gate 计算结果 |
+| `default_enabled` | string | ❌ | `true` | 默认执行；受 `SKIP_SECURITY_SCAN` / `UNIDEPLOY_BUILD_ONLY` 控制 |
+
+- **SARIF 自动导入**：若上游 `codeql_scan` 产出了 `SARIF_ARTIFACT_KEY`，执行器自动下载并追加 `-Dsonar.sarifReportPaths=...` 将安全漏洞汇聚至 SonarQube 同一看板；若 `codeql_scan` 被条件透传跳过，仍正常执行常规代码质量扫描。
+- **产出**：`SONAR_PROJECT_KEY`、`SONAR_DASHBOARD_URL`、`SONAR_QUALITY_GATE`。

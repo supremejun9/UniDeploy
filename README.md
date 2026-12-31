@@ -7,7 +7,7 @@ UniDeploy 是面向 Kubernetes（原生 Kustomize GitOps / ArgoCD）与 Docker �
 | 能力 | 说明 |
 | --- | --- |
 | 应用部署 | 选择应用与镜像 Tag 一键部署，采用 **v2.0 原生 Kustomize GitOps 单一真相源**（目录 `envs/<env>/<app>/`，通过 `kustomization.yaml` Strategic Merge Patch 锚定目标容器镜像、配额、探针、`env` 与 `configMapGenerator` 配置文件，并强制经 `krusty` 内存试渲染校验与 `HEAD Manifest` 存在性预检）；支持轻量 1 台金丝雀、多服务组合发版单（Release Train）、失败一句话自动根因诊断与发版后 5 分钟稳定观察窗告警；支持双源镜像选择、跨仓 `crane` 同步晋升（Harbor→SWR）、双模式回滚 Diff 预览；应用详情收口为 5 大核心页签（概览与实例 Pods 置顶 / 流水线 / 发布记录 / 配置与密钥 / 应用设置），支持 Pod 实时水位、`--previous` 崩溃日志、`initContainers`、单 Pod 重建与 Web 终端 |
-| 流水线构建 | **DAG 可视化编排**与原生 BuildKit 构建（可选兼容 Jenkins；画布拖拽、顶部工具栏撤销/重做、并行分支、变量优先级、运行定义冻结、租约接管、构建模板版本快照 0074）；**发布模板库与按环境批量受控下发**（自动保护已手工自定义流水线并保留各应用私有构建参数）；**多环境流水线隔离**（0077，按「应用 × 环境」独立配置）+ **Git Push 分支 / Git Tag / Monorepo 路径过滤**（HMAC 校验）、构建状态与日志聚合、失败详情归档 |
+| 流水线与 DevSecOps | **DAG 可视化编排（11 大原生节点）**与 BuildKit 容器化构建（完全脱离 Jenkins 运行时，可选兼容存量 Jenkins）；内置 `java_compile`、`murphysec_scan`、`codeql_scan`、`sonarqube_scan` 原生安全质量节点，支持 `warning` 旁路告警、SARIF 2.1.0 持久化归档与 MonkeyCode AI 审计联动；应用构建支持 **仓库内 Dockerfile / 平台构建模板（版本钉住）/ 平台托管自定义 Dockerfile（自动解析 ARG）** 三选一；支持**发布模板库与按环境批量受控下发**、**多环境流水线隔离**（0077）及 **Git Push / Git Tag / Monorepo 路径过滤** |
 | 发布记录 | 部署历史与构建记录聚合为「发布记录」页：多维筛选、分页、回滚（先落库后外调，生成 `rollback_from` 新记录），历史已删应用/流水线仍可只读回看 |
 | 多环境管理 | dev/test/staging/prod 多集群登记（kubeconfig / ArgoCD Token AES-256-GCM 加密落库），连通性测试，两段式「接入环境」预检与显式绑定，生产环境角色限制 |
 | 审批流 | **S4 统一审批中心**（部署审批与 DAG 审批节点统一接入待审批页、侧栏角标与 SSE 推送）；单级 / 多级审批链（any/all 模式）、**多角色并集匹配**、48h 超时自动过期、回滚可独立要求审批；钉钉 / 飞书 / 企业微信通知 |
@@ -19,7 +19,7 @@ UniDeploy 是面向 Kubernetes（原生 Kustomize GitOps / ArgoCD）与 Docker �
 
 ## 页面导览
 
-登录后侧边栏：**仪表盘**（默认首页）· **应用管理**（含项目组筛选与多环境版本矩阵视图）· **部署控制台** · **组合发版单**（`/release-trains`）· **发布记录** · **待审批**（含配置变更渲染 Diff）· **接管工作台**（`/takeover`）· **制品管理**（默认关闭，受 `ARTIFACTS_ENABLED=false` 控制）· **环境管理** · **系统设置**（通知 / LDAP / Jenkins / 镜像凭证 / **GitOps 配置仓库** / 构建凭证 / 基础镜像 / 构建模板 / 角色管理 / 用户管理 / 审计日志，按权限显隐）。
+登录后侧边栏：**仪表盘**（默认首页）· **应用管理**（含项目组筛选与多环境版本矩阵视图）· **部署控制台** · **组合发版单**（`/release-trains`）· **发布记录** · **待审批**（含配置变更渲染 Diff）· **接管工作台**（`/takeover`，运维/管理员专属）· **制品管理**（默认关闭，受 `ARTIFACTS_ENABLED=false` 控制）· **环境管理** · **系统设置**（通知 / 平台设置 / LDAP / Jenkins / **安全扫描集成** / **GitOps 配置仓库** / 镜像凭证 / 构建凭证 / 基础镜像 / 构建模板 / 流水线模板 / 角色管理 / 用户管理 / 审计日志，按权限显隐）。
 
 ## 架构总览
 
@@ -125,6 +125,7 @@ UniDeploy/
 │   ├── unideploy.yaml.example    # v2.0 唯一主配置模板（mode: compose|k8s + 四大中间件内外置可插拔）
 │   ├── unideployctl.sh           # 全生命周期运维 CLI（preflight/install/upgrade/status/logs/stop/restart/uninstall/backup/restore/offline-bundle/install-buildkitd）
 │   ├── prepare-images.sh         # 基础辅助镜像本地制备（minio / git-curl:v1 / alpine-ssh:v1 / alertgw:local，支持多镜像源回退）
+│   ├── docker/                   # 本地可封装辅助与 DevSecOps 扫描器 Dockerfile（alertgw / minio / git-curl / alpine-ssh / scanners/*）
 │   ├── docker-compose.yml        # Compose Profiles（按需启停 builtin-postgres/redis/s3/monitoring）
 │   ├── components/               # K8s 可插拔有状态组件（postgres/redis/minio/monitoring，含 Redis PVC 与 Grafana 自动供应）
 │   ├── k8s/                      # Kustomize 无状态核心 Base + 独立 native-builder* / buildkitd-daemon / target-cluster-rbac
@@ -139,6 +140,9 @@ UniDeploy/
 
 | 文档 | 内容 |
 | --- | --- |
+| [docs/BUILD_DOCKERFILE_GUIDE.md](docs/BUILD_DOCKERFILE_GUIDE.md) | **应用构建与 Dockerfile 三种方式完全指南**（仓库文件 / 平台模板 / 自定义内容 + Java/前端/Go/Python 样例） |
+| [docs/PORTABLE_IMAGES_AND_YAML_GUIDE.md](docs/PORTABLE_IMAGES_AND_YAML_GUIDE.md) | **跨环境镜像完备性核查与基础 YAML 模板指南**（全量镜像本地 Dockerfile 封装、纯内网离线迁移、可选业务 HPA/PDB/ServiceMonitor 样例） |
+| [docs/DAG_NODE_REFERENCE.md](docs/DAG_NODE_REFERENCE.md) | **DAG 11 大节点 config 字段参考手册**（含 `java_compile` / `murphysec_scan` / `codeql_scan` / `sonarqube_scan` 与 `warning` 语义） |
 | [docs/V2_ARCHITECTURE_UPGRADE_PLAN.md](docs/V2_ARCHITECTURE_UPGRADE_PLAN.md) | **v2.0 架构重构与产品演进完整方案**（Kustomize GitOps、多环境隔离、加密 Secret、组合发版单、一键部署与 UAT 零中断重装手册） |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构文档 + 全套 mermaid 架构图（上下文/组件/时序/状态机/ER/部署拓扑/备份链） |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 部署文档：Compose / 原生 systemd / K8s、HTTPS、备份恢复、告警验证、安全清单 |
