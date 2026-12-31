@@ -167,3 +167,33 @@ func TestPipelineRunNodeHooks(t *testing.T) {
 		t.Fatalf("AfterFind 应解密快照敏感键: %v", runNode.ConfigSnapshot["private_key"])
 	}
 }
+
+func TestIsSensitivePipelineConfigKeyCoversBareToken(t *testing.T) {
+	initTestEncryptKey(t)
+	for _, key := range []string{"token", "api_token", "sonar_token", "password", "private_key", "webhook_url", "obs_sk"} {
+		if !IsSensitivePipelineConfigKey(key) {
+			t.Fatalf("expected %q to be treated as sensitive pipeline config key", key)
+		}
+	}
+	for _, key := range []string{"server_url", "project_key", "policy", "token_set"} {
+		if IsSensitivePipelineConfigKey(key) {
+			t.Fatalf("expected %q NOT to be treated as sensitive pipeline config key", key)
+		}
+	}
+	cfg := JSONMap{"token": "sqp_secret_value", "api_token": "mp_secret_value", "server_url": "https://sonar.example.com"}
+	if err := EncryptConfigSecrets(cfg); err != nil {
+		t.Fatalf("EncryptConfigSecrets failed: %v", err)
+	}
+	for _, k := range []string{"token", "api_token"} {
+		s, _ := cfg[k].(string)
+		if !strings.HasPrefix(s, "enc:v1:") {
+			t.Fatalf("expected %s to be encrypted, got %q", k, s)
+		}
+	}
+	if err := DecryptConfigSecrets(cfg); err != nil {
+		t.Fatalf("DecryptConfigSecrets failed: %v", err)
+	}
+	if cfg["token"] != "sqp_secret_value" || cfg["api_token"] != "mp_secret_value" {
+		t.Fatalf("unexpected decrypted values: %v", cfg)
+	}
+}

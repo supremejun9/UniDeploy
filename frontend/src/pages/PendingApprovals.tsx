@@ -212,9 +212,10 @@ export default function PendingApprovalsPage() {
         ? first.item.expires_at
         : expiresAtByDeploymentId.get(first.record.id)
     const exp = expiryRemaining(firstExpiresAt)
+    const truncSuffix = isTruncated ? `（当前仅展示最近 ${items.length} 条，更早记录已截断）` : ''
     return exp
-      ? `${totalCombined} 条待处理 · 最早一条${exp.text}`
-      : `${totalCombined} 条待处理 · 最早提交于 ${dayjs(first.createdAt).format('MM-DD HH:mm')}`
+      ? `${totalCombined} 条待处理 · 最早一条${exp.text}${truncSuffix}`
+      : `${totalCombined} 条待处理 · 最早提交于 ${dayjs(first.createdAt).format('MM-DD HH:mm')}${truncSuffix}`
   }, [items, tab, expiresAtByDeploymentId, totalCombined, isTruncated])
 
   const resetFilters = () => {
@@ -374,6 +375,18 @@ export default function PendingApprovalsPage() {
                   <Button size="small" onClick={() => void pipelineQuery.refetch()}>
                     重试
                   </Button>
+                }
+              />
+            )}
+            {isTruncated && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message={
+                  tab === 'pending'
+                    ? `当前共有 ${totalCombined} 条待审批记录，单次最多加载前 50 条部署审批与 50 条流水线审批；部分较早提交的待审批单未在当前页展示，请优先处理积压审批单`
+                    : `当前共有 ${totalCombined} 条${TAB_LABEL[tab]}记录，列表仅展示最近 ${items.length} 条`
                 }
               />
             )}

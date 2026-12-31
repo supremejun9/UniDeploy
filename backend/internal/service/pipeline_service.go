@@ -76,7 +76,12 @@ type PipelineService struct {
 	sshDeployDisabled bool
 	// reportStore 持久化安全报告对象存储（S3_BUCKET_ARTIFACTS，供 CodeQL SARIF 报告归档与流式下载）
 	reportStore *storage.Client
+	// audits 审计仓储（可选装配）：紧急豁免 enforcing 安全门禁等高敏动作独立留痕
+	audits *repository.AuditRepository
 }
+
+// SetAudits 装配审计日志仓储
+func (s *PipelineService) SetAudits(r *repository.AuditRepository) { s.audits = r }
 
 func NewPipelineService(
 	apps *repository.ApplicationRepository,

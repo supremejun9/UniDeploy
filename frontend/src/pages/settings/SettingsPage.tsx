@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircleFilled, CompassOutlined } from '@ant-design/icons'
 import { Button, Input, Modal, Select, Space, Tag, Typography } from 'antd'
 import { listEnvironments } from '../../api/environments'
+import { queryKeys } from '../../api/queryKeys'
 import { listCredentialOptions } from '../../api/settings'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
@@ -197,7 +198,7 @@ export default function SettingsPage() {
     retry: false,
   })
   const guideEnvsQuery = useQuery({
-    queryKey: ['settings-guide-envs'],
+    queryKey: queryKeys.environments.all,
     queryFn: () => listEnvironments().catch(() => []),
     enabled: canManage && !guideDismissed,
     staleTime: 60_000,

@@ -10,10 +10,54 @@ interface SecurityScanPropertiesFormProps {
   setConfig: (key: string, value: unknown) => void
 }
 
-const POLICY_OPTIONS = [
-  { value: 'advisory', label: '旁路告警放行（检出风险标黄 UNSTABLE，不阻断部署）' },
-  { value: 'enforcing', label: '严格阻断门禁（检出异常或超阈值立即中止下游发布）' },
+interface RichSelectOption {
+  value: string
+  label: string
+  desc: string
+}
+
+const POLICY_OPTIONS: RichSelectOption[] = [
+  {
+    value: 'advisory',
+    label: '旁路告警放行',
+    desc: '检出风险标黄 UNSTABLE，不阻断部署',
+  },
+  {
+    value: 'enforcing',
+    label: '严格阻断门禁',
+    desc: '检出异常或超阈值立即中止下游发布',
+  },
 ]
+
+const PROJECT_TYPE_OPTIONS: RichSelectOption[] = [
+  {
+    value: 'auto',
+    label: '自动识别',
+    desc: '按 pom.xml / package.json 自动判定工程类型',
+  },
+  {
+    value: 'java',
+    label: 'Java 工程',
+    desc: '自动关联字节码与上游 CodeQL SARIF 报告',
+  },
+  {
+    value: 'frontend',
+    label: '前端工程',
+    desc: 'TS / JS / Vue / React（自动排除构建产物目录）',
+  },
+]
+
+function renderRichOption(opt: { data: RichSelectOption }) {
+  return (
+    <div style={{ padding: '2px 0', whiteSpace: 'normal', lineHeight: 1.4 }}>
+      <div style={{ fontWeight: 500 }}>{opt.data.label}</div>
+      <div style={{ fontSize: 12, color: 'var(--ud-text-tertiary, #64748b)' }}>{opt.data.desc}</div>
+    </div>
+  )
+}
+
+const RICH_DROPDOWN_STYLE = { minWidth: 280, maxWidth: 360 }
+const WIDE_DROPDOWN_STYLE = { minWidth: 300, maxWidth: 480 }
 
 function boolVal(config: Record<string, unknown>, key: string, defaultVal: boolean): boolean {
   const v = config[key]
@@ -75,11 +119,14 @@ export default function SecurityScanPropertiesForm({
           <Select
             allowClear
             showSearch
-            placeholder="留空继承平台默认 JDK17 Maven 镜像（或直接选择/输入）"
+            optionFilterProp="label"
+            placeholder="留空继承平台默认 JDK17 Maven 镜像"
             value={str('maven_image') || undefined}
             onChange={(v) => setConfig('maven_image', v ?? '')}
             options={mavenImageOptions}
-            dropdownRender={(menu) => menu}
+            popupMatchSelectWidth={false}
+            dropdownStyle={WIDE_DROPDOWN_STYLE}
+            style={{ width: '100%' }}
           />
         </Form.Item>
         <Form.Item
@@ -102,6 +149,9 @@ export default function SecurityScanPropertiesForm({
             options={mavenCredOptions}
             value={str('maven_credential_id') || undefined}
             onChange={(v) => setConfig('maven_credential_id', v ?? '')}
+            popupMatchSelectWidth={false}
+            dropdownStyle={WIDE_DROPDOWN_STYLE}
+            style={{ width: '100%' }}
           />
         </Form.Item>
         <Form.Item
@@ -136,6 +186,10 @@ export default function SecurityScanPropertiesForm({
           <Select
             value={str('policy') || 'advisory'}
             options={POLICY_OPTIONS}
+            optionRender={renderRichOption}
+            popupMatchSelectWidth={false}
+            dropdownStyle={RICH_DROPDOWN_STYLE}
+            style={{ width: '100%' }}
             onChange={(v) => setConfig('policy', v)}
           />
         </Form.Item>
@@ -159,6 +213,10 @@ export default function SecurityScanPropertiesForm({
           <Select
             value={str('policy') || 'advisory'}
             options={POLICY_OPTIONS}
+            optionRender={renderRichOption}
+            popupMatchSelectWidth={false}
+            dropdownStyle={RICH_DROPDOWN_STYLE}
+            style={{ width: '100%' }}
             onChange={(v) => setConfig('policy', v)}
           />
         </Form.Item>
@@ -180,6 +238,9 @@ export default function SecurityScanPropertiesForm({
             options={mavenCredOptions}
             value={str('maven_credential_id') || undefined}
             onChange={(v) => setConfig('maven_credential_id', v ?? '')}
+            popupMatchSelectWidth={false}
+            dropdownStyle={WIDE_DROPDOWN_STYLE}
+            style={{ width: '100%' }}
           />
         </Form.Item>
         <Form.Item label="默认随构建开启" style={{ marginBottom: 10 }}>
@@ -221,6 +282,10 @@ export default function SecurityScanPropertiesForm({
           <Select
             value={str('policy') || 'advisory'}
             options={POLICY_OPTIONS}
+            optionRender={renderRichOption}
+            popupMatchSelectWidth={false}
+            dropdownStyle={RICH_DROPDOWN_STYLE}
+            style={{ width: '100%' }}
             onChange={(v) => setConfig('policy', v)}
           />
         </Form.Item>
@@ -292,11 +357,11 @@ export default function SecurityScanPropertiesForm({
         <Form.Item label="工程类型" style={{ marginBottom: 10 }}>
           <Select
             value={str('project_type') || 'auto'}
-            options={[
-              { value: 'auto', label: '自动识别（按 pom.xml / package.json）' },
-              { value: 'java', label: 'Java 工程（自动关联字节码与上游 SARIF）' },
-              { value: 'frontend', label: '前端工程（TS / JS / Vue / React）' },
-            ]}
+            options={PROJECT_TYPE_OPTIONS}
+            optionRender={renderRichOption}
+            popupMatchSelectWidth={false}
+            dropdownStyle={RICH_DROPDOWN_STYLE}
+            style={{ width: '100%' }}
             onChange={(v) => setConfig('project_type', v)}
           />
         </Form.Item>
@@ -304,6 +369,10 @@ export default function SecurityScanPropertiesForm({
           <Select
             value={str('policy') || 'advisory'}
             options={POLICY_OPTIONS}
+            optionRender={renderRichOption}
+            popupMatchSelectWidth={false}
+            dropdownStyle={RICH_DROPDOWN_STYLE}
+            style={{ width: '100%' }}
             onChange={(v) => setConfig('policy', v)}
           />
         </Form.Item>

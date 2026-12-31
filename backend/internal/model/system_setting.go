@@ -18,33 +18,29 @@ const (
 	SettingKeySecurityScanners = "security_scanners"
 )
 
-// DefaultSecurityScannerImageDefaults 内网标准化扫描器镜像与平台默认参数
+// DefaultSecurityScannerImageDefaults 便携标准化扫描器镜像与通用默认参数
+// （外部扫描服务地址与组织 UUID 保持为空，由管理员在「系统设置 → 安全扫描集成」按实际环境显式填写）
 const (
-	DefaultMurphySecURL          = "https://sca.bitv-ex.com"
+	DefaultMurphySecURL          = ""
 	DefaultMurphySecProjectsName = "业务系统"
-	DefaultMurphySecImage        = "zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-murphysec:v1"
-	DefaultSonarQubeURL          = "https://zh-sonar.dev.bitv-ex.com"
-	DefaultSonarQubeImage        = "zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-sonar:v1"
-	DefaultCodeQLBundleImage     = "zh-harbor.dev.bitv-ex.com/base/unideploy-codeql-bundle:v2.25.6"
-	DefaultCodeQLAnalyzerImage   = "zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-codeql:v1"
-	DefaultJavaMavenImage        = "zh-harbor.dev.bitv-ex.com/builder/ubuntu24.04/jdk17-corretto/maven:3.8.7hk-s"
+	DefaultMurphySecImage        = "unideploy/unideploy-scanner-murphysec:v1"
+	DefaultSonarQubeURL          = ""
+	DefaultSonarQubeImage        = "unideploy/unideploy-scanner-sonar:v1"
+	DefaultCodeQLBundleImage     = "unideploy/unideploy-codeql-bundle:v2.25.6"
+	DefaultCodeQLAnalyzerImage   = "unideploy/unideploy-scanner-codeql:v1"
+	DefaultJavaMavenImage        = "maven:3.9-eclipse-temurin-17"
 	DefaultCodeQLQueriesPath     = "/opt/codeqlrules/java/ql/src/Security/"
-	DefaultMonkeyCodeBaseURL     = "https://10.80.7.10"
-	DefaultMonkeyCodeGitIdentity = "ba5e50cc-c3c2-11f1-8880-cad96a409c05"
-	DefaultMonkeyCodeHostID      = "99ba5d28-2472-4b5a-b0e8-98048d038b77"
-	DefaultMonkeyCodeImageID     = "43e3530b-03ea-4995-883e-c547677e440c"
-	DefaultMonkeyCodeModelID     = "be4fd5ff-c2e4-43ec-8e4e-cf77b5540a20"
-	DefaultMonkeyCodeOBSEndpoint = "https://obs.ap-southeast-1.myhuaweicloud.com"
-	DefaultMonkeyCodeOBSBucket   = "codeql-result"
+	DefaultMonkeyCodeBaseURL     = ""
+	DefaultMonkeyCodeGitIdentity = ""
+	DefaultMonkeyCodeHostID      = ""
+	DefaultMonkeyCodeImageID     = ""
+	DefaultMonkeyCodeModelID     = ""
+	DefaultMonkeyCodeOBSEndpoint = ""
+	DefaultMonkeyCodeOBSBucket   = ""
 )
 
 func DefaultMonkeyCodeSkillIDs() []string {
-	return []string{
-		"605c6516-a421-4b10-b7ba-8643441bf2e6",
-		"c82f8e8b-e5d9-4511-8846-adfc0e46d79b",
-		"7fc0218c-7ea5-4926-b58e-d5f563445c30",
-		"1ef70959-ac63-4ffe-9bb3-aaf0b432902c",
-	}
+	return nil
 }
 
 type MurphySecScannerConfig struct {
@@ -111,9 +107,6 @@ type SecurityScannersSettings struct {
 }
 
 func (s *SecurityScannersSettings) ApplyDefaults() {
-	if s.MurphySec.ServerURL == "" {
-		s.MurphySec.ServerURL = DefaultMurphySecURL
-	}
 	if s.MurphySec.DefaultProjectsName == "" {
 		s.MurphySec.DefaultProjectsName = DefaultMurphySecProjectsName
 	}
@@ -122,9 +115,6 @@ func (s *SecurityScannersSettings) ApplyDefaults() {
 	}
 	if s.MurphySec.TimeoutMinutes <= 0 {
 		s.MurphySec.TimeoutMinutes = 15
-	}
-	if s.SonarQube.ServerURL == "" {
-		s.SonarQube.ServerURL = DefaultSonarQubeURL
 	}
 	if s.SonarQube.ScannerImage == "" {
 		s.SonarQube.ScannerImage = DefaultSonarQubeImage
@@ -149,30 +139,6 @@ func (s *SecurityScannersSettings) ApplyDefaults() {
 	}
 	if s.CodeQL.MaxConcurrentJobs <= 0 {
 		s.CodeQL.MaxConcurrentJobs = 2
-	}
-	if s.MonkeyCode.BaseURL == "" {
-		s.MonkeyCode.BaseURL = DefaultMonkeyCodeBaseURL
-	}
-	if s.MonkeyCode.GitIdentityID == "" {
-		s.MonkeyCode.GitIdentityID = DefaultMonkeyCodeGitIdentity
-	}
-	if s.MonkeyCode.HostID == "" {
-		s.MonkeyCode.HostID = DefaultMonkeyCodeHostID
-	}
-	if s.MonkeyCode.ImageID == "" {
-		s.MonkeyCode.ImageID = DefaultMonkeyCodeImageID
-	}
-	if s.MonkeyCode.ModelID == "" {
-		s.MonkeyCode.ModelID = DefaultMonkeyCodeModelID
-	}
-	if len(s.MonkeyCode.SkillIDs) == 0 {
-		s.MonkeyCode.SkillIDs = DefaultMonkeyCodeSkillIDs()
-	}
-	if s.MonkeyCode.OBSEndpoint == "" {
-		s.MonkeyCode.OBSEndpoint = DefaultMonkeyCodeOBSEndpoint
-	}
-	if s.MonkeyCode.OBSBucket == "" {
-		s.MonkeyCode.OBSBucket = DefaultMonkeyCodeOBSBucket
 	}
 	if s.MonkeyCode.OBSExpiresSeconds <= 0 {
 		s.MonkeyCode.OBSExpiresSeconds = 6000

@@ -166,7 +166,7 @@ func sanitizeSecurityScannersInput(in *model.SecurityScannersSettings, existing 
 	in.CodeQL.MavenCacheHostPath = strings.TrimSpace(in.CodeQL.MavenCacheHostPath)
 
 	in.MonkeyCode.BaseURL = strings.TrimRight(strings.TrimSpace(in.MonkeyCode.BaseURL), "/")
-	in.MonkeyCode.Email = strings.TrimSpace(in.MonkeyCode.Email)
+	in.MonkeyCode.Email = resolveSecretInput(in.MonkeyCode.Email, existing.MonkeyCode.Email)
 	in.MonkeyCode.GitIdentityID = strings.TrimSpace(in.MonkeyCode.GitIdentityID)
 	in.MonkeyCode.HostID = strings.TrimSpace(in.MonkeyCode.HostID)
 	in.MonkeyCode.ImageID = strings.TrimSpace(in.MonkeyCode.ImageID)
@@ -214,8 +214,8 @@ func sanitizeSecurityScannersInput(in *model.SecurityScannersSettings, existing 
 	if in.CodeQL.DefaultThreads < 1 || in.CodeQL.DefaultThreads > 16 {
 		return errx.Validation("CodeQL 默认线程数需在 1 ~ 16 之间")
 	}
-	if in.CodeQL.DefaultRAMMB < 1024 || in.CodeQL.DefaultRAMMB > 32768 {
-		return errx.Validation("CodeQL 默认内存上限需在 1024 ~ 32768 MB 之间")
+	if in.CodeQL.DefaultRAMMB < 2048 || in.CodeQL.DefaultRAMMB > 32768 {
+		return errx.Validation("CodeQL 默认内存上限需在 2048 ~ 32768 MB 之间")
 	}
 	if in.CodeQL.MaxConcurrentJobs < 1 || in.CodeQL.MaxConcurrentJobs > 16 {
 		return errx.Validation("CodeQL 全局最大并发数需在 1 ~ 16 之间")
@@ -312,7 +312,23 @@ func (s *SettingService) TestSecurityScannerConnection(ctx context.Context, targ
 	cfg := *existing
 	if override != nil {
 		cfg = *override
-		if err := sanitizeSecurityScannersInput(&cfg, existing); err != nil {
+		// 安全防护：测试连接修改了目标服务 URL 时拒绝复用已存旧凭据，防止将库内真实 Token/SK 误发至新地址
+		existingForTest := *existing
+		if u := strings.TrimRight(strings.TrimSpace(cfg.MurphySec.ServerURL), "/"); u != "" && u != strings.TrimRight(strings.TrimSpace(existing.MurphySec.ServerURL), "/") {
+			existingForTest.MurphySec.APIToken = ""
+		}
+		if u := strings.TrimRight(strings.TrimSpace(cfg.SonarQube.ServerURL), "/"); u != "" && u != strings.TrimRight(strings.TrimSpace(existing.SonarQube.ServerURL), "/") {
+			existingForTest.SonarQube.Token = ""
+		}
+		if u := strings.TrimRight(strings.TrimSpace(cfg.MonkeyCode.BaseURL), "/"); u != "" && u != strings.TrimRight(strings.TrimSpace(existing.MonkeyCode.BaseURL), "/") {
+			existingForTest.MonkeyCode.APIToken = ""
+			existingForTest.MonkeyCode.Email = ""
+			existingForTest.MonkeyCode.Password = ""
+		}
+		if u := strings.TrimRight(strings.TrimSpace(cfg.MonkeyCode.OBSEndpoint), "/"); u != "" && u != strings.TrimRight(strings.TrimSpace(existing.MonkeyCode.OBSEndpoint), "/") {
+			existingForTest.MonkeyCode.OBSSecretKey = ""
+		}
+		if err := sanitizeSecurityScannersInput(&cfg, &existingForTest); err != nil {
 			return nil, err
 		}
 	}

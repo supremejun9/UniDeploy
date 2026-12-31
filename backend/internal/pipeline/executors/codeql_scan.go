@@ -462,9 +462,20 @@ func (e *CodeQLExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) 
 	allWarns = append(allWarns, finalMCWarns...)
 
 	if policy == "enforcing" {
+		if finalIssues < 0 {
+			return fmt.Errorf("CodeQL 扫描未输出有效的漏洞统计结果（未捕获 UD_CODEQL_ISSUE_COUNT），enforcing 门禁拒绝放行")
+		}
 		if finalIssues > maxIssues {
 			return fmt.Errorf("CodeQL 扫描检出 %d 项安全问题（超过阻断阈值 %d），请下载 SARIF 报告修复后再发布", finalIssues, maxIssues)
 		}
+	}
+
+	if finalIssues < 0 {
+		msg := "CodeQL 扫描完成但未捕获到漏洞统计结果（UD_CODEQL_ISSUE_COUNT 缺失），请检查运行日志与 SARIF 报告"
+		if len(allWarns) > 0 {
+			msg += "（另：" + strings.Join(allWarns, "；") + "）"
+		}
+		return pipeline.NewAdvisoryWarning(msg, nil)
 	}
 
 	if finalIssues > 0 {

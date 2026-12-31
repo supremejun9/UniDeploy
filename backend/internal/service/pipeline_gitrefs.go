@@ -8,6 +8,7 @@ import (
 
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -149,9 +150,9 @@ func (s *PipelineService) ListGitRefsForPipeline(ctx context.Context, pipelineID
 	return s.ListGitRefs(ctx, pipeline.ApplicationID)
 }
 
-// TriggerBuild 手动触发构建：参数覆盖流水线默认值，创建 pending 运行记录并异步跟踪
+// TriggerBuild 手动触发构建（内部/兼容入口，无特权身份，无法豁免 enforcing 安全门禁）
 func (s *PipelineService) TriggerBuild(ctx context.Context, pipelineID string, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
-	pipeline, err := s.pipelines.FindByID(ctx, pipelineID)
+	pl, err := s.pipelines.FindByID(ctx, pipelineID)
 	if err != nil {
 		if errors.Is(err, model.ErrPipelineNotFound) {
 			return nil, errx.NotFound("流水线不存在")
@@ -161,7 +162,19 @@ func (s *PipelineService) TriggerBuild(ctx context.Context, pipelineID string, p
 	if triggeredBy == "" {
 		triggeredBy = "unknown"
 	}
-	return s.startBuild(ctx, pipeline, paramOverrides, triggeredBy)
+	return s.startBuild(ctx, pl, paramOverrides, triggeredBy)
+}
+
+// TriggerBuildForUser 带调用方身份与来源 IP 的手动触发构建入口（校验 enforcing 安全门禁豁免权限并写审计）
+func (s *PipelineService) TriggerBuildForUser(ctx context.Context, pipelineID string, paramOverrides model.ParamMap, user middleware.CurrentUser, ip string) (*model.PipelineRun, error) {
+	pl, err := s.pipelines.FindByID(ctx, pipelineID)
+	if err != nil {
+		if errors.Is(err, model.ErrPipelineNotFound) {
+			return nil, errx.NotFound("流水线不存在")
+		}
+		return nil, err
+	}
+	return s.startBuildForUser(ctx, pl, paramOverrides, user, ip)
 }
 
 // PipelineTriggerError 触发失败专用错误：携带 run_id 与脱敏原因摘要，

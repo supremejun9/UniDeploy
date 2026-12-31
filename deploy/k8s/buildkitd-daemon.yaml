@@ -60,7 +60,8 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: buildkitd
-          image: moby/buildkit:buildx-stable-1
+          # 锁定明确发布版本，避免浮动 tag 导致构建结果不可复现或离线包版本漂移
+          image: moby/buildkit:v0.16.0
           imagePullPolicy: IfNotPresent
           args:
             - "--addr"

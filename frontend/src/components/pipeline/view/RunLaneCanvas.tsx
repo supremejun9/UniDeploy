@@ -89,7 +89,12 @@ function runCardSummary(node: PipelineRunNodeView): string {
     return `质量门禁: ${outputs.SONAR_QUALITY_GATE}`
   }
   if (typeof outputs.MURPHYSEC_STATUS === 'string' && outputs.MURPHYSEC_STATUS) {
-    return outputs.MURPHYSEC_STATUS === 'ok' ? '依赖组件扫描通过' : `组件扫描: ${outputs.MURPHYSEC_STATUS}`
+    const murphyStatusLabels: Record<string, string> = {
+      ok: '依赖组件扫描通过',
+      warning: '组件扫描发现风险告警',
+      unconfigured: '墨菲安全未配置（已跳过）',
+    }
+    return murphyStatusLabels[outputs.MURPHYSEC_STATUS] ?? `组件扫描: ${outputs.MURPHYSEC_STATUS}`
   }
   if (typeof outputs.COMPILED_WORKSPACE_REF === 'string' && outputs.COMPILED_WORKSPACE_REF) {
     return outputs.CODEQL_ENABLED === 'true' ? '编译完成 · CodeQL 已采集' : 'Maven 编译完成'

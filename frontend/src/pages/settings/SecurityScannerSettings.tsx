@@ -132,6 +132,16 @@ function toPayload(v: SecurityFormValues): SecurityScannersSettings {
   }
 }
 
+const optionalHttpUrlRule = {
+  validator: async (_: unknown, value?: string) => {
+    const trimmed = (value ?? '').trim()
+    if (!trimmed) return
+    if (!/^https?:\/\/\S+$/i.test(trimmed)) {
+      throw new Error('请输入以 http:// 或 https:// 开头的有效地址')
+    }
+  },
+}
+
 export default function SecurityScannerSettingsPage() {
   const [form] = Form.useForm<SecurityFormValues>()
   const queryClient = useQueryClient()
@@ -190,15 +200,17 @@ export default function SecurityScannerSettingsPage() {
   const saveMutation = useMutation({
     mutationKey: ['settings-save'],
     mutationFn: (values: SecurityFormValues) => updateSecurityScannersSettings(toPayload(values)),
-    onSuccess: () => {
+    onSuccess: (saved) => {
       message.success('安全扫描集成配置已加密保存并即时热更新生效')
-      void queryClient.invalidateQueries({ queryKey: ['security-scanners-settings'] })
+      // 直接写入最新返回快照，避免异步 refetch 在用户继续编辑时覆盖未保存输入
+      queryClient.setQueryData(['security-scanners-settings'], saved)
       void queryClient.invalidateQueries({ queryKey: ['security-scanners-summary'] })
     },
     onError: (err) => message.error(extractErrorMessage(err)),
   })
 
   const handleTest = async (target: SecurityScannerTestTarget) => {
+    if (testingTarget !== null) return
     setTestingTarget(target)
     try {
       const current = toPayload(form.getFieldsValue(true))
@@ -267,7 +279,7 @@ export default function SecurityScannerSettingsPage() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="开箱即用说明：扫描器镜像、内网默认地址及 MonkeyCode 环境 ID 已自动预填并收纳于各卡片「高级配置」中；您只需补充 API Token 与华为云 OBS AK/SK 并保存即可在 DAG 流水线中使用。"
+        message="配置说明：默认扫描器镜像与通用参数已收纳于各卡片「高级配置」中；请按实际环境填写对应服务端地址、API Token（以及 MonkeyCode 环境 ID 与对象存储 AK/SK）并保存后即可在 DAG 流水线中使用。"
       />
 
       <Form
@@ -293,6 +305,7 @@ export default function SecurityScannerSettingsPage() {
                     size="small"
                     icon={<LinkOutlined />}
                     loading={testingTarget === 'murphysec'}
+                    disabled={testingTarget !== null && testingTarget !== 'murphysec'}
                     onClick={() => void handleTest('murphysec')}
                   >
                     测试连接
@@ -309,9 +322,10 @@ export default function SecurityScannerSettingsPage() {
                     name="murphysec_server_url"
                     label="服务端地址"
                     tooltip="对应原 Jenkins 环境变量 MPS_CLI_SERVER"
+                    rules={[optionalHttpUrlRule]}
                     style={{ marginBottom: 14 }}
                   >
-                    <Input placeholder="https://sca.bitv-ex.com" />
+                    <Input placeholder="https://sca.example.com" />
                   </Form.Item>
                 </Col>
                 <Col xs={24} md={12}>
@@ -382,7 +396,7 @@ export default function SecurityScannerSettingsPage() {
                         label="扫描器容器镜像"
                         style={{ marginBottom: 4 }}
                       >
-                        <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-murphysec:v1" />
+                        <Input placeholder="unideploy/unideploy-scanner-murphysec:v1" />
                       </Form.Item>
                     ),
                   },
@@ -403,6 +417,7 @@ export default function SecurityScannerSettingsPage() {
                     size="small"
                     icon={<LinkOutlined />}
                     loading={testingTarget === 'sonarqube'}
+                    disabled={testingTarget !== null && testingTarget !== 'sonarqube'}
                     onClick={() => void handleTest('sonarqube')}
                   >
                     测试连接
@@ -419,9 +434,10 @@ export default function SecurityScannerSettingsPage() {
                     name="sonarqube_server_url"
                     label="SonarQube 地址"
                     tooltip="对应 SONAR_HOST_URL"
+                    rules={[optionalHttpUrlRule]}
                     style={{ marginBottom: 14 }}
                   >
-                    <Input placeholder="https://zh-sonar.dev.bitv-ex.com" />
+                    <Input placeholder="https://sonarqube.example.com" />
                   </Form.Item>
                 </Col>
                 <Col xs={24} md={12}>
@@ -474,7 +490,7 @@ export default function SecurityScannerSettingsPage() {
                         label="SonarScanner 容器镜像"
                         style={{ marginBottom: 4 }}
                       >
-                        <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-sonar:v1" />
+                        <Input placeholder="unideploy/unideploy-scanner-sonar:v1" />
                       </Form.Item>
                     ),
                   },
@@ -551,7 +567,7 @@ export default function SecurityScannerSettingsPage() {
                             label="CodeQL 工具包注入镜像 (initContainer)"
                             style={{ marginBottom: 14 }}
                           >
-                            <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-codeql-bundle:v2.25.6" />
+                            <Input placeholder="unideploy/unideploy-codeql-bundle:v2.25.6" />
                           </Form.Item>
                         </Col>
                         <Col xs={24} md={12}>
@@ -560,7 +576,7 @@ export default function SecurityScannerSettingsPage() {
                             label="CodeQL 分析与上报一体化镜像"
                             style={{ marginBottom: 14 }}
                           >
-                            <Input placeholder="zh-harbor.dev.bitv-ex.com/base/unideploy-scanner-codeql:v1" />
+                            <Input placeholder="unideploy/unideploy-scanner-codeql:v1" />
                           </Form.Item>
                         </Col>
                         <Col xs={24} md={12}>
@@ -569,7 +585,7 @@ export default function SecurityScannerSettingsPage() {
                             label="默认 Java Maven 编译镜像"
                             style={{ marginBottom: 14 }}
                           >
-                            <Input placeholder="zh-harbor.dev.bitv-ex.com/builder/ubuntu24.04/jdk17-corretto/maven:3.8.7hk-s" />
+                            <Input placeholder="maven:3.9-eclipse-temurin-17" />
                           </Form.Item>
                         </Col>
                         <Col xs={24} md={12}>
@@ -611,6 +627,7 @@ export default function SecurityScannerSettingsPage() {
                     size="small"
                     icon={<LinkOutlined />}
                     loading={testingTarget === 'monkeycode'}
+                    disabled={testingTarget !== null && testingTarget !== 'monkeycode'}
                     onClick={() => void handleTest('monkeycode')}
                   >
                     测试 MonkeyCode
@@ -619,6 +636,7 @@ export default function SecurityScannerSettingsPage() {
                     size="small"
                     icon={<CloudUploadOutlined />}
                     loading={testingTarget === 'obs'}
+                    disabled={testingTarget !== null && testingTarget !== 'obs'}
                     onClick={() => void handleTest('obs')}
                   >
                     测试 OBS
@@ -634,9 +652,10 @@ export default function SecurityScannerSettingsPage() {
                   <Form.Item
                     name="monkeycode_base_url"
                     label="MonkeyCode 平台地址"
+                    rules={[optionalHttpUrlRule]}
                     style={{ marginBottom: 14 }}
                   >
-                    <Input placeholder="https://10.80.7.10" />
+                    <Input placeholder="https://monkeycode.example.com" />
                   </Form.Item>
                 </Col>
                 <Col xs={24} md={12}>
@@ -661,7 +680,7 @@ export default function SecurityScannerSettingsPage() {
               <div className="ud-scanner-toggle-row">
                 <div className="ud-scanner-toggle-meta">
                   <span>允许 MonkeyCode 自签 TLS 证书</span>
-                  <span className="ud-scanner-toggle-hint">内网 IP 方式访问 https://10.80.7.10 时建议保持开启</span>
+                  <span className="ud-scanner-toggle-hint">内网 IP 或自签证书方式访问时建议保持开启</span>
                 </div>
                 <Form.Item name="monkeycode_allow_insecure_tls" valuePropName="checked" noStyle>
                   <Switch size="small" />
@@ -671,13 +690,13 @@ export default function SecurityScannerSettingsPage() {
               <div className="ud-scanner-subsection-label">华为云 OBS 中转存储（上传 SARIF 供 MonkeyCode 拉取）</div>
               <Row gutter={[16, 0]}>
                 <Col xs={24} md={12}>
-                  <Form.Item name="obs_endpoint" label="OBS Endpoint" style={{ marginBottom: 14 }}>
-                    <Input placeholder="https://obs.ap-southeast-1.myhuaweicloud.com" />
+                  <Form.Item name="obs_endpoint" label="OBS Endpoint" rules={[optionalHttpUrlRule]} style={{ marginBottom: 14 }}>
+                    <Input placeholder="https://obs.example.com" />
                   </Form.Item>
                 </Col>
                 <Col xs={24} md={12}>
                   <Form.Item name="obs_bucket" label="OBS Bucket" style={{ marginBottom: 14 }}>
-                    <Input placeholder="codeql-result" />
+                    <Input placeholder="输入 OBS 存储桶名称" />
                   </Form.Item>
                 </Col>
                 <Col xs={24} md={12}>

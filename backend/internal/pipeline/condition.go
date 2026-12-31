@@ -13,7 +13,48 @@ const (
 	ParamRunComponentScan = "RUN_COMPONENT_SCAN"
 	ParamEnableCodeQLScan = "ENABLE_CODEQL_SCAN"
 	ParamRunSonarQubeScan = "RUN_SONARQUBE_SCAN"
+	// ParamSecurityGateBypassActor 仅由服务端在校验 admin/ops 身份后签发写入，
+	// 用于授权跳过 policy=enforcing 的安全门禁节点并留痕，外部入参一律剥离。
+	ParamSecurityGateBypassActor = "__UNIDEPLOY_SECURITY_BYPASS_BY"
 )
+
+// IsEnforcingSecurityNode 判断安全扫描节点是否配置了严格阻断策略（enforcing）。
+func IsEnforcingSecurityNode(cfg model.JSONMap) bool {
+	return strings.EqualFold(configString(cfg, "policy"), "enforcing")
+}
+
+// EnforcingNodesRequestedToSkip 返回本次触发参数试图跳过的所有 policy=enforcing 安全扫描节点名称。
+func EnforcingNodesRequestedToSkip(defs []*model.PipelineNode, vars map[string]string) []string {
+	if len(defs) == 0 || len(vars) == 0 {
+		return nil
+	}
+	skipAll := isTruthyValue(vars[ParamSkipSecurityScan])
+	var matched []string
+	for _, n := range defs {
+		if n == nil || !model.IsSecurityScanNodeType(n.NodeType) || !IsEnforcingSecurityNode(n.Config) {
+			continue
+		}
+		requested := skipAll
+		if !requested {
+			switch n.NodeType {
+			case model.NodeTypeMurphySecScan:
+				requested = isFalsyValue(vars[ParamRunComponentScan])
+			case model.NodeTypeCodeQLScan:
+				requested = isFalsyValue(vars[ParamEnableCodeQL_compat(vars)])
+			case model.NodeTypeSonarQubeScan:
+				requested = isFalsyValue(vars[ParamRunSonarQubeScan])
+			}
+		}
+		if requested {
+			name := strings.TrimSpace(n.NodeName)
+			if name == "" {
+				name = n.NodeType
+			}
+			matched = append(matched, name)
+		}
+	}
+	return matched
+}
 
 // AllSecurityParamKeys 供编排静态变量检查放行的安全扫描内置触发参数键
 var AllSecurityParamKeys = []string{
@@ -119,15 +160,27 @@ func configString(cfg model.JSONMap, key string) string {
 //  2. ENABLE_CODEQL_SCAN 显式 true/false -> 按显式值决定
 //  3. 未传或 auto -> 按 auto_enable_branches 分支规则匹配；未命中则默认关闭（对齐原 Jenkins ENABLE_CODEQL_SCAN=false 默认轻量构建体验）
 func ShouldEnableCodeQL(cfg model.JSONMap, vars map[string]string) (bool, string) {
+	enforcing := IsEnforcingSecurityNode(cfg)
+	bypassActor := strings.TrimSpace(vars[ParamSecurityGateBypassActor])
 	if isTruthyValue(vars[ParamSkipSecurityScan]) {
-		return false, "已启用紧急跳过全部安全扫描 (SKIP_SECURITY_SCAN=true)"
+		if !enforcing {
+			return false, "已启用紧急跳过全部安全扫描 (SKIP_SECURITY_SCAN=true)"
+		}
+		if bypassActor != "" {
+			return false, "已启用紧急跳过全部安全扫描 (SKIP_SECURITY_SCAN=true) [紧急豁免 enforcing 门禁，操作人: " + bypassActor + "]"
+		}
 	}
 	explicit := strings.TrimSpace(vars[ParamEnableCodeQL_compat(vars)])
 	if isTruthyValue(explicit) {
 		return true, "触发参数显式开启 CodeQL 深度扫描"
 	}
 	if isFalsyValue(explicit) {
-		return false, "触发参数显式关闭 CodeQL 深度扫描 (ENABLE_CODEQL_SCAN=false)"
+		if !enforcing {
+			return false, "触发参数显式关闭 CodeQL 深度扫描 (ENABLE_CODEQL_SCAN=false)"
+		}
+		if bypassActor != "" {
+			return false, "触发参数显式关闭 CodeQL 深度扫描 (ENABLE_CODEQL_SCAN=false) [紧急豁免 enforcing 门禁，操作人: " + bypassActor + "]"
+		}
 	}
 	autoBranches := configString(cfg, "auto_enable_branches")
 	if autoBranches == "" {
@@ -164,8 +217,15 @@ func evaluateNodeSkipCondition(node *model.PipelineNode, vars map[string]string)
 	if node == nil {
 		return false, ""
 	}
+	enforcing := model.IsSecurityScanNodeType(node.NodeType) && IsEnforcingSecurityNode(node.Config)
+	bypassActor := strings.TrimSpace(vars[ParamSecurityGateBypassActor])
 	if model.IsSecurityScanNodeType(node.NodeType) && isTruthyValue(vars[ParamSkipSecurityScan]) {
-		return true, "已启用紧急跳过全部安全扫描 (SKIP_SECURITY_SCAN=true)"
+		if !enforcing {
+			return true, "已启用紧急跳过全部安全扫描 (SKIP_SECURITY_SCAN=true)"
+		}
+		if bypassActor != "" {
+			return true, "已启用紧急跳过全部安全扫描 (SKIP_SECURITY_SCAN=true) [紧急豁免 enforcing 门禁，操作人: " + bypassActor + "]"
+		}
 	}
 
 	if branchFilter := configString(node.Config, "branch_filter"); branchFilter != "" {
@@ -181,7 +241,12 @@ func evaluateNodeSkipCondition(node *model.PipelineNode, vars map[string]string)
 	case model.NodeTypeMurphySecScan:
 		raw := strings.TrimSpace(vars[ParamRunComponentScan])
 		if isFalsyValue(raw) {
-			return true, "本次触发关闭了墨菲安全组件扫描 (RUN_COMPONENT_SCAN=false)"
+			if !enforcing {
+				return true, "本次触发关闭了墨菲安全组件扫描 (RUN_COMPONENT_SCAN=false)"
+			}
+			if bypassActor != "" {
+				return true, "本次触发关闭了墨菲安全组件扫描 (RUN_COMPONENT_SCAN=false) [紧急豁免 enforcing 门禁，操作人: " + bypassActor + "]"
+			}
 		}
 		if !isTruthyValue(raw) && !configBoolDefault(node.Config, "default_enabled", true) {
 			return true, "节点默认关闭墨菲安全组件扫描"
@@ -193,7 +258,12 @@ func evaluateNodeSkipCondition(node *model.PipelineNode, vars map[string]string)
 	case model.NodeTypeSonarQubeScan:
 		raw := strings.TrimSpace(vars[ParamRunSonarQubeScan])
 		if isFalsyValue(raw) {
-			return true, "本次触发关闭了 SonarQube 代码质量分析 (RUN_SONARQUBE_SCAN=false)"
+			if !enforcing {
+				return true, "本次触发关闭了 SonarQube 代码质量分析 (RUN_SONARQUBE_SCAN=false)"
+			}
+			if bypassActor != "" {
+				return true, "本次触发关闭了 SonarQube 代码质量分析 (RUN_SONARQUBE_SCAN=false) [紧急豁免 enforcing 门禁，操作人: " + bypassActor + "]"
+			}
 		}
 		if !isTruthyValue(raw) && !configBoolDefault(node.Config, "default_enabled", true) {
 			return true, "节点默认关闭 SonarQube 代码质量分析"

@@ -273,18 +273,19 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 	return processed, nil
 }
 
-// nodeSecretKeys 节点 config 类 JSONB 参与轮换的顶层键（与 model.EncryptConfigSecrets 同集合）
-var nodeSecretKeys = []string{"password", "private_key", "webhook_url"}
-
 // decryptNodeConfig 解密节点 config 顶层敏感键（旧密钥阶段）：
+// 统一复用 model.IsSensitivePipelineConfigKey（涵盖 password/private_key/webhook_url/token 及 *_token/*_secret/*_sk），
 // 非敏感键与历史明文原样保留，与 model.DecryptConfigSecrets 语义一致
 func decryptNodeConfig(cfg map[string]any, table, id string) (map[string]any, error) {
 	out := make(map[string]any, len(cfg))
 	for k, v := range cfg {
 		out[k] = v
 	}
-	for _, key := range nodeSecretKeys {
-		s, ok := out[key].(string)
+	for key, val := range out {
+		if !model.IsSensitivePipelineConfigKey(key) {
+			continue
+		}
+		s, ok := val.(string)
 		if !ok || s == "" {
 			continue
 		}
@@ -304,8 +305,11 @@ func encryptNodeConfig(cfg map[string]any, table, id string) (map[string]any, er
 	for k, v := range cfg {
 		out[k] = v
 	}
-	for _, key := range nodeSecretKeys {
-		s, ok := out[key].(string)
+	for key, val := range out {
+		if !model.IsSensitivePipelineConfigKey(key) {
+			continue
+		}
+		s, ok := val.(string)
 		if !ok || s == "" {
 			continue
 		}

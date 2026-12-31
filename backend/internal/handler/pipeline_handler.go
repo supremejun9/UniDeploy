@@ -273,7 +273,7 @@ func (h *PipelineHandler) TriggerBuild(c *gin.Context) {
 		return
 	}
 	user := middleware.GetUser(c)
-	run, err := h.svc.TriggerBuild(c.Request.Context(), c.Param("id"), req.Parameters, user.Username)
+	run, err := h.svc.TriggerBuildForUser(c.Request.Context(), c.Param("id"), req.Parameters, user, c.ClientIP())
 	if err != nil {
 		// 触发失败：返回安全的失败诊断与追踪编号（已脱敏），
 		// 前端凭 run_id 直接打开对应失败记录，无需从列表猜“最新一条”

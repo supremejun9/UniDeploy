@@ -159,3 +159,69 @@ func TestShouldEnableCodeQLBranchRules(t *testing.T) {
 		t.Fatal("expected explicit ENABLE_CODEQL_SCAN=true to enable on feature branch")
 	}
 }
+
+func TestEnforcingSecurityGateCannotBeBypassedWithoutActor(t *testing.T) {
+	enforcingMurphy := &model.PipelineNode{
+		NodeName: "murphy-enforcing",
+		NodeType: model.NodeTypeMurphySecScan,
+		Config:   model.JSONMap{"policy": "enforcing"},
+	}
+	enforcingCodeQL := &model.PipelineNode{
+		NodeName: "codeql-enforcing",
+		NodeType: model.NodeTypeCodeQLScan,
+		Config:   model.JSONMap{"policy": "enforcing", "auto_enable_branches": "release/*"},
+	}
+	enforcingSonar := &model.PipelineNode{
+		NodeName: "sonar-enforcing",
+		NodeType: model.NodeTypeSonarQubeScan,
+		Config:   model.JSONMap{"policy": "enforcing"},
+	}
+	advisoryMurphy := &model.PipelineNode{
+		NodeName: "murphy-advisory",
+		NodeType: model.NodeTypeMurphySecScan,
+		Config:   model.JSONMap{"policy": "advisory"},
+	}
+
+	// 1. 识别所有试图跳过的 enforcing 节点
+	got := EnforcingNodesRequestedToSkip(
+		[]*model.PipelineNode{enforcingMurphy, enforcingCodeQL, enforcingSonar, advisoryMurphy},
+		map[string]string{ParamSkipSecurityScan: "true"},
+	)
+	if len(got) != 3 {
+		t.Fatalf("EnforcingNodesRequestedToSkip(skipAll) = %v, want 3 nodes", got)
+	}
+
+	// 2. 无合法 bypass actor 时，enforcing 节点禁止被 SKIP_SECURITY_SCAN 或单节点关闭开关跳过
+	if skip, _ := evaluateNodeSkipCondition(enforcingMurphy, map[string]string{ParamSkipSecurityScan: "true"}); skip {
+		t.Fatal("enforcing murphysec_scan must not be skipped without bypass actor")
+	}
+	if skip, _ := evaluateNodeSkipCondition(enforcingMurphy, map[string]string{ParamRunComponentScan: "false"}); skip {
+		t.Fatal("enforcing murphysec_scan must not be skipped by RUN_COMPONENT_SCAN=false without bypass actor")
+	}
+	if skip, _ := evaluateNodeSkipCondition(enforcingSonar, map[string]string{ParamRunSonarQubeScan: "false"}); skip {
+		t.Fatal("enforcing sonarqube_scan must not be skipped by RUN_SONARQUBE_SCAN=false without bypass actor")
+	}
+	if ok, _ := ShouldEnableCodeQL(enforcingCodeQL.Config, map[string]string{"GIT_REF": "release/v1", ParamSkipSecurityScan: "true"}); !ok {
+		t.Fatal("enforcing codeql_scan on matching branch must not be disabled without bypass actor")
+	}
+
+	// 3. 合法 bypass actor（服务端校验 ops/admin 后签发）允许紧急豁免并在原因中留痕
+	if skip, reason := evaluateNodeSkipCondition(enforcingMurphy, map[string]string{
+		ParamSkipSecurityScan:        "true",
+		ParamSecurityGateBypassActor: "ops-alice",
+	}); !skip || reason == "" {
+		t.Fatalf("expected enforcing murphysec_scan to skip with bypass actor, got skip=%v reason=%q", skip, reason)
+	}
+	if ok, _ := ShouldEnableCodeQL(enforcingCodeQL.Config, map[string]string{
+		"GIT_REF":                    "release/v1",
+		ParamSkipSecurityScan:        "true",
+		ParamSecurityGateBypassActor: "admin-bob",
+	}); ok {
+		t.Fatal("expected enforcing codeql_scan to allow bypass with bypass actor")
+	}
+
+	// 4. advisory 节点仍允许直接跳过
+	if skip, _ := evaluateNodeSkipCondition(advisoryMurphy, map[string]string{ParamSkipSecurityScan: "true"}); !skip {
+		t.Fatal("advisory murphysec_scan should still allow SKIP_SECURITY_SCAN=true")
+	}
+}

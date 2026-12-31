@@ -7,11 +7,12 @@ import (
 )
 
 // pipelineConfigSecretKeys 节点 JSONB config 中需加密落库的精确敏感键集合
-// （ssh_deploy 凭证字段与 notify 的 webhook_url，与 service 层掩码集合一致）。
+// （ssh_deploy 凭证、notify webhook_url 及 sonarqube 等扫描节点的裸 token，与 service 层掩码集合一致）。
 var pipelineConfigSecretKeys = map[string]struct{}{
 	"password":    {},
 	"private_key": {},
 	"webhook_url": {},
+	"token":       {},
 }
 
 // IsSensitivePipelineConfigKey 统一判断节点 config 键是否属于敏感凭据（供落库 AES-GCM 加密与 API 回显掩码共用）

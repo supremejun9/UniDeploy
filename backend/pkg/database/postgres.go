@@ -285,6 +285,14 @@ func AutoMigrate(db *gorm.DB) error {
 	`).Error; err != nil {
 		return err
 	}
+	// 补齐外部 Git 溯源并发去重部分唯一索引（与 migrations/0090 等价，仅约束 external_git 非空 commit）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS uk_deployment_records_external_git_commit
+		    ON deployment_records (application_id, environment_id, git_commit_sha)
+		    WHERE trigger_source = 'external_git' AND git_commit_sha <> ''
+	`).Error; err != nil {
+		return err
+	}
 	// 清理历史版本 AutoMigrate 依据模型声明的冗余非唯一索引（覆盖列与上面的
 	// 部分唯一索引完全相同，保留会造成写放大）
 	return db.Exec(`DROP INDEX IF EXISTS idx_app_build_configs_lookup`).Error

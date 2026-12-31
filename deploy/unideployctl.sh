@@ -1653,6 +1653,17 @@ cmd_offline_bundle() {
     )
   fi
 
+  local scanner_prefix="${SCANNER_REGISTRY_PREFIX:-unideploy}"
+  local include_scanners="${INCLUDE_SCANNER_IMAGES:-false}"
+  if [ "$include_scanners" = "true" ]; then
+    raw_images+=(
+      "${scanner_prefix}/unideploy-scanner-murphysec:v1"
+      "${scanner_prefix}/unideploy-scanner-sonar:v1"
+      "${scanner_prefix}/unideploy-codeql-bundle:${CODEQL_BUNDLE_VERSION:-v2.25.6}"
+      "${scanner_prefix}/unideploy-scanner-codeql:v1"
+    )
+  fi
+
   local images=()
   local img existing dup
   for img in "${raw_images[@]}"; do
@@ -1676,6 +1687,10 @@ cmd_offline_bundle() {
   log_info "正在打包 ${#images[@]} 个镜像 -> ${out_archive}"
   docker save "${images[@]}" | gzip > "$out_archive"
   log_ok "离线镜像归档已生成: ${out_archive}"
+  if [ "$include_scanners" != "true" ]; then
+    log_warn "提示：本归档不包含 4 个 DevSecOps 安全扫描器镜像（murphysec / sonarqube / codeql-bundle / codeql）。"
+    log_warn "若离线环境需启用安全扫描节点，请额外执行：bash deploy/docker/scanners/build-and-push.sh --local-only --export ./unideploy-scanners-offline.tar.gz（或以 INCLUDE_SCANNER_IMAGES=true 重跑 offline-bundle）。"
+  fi
 }
 
 cmd_install_buildkitd() {

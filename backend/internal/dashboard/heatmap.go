@@ -11,9 +11,9 @@ import (
 const defaultHeatmapDays = 14
 
 type HeatCell struct {
-	// Dow 0=周日（PostgreSQL DOW 口径，UTC），前端转周一为首列
+	// Dow 0=周日（PostgreSQL DOW 口径，按 reportTimeZone 东八区归日），前端转周一为首列
 	Dow int `json:"dow"`
-	// Bucket 0..5，对应 00-04 / 04-08 / 08-12 / 12-16 / 16-20 / 20-24（4h 桶，UTC）
+	// Bucket 0..5，对应 00-04 / 04-08 / 08-12 / 12-16 / 16-20 / 20-24（4h 桶，reportTimeZone）
 	Bucket int   `json:"bucket"`
 	Count  int64 `json:"count"`
 }
@@ -30,19 +30,22 @@ func (s *Service) Heatmap(ctx context.Context, days int) (*HeatmapResult, error)
 	if days > maxTrendDays {
 		days = maxTrendDays
 	}
-	start := time.Now().AddDate(0, 0, -(days - 1)).Truncate(24 * time.Hour)
+	loc := dashboardReportLocation()
+	nowLocal := time.Now().In(loc)
+	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
+	start := todayStart.AddDate(0, 0, -(days - 1))
 
 	var cells []HeatCell
-	// EXTRACT(HOUR) 按会话时区计算，DSN 固定 TimeZone=UTC，与趋势图按天分组
-	// （TO_CHAR）同口径；EXTRACT 返回 numeric，须 FLOOR 后再转 int（pg 的
+	// 统一按 reportTimeZone（Asia/Shanghai）提取星期与小时分桶，与 overview/trends/DORA
+	// 保持同一翻日口径；EXTRACT 返回 numeric，须 FLOOR 后再转 int（pg 的
 	// numeric→int 是四舍五入，14:30 会被进位到下一桶）
 	err := s.db.WithContext(ctx).Raw(`
-SELECT EXTRACT(DOW FROM created_at)::int AS dow,
-       FLOOR(EXTRACT(HOUR FROM created_at) / 4)::int AS bucket,
+SELECT EXTRACT(DOW FROM created_at AT TIME ZONE ?)::int AS dow,
+       FLOOR(EXTRACT(HOUR FROM created_at AT TIME ZONE ?) / 4)::int AS bucket,
        COUNT(*) AS count
 FROM deployment_records
 WHERE created_at >= ?
-GROUP BY 1, 2`, start).Scan(&cells).Error
+GROUP BY 1, 2`, reportTimeZone, reportTimeZone, start).Scan(&cells).Error
 	if err != nil {
 		return nil, err
 	}

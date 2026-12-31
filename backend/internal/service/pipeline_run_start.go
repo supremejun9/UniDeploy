@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -20,6 +21,14 @@ import (
 )
 
 const paramSupersedePostScan = "SUPERSEDE_POST_SCAN"
+
+type buildTriggerActor struct {
+	username           string
+	userID             string
+	role               string
+	canBypassEnforcing bool
+	ip                 string
+}
 
 func (s *PipelineService) isPreemptiblePostScanRun(ctx context.Context, active *model.PipelineRun) bool {
 	if active == nil || active.Provider != model.PipelineProviderDAG {
@@ -52,7 +61,29 @@ func (s *PipelineService) isPreemptiblePostScanRun(ctx context.Context, active *
 	return hasCompletedDeploy && hasActivePostScan
 }
 
-func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
+func (s *PipelineService) startBuild(ctx context.Context, pl *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
+	return s.startBuildWithActor(ctx, pl, paramOverrides, buildTriggerActor{username: triggeredBy})
+}
+
+func (s *PipelineService) startBuildForUser(ctx context.Context, pl *model.Pipeline, paramOverrides model.ParamMap, user middleware.CurrentUser, ip string) (*model.PipelineRun, error) {
+	username := strings.TrimSpace(user.Username)
+	if username == "" {
+		username = "unknown"
+	}
+	return s.startBuildWithActor(ctx, pl, paramOverrides, buildTriggerActor{
+		username:           username,
+		userID:             user.ID,
+		role:               user.Role,
+		canBypassEnforcing: user.IsAdmin() || user.HasRole(model.RoleOps),
+		ip:                 ip,
+	})
+}
+
+func (s *PipelineService) startBuildWithActor(ctx context.Context, pl *model.Pipeline, paramOverrides model.ParamMap, actor buildTriggerActor) (*model.PipelineRun, error) {
+	triggeredBy := actor.username
+	if triggeredBy == "" {
+		triggeredBy = "unknown"
+	}
 	supersedePostScan := false
 	if paramOverrides != nil && strings.EqualFold(strings.TrimSpace(paramOverrides[paramSupersedePostScan]), "true") {
 		supersedePostScan = true
@@ -65,7 +96,7 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 		paramOverrides = cleaned
 	}
 	// 构建并发互斥：按流水线维度（应用 × 环境）互斥，不同环境的独立流水线互不阻塞
-	if active, err := s.pipelines.FindLatestActiveByPipeline(ctx, pipeline.ID); err != nil && !errors.Is(err, model.ErrPipelineRunNotFound) {
+	if active, err := s.pipelines.FindLatestActiveByPipeline(ctx, pl.ID); err != nil && !errors.Is(err, model.ErrPipelineRunNotFound) {
 		return nil, err
 	} else if active != nil {
 		if s.isPreemptiblePostScanRun(ctx, active) {
@@ -75,10 +106,22 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 					"active_run_id":           active.ID,
 				})
 			}
-			_, _ = s.CancelDAGRun(ctx, active.ID)
+			logger.WithCtx(ctx).Warn("触发抢占终止上一轮投产后安全扫描",
+				zap.String("pipeline", pl.ID),
+				zap.String("superseded_run_id", active.ID),
+				zap.String("operator", triggeredBy),
+			)
+			if _, cerr := s.CancelDAGRun(ctx, active.ID); cerr != nil {
+				logger.WithCtx(ctx).Warn("抢占终止上一轮投产后安全扫描失败",
+					zap.String("pipeline", pl.ID),
+					zap.String("superseded_run_id", active.ID),
+					zap.Error(cerr),
+				)
+				return nil, errx.Conflict("终止上一轮投产后安全扫描失败，请稍后重试: " + cerr.Error())
+			}
 			deadline := time.Now().Add(4 * time.Second)
 			for time.Now().Before(deadline) {
-				stillActive, aerr := s.pipelines.FindLatestActiveByPipeline(ctx, pipeline.ID)
+				stillActive, aerr := s.pipelines.FindLatestActiveByPipeline(ctx, pl.ID)
 				if errors.Is(aerr, model.ErrPipelineRunNotFound) || stillActive == nil {
 					active = nil
 					break
@@ -93,20 +136,20 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 		}
 	}
 	// DAG 编排流水线不走单构建引擎链路：落 run 后由调度引擎异步接管
-	if pipeline.Provider == model.PipelineProviderDAG {
-		return s.startDAGBuild(ctx, pipeline, paramOverrides, triggeredBy)
+	if pl.Provider == model.PipelineProviderDAG {
+		return s.startDAGBuildWithActor(ctx, pl, paramOverrides, actor)
 	}
-	app, err := s.apps.FindByID(ctx, pipeline.ApplicationID)
+	app, err := s.apps.FindByID(ctx, pl.ApplicationID)
 	if err != nil {
 		return nil, err
 	}
 
-	provider := s.providerFor(pipeline.Provider)
+	provider := s.providerFor(pl.Provider)
 	if provider == nil || !provider.Configured() {
-		return nil, errx.ServiceUnavailable(providerUnavailableMessage(pipeline.Provider))
+		return nil, errx.ServiceUnavailable(providerUnavailableMessage(pl.Provider))
 	}
 	merged := model.ParamMap{}
-	for k, v := range pipeline.JenkinsParams {
+	for k, v := range pl.JenkinsParams {
 		merged[k] = v
 	}
 	for k, v := range paramOverrides {
@@ -121,10 +164,10 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 	}
 	now := time.Now()
 	run := &model.PipelineRun{
-		PipelineID:      pipeline.ID,
+		PipelineID:      pl.ID,
 		ApplicationName: app.Name,
 		Status:          model.PipelineRunStatusPending,
-		Provider:        pipeline.Provider,
+		Provider:        pl.Provider,
 		TriggeredBy:     triggeredBy,
 		Parameters:      merged,
 		StartedAt:       &now,
@@ -139,7 +182,7 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 		}
 		return nil, err
 	}
-	result, err := provider.TriggerBuild(ctx, pipeline, run.ID, merged, "")
+	result, err := provider.TriggerBuild(ctx, pl, run.ID, merged, "")
 	if err != nil {
 		// 引擎触发失败：记录收敛 failed（终态时间与失败诊断同一次落库），
 		// 不留孤儿 pending；构建号未知（buildID=nil），原因随后续日志接口可回看
@@ -159,7 +202,7 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 		var appErr *errx.AppError
 		switch {
 		case errors.Is(err, jenkins.ErrJobNotFound):
-			appErr = errx.NotFound("Jenkins Job 不存在: " + pipeline.JenkinsJob)
+			appErr = errx.NotFound("Jenkins Job 不存在: " + pl.JenkinsJob)
 		case errors.Is(err, jenkins.ErrUnauthorized):
 			appErr = errx.Validation("Jenkins 认证或权限校验失败，请检查用户名、API Token 与 Job 权限")
 		default:
@@ -184,12 +227,12 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 	}
 	// 关联对象随返回值透出（TriggerBuild 的调用方拿到完整 run，
 	// 后续 refreshRun 等路径依赖 run.Pipeline.JobName）
-	run.Pipeline = pipeline
+	run.Pipeline = pl
 	s.startPolling(run.ID)
 	logger.L.Info("流水线构建已触发",
 		zap.String("run", run.ID),
-		zap.String("provider", pipeline.Provider),
-		zap.String("job", pipeline.JenkinsJob),
+		zap.String("provider", pl.Provider),
+		zap.String("job", pl.JenkinsJob),
 		zap.Int("build", result.BuildID),
 		zap.String("external_ref", result.ExternalRef),
 		zap.String("triggered_by", triggeredBy),
@@ -233,6 +276,14 @@ func (s *PipelineService) resolveDeployEnvs(ctx context.Context, defs []*model.P
 // 触发前预检编排合法性（无节点/成环/幽灵依赖），引擎内 BuildGraph 二次兜底；
 // 引擎与 HTTP 请求生命周期解耦：请求 ctx 随响应取消，Run 用脱离取消的派生 ctx
 func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
+	return s.startDAGBuildWithActor(ctx, dag, paramOverrides, buildTriggerActor{username: triggeredBy})
+}
+
+func (s *PipelineService) startDAGBuildWithActor(ctx context.Context, dag *model.Pipeline, paramOverrides model.ParamMap, actor buildTriggerActor) (*model.PipelineRun, error) {
+	triggeredBy := actor.username
+	if triggeredBy == "" {
+		triggeredBy = "unknown"
+	}
 	if s.dagEngine == nil {
 		return nil, errx.ServiceUnavailable("DAG 调度引擎未就绪")
 	}
@@ -270,12 +321,29 @@ func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline
 	// 参数基底：pipeline.variables（转字符串）+ 触发参数覆盖
 	merged := model.ParamMap{}
 	for k, v := range dag.Variables {
+		if k == pipeline.ParamSecurityGateBypassActor {
+			continue
+		}
 		merged[k] = fmt.Sprintf("%v", v)
 	}
 	for k, v := range paramOverrides {
+		if k == pipeline.ParamSecurityGateBypassActor {
+			continue
+		}
 		if v != "" {
 			merged[k] = v
 		}
+	}
+	// enforcing 安全门禁豁免校验：仅运维（ops）或管理员（admin）可跳过 policy=enforcing 的扫描节点
+	bypassedEnforcing := pipeline.EnforcingNodesRequestedToSkip(defs, merged)
+	if len(bypassedEnforcing) > 0 {
+		if !actor.canBypassEnforcing {
+			return nil, errx.Forbidden(fmt.Sprintf(
+				"流水线包含严格阻断（enforcing）安全扫描门禁（%s），仅运维或管理员可紧急豁免跳过",
+				strings.Join(bypassedEnforcing, "、"),
+			))
+		}
+		merged[pipeline.ParamSecurityGateBypassActor] = triggeredBy
 	}
 	if err := validateBranchParams(merged); err != nil {
 		return nil, err
@@ -297,6 +365,42 @@ func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline
 			return nil, errx.Conflict("该应用已有进行中的构建/发布，请等待其结束后再触发")
 		}
 		return nil, err
+	}
+	if len(bypassedEnforcing) > 0 {
+		logger.WithCtx(ctx).Warn("已紧急豁免严格阻断安全扫描门禁",
+			zap.String("run", run.ID),
+			zap.String("pipeline", dag.ID),
+			zap.String("operator", triggeredBy),
+			zap.Strings("bypassed_nodes", bypassedEnforcing),
+		)
+		if s.audits != nil {
+			statusCode := 201
+			var actorIDPtr *string
+			if actor.userID != "" {
+				uid := actor.userID
+				actorIDPtr = &uid
+			}
+			auditEntry := &model.AuditLog{
+				ActorID:       actorIDPtr,
+				ActorUsername: triggeredBy,
+				ActorRole:     actor.role,
+				Action:        "pipeline.security_gate_bypass",
+				ResourceType:  "pipeline_run",
+				ResourceID:    run.ID,
+				Detail: model.JSONValue{
+					"pipeline_id":    dag.ID,
+					"application_id": dag.ApplicationID,
+					"bypassed_nodes": bypassedEnforcing,
+					"skip_all":       strings.EqualFold(strings.TrimSpace(merged[pipeline.ParamSkipSecurityScan]), "true"),
+				},
+				IP:         actor.ip,
+				RequestID:  logger.RequestIDFrom(ctx),
+				StatusCode: &statusCode,
+			}
+			if aerr := s.audits.Create(ctx, auditEntry); aerr != nil {
+				logger.WithCtx(ctx).Warn("写入安全门禁豁免审计日志失败", zap.String("run", run.ID), zap.Error(aerr))
+			}
+		}
 	}
 	run.Pipeline = dag
 	runID, perr := uuid.Parse(run.ID)

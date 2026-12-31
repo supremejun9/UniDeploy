@@ -1,8 +1,10 @@
 import { DownOutlined, SafetyCertificateOutlined, ThunderboltOutlined } from '@ant-design/icons'
-import { Alert, Button, Form, Input, Modal, Select, Space, Switch, Tag } from 'antd'
+import { Alert, Button, Form, Input, Modal, Select, Space, Switch, Tag, Tooltip } from 'antd'
 import type { FormInstance } from 'antd'
 import type { ApplicationGitRefs } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
+import { isOpsOrAdminUser } from '../../auth/permissions'
+import { useAuthStore } from '../../stores/authStore'
 import { radius, ui } from '../../theme/tokens'
 import type { Pipeline, PipelineNodeDef } from '../../types/pipeline'
 import type { ParamPair } from './panelParamUtils'
@@ -65,11 +67,25 @@ export default function TriggerBuildModal({
   onCancel,
   onSubmit,
 }: TriggerBuildModalProps) {
+  const user = useAuthStore((s) => s.user)
+  const canBypassEnforcing = isOpsOrAdminUser(user)
   const gitRefGroups = buildGitRefGroups(gitRefs)
   const skipAllWatch = Form.useWatch('skip_security_scan', form)
+  const isEnforcingNode = (n: PipelineNodeDef) =>
+    typeof n.config?.policy === 'string' && n.config.policy.trim().toLowerCase() === 'enforcing'
   const hasMurphySec = Boolean(dagNodes?.some((n) => n.node_type === 'murphysec_scan'))
   const hasCodeQL = Boolean(dagNodes?.some((n) => n.node_type === 'codeql_scan' || n.node_type === 'java_compile'))
   const hasSonarQube = Boolean(dagNodes?.some((n) => n.node_type === 'sonarqube_scan'))
+  const enforcingMurphySec = Boolean(
+    dagNodes?.some((n) => n.node_type === 'murphysec_scan' && isEnforcingNode(n)),
+  )
+  const enforcingCodeQL = Boolean(
+    dagNodes?.some((n) => n.node_type === 'codeql_scan' && isEnforcingNode(n)),
+  )
+  const enforcingSonarQube = Boolean(
+    dagNodes?.some((n) => n.node_type === 'sonarqube_scan' && isEnforcingNode(n)),
+  )
+  const hasEnforcingScan = enforcingMurphySec || enforcingCodeQL || enforcingSonarQube
   const hasAnySecurityNode = pipeline?.provider === 'dag' && (hasMurphySec || hasCodeQL || hasSonarQube)
   const codeqlAutoBranches = dagNodes
     ?.map((n) => (typeof n.config?.auto_enable_branches === 'string' ? n.config.auto_enable_branches.trim() : ''))
@@ -138,31 +154,62 @@ export default function TriggerBuildModal({
               <Space size={6}>
                 <ThunderboltOutlined style={{ color: 'var(--ud-warning)' }} />
                 <span style={{ fontSize: 12, color: ui.textSecondary }}>紧急发布跳过扫描</span>
-                <Form.Item name="skip_security_scan" valuePropName="checked" noStyle>
-                  <Switch size="small" />
-                </Form.Item>
+                <Tooltip
+                  title={
+                    hasEnforcingScan && !canBypassEnforcing
+                      ? '流水线包含严格阻断（enforcing）安全门禁，仅运维或管理员可紧急豁免跳过'
+                      : undefined
+                  }
+                >
+                  <Form.Item name="skip_security_scan" valuePropName="checked" noStyle>
+                    <Switch size="small" disabled={hasEnforcingScan && !canBypassEnforcing} />
+                  </Form.Item>
+                </Tooltip>
               </Space>
             </div>
             {skipAllWatch ? (
               <Alert
-                type="warning"
+                type={hasEnforcingScan ? 'error' : 'warning'}
                 showIcon
-                message="已开启紧急发布通道：本次运行将自动直通跳过全部安全与代码质量扫描节点，仅执行编译、构建与部署。"
+                message={
+                  hasEnforcingScan
+                    ? '已开启紧急发布通道：本次将豁免严格阻断（enforcing）安全扫描门禁并跳过全部扫描节点，豁免操作将写入安全审计日志。'
+                    : '已开启紧急发布通道：本次运行将自动直通跳过全部安全与代码质量扫描节点，仅执行编译、构建与部署。'
+                }
               />
             ) : (
               <div style={{ display: 'grid', gap: 8 }}>
                 {hasMurphySec && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
-                    <span>墨菲安全开源依赖扫描 (SCA)</span>
-                    <Form.Item name="run_component_scan" valuePropName="checked" initialValue={true} noStyle>
-                      <Switch size="small" checkedChildren="开启" unCheckedChildren="跳过" />
-                    </Form.Item>
+                    <Space size={6}>
+                      <span>墨菲安全开源依赖扫描 (SCA)</span>
+                      {enforcingMurphySec && <Tag color="red" style={{ marginInlineEnd: 0 }}>enforcing</Tag>}
+                    </Space>
+                    <Tooltip
+                      title={
+                        enforcingMurphySec && !canBypassEnforcing
+                          ? '严格阻断门禁，仅运维或管理员可跳过'
+                          : undefined
+                      }
+                    >
+                      <Form.Item name="run_component_scan" valuePropName="checked" initialValue={true} noStyle>
+                        <Switch
+                          size="small"
+                          checkedChildren="开启"
+                          unCheckedChildren="跳过"
+                          disabled={enforcingMurphySec && !canBypassEnforcing}
+                        />
+                      </Form.Item>
+                    </Tooltip>
                   </div>
                 )}
                 {hasCodeQL && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, fontSize: 13 }}>
                     <span>
-                      CodeQL 深度安全审计
+                      <Space size={6}>
+                        <span>CodeQL 深度安全审计</span>
+                        {enforcingCodeQL && <Tag color="red" style={{ marginInlineEnd: 0 }}>enforcing</Tag>}
+                      </Space>
                       {codeqlAutoBranches && (
                         <small style={{ display: 'block', fontSize: 11, color: ui.textTertiary }}>
                           自动分支规则：{codeqlAutoBranches}
@@ -176,7 +223,11 @@ export default function TriggerBuildModal({
                         options={[
                           { value: 'auto', label: '按分支策略自动决定' },
                           { value: 'true', label: '本次强制开启' },
-                          { value: 'false', label: '本次跳过（快速构建）' },
+                          {
+                            value: 'false',
+                            label: '本次跳过（快速构建）',
+                            disabled: enforcingCodeQL && !canBypassEnforcing,
+                          },
                         ]}
                       />
                     </Form.Item>
@@ -184,10 +235,26 @@ export default function TriggerBuildModal({
                 )}
                 {hasSonarQube && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
-                    <span>SonarQube 代码质量分析</span>
-                    <Form.Item name="run_sonarqube_scan" valuePropName="checked" initialValue={true} noStyle>
-                      <Switch size="small" checkedChildren="开启" unCheckedChildren="跳过" />
-                    </Form.Item>
+                    <Space size={6}>
+                      <span>SonarQube 代码质量分析</span>
+                      {enforcingSonarQube && <Tag color="red" style={{ marginInlineEnd: 0 }}>enforcing</Tag>}
+                    </Space>
+                    <Tooltip
+                      title={
+                        enforcingSonarQube && !canBypassEnforcing
+                          ? '严格阻断门禁，仅运维或管理员可跳过'
+                          : undefined
+                      }
+                    >
+                      <Form.Item name="run_sonarqube_scan" valuePropName="checked" initialValue={true} noStyle>
+                        <Switch
+                          size="small"
+                          checkedChildren="开启"
+                          unCheckedChildren="跳过"
+                          disabled={enforcingSonarQube && !canBypassEnforcing}
+                        />
+                      </Form.Item>
+                    </Tooltip>
                   </div>
                 )}
               </div>

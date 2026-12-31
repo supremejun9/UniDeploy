@@ -113,6 +113,11 @@ if [ -x "${CODEQL_DIR}/codeql" ]; then
   echo "  -> 使用本地 CodeQL 目录: ${CODEQL_DIR}"
   cp -a "${CODEQL_DIR}" "${WORK_DIR}/bundle/codeql"
 else
+  if [ "${ARCH}" = "arm64" ] && [ -z "${CODEQL_BUNDLE_DOWNLOAD_URL:-}" ]; then
+    echo "错误: GitHub CodeQL 官方 Release 仅提供 x86_64 (linux64) Bundle，直接打入 linux/arm64 镜像会导致 exec format error。" >&2
+    echo "请改用 TARGET_ARCH=amd64 构建（或在 arm64 节点通过本地 CODEQL_DIR / CODEQL_BUNDLE_DOWNLOAD_URL 提供对应架构包）。" >&2
+    exit 1
+  fi
   # GitHub CodeQL Action Release tag 格式为 codeql-bundle-v2.25.6（无前置 v 时自动补全）
   BUNDLE_URL="${CODEQL_BUNDLE_DOWNLOAD_URL:-https://github.com/github/codeql-action/releases/download/codeql-bundle-${CODEQL_TAG}/codeql-bundle-linux64.tar.gz}"
   echo "  -> 本地未找到 ${CODEQL_DIR}，正在从 GitHub Release 下载官方 CodeQL Bundle: ${BUNDLE_URL}"

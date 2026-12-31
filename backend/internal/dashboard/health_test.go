@@ -263,22 +263,28 @@ func TestHeatmapBuckets(t *testing.T) {
 	svc := &Service{db: dashTestDB}
 	appID, envID := seedHealthApp(t)
 
-	// 取本周三 14:30 与 +7h40m（4h 桶）；EXTRACT 按会话时区 UTC（DSN 固定），
-	// 期望桶用 UTC 换算后的小时推导，测试机时区无关
-	utcToday := time.Now().UTC().Truncate(24 * time.Hour)
-	// 本周三：周一 = 今天 - ((DOW+6)%7)，周三再 +2
-	monday := utcToday.AddDate(0, 0, -((int(utcToday.Weekday()) + 6) % 7))
+	// 按 reportTimeZone（Asia/Shanghai）取最近一个周三的 02:30（UTC 前一天 18:30，验证跨日归日）、
+	// 14:30（桶 3）与 21:30（桶 5），与 overview/trends/DORA 翻日口径一致
+	loc := dashboardReportLocation()
+	nowLocal := time.Now().In(loc)
+	todayLocal := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
+	monday := todayLocal.AddDate(0, 0, -((int(todayLocal.Weekday()) + 6) % 7))
 	wednesday := monday.AddDate(0, 0, 2)
-	baseUTC := time.Date(wednesday.Year(), wednesday.Month(), wednesday.Day(), 14, 30, 0, 0, time.Local).UTC()
-	secondUTC := baseUTC.Add(7 * time.Hour)
+	if wednesday.After(todayLocal) {
+		wednesday = wednesday.AddDate(0, 0, -7)
+	}
+	earlyMorning := time.Date(wednesday.Year(), wednesday.Month(), wednesday.Day(), 2, 30, 0, 0, loc)
+	afternoon := time.Date(wednesday.Year(), wednesday.Month(), wednesday.Day(), 14, 30, 0, 0, loc)
+	evening := time.Date(wednesday.Year(), wednesday.Month(), wednesday.Day(), 21, 30, 0, 0, loc)
 
 	seed := []struct {
 		id     string
 		at     time.Time
 		bucket int
 	}{
-		{"f4000000-0000-0000-0000-000000000001", baseUTC, baseUTC.Hour() / 4},
-		{"f4000000-0000-0000-0000-000000000002", secondUTC, secondUTC.Hour() / 4},
+		{"f4000000-0000-0000-0000-000000000001", afternoon, 3},
+		{"f4000000-0000-0000-0000-000000000002", evening, 5},
+		{"f4000000-0000-0000-0000-000000000003", earlyMorning, 0},
 	}
 	for i, row := range seed {
 		record := map[string]any{
@@ -306,8 +312,8 @@ func TestHeatmapBuckets(t *testing.T) {
 	if result.Days != 14 || len(result.Cells) == 0 {
 		t.Fatalf("热力图应返回 14 天窗口与分桶数据，实际 days=%d cells=%d", result.Days, len(result.Cells))
 	}
-	dow := int(baseUTC.Weekday()) // PostgreSQL DOW：周日=0
-	var countFirst, countSecond int64
+	dow := int(wednesday.Weekday()) // PostgreSQL DOW：周日=0，按 Asia/Shanghai 归日
+	var countFirst, countSecond, countEarly int64
 	for _, c := range result.Cells {
 		if c.Dow == dow && c.Bucket == seed[0].bucket {
 			countFirst += c.Count
@@ -315,12 +321,18 @@ func TestHeatmapBuckets(t *testing.T) {
 		if c.Dow == dow && c.Bucket == seed[1].bucket {
 			countSecond += c.Count
 		}
+		if c.Dow == dow && c.Bucket == seed[2].bucket {
+			countEarly += c.Count
+		}
 	}
 	if countFirst < 1 {
 		t.Fatalf("周三首条部署应落在桶 %d（dow=%d），cells=%+v", seed[0].bucket, dow, result.Cells)
 	}
 	if countSecond < 1 {
 		t.Fatalf("周三第二条部署应落在桶 %d（dow=%d），cells=%+v", seed[1].bucket, dow, result.Cells)
+	}
+	if countEarly < 1 {
+		t.Fatalf("周三东八区凌晨 02:30 部署应落在周三桶 %d（dow=%d）而非按 UTC 落周二，cells=%+v", seed[2].bucket, dow, result.Cells)
 	}
 }
 
