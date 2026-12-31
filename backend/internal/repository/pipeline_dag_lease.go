@@ -102,17 +102,22 @@ func (r *PipelineRepository) RequestRunCancel(ctx context.Context, runID string)
 	return requested && err == nil, err
 }
 
-// ListStaleActiveDAGRuns 列出租约已过期（或从未认领）的 DAG 在途运行——
+// unclaimedDAGRunGrace 未认领（lease_expires_at IS NULL）的 DAG 运行宽限期：
+// 避免新创建 run 尚未被发起方 ClaimRun 认领的极短空窗内，被 leader 周期接管扫描抢先重放。
+const unclaimedDAGRunGrace = 15 * time.Second
+
+// ListStaleActiveDAGRuns 列出租约已过期（或超过宽限期仍未认领）的 DAG 在途运行——
 // 周期接管扫描的输入；cancel_requested 已置位的 stale 运行由调用方直接落 aborted
 // （取消请求与接管互斥：认领 WHERE 排除 cancel_requested，故不能重放）
 func (r *PipelineRepository) ListStaleActiveDAGRuns(ctx context.Context) ([]*model.PipelineRun, error) {
+	unclaimedBefore := time.Now().Add(-unclaimedDAGRunGrace)
 	var runs []*model.PipelineRun
 	if err := r.db.WithContext(ctx).
-		Where("provider = ? AND status IN ? AND (lease_expires_at IS NULL OR lease_expires_at < now())",
+		Where("provider = ? AND status IN ? AND ((lease_expires_at IS NULL AND created_at < ?) OR lease_expires_at < now())",
 			model.PipelineProviderDAG, []string{
 				model.PipelineRunStatusPending,
 				model.PipelineRunStatusRunning,
-			}).
+			}, unclaimedBefore).
 		Order("created_at ASC").
 		Find(&runs).Error; err != nil {
 		return nil, err

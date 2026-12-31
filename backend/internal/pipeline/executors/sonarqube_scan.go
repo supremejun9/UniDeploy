@@ -300,7 +300,12 @@ func (e *SonarQubeExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 		return pipeline.NewAdvisoryWarning(warnMsg, watchErr)
 	}
 	if qg == "" {
-		qg = "OK"
+		if waitQualityGate {
+			qg = "OK"
+		} else {
+			// advisory 等未等待质量门禁模式不误报 OK，明确标示未等待门禁
+			qg = "NOT_WAITED"
+		}
 	}
 	tc.ReportOutput("SONAR_QUALITY_GATE", qg)
 	tc.WriteLog("SonarQube 扫描完成，看板地址: " + dashboardURL)

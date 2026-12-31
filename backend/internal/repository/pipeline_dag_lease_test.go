@@ -377,16 +377,27 @@ func TestRunLease_ClaimExcludesCancelRequested(t *testing.T) {
 	}
 }
 
-// 接管扫描输入：仅列出 provider=dag、active 且租约过期（或从未认领）的运行
+// 接管扫描输入：仅列出 provider=dag、active 且租约过期（或超过宽限期仍未认领）的运行
 func TestListStaleActiveDAGRuns(t *testing.T) {
 	f := newLeaseFixture(t, model.PipelineRunStatusRunning)
 	ctx := context.Background()
+
+	// 刚创建的未认领运行处于宽限期内：不得被抢先接管
+	runs, err := f.repo.ListStaleActiveDAGRuns(ctx)
+	if err != nil {
+		t.Fatalf("扫描失败: %v", err)
+	}
+	for _, r := range runs {
+		if r.ID == f.runID.String() {
+			t.Fatal("刚创建处于宽限期内的未认领运行不应出现在过期列表")
+		}
+	}
 
 	// 新鲜租约：不列
 	if _, err := f.repo.ClaimRun(ctx, f.runID, "owner-a", 30*time.Second); err != nil {
 		t.Fatalf("认领失败: %v", err)
 	}
-	runs, err := f.repo.ListStaleActiveDAGRuns(ctx)
+	runs, err = f.repo.ListStaleActiveDAGRuns(ctx)
 	if err != nil {
 		t.Fatalf("扫描失败: %v", err)
 	}

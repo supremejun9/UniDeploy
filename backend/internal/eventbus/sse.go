@@ -78,7 +78,9 @@ func (h *SSEHub) OnEvent(_ context.Context, evt Event) error {
 	if evt.Topic == model.TopicPipelineNodeLog {
 		return nil
 	}
-	if !strings.HasPrefix(evt.Topic, "deployment.") && !strings.HasPrefix(evt.Topic, "pipeline.") {
+	if !strings.HasPrefix(evt.Topic, "deployment.") &&
+		!strings.HasPrefix(evt.Topic, "pipeline.") &&
+		!strings.HasPrefix(evt.Topic, "release_train.") {
 		return nil
 	}
 	h.onEventLocal(evt)

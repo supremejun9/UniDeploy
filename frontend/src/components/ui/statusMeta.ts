@@ -104,6 +104,8 @@ export const FAILURE_CATEGORY_TEXT: Record<string, string> = {
   server: '平台服务异常',
   user: '配置或参数错误',
   client: '请求或配置错误',
+  params: '参数校验失败',
+  validation: '参数校验失败',
   exec: '脚本或构建执行失败',
   build: '构建编译失败',
   deploy: '部署同步失败',
@@ -112,6 +114,12 @@ export const FAILURE_CATEGORY_TEXT: Record<string, string> = {
   timeout: '执行超时',
   auth: '凭证或鉴权失败',
   permission: '权限不足',
+  forbidden: '无权执行操作',
+  not_found: '目标资源不存在',
+  rejected: '审批已驳回',
+  conflict: '状态冲突',
+  external: '外部服务异常',
+  dependency: '依赖或产物缺失',
   quota: '资源配额不足',
   cancelled: '人工取消',
   aborted: '运行已中止',
@@ -121,6 +129,23 @@ export function translateFailureCategory(category?: string | null): string {
   if (!category) return ''
   const key = category.trim().toLowerCase()
   return FAILURE_CATEGORY_TEXT[key] ?? category
+}
+
+/** SonarQube 质量门禁状态中文映射 */
+export const SONAR_QUALITY_GATE_TEXT: Record<string, string> = {
+  OK: '通过',
+  WARN: '告警',
+  ERROR: '未通过',
+  NONE: '未配置门禁',
+  UNCONFIGURED: '未配置',
+  NOT_WAITED: '未等待门禁',
+  SKIPPED: '已跳过',
+}
+
+export function translateSonarQualityGate(gate?: string | null): string {
+  if (!gate) return ''
+  const key = gate.trim().toUpperCase()
+  return SONAR_QUALITY_GATE_TEXT[key] ?? gate
 }
 
 /** 流水线执行引擎统一中文名（消除 Native vs 平台内建构建混用） */

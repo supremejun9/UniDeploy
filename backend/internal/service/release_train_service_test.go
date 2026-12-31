@@ -457,3 +457,26 @@ func TestReleaseTrainBuildThenDeployByWave(t *testing.T) {
 		t.Fatalf("failed build must never trigger wave 1 deployment")
 	}
 }
+
+func TestTrainHasUnlaunchedBuilds(t *testing.T) {
+	runID := "run-123"
+	train := &model.ReleaseTrain{
+		Status: model.ReleaseTrainStatusBuilding,
+		Items: []model.ReleaseTrainItem{
+			{SourceType: model.ReleaseTrainItemSourceBuild, Status: model.ReleaseTrainItemStatusBuilding, PipelineRunID: &runID},
+			{SourceType: model.ReleaseTrainItemSourceImage, Status: model.ReleaseTrainItemStatusPending},
+		},
+	}
+	if trainHasUnlaunchedBuilds(train) {
+		t.Fatal("expected false when all build items are already bound to a pipeline run")
+	}
+
+	// 模拟 TriggerBuild 后崩溃/回写失败：子项停留在 pending 且无 PipelineRunID
+	train.Items = append(train.Items, model.ReleaseTrainItem{
+		SourceType: model.ReleaseTrainItemSourceBuild,
+		Status:     model.ReleaseTrainItemStatusPending,
+	})
+	if !trainHasUnlaunchedBuilds(train) {
+		t.Fatal("expected true when a build item remains pending with nil PipelineRunID")
+	}
+}

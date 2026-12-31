@@ -46,9 +46,12 @@ describe('hasPerm / effectivePermissions 权限键判定', () => {
     expect(hasPerm(u, ['custom:perm'], PERM.PipelinesTrigger)).toBe(false)
   })
 
-  it('旧会话 permissions 为空时回退内置角色权限', () => {
+  it('旧会话 permissions 为 null/undefined 时回退内置角色权限；显式空数组表示零权限', () => {
     expect(hasPerm(user({ role: 'developer' }), null, PERM.PipelinesTrigger)).toBe(true)
     expect(hasPerm(user({ role: 'developer' }), null, PERM.ApprovalsApprove)).toBe(false)
-    expect(hasPerm(user({ role: 'ops' }), [], PERM.ApprovalsApprove)).toBe(true)
+    expect(hasPerm(user({ role: 'ops' }), undefined, PERM.ApprovalsApprove)).toBe(true)
+    // 后端显式下发 []（零权限自定义角色/全部收权）不得回退内置角色
+    expect(effectivePermissions(user({ role: 'admin' }), [])).toEqual([])
+    expect(hasPerm(user({ role: 'ops' }), [], PERM.ApprovalsApprove)).toBe(false)
   })
 })

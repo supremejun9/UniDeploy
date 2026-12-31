@@ -307,6 +307,17 @@ describe('useSSEInvalidation deployment 行内 patch（批次 4.14）', () => {
     expect(queryClient.getQueryData(['deployment-status', 'dep-1'])).toBeUndefined()
     unmount()
   })
+
+  it('release_train.updated 事件同时失效发版单详情与列表缓存', () => {
+    const { spy, unmount } = setup()
+    act(() => {
+      emit('release_train.updated', 'train-42', undefined, { train_id: 'train-42', status: 'running' })
+    })
+    const keys = spy.mock.calls.map((args) => (args[0] as { queryKey?: unknown[] })?.queryKey)
+    expect(keys).toContainEqual(['release-trains', 'detail', 'train-42'])
+    expect(keys).toContainEqual(['release-trains'])
+    unmount()
+  })
 })
 
 /** 最小 DeploymentRecord 造数基线（patch 用例复用） */

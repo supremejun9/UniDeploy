@@ -15,7 +15,7 @@ import { useNavigate } from 'react-router-dom'
 import { downloadNodeSarif } from '../../../api/pipelines'
 import { extractErrorMessage } from '../../../api/client'
 import { metaOfNode, NODE_STATUS_STYLE } from '../dagMeta'
-import { translateFailureCategory } from '../../ui/statusMeta'
+import { translateFailureCategory, translateSonarQualityGate } from '../../ui/statusMeta'
 import { formatDuration } from '../../../utils/format'
 import ApprovalPanel from './ApprovalPanel'
 import type { PipelineNodeRunStatus, PipelineRunNodeView } from '../../../types/pipeline'
@@ -217,8 +217,19 @@ export default function RunInspector({ node, stepNumber, upstream, downstream, t
                 <div className="ud-sec-report-meta">
                   <span>Sonar 标识：<code>{sonarKey}</code></span>
                   {sonarGate && (
-                    <Tag color={sonarGate === 'OK' ? 'success' : 'warning'} style={{ marginInlineStart: 6 }}>
-                      门禁 {sonarGate}
+                    <Tag
+                      color={
+                        sonarGate === 'OK'
+                          ? 'success'
+                          : sonarGate === 'ERROR'
+                            ? 'error'
+                            : sonarGate === 'NOT_WAITED' || sonarGate === 'NONE' || sonarGate === 'UNCONFIGURED'
+                              ? 'default'
+                              : 'warning'
+                      }
+                      style={{ marginInlineStart: 6 }}
+                    >
+                      门禁：{translateSonarQualityGate(sonarGate)}
                     </Tag>
                   )}
                 </div>

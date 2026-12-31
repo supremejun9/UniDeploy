@@ -10,6 +10,8 @@ export interface SSEEvent {
   /** 流水线事件携带：run_id 定位运行，node_run_id 定位 DAG 节点 */
   run_id?: string
   node_run_id?: string
+  /** 组合发版单事件携带：train_id 定位发版单 */
+  train_id?: string
   /** 批次 4.14：deployment 事件 payload 全量透传字段（行内 patch 数据源） */
   deployment_id?: string
   image_tag?: string
@@ -139,7 +141,7 @@ async function connect() {
     // 取票期间可能已隐藏、退订、登出或发起新连接：旧代次不得再创建流
     if (generation !== connectGeneration || document.hidden || listeners.size === 0 || !useAuthStore.getState().user) return
     const source = new EventSource(streamUrl(ticket))
-    for (const name of ['deployment.updated', 'pipeline.updated']) {
+    for (const name of ['deployment.updated', 'pipeline.updated', 'release_train.updated']) {
       source.addEventListener(name, (e) => {
         lastEventAt = Date.now()
         // 推进重放锚点：服务端 id: 行的值，重建连接时经 query 回传触发断点续传

@@ -168,7 +168,7 @@ func (r *PlatformEventRepository) ListSSEReplayAfter(ctx context.Context, afterE
 	}
 	rows := make([]model.PlatformEvent, 0, limit)
 	err = r.db.WithContext(ctx).
-		Where("created_at > ? AND (topic LIKE ? OR topic LIKE ?)", since, "deployment.%", "pipeline.%").
+		Where("created_at > ? AND (topic LIKE ? OR topic LIKE ? OR topic LIKE ?)", since, "deployment.%", "pipeline.%", "release_train.%").
 		Order("created_at ASC").
 		Limit(limit).
 		Find(&rows).Error

@@ -109,8 +109,11 @@ const (
 // 全量透传无泄露面扩大；前端据此用 payload 直接 patch 行数据省一次 RTT
 func sseEventOf(evt eventbus.Event) (string, string) {
 	name := "deployment.updated"
-	if len(evt.Topic) > 9 && evt.Topic[:9] == "pipeline." {
+	switch {
+	case strings.HasPrefix(evt.Topic, "pipeline."):
 		name = "pipeline.updated"
+	case strings.HasPrefix(evt.Topic, "release_train."):
+		name = "release_train.updated"
 	}
 	data := make(model.JSONValue, len(evt.Payload)+2)
 	for k, v := range evt.Payload {

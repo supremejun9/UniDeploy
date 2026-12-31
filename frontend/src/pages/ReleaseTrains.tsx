@@ -43,6 +43,7 @@ import { extractErrorMessage } from '../api/client'
 import { listEnvironments } from '../api/environments'
 import { getApplicationPipeline } from '../api/pipelines'
 import { invalidateReleaseTrains, queryKeys } from '../api/queryKeys'
+import { isSSEHealthy } from '../api/sse'
 import {
   advanceReleaseTrain,
   createReleaseTrain,
@@ -287,6 +288,12 @@ export default function ReleaseTrainsPage() {
         page,
         page_size: 20,
       }),
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? []
+      const hasActive = items.some((t) => t.status === 'building' || t.status === 'running')
+      if (!hasActive) return false
+      return isSSEHealthy() ? 30_000 : 10_000
+    },
   })
 
   const detailQuery = useQuery({
@@ -440,6 +447,9 @@ export default function ReleaseTrainsPage() {
       current.map((item) => ({
         ...item,
         source_type: target,
+        // 切换发布方式时清空互斥输入，避免已有镜像 Tag 残留为构建模式的目标 Tag
+        image_tag: target === 'build' ? '' : item.image_tag,
+        git_ref: target === 'image' ? '' : item.git_ref,
       })),
     )
   }
@@ -902,6 +912,13 @@ export default function ReleaseTrainsPage() {
                               { value: 'image', label: '已有镜像' },
                               { value: 'build', label: '代码构建' },
                             ]}
+                            onChange={(nextVal) => {
+                              if (nextVal === 'build') {
+                                form.setFieldValue(['items', name, 'image_tag'], '')
+                              } else {
+                                form.setFieldValue(['items', name, 'git_ref'], '')
+                              }
+                            }}
                           />
                         </Form.Item>
                         <TrainItemSourceCell

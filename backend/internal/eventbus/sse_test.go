@@ -1,6 +1,7 @@
 package eventbus
 
 import (
+	"context"
 	"testing"
 
 	"github.com/unideploy/unideploy/internal/model"
@@ -42,5 +43,40 @@ func TestReplayToConnFillsThenRejects(t *testing.T) {
 	hidden, _ := hub.Subscribe(map[string]struct{}{"other-app": {}})
 	if !hub.ReplayToConn(hidden, evt("invisible")) {
 		t.Fatal("不可见跳过应视为已处理返回 true")
+	}
+}
+
+func TestSSEHubForwardsReleaseTrainEvents(t *testing.T) {
+	hub := NewSSEHub()
+	adminConn, adminCh := hub.Subscribe(nil)
+	defer hub.Unsubscribe(adminConn)
+	memberConn, memberCh := hub.Subscribe(map[string]struct{}{"app-1": {}})
+	defer hub.Unsubscribe(memberConn)
+
+	evt := Event{
+		ID:            "evt-rt-1",
+		Topic:         model.TopicReleaseTrainUpdated,
+		AggregateType: model.AggregateReleaseTrain,
+		AggregateID:   "train-1",
+		Payload:       model.JSONValue{"train_id": "train-1", "status": "running"},
+	}
+	if err := hub.OnEvent(context.Background(), evt); err != nil {
+		t.Fatalf("OnEvent failed: %v", err)
+	}
+	select {
+	case got := <-adminCh:
+		if got.Topic != model.TopicReleaseTrainUpdated || got.AggregateID != "train-1" {
+			t.Fatalf("unexpected admin event: %+v", got)
+		}
+	default:
+		t.Fatal("admin SSE connection did not receive release_train.updated")
+	}
+	select {
+	case got := <-memberCh:
+		if got.Topic != model.TopicReleaseTrainUpdated || got.AggregateID != "train-1" {
+			t.Fatalf("unexpected member event: %+v", got)
+		}
+	default:
+		t.Fatal("member SSE connection did not receive platform-global release_train.updated")
 	}
 }

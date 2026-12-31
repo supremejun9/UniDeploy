@@ -35,14 +35,19 @@ const (
 	// TopicTakeoverGraduationBlocked 自动毕业受阻：部署成功后毕业前置校验/回查失败，
 	// 每条部署记录至多一条（后台补偿重试不重复发），毕业成功后以 graduated 事件收敛
 	TopicTakeoverGraduationBlocked = "takeover.graduation_blocked"
+	// 组合发版单生命周期事件（与 SSEHub 白名单 release_train. 对齐，供列表/详情实时刷新）
+	TopicReleaseTrainCreated = "release_train.created"
+	TopicReleaseTrainUpdated = "release_train.updated"
+	TopicReleaseTrainDeleted = "release_train.deleted"
 )
 
 // 事件聚合类型
 const (
-	AggregateDeployment = "deployment"
-	AggregateApproval   = "approval"
-	AggregatePipeline   = "pipeline"
-	AggregateTakeover   = "takeover"
+	AggregateDeployment   = "deployment"
+	AggregateApproval     = "approval"
+	AggregatePipeline     = "pipeline"
+	AggregateTakeover     = "takeover"
+	AggregateReleaseTrain = "release_train"
 )
 
 // 平台事件分发状态（与通知 outbox 状态语义一致）

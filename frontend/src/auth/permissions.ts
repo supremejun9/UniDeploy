@@ -88,10 +88,11 @@ export function isOpsOrAdminUser(user: AuthUser | null | undefined): boolean {
 
 /**
  * 计算用户有效权限集合：
- * 优先使用后端返回的 permissions（支持自定义角色），缺失时回退内置角色映射。
+ * 优先使用后端返回的 permissions（含显式空数组 [] 表示零权限），
+ * 仅在缺失（null / undefined，如旧会话）时回退内置角色映射。
  */
 export function effectivePermissions(user: AuthUser | null | undefined, stored: string[] | null | undefined): string[] {
-  if (stored && stored.length > 0) return stored
+  if (Array.isArray(stored)) return stored
   if (user) return BUILTIN_ROLE_PERMISSIONS[user.role] ?? BUILTIN_ROLE_PERMISSIONS.developer
   return []
 }

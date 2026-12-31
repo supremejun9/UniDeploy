@@ -265,7 +265,7 @@ func (e *MurphySecExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 		if policy == "enforcing" {
 			return watchErr
 		}
-		warnMsg := "墨菲安全开源组件扫描检出依赖风险或上报告警，请前往墨菲安全控制台核查"
+		warnMsg := "墨菲安全扫描执行异常或检出开源组件风险，请核查节点日志与墨菲安全控制台"
 		if errHint != "" {
 			warnMsg += "；日志摘录：" + errHint
 		}

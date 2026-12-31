@@ -242,6 +242,7 @@ func wireApplication(cfg *config.Config, db *gorm.DB, rootCtx, sseCtx context.Co
 	pipelineSvc.SetEvents(eventRepo)
 	pipelineSvc.SetAudits(auditRepo)
 	releaseTrainSvc.SetPipelineDeps(pipelineRepo, pipelineSvc)
+	releaseTrainSvc.SetEvents(eventRepo)
 	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)
 	podSvc.SetApplicationService(appSvc)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)

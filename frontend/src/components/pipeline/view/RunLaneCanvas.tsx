@@ -11,6 +11,7 @@ import {
 } from '@ant-design/icons'
 import { Tooltip } from 'antd'
 import { metaOfNode, NODE_STATUS_STYLE, nodeSummary } from '../dagMeta'
+import { translateSonarQualityGate } from '../../ui/statusMeta'
 import type { PipelineNodeRunStatus, PipelineRunNodeView } from '../../../types/pipeline'
 
 export interface RunLane {
@@ -86,7 +87,7 @@ function runCardSummary(node: PipelineRunNodeView): string {
     return cnt > 0 ? `检出 ${cnt} 项安全风险 · SARIF 已归档` : 'CodeQL 0 漏洞 · SARIF 已归档'
   }
   if (typeof outputs.SONAR_QUALITY_GATE === 'string' && outputs.SONAR_QUALITY_GATE) {
-    return `质量门禁: ${outputs.SONAR_QUALITY_GATE}`
+    return `质量门禁: ${translateSonarQualityGate(outputs.SONAR_QUALITY_GATE)}`
   }
   if (typeof outputs.MURPHYSEC_STATUS === 'string' && outputs.MURPHYSEC_STATUS) {
     const murphyStatusLabels: Record<string, string> = {

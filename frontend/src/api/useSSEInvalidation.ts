@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { subscribeEvents, type SSEEvent } from './sse'
+import { queryKeys } from './queryKeys'
 import type { Paged } from '../types/api'
 import type { DeploymentRecord, DeploymentStatusResult } from '../types/deployment'
 
@@ -144,6 +145,12 @@ export function useSSEInvalidation(): void {
           void queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] })
           // 列表类粗失效走 10s 去抖（比照 dashboard 分支），合并运行期连发事件
           invalidatePipelineDebounced(queryClient)
+        } else if (evt.topic.startsWith('release_train.')) {
+          const trainId = evt.train_id ?? evt.id
+          if (trainId) {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.releaseTrains.detail(trainId) })
+          }
+          void queryClient.invalidateQueries({ queryKey: queryKeys.releaseTrains.all })
         }
       }),
     [queryClient],
