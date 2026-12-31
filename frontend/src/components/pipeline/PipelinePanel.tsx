@@ -43,7 +43,15 @@ import { queryKeys } from '../../api/queryKeys'
 import { listBaseImageOptions, listBuildCredentialOptions } from '../../api/settings'
 import { toUniqueBaseImageSelectOptions } from '../../utils/baseImageOptions'
 import { extractErrorMessage } from '../../api/client'
+import { isOpsOrAdminUser } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
+import {
+  clampScanPrefsByPolicy,
+  clearPipelineScanPrefs,
+  defaultPipelineScanPrefs,
+  loadPipelineScanPrefs,
+  savePipelineScanPrefs,
+} from './scanPrefsStorage'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { formatDuration } from '../../utils/format'
 import { radius, ui } from '../../theme/tokens'
@@ -180,6 +188,7 @@ export default function PipelinePanel({
 
   const [configOpen, setConfigOpen] = useState(false)
   const [triggerOpen, setTriggerOpen] = useState(false)
+  const [restoredScanPrefs, setRestoredScanPrefs] = useState(false)
   const [logsRun, setLogsRun] = useState<PipelineRun | null>(null)
   const [highlightRunId, setHighlightRunId] = useState<string | null>(null)
   // 构建历史服务端分页：页码变化重新请求，总量取后端 total
@@ -370,7 +379,27 @@ export default function PipelinePanel({
       )
       return triggerPipelineBuild(pipeline!.id, params)
     },
-    onSuccess: async (run) => {
+    onSuccess: async (run, variables) => {
+      // 仅在非紧急跳过且当前为 DAG 流水线时，按「用户 × 应用 × 环境 × 流水线」严格隔离记住本次各扫描开关选择
+      // 紧急通道 skip_security_scan 绝不记忆，避免热修后下次普通发布误跳过全部扫描
+      if (pipeline?.provider === 'dag' && pipeline.id && !variables.values.skip_security_scan) {
+        savePipelineScanPrefs(
+          {
+            userId: user?.id,
+            applicationId,
+            environmentId,
+            pipelineId: pipeline.id,
+          },
+          {
+            run_component_scan: variables.values.run_component_scan !== false,
+            enable_codeql_scan:
+              variables.values.enable_codeql_scan === 'true' || variables.values.enable_codeql_scan === 'false'
+                ? variables.values.enable_codeql_scan
+                : 'auto',
+            run_sonarqube_scan: variables.values.run_sonarqube_scan !== false,
+          },
+        )
+      }
       message.success('构建已触发')
       setTriggerOpen(false)
       // 新构建属于第一页（按创建时间倒序），回到第 1 页避免停留在旧页码看不到新记录
@@ -452,7 +481,9 @@ export default function PipelinePanel({
     setConfigOpen(true)
   }
 
-  const openTrigger = (parameters: Record<string, string> = {}) => {
+  const openTrigger = (parameters?: Record<string, string>) => {
+    const isRetryWithParams = parameters !== undefined
+    const source = parameters ?? {}
     const {
       TAG: tag,
       SKIP_SECURITY_SCAN: skipSec,
@@ -460,16 +491,61 @@ export default function PipelinePanel({
       ENABLE_CODEQL_SCAN: enableCql,
       RUN_SONARQUBE_SCAN: runSonar,
       ...params
-    } = parameters
+    } = source
+
+    const defaults = defaultPipelineScanPrefs(dagNodesQuery.data)
+    let runComponentScan = runComp !== undefined ? runComp !== 'false' : defaults.run_component_scan
+    let enableCodeqlScan: 'auto' | 'true' | 'false' =
+      enableCql === 'true' || enableCql === 'false' ? enableCql : defaults.enable_codeql_scan
+    let runSonarqubeScan = runSonar !== undefined ? runSonar !== 'false' : defaults.run_sonarqube_scan
+    let usedSavedPrefs = false
+
+    // 常规「立即构建」按当前「用户 × 应用 × 环境 × 流水线」回填上一次的选择（重试历史运行沿用历史参数，不覆盖）
+    if (!isRetryWithParams && pipeline?.provider === 'dag' && pipeline.id) {
+      const saved = loadPipelineScanPrefs({
+        userId: user?.id,
+        applicationId,
+        environmentId,
+        pipelineId: pipeline.id,
+      })
+      if (saved) {
+        const effective = clampScanPrefsByPolicy(saved, dagNodesQuery.data, isOpsOrAdminUser(user))
+        runComponentScan = effective.run_component_scan
+        enableCodeqlScan = effective.enable_codeql_scan
+        runSonarqubeScan = effective.run_sonarqube_scan
+        usedSavedPrefs = true
+      }
+    }
+
+    setRestoredScanPrefs(usedSavedPrefs)
     triggerForm.setFieldsValue({
       params: recordToPairs(params),
       branch_tag: tag,
-      skip_security_scan: skipSec === 'true',
-      run_component_scan: runComp !== 'false',
-      enable_codeql_scan: enableCql === 'true' || enableCql === 'false' ? enableCql : 'auto',
-      run_sonarqube_scan: runSonar !== 'false',
+      skip_security_scan: isRetryWithParams ? skipSec === 'true' : false,
+      run_component_scan: runComponentScan,
+      enable_codeql_scan: enableCodeqlScan,
+      run_sonarqube_scan: runSonarqubeScan,
     })
     setTriggerOpen(true)
+  }
+
+  const handleResetScanPrefs = () => {
+    if (pipeline?.id) {
+      clearPipelineScanPrefs({
+        userId: user?.id,
+        applicationId,
+        environmentId,
+        pipelineId: pipeline.id,
+      })
+    }
+    const defaults = defaultPipelineScanPrefs(dagNodesQuery.data)
+    triggerForm.setFieldsValue({
+      skip_security_scan: false,
+      run_component_scan: defaults.run_component_scan,
+      enable_codeql_scan: defaults.enable_codeql_scan,
+      run_sonarqube_scan: defaults.run_sonarqube_scan,
+    })
+    setRestoredScanPrefs(false)
   }
 
   const columns: ColumnsType<PipelineRun> = [
@@ -828,6 +904,8 @@ export default function PipelinePanel({
         gitRefsFetching={gitRefsQuery.isFetching}
         gitRefsError={gitRefsQuery.error}
         submitting={triggerMutation.isPending}
+        restoredScanPrefs={restoredScanPrefs}
+        onResetScanPrefs={handleResetScanPrefs}
         onCancel={() => setTriggerOpen(false)}
         onSubmit={(values) => triggerMutation.mutate({ values })}
       />

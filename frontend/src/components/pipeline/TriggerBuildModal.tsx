@@ -51,6 +51,9 @@ interface TriggerBuildModalProps {
   gitRefsFetching: boolean
   gitRefsError: unknown
   submitting: boolean
+  /** 是否已沿用本应用当前环境上一次触发的扫描开关选择 */
+  restoredScanPrefs?: boolean
+  onResetScanPrefs?: () => void
   onCancel: () => void
   onSubmit: (values: TriggerFormValues) => void
 }
@@ -64,6 +67,8 @@ export default function TriggerBuildModal({
   gitRefsFetching,
   gitRefsError,
   submitting,
+  restoredScanPrefs,
+  onResetScanPrefs,
   onCancel,
   onSubmit,
 }: TriggerBuildModalProps) {
@@ -115,7 +120,17 @@ export default function TriggerBuildModal({
           return ` 当前默认参数：${entries.map(([k, v]) => `${k}=${v}`).join('、')}`
         })()}
       </p>
-      <Form<TriggerFormValues> form={form} layout="vertical" onFinish={onSubmit}>
+      <Form<TriggerFormValues>
+        form={form}
+        layout="vertical"
+        initialValues={{
+          skip_security_scan: false,
+          run_component_scan: true,
+          enable_codeql_scan: 'auto',
+          run_sonarqube_scan: true,
+        }}
+        onFinish={onSubmit}
+      >
         <Form.Item
           name="branch_tag"
           label="分支 / Tag"
@@ -145,11 +160,28 @@ export default function TriggerBuildModal({
               background: 'var(--ud-bg-faint)',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-              <Space size={6}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+              <Space size={6} wrap>
                 <SafetyCertificateOutlined style={{ color: 'var(--ud-primary)' }} />
                 <strong style={{ fontSize: 13 }}>安全与代码质量扫描选项</strong>
                 <Tag color="blue" style={{ marginInlineEnd: 0 }}>DevSecOps</Tag>
+                {restoredScanPrefs && !skipAllWatch && (
+                  <>
+                    <Tag color="geekblue" style={{ marginInlineEnd: 0 }} data-testid="restored-scan-prefs-tag">
+                      已沿用本应用上次选择
+                    </Tag>
+                    {onResetScanPrefs && (
+                      <Button
+                        type="link"
+                        size="small"
+                        style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                        onClick={onResetScanPrefs}
+                      >
+                        恢复默认
+                      </Button>
+                    )}
+                  </>
+                )}
               </Space>
               <Space size={6}>
                 <ThunderboltOutlined style={{ color: 'var(--ud-warning)' }} />
@@ -192,7 +224,7 @@ export default function TriggerBuildModal({
                           : undefined
                       }
                     >
-                      <Form.Item name="run_component_scan" valuePropName="checked" initialValue={true} noStyle>
+                      <Form.Item name="run_component_scan" valuePropName="checked" noStyle>
                         <Switch
                           size="small"
                           checkedChildren="开启"
@@ -216,7 +248,7 @@ export default function TriggerBuildModal({
                         </small>
                       )}
                     </span>
-                    <Form.Item name="enable_codeql_scan" initialValue="auto" noStyle>
+                    <Form.Item name="enable_codeql_scan" noStyle>
                       <Select
                         size="small"
                         style={{ width: 176 }}
@@ -246,7 +278,7 @@ export default function TriggerBuildModal({
                           : undefined
                       }
                     >
-                      <Form.Item name="run_sonarqube_scan" valuePropName="checked" initialValue={true} noStyle>
+                      <Form.Item name="run_sonarqube_scan" valuePropName="checked" noStyle>
                         <Switch
                           size="small"
                           checkedChildren="开启"
